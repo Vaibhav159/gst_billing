@@ -16,6 +16,9 @@ import { formatCurrency } from "@/utils/mockData";
 import { bookedAmount, bookedTax, fromAiReading, linesWithoutRate, rateChoice, rateFromChoice } from "@/utils/aiImportLine";
 import { GST_SLABS } from "@/utils/gstRate";
 import { formatMoney } from "@/utils/money";
+import TaxWarningList from "@/components/TaxWarningList";
+import { aiImportTaxWarnings } from "@/utils/aiImportWarnings";
+import type { TaxWarning } from "@/utils/taxWarnings";
 
 // Mirrors backend AIInvoiceProcessor._convert_to_dict output (floats, not
 // Decimal strings — see billing/utils.py).
@@ -80,6 +83,11 @@ type FileEntry = {
   interFirmBuyer: { id: number; name: string } | null;
 };
 
+/** The firm a bill is created under: the one picked in its review, else the one detected from its GSTINs. */
+function billFirm(entry: FileEntry): string {
+  return entry.businessOverrideId || (entry.matchedBusiness?.id ? String(entry.matchedBusiness.id) : "");
+}
+
 // HEIC/HEIF added for iPhone uploads — backend's pillow-heif decodes
 // then re-encodes to JPEG before Gemini sees it. Browsers vary in MIME
 // reporting on .heic (Chrome: image/heic, Safari: blank) — we whitelist
@@ -105,6 +113,46 @@ export default function AIInvoiceImport() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [files, setFiles] = useState<FileEntry[]>([]);
+  // One customer list for every card's review and tax-warning tag, read when the first bill is ready to review: an
+  // empty visit reads nothing, and a buyer added meanwhile is in it. The server refuses a sale to a buyer who isn't a
+  // customer yet, and the owner adds them in another tab or window, so the list is read again when the page is looked
+  // at again, and a failed read is tried again after 10 s, twice at most.
+  const awaitingReview = files.some((f) => f.status === "ready");
+  const { items: customers, refetch: refetchCustomers, error: customersError } = useCustomers(undefined, undefined, awaitingReview);
+  const lastRead = useRef(0);
+  const retries = useRef(0);
+  useEffect(() => {
+    if (!awaitingReview) {
+      lastRead.current = 0;
+      return;
+    }
+    if (!lastRead.current) {
+      lastRead.current = Date.now(); // the read that turning the list on just made
+      retries.current = 0;
+    }
+    const reread = (gap: number) => {
+      if (document.visibilityState !== "visible" || Date.now() - lastRead.current < gap) return false;
+      lastRead.current = Date.now();
+      refetchCustomers();
+      return true;
+    };
+    // A look at the page reads again: back on the tab after 2 s (in case the browser sent focus first), or a click back
+    // into the window after 30 s. It also earns a failing list two more tries.
+    const onLook = (gap: number) => () => { if (reread(gap)) retries.current = 0; };
+    const onVisible = onLook(2_000);
+    const onFocus = onLook(30_000);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    // Twice at most: every request touches the database, so a lasting outage must not become a timer on it.
+    const retry = customersError && retries.current < 2
+      ? window.setTimeout(() => { retries.current += 1; reread(0); }, 10_000)
+      : undefined;
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+      window.clearTimeout(retry);
+    };
+  }, [awaitingReview, customersError, refetchCustomers]);
   const [dragOver, setDragOver] = useState(false);
   const [processingAll, setProcessingAll] = useState(false);
   const [creatingAll, setCreatingAll] = useState(false);
@@ -266,8 +314,7 @@ export default function AIInvoiceImport() {
   // Create one invoice from a ready file.
   const createOne = useCallback(async (entry: FileEntry): Promise<boolean> => {
     if (!entry.extracted) return false;
-    const bizId = entry.businessOverrideId
-      || (entry.matchedBusiness?.id ? String(entry.matchedBusiness.id) : "");
+    const bizId = billFirm(entry);
     if (!bizId) {
       updateFile(entry.id, { errorMsg: "Pick a business before creating." });
       return false;
@@ -480,6 +527,7 @@ export default function AIInvoiceImport() {
                   key={f.id}
                   entry={f}
                   businesses={businesses}
+                  customers={customers}
                   onRemove={() => removeFile(f.id)}
                   onProcess={() => processOne(f)}
                   onCreate={() => createOne(f)}
@@ -562,6 +610,7 @@ function StatChip({ label, value, color, spinning = false }: {
 type FileCardProps = {
   entry: FileEntry;
   businesses: Array<{ id: number | string; name: string; gst_number?: string }>;
+  customers: Customer[];
   onRemove: () => void;
   onProcess: () => void;
   onCreate: () => Promise<boolean>;
@@ -569,7 +618,7 @@ type FileCardProps = {
   onUpdateExtracted: (ex: Extracted) => void;
 };
 
-function FileCard({ entry, businesses, onRemove, onProcess, onCreate, onUpdate, onUpdateExtracted }: FileCardProps) {
+function FileCard({ entry, businesses, customers, onRemove, onProcess, onCreate, onUpdate, onUpdateExtracted }: FileCardProps) {
   const statusLabel: Record<FileStatus, string> = {
     pending: "Pending",
     processing: "Extracting…",
@@ -595,6 +644,14 @@ function FileCard({ entry, businesses, onRemove, onProcess, onCreate, onUpdate, 
     if (!entry.extracted) return 0;
     return entry.extracted.line_items.reduce((s, li) => s + bookedAmount(li, entry.type), 0);
   }, [entry.extracted, entry.type]);
+
+  // The bill form's tax warnings for a bill read as a sale, tagged on the card too so "Create All" can't hide them.
+  const taxNotes = useMemo(
+    () => entry.status === "ready" && entry.extracted
+      ? aiImportTaxWarnings(entry.type, entry.extracted, customers, billFirm(entry) || undefined)
+      : [],
+    [entry, customers],
+  );
 
   return (
     <motion.div
@@ -630,6 +687,14 @@ function FileCard({ entry, businesses, onRemove, onProcess, onCreate, onUpdate, 
                 title={`Both parties are your firms — creates OUTWARD for ${entry.matchedBusiness?.name} + INWARD for ${entry.interFirmBuyer?.name}`}
               >
                 Inter-firm ×2
+              </span>
+            )}
+            {taxNotes.length > 0 && (
+              <span
+                className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-warning/15 text-warning tracking-wider shrink-0 flex items-center gap-1"
+                title={taxNotes.map((w) => w.title).join(" · ")}
+              >
+                <AlertTriangle className="w-2.5 h-2.5" aria-hidden="true" /> Tax warnings
               </span>
             )}
           </div>
@@ -703,6 +768,8 @@ function FileCard({ entry, businesses, onRemove, onProcess, onCreate, onUpdate, 
             <ReviewForm
               entry={entry}
               businesses={businesses}
+              customers={customers}
+              taxNotes={taxNotes}
               onUpdate={onUpdate}
               onUpdateExtracted={onUpdateExtracted}
               onCreate={onCreate}
@@ -717,20 +784,19 @@ function FileCard({ entry, businesses, onRemove, onProcess, onCreate, onUpdate, 
 // ── review form ─────────────────────────────────────────────────────
 
 function ReviewForm({
-  entry, businesses, onUpdate, onUpdateExtracted, onCreate,
+  entry, businesses, customers, taxNotes, onUpdate, onUpdateExtracted, onCreate,
 }: {
   entry: FileEntry;
   businesses: Array<{ id: number | string; name: string; gst_number?: string }>;
+  /** Existing customers for the name autocomplete: picking one fills GSTIN and address, instead of a near-duplicate name. */
+  customers: Customer[];
+  taxNotes: TaxWarning[];
   onUpdate: (patch: Partial<FileEntry>) => void;
   onUpdateExtracted: (ex: Extracted) => void;
   onCreate: () => Promise<boolean>;
 }) {
   const ex = entry.extracted!;
   const [creating, setCreating] = useState(false);
-  // Existing customers for the name autocomplete. Lets the user pick an
-  // existing record (filling GSTIN/address too) instead of free-typing a
-  // name that risks a near-duplicate.
-  const { items: customers } = useCustomers();
 
   const handleCreate = async () => {
     setCreating(true);
@@ -889,6 +955,9 @@ function ReviewForm({
           </button>
         </div>
       </div>
+
+      {/* The bill form's tax warnings: they never stop the bill being created. */}
+      <TaxWarningList warnings={taxNotes} />
 
       {/* Totals + action */}
       <div className="flex items-center justify-between gap-3 pt-2 border-t border-border/40">
