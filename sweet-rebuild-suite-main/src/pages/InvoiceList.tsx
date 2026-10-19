@@ -35,6 +35,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import MobileFilterSheet from "@/components/mobile/MobileFilterSheet";
 import { shareInvoice } from "@/utils/shareInvoice";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
+import { narrowPeriod } from "@/utils/periodName";
 
 interface OutletCtx { selectedFY: string }
 
@@ -119,6 +120,8 @@ export default function InvoiceList() {
     noHsn: noHsnFilter || undefined,
   }), [debouncedSearch, bizFilter, custFilter, typeFilter, paymentFilter, fyFilter, monthFilter, dupsFilter, emptyFilter, noHsnFilter, hasHygieneFilter, hasSlabDrill, gstRateParam, segParam, drillStart, drillEnd, drillBiz, drillType]);
 
+  // The period the list shows, for its heading and its Excel's name: a drill-down's month, a picked month, or the FY.
+  const period = narrowPeriod(apiFilters) ?? `FY ${apiFilters.fyFilter === "all" ? "All" : apiFilters.fyFilter}`;
   const { items: invoices, remove: removeInvoice, isLoading, isLoadingMore, hasMore, loadMore, totalCount, error: loadError, refetch: retryLoad } = useInvoices(apiFilters);
   const { data: statsData } = useDashboardStats(apiFilters);
   // The month pills' dots show which months of the period have bills. The cards ask for exactly what the list
@@ -227,7 +230,7 @@ export default function InvoiceList() {
       <div className="p-4 pb-40 space-y-4">
         <div>
           <h1 className="text-2xl font-display font-bold text-foreground tracking-tight">Invoices</h1>
-          <p className="text-xs text-muted-foreground mt-0.5">{totalCount} invoices · FY {fyFilter === "all" ? "All" : fyFilter}</p>
+          <p className="text-xs text-muted-foreground mt-0.5">{totalCount} invoices · {period}</p>
         </div>
 
         {/* Stats scroll */}
@@ -378,7 +381,7 @@ export default function InvoiceList() {
           </div>
           <div>
             <h1 className="text-3xl font-display font-bold text-foreground tracking-tight">Invoices</h1>
-            <p className="text-sm text-muted-foreground mt-0.5">{totalCount} invoices · FY {fyFilter === "all" ? "All" : fyFilter}</p>
+            <p className="text-sm text-muted-foreground mt-0.5">{totalCount} invoices · {period}</p>
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -451,7 +454,7 @@ export default function InvoiceList() {
                   toast({ title: "Export failed", description: formatApiError(e, "Could not load invoices."), variant: "destructive" });
                   return;
                 }
-                downloadReportExcel({ invoices: all, businesses, customers }, `GST Invoices ${fyFilter}.xlsx`, { includePayment: includeSplit });
+                downloadReportExcel({ invoices: all, businesses, customers }, `GST Invoices ${narrowPeriod(apiFilters) ?? apiFilters.fyFilter}.xlsx`, { includePayment: includeSplit });
                 toast({ title: "Excel Exported", description: `${all.length} invoices${includeSplit ? " · with cash/bank split" : ""}` });
               }}>
                 <FileSpreadsheet className="w-4 h-4 mr-2" /> Export to Excel
