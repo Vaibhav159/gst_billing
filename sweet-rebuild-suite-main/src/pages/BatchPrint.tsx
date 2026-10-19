@@ -14,6 +14,7 @@ import { PDFDocument } from "pdf-lib";
 import type { Invoice } from "@/utils/mockData";
 import type { Business, Customer } from "@/hooks/useDataStore";
 import { withSignatureForPdf } from "@/utils/printDocument";
+import { invoicePdfName, zipPdfs, zipResultToast } from "@/utils/pdfFileName";
 
 /** Fetch a single invoice with full line items from the API */
 async function fetchFullInvoice(id: string): Promise<Invoice> {
@@ -51,7 +52,8 @@ export default function BatchPrint() {
   const [mergedPdfUrl, setMergedPdfUrl] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [pdfBlobs, setPdfBlobs] = useState<Map<string, Blob>>(new Map());
-  const [mergedBlob, setMergedBlob] = useState<Blob | null>(null);
+  const [joinFailed, setJoinFailed] = useState(false);
+  const [zipping, setZipping] = useState(false);
 
   // Load invoice IDs from sessionStorage
   useEffect(() => {
@@ -157,11 +159,11 @@ export default function BatchPrint() {
         }
         const mergedBytes = await merged.save();
         const mergedBlobResult = new Blob([mergedBytes as unknown as ArrayBuffer], { type: "application/pdf" });
-        setMergedBlob(mergedBlobResult);
         const url = URL.createObjectURL(mergedBlobResult);
         setMergedPdfUrl(url);
       } catch (err) {
         logger.error("PDF merge failed", err);
+        setJoinFailed(true);
         toast({ title: "Merge Failed", description: "Could not combine PDFs", variant: "destructive" });
       }
       setGenerating(false);
@@ -173,7 +175,7 @@ export default function BatchPrint() {
   // Revoke the merged-PDF object URL when the component unmounts or when
   // a new merge replaces the current one. Without this, every visit to
   // this page leaked one PDF-sized blob into browser memory until tab
-  // close. The iframe and the print/download paths share the same URL.
+  // close. The iframe and Print All share the same URL.
   useEffect(() => {
     if (!mergedPdfUrl) return;
     return () => { URL.revokeObjectURL(mergedPdfUrl); };
@@ -189,21 +191,33 @@ export default function BatchPrint() {
     }
   };
 
-  const handleDownload = () => {
-    // Reuse the existing mergedPdfUrl rather than minting a new one
-    // each click — the iframe is already holding a reference, and the
-    // unmount-time revoke covers cleanup. Falls back to the raw blob if
-    // for some reason the URL isn't set yet.
-    if (!mergedPdfUrl && !mergedBlob) return;
-    const href = mergedPdfUrl || URL.createObjectURL(mergedBlob!);
-    const a = document.createElement("a");
-    a.href = href;
-    a.download = `invoices_batch_${invoiceData.length}.pdf`;
-    a.click();
-    // Only revoke the *fallback* URL we just created; the long-lived
-    // mergedPdfUrl is owned by the component lifecycle.
-    if (href !== mergedPdfUrl) URL.revokeObjectURL(href);
-    toast({ title: "Downloaded", description: `${invoiceData.length} invoices combined PDF` });
+  // Each bill as its own PDF, in one ZIP, named as each bill's own download is: the owner sends and files bills one by
+  // one. Print All still makes one document, since a printer takes one job.
+  // It needs only the bills' own PDFs, so it doesn't wait for (or fail with) the joined one.
+  const allReady = invoiceData.length > 0 && pdfBlobs.size >= invoiceData.length;
+  const handleDownload = async () => {
+    if (zipping) return;
+    const files = invoiceData.flatMap((item) => {
+      const blob = pdfBlobs.get(item.invoice.id);
+      return blob ? [{ name: invoicePdfName(item.invoice, item.business), blob }] : [];
+    });
+    if (!files.length) return;
+    setZipping(true);
+    try {
+      const { zip, written } = await zipPdfs(files);
+      const url = URL.createObjectURL(zip);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `invoices_batch_${invoiceData.length}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast(zipResultToast(written, invoiceIds.length));
+    } catch (err) {
+      logger.error("Batch ZIP failed", err);
+      toast({ title: "Download failed", description: "Couldn't make the ZIP. Try again.", variant: "destructive" });
+    } finally {
+      setZipping(false);
+    }
   };
 
   if (invoiceIds.length === 0) {
@@ -244,20 +258,22 @@ export default function BatchPrint() {
             </span>
           )}
           {mergedPdfUrl && (
-            <>
-              <button
-                onClick={handlePrint}
-                className={cn("premium-btn-primary", isMobile ? "text-[11px] h-8 px-3" : "text-[13px]")}
-              >
-                <Printer className="w-4 h-4" /> Print All
-              </button>
-              <button
-                onClick={handleDownload}
-                className={cn("premium-btn-ghost", isMobile ? "text-[11px] h-8 px-3" : "text-[13px]")}
-              >
-                <Download className="w-4 h-4" /> Download
-              </button>
-            </>
+            <button
+              onClick={handlePrint}
+              className={cn("premium-btn-primary", isMobile ? "text-[11px] h-8 px-3" : "text-[13px]")}
+            >
+              <Printer className="w-4 h-4" /> Print All
+            </button>
+          )}
+          {allReady && (
+            <button
+              onClick={handleDownload}
+              disabled={zipping}
+              title="Each bill as its own PDF, in one ZIP"
+              className={cn("premium-btn-ghost disabled:opacity-50", isMobile ? "text-[11px] h-8 px-3" : "text-[13px]")}
+            >
+              {zipping ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />} Download
+            </button>
           )}
         </div>
       </div>
@@ -284,6 +300,11 @@ export default function BatchPrint() {
               style={{ minHeight: "calc(100vh - 60px)" }}
             />
           )
+        ) : joinFailed ? (
+          <div className="flex flex-col items-center justify-center py-16 px-6 text-center gap-2">
+            <p className="text-sm font-medium text-foreground">Couldn't join the bills for Print All.</p>
+            <p className="text-xs text-muted-foreground">Download still gives each bill as its own PDF.</p>
+          </div>
         ) : (
           <div className="flex flex-col items-center justify-center py-16 gap-3">
             <Loader2 className="w-8 h-8 animate-spin text-primary" />
