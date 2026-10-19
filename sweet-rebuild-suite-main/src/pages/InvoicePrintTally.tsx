@@ -279,18 +279,23 @@ function usePdfOf(doc: ReactElement<DocumentProps> | null) {
   return { blob: ready ? made.blob : null, url: ready ? made.url : null, loading: doc !== null && !ready };
 }
 
-/** Opens the native share sheet once the PDF exists, exactly once. */
+/**
+ * Opens the native share sheet once the PDF exists, exactly once. Dropping ?share=1 re-renders this with no blob, and
+ * the PDF is made again when the QR code arrives; neither may cancel the share, so its timer lives in a ref and is
+ * cleared only when the page closes. The param goes once the sheet has been asked for, so a reload never re-fires.
+ */
 function AutoShare({ blob, fileName, title, onDone }: { blob: Blob | null; fileName: string; title: string; onDone: () => void }) {
   const fired = useRef(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   useEffect(() => {
     if (!blob || fired.current) return;
     fired.current = true;
-    onDone();
     const file = new File([blob], fileName, { type: "application/pdf" });
-    const t = setTimeout(() => {
+    timer.current = window.setTimeout(() => {
       if (navigator.share) navigator.share({ files: [file], title }).catch(() => {});
+      onDone();
     }, 300);
-    return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [blob]);
   return null;
