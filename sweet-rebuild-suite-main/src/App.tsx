@@ -34,7 +34,6 @@ const BusinessDetail = lazy(() => import("@/pages/BusinessDetail"));
 const BusinessForm = lazy(() => import("@/pages/BusinessForm"));
 const InvoiceList = lazy(() => import("@/pages/InvoiceList"));
 const InvoiceDetail = lazy(() => import("@/pages/InvoiceDetail"));
-const InvoicePrint = lazy(() => import("@/pages/InvoicePrint"));
 const InvoicePrintTally = lazy(() => import("@/pages/InvoicePrintTally"));
 const InvoiceForm = lazy(() => import("@/pages/InvoiceForm"));
 const AIInvoiceImport = lazy(() => import("@/pages/AIInvoiceImport"));
@@ -94,9 +93,8 @@ const App = () => (
                   <Route path="/billing/invoice/:id/print" element={
                     <ProtectedRoute><InvoicePrintTally /></ProtectedRoute>
                   } />
-                  <Route path="/billing/invoice/:id/print-classic" element={
-                    <ProtectedRoute><InvoicePrint /></ProtectedRoute>
-                  } />
+                  {/* The classic layout is gone (Tally's is the one bill layout); its old links open the print page. */}
+                  <Route path="/billing/invoice/:id/print-classic" element={<Navigate to="../print" relative="path" replace />} />
                   <Route path="/billing/batch-print" element={
                     <ProtectedRoute><BatchPrint /></ProtectedRoute>
                   } />
