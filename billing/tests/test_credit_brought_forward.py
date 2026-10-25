@@ -117,6 +117,12 @@ class BroughtForwardTest(CreditCase):
         # Nor up to the middle of one.
         self.assertIsNone(self._summary("2026-10-01", "2026-11-15")["effective"]["effective_net_tax"])
 
+    def test_the_summary_says_why_it_has_no_net_tax(self):
+        self.assertEqual(self._summary("2026-10-15", "2026-11-30")["net_payable_reason"], "per_month")
+        r = self.client.get(reverse("invoice-gst-summary"), {"start_date": "2026-10-01", "end_date": "2026-10-31"})
+        self.assertEqual(r.data["net_payable_reason"], "per_gstin")
+        self.assertIsNone(self._summary("2026-10-01", "2026-10-31")["net_payable_reason"])
+
     def test_whole_months_across_a_range_still_chain(self):
         self._bill("outward", "S-1", "2026-10-05", "100")
         self._bill("inward", "P-1", "2026-10-20", "100")
@@ -213,6 +219,21 @@ class OpeningCreditTest(CreditCase):
                               {"opening_credit_cgst": "100"}, format="json")
         self.assertEqual(r.status_code, 400)
         self.assertIn("opening_credit_month", r.data)
+
+    def test_a_firm_holding_amounts_without_a_month_can_still_be_edited(self):
+        # As the admin could store it: the firm form's own edits aren't held up by a field it doesn't show.
+        Business.objects.filter(pk=self.business.pk).update(opening_credit_cgst=D("100"))
+        r = self.client.patch(reverse("business-detail", args=[self.business.id]), {"address": "12 Bazaar"}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+
+    def test_the_admin_refuses_amounts_without_a_month(self):
+        from django.core.exceptions import ValidationError
+
+        firm = Business.objects.get(pk=self.business.pk)
+        firm.opening_credit_cgst = D("100")
+        with self.assertRaises(ValidationError) as caught:
+            firm.full_clean()
+        self.assertIn("opening_credit_month", caught.exception.message_dict)
 
     def test_amounts_alone_change_a_balance_already_dated(self):
         self._open("100", "100", "2026-04-01")

@@ -3,7 +3,7 @@ import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 import { format } from "date-fns";
 import { formatCompactCurrency, formatChartK } from "@/utils/mockData";
-import { useBusinesses } from "@/hooks/useDataStore";
+import { fetchAllPages, useBusinesses } from "@/hooks/useDataStore";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
 import { formatApiError } from "@/utils/apiError";
@@ -91,6 +91,8 @@ function useGSTSummary(bizFilter: string, startDate: string, endDate: string, ve
       setData(res.data);
     } catch (e) {
       logger.error("Failed to fetch GST summary", e);
+      // No figures rather than the last period's, under this one's name.
+      setData(null);
     } finally {
       setIsLoading(false);
     }
@@ -250,8 +252,11 @@ export default function GSTSummary() {
   type Heads = { cgst: number; sgst: number; igst: number; total: number };
   const applied = (gstData?.opening_applied ?? null) as { month: string; portal: Heads; replaced: Heads } | null;
   const portalChange = (h: keyof Heads) => (applied ? applied.portal[h] - applied.replaced[h] : 0);
-  // Why there is no net tax: it is per GSTIN, and per return month (review of C-01).
-  const noNetTax = bizFilter === "all" ? "Pick one firm: it's per GSTIN" : "Worked out per return month: pick whole months";
+  // Why there is no net tax, as the server says it: per GSTIN, or per return
+  // month (review of C-01). Nothing while the figures are coming.
+  const reason = gstLoading ? null : gstData?.net_payable_reason;
+  const noNetTax = reason === "per_gstin" ? "Pick one firm: it's per GSTIN"
+    : reason === "per_month" ? "Worked out per return month: pick whole months" : "";
   // Cash due after using this period's ITC and the carry-forward in the legal
   // order (Rule 88A, worked out by the server). Null with "All firms": it is
   // per GSTIN, and subtracting head by head netted one firm against another
@@ -389,8 +394,9 @@ export default function GSTSummary() {
   const [lockBusy, setLockBusy] = useState(false);
   const refreshFiled = useCallback(() => {
     if (bizFilter === "all") { setFiledPeriods([]); return; }
-    api.get<any>(`filed-periods/?business_id=${bizFilter}`)
-      .then((r) => setFiledPeriods(r.data?.results ?? r.data ?? []))
+    // Every page: newest first, 15 a page, an older filed month was missed (review of C-06).
+    fetchAllPages(`filed-periods/?business_id=${bizFilter}`)
+      .then(setFiledPeriods)
       .catch(() => setFiledPeriods([]));
   }, [bizFilter]);
   useEffect(() => { refreshFiled(); }, [refreshFiled]);
@@ -508,8 +514,15 @@ export default function GSTSummary() {
       ? [...months, [saved, format(new Date(`${saved}-01T00:00:00`), "MMMM yyyy")] as const]
       : months;
   })();
-  // Filed months at or after the chosen one: their figures here change with it (review of C-06).
-  const filedAfter = openingDraft.month
+  // Filed months at or after the chosen one, when the balance would change: their figures here change with it (review
+  // of C-06).
+  const savedOpening = {
+    month: (firm?.opening_credit_month || "").slice(0, 7),
+    cgst: firm?.opening_credit_cgst ?? "0.00", sgst: firm?.opening_credit_sgst ?? "0.00", igst: firm?.opening_credit_igst ?? "0.00",
+  };
+  const openingChanged = openingDraft.month !== savedOpening.month
+    || (["cgst", "sgst", "igst"] as const).some((h) => Number(openingDraft[h]) !== Number(savedOpening[h]));
+  const filedAfter = openingDraft.month && openingChanged
     ? filedPeriods
       .map((p) => `${p.year}-${String(p.month).padStart(2, "0")}`)
       .filter((month) => month >= openingDraft.month)
@@ -746,7 +759,7 @@ export default function GSTSummary() {
               <Cmp
                 {...(s.interactive ? { onClick: () => setTab("itc-ledger"), type: "button" } : {})}
                 className={cn(
-                  "stat-card rounded-2xl p-4 w-full text-left transition-all",
+                  "stat-card rounded-2xl p-4 w-full h-full text-left transition-all",
                   s.interactive && "hover:bg-secondary/30 hover:border-primary/30 cursor-pointer"
                 )}
                 title={isHydrating ? "Loading" : s.raw === null ? s.sub : formatMoney(s.raw)}
@@ -956,10 +969,11 @@ export default function GSTSummary() {
                           <span className="block">± Portal balance, start of {format(new Date(`${applied.month}T00:00:00`), "MMMM yyyy")}</span>
                           <span className="block text-[10px] font-normal text-muted-foreground">in place of {formatMoney(applied.replaced.total)}</span>
                         </td>
-                        <td className="text-right text-success tabular-nums">{formatMoney(portalChange("cgst"))}</td>
-                        <td className="text-right text-success tabular-nums">{formatMoney(portalChange("sgst"))}</td>
-                        <td className="text-right text-success tabular-nums">{formatMoney(portalChange("igst"))}</td>
-                        <td className="text-right font-semibold text-success tabular-nums">{formatMoney(portalChange("total"))}</td>
+                        {/* Less credit than the app counted is a loss: not shown in green. */}
+                        {(["cgst", "sgst", "igst", "total"] as const).map((h) => (
+                          <td key={h} className={cn("text-right tabular-nums", h === "total" && "font-semibold",
+                            portalChange(h) < 0 ? "text-destructive" : "text-success")}>{formatMoney(portalChange(h))}</td>
+                        ))}
                       </tr>
                     )}
                     <tr className="border-t border-border/40 bg-foreground/[0.02]">
@@ -1137,7 +1151,7 @@ export default function GSTSummary() {
                       {/* Cash after Rule 88A credit use, per GSTIN; null for all firms (M29). */}
                       {(["cgst", "sgst", "igst"] as const).map((h) => (
                         <td key={h} className={cn("text-right", (exGstr3b.tax_pmt?.[h] || 0) > 0 ? "text-destructive" : "text-success")}>
-                          {exGstr3b.tax_pmt ? formatMoney(exGstr3b.tax_pmt[h]) : "Pick one firm"}
+                          {exGstr3b.tax_pmt ? formatMoney(exGstr3b.tax_pmt[h]) : noNetTax || "—"}
                         </td>
                       ))}
                     </tr>

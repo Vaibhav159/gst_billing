@@ -478,6 +478,8 @@ def gst_summary(view, request):
             else "Net tax is worked out per return month: pick whole months to see it." if not whole
             else None
         ),
+        # The same, for the page to word: per_gstin, per_month or None.
+        "net_payable_reason": "per_gstin" if not business_id else "per_month" if not whole else None,
         # The credit the period begins with, per head; none across firms or
         # for part of a month.
         "credit_brought_forward": brought,
