@@ -13,7 +13,8 @@ vi.mock("@/utils/api", () => ({ default: { post, get } }));
 
 // A token the app reads but never checks: the server does.
 const token = (claims: Record<string, unknown>) => `x.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.y`;
-const MINE = ["gst_invoice_draft", "gst_app_profile", "gst_app_notifications", "gst_notifications"];
+const MINE = ["gst_invoice_draft", "gst_app_profile", "gst_app_notifications", "gst_notifications", "gst_app_settings",
+  "gst_compliance_scan_date"];
 const DEVICE = ["gst-theme", "mobile-mode", "gst_selected_fy"];
 
 function Probe() {
@@ -87,5 +88,42 @@ describe("what one person leaves for the next (D-17)", () => {
     fireEvent.click(screen.getByText("login"));
     await waitFor(() => expect(localStorage.getItem("gst_access_token")).not.toBeNull());
     expect(localStorage.getItem("gst_invoice_draft")).toBe("x");
+  });
+});
+
+describe("another person, or another tab (review of G7)", () => {
+  it("takes no profile answer for someone other than the person signed in", async () => {
+    get.mockResolvedValue({ data: { id: 9, username: "ravi", role: "admin", is_owner: true } });
+    localStorage.setItem("gst_access_token", token({ user_id: 7, username: "asha", role: "editor" }));
+    render(<AuthProvider><Probe /></AuthProvider>);
+    await waitFor(() => expect(get).toHaveBeenCalledWith("profile/"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByText("role editor")).toBeInTheDocument();
+    expect(screen.getByText("owner false")).toBeInTheDocument();
+  });
+
+  it("leaves a tab when someone else signs in from another", async () => {
+    localStorage.setItem("gst_access_token", token({ user_id: 7, username: "asha", role: "editor" }));
+    render(<AuthProvider><Probe /></AuthProvider>);
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    window.dispatchEvent(new StorageEvent("storage", { key: "gst_last_user", oldValue: "7", newValue: "9" }));
+    expect(window.location.href).toBe("/login");
+  });
+
+  it("leaves a tab when the person signs out in another", async () => {
+    localStorage.setItem("gst_access_token", token({ user_id: 7, username: "asha", role: "editor" }));
+    render(<AuthProvider><Probe /></AuthProvider>);
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    window.dispatchEvent(new StorageEvent("storage", { key: "gst_access_token", oldValue: "x", newValue: null }));
+    expect(window.location.href).toBe("/login");
+  });
+
+  it("stays when another tab only refreshes the same person's token", async () => {
+    localStorage.setItem("gst_access_token", token({ user_id: 7, username: "asha", role: "editor" }));
+    render(<AuthProvider><Probe /></AuthProvider>);
+    await waitFor(() => expect(get).toHaveBeenCalled());
+    window.dispatchEvent(new StorageEvent("storage", { key: "gst_access_token", oldValue: "x", newValue: "y" }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "gst_last_user", oldValue: "7", newValue: "7" }));
+    expect(window.location.href).toBe("/");
   });
 });

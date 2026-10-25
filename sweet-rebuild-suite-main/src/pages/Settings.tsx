@@ -16,6 +16,7 @@ import { resetOnboarding } from "@/components/OnboardingWizard";
 
 import { fetchPreferences, patchPreferences, SETTINGS_STORAGE_KEY } from "@/hooks/usePreferences";
 import { todayLocal } from "@/utils/localDate";
+import { signedInHere, writeUserKey } from "@/utils/userStorage";
 
 function getCurrentFinancialYear(): string {
   const now = new Date();
@@ -119,13 +120,15 @@ export default function Settings() {
     setDirty(true);
   };
   const handleSave = async () => {
+    // The offline copy is for the person who saved, and no one who signed in meanwhile (review of G7, round 3).
+    const owner = signedInHere();
     try {
       await patchPreferences(settings);
       setDirty(false);
       toast({ title: "Settings Saved", description: "Saved to your account — they follow you to any device." });
     } catch {
       // Offline or server hiccup: keep the local mirror so nothing is lost.
-      try { localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings)); } catch { /* ignore */ }
+      writeUserKey(SETTINGS_STORAGE_KEY, JSON.stringify(settings), owner);
       setDirty(false);
       toast({ title: "Saved locally", description: "Could not reach the server — will apply on this device.", variant: "destructive" });
     }

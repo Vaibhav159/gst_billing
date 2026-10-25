@@ -369,6 +369,7 @@ class InvoiceSummarySerializer(serializers.Serializer):
 
 class AuditLogSerializer(serializers.ModelSerializer):
     user_name = serializers.SerializerMethodField()
+    user_username = serializers.SerializerMethodField()
     can_undo = serializers.SerializerMethodField()
 
     class Meta:
@@ -377,7 +378,7 @@ class AuditLogSerializer(serializers.ModelSerializer):
         model = AuditLog
         fields = [
             "id", "action", "entity", "entity_id", "entity_name",
-            "user", "user_name", "details", "changes", "timestamp",
+            "user", "user_name", "user_username", "details", "changes", "timestamp",
             "can_undo",
         ]
         read_only_fields = fields
@@ -386,6 +387,10 @@ class AuditLogSerializer(serializers.ModelSerializer):
         if obj.user:
             return obj.user.get_full_name() or obj.user.username
         return "System"
+
+    def get_user_username(self, obj):
+        # The account, which no one can rename: a name is anyone's to type (review of G7).
+        return obj.user.username if obj.user else ""
 
     def get_can_undo(self, obj):
         if obj.entity not in ("invoice", "customer", "product", "business"):

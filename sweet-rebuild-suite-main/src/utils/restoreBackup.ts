@@ -20,6 +20,8 @@ export interface RestoreReport {
   products: number;
   customers: number;
   invoices: { created: number; skipped: number; errors: string[] };
+  // Firms the server wouldn't add, and why: a restore by someone who may not add one stopped at the first (D-16).
+  skipped: string[];
 }
 
 const lower = (v: unknown) => String(v ?? "").trim().toLowerCase();
@@ -70,18 +72,25 @@ export async function restoreBackup(
   api: AxiosInstance,
   onProgress?: (label: string) => void,
 ): Promise<RestoreReport> {
-  const report: RestoreReport = { businesses: 0, products: 0, customers: 0, invoices: { created: 0, skipped: 0, errors: [] } };
+  const report: RestoreReport = { businesses: 0, products: 0, customers: 0, invoices: { created: 0, skipped: 0, errors: [] }, skipped: [] };
 
   onProgress?.("businesses");
   const haveBiz = await existingNames(api, "businesses/");
   for (const b of data.businesses || []) {
     if (!b?.name || haveBiz.has(lower(b.name))) continue;
-    await api.post("businesses/", {
-      name: b.name, gst_number: b.gst_number || "", address: b.address || "", state_name: b.state_name || "",
-      pan_number: b.pan_number || "", mobile_number: b.mobile_number || "", email: b.email || "",
-      bank_name: b.bank_name || "", bank_account_number: b.bank_account_number || "",
-      bank_ifsc_code: b.bank_ifsc_code || "", bank_branch_name: b.bank_branch_name || "",
-    });
+    try {
+      await api.post("businesses/", {
+        name: b.name, gst_number: b.gst_number || "", address: b.address || "", state_name: b.state_name || "",
+        pan_number: b.pan_number || "", mobile_number: b.mobile_number || "", email: b.email || "",
+        bank_name: b.bank_name || "", bank_account_number: b.bank_account_number || "",
+        bank_ifsc_code: b.bank_ifsc_code || "", bank_branch_name: b.bank_branch_name || "",
+      });
+    } catch (e: any) {
+      // Only an admin adds a firm (D-16): the rest is still restored, and the report says which firm and why.
+      if (e?.response?.status !== 403) throw e;
+      report.skipped.push(`${b.name}: ${e.response.data?.detail || "Only an admin can add a firm."}`);
+      continue;
+    }
     report.businesses++;
   }
 

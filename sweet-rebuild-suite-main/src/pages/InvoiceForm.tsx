@@ -34,7 +34,8 @@ import { pushNotification } from "@/hooks/useNotifications";
 import { todayLocal, invoiceDateWarning } from "@/utils/localDate";
 import { round2, formatMoney, formatRate } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
-import { USER_KEYS } from "@/utils/userStorage";
+import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
+import { usePermission } from "@/hooks/usePermission";
 
 interface InvoiceFormProps { mode: "create" | "edit" }
 
@@ -258,6 +259,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const [showDraftBanner, setShowDraftBanner] = useState(false);
 
   const DRAFT_KEY = USER_KEYS.draft;
+  // Whose draft this is: once someone else signs in from another tab, or this person signs out there, a hidden or
+  // closing tab no longer writes it over theirs (review of G7).
+  const draftOwner = useRef(signedInHere());
 
   // Settings' "Default Business" finally does something: preselect it on a
   // fresh create (never over a draft, duplicate, or a choice already made).
@@ -294,11 +298,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // closed or reloaded: the last 2 seconds of typing used to miss the draft.
   useEffect(() => {
     if (mode !== "create" || !dirty) return;
-    const write = () => {
-      try {
-        localStorage.setItem(DRAFT_KEY, JSON.stringify({ form, items, numberTyped: numberTyped.current, savedAt: new Date().toISOString() }));
-      } catch { /* storage full */ }
-    };
+    const write = () => writeUserKey(DRAFT_KEY,
+      JSON.stringify({ form, items, numberTyped: numberTyped.current, savedAt: new Date().toISOString() }), draftOwner.current);
     // A phone may kill a hidden tab without a pagehide.
     const onHide = () => { if (document.visibilityState === "hidden") write(); };
     const t = setTimeout(write, 2000);
@@ -699,13 +700,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         <div className="w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center">
           <Building2 className="w-8 h-8 text-primary/40" />
         </div>
-        <div className="text-center">
-          <h2 className="text-xl font-display font-bold text-foreground">Create a Business First</h2>
-          <p className="text-sm text-muted-foreground mt-2 max-w-sm">You need at least one business to start creating invoices. Set up your business with GST details to get started.</p>
-        </div>
-        <Link to="/billing/business/new" className="premium-btn-primary text-[14px] h-11 px-6">
-          <Building2 className="w-4 h-4" /> Create Business
-        </Link>
+        <CreateBusinessFirst />
       </div>
     );
   }
@@ -1149,5 +1144,31 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         document.body
       )}
     </div>
+  );
+}
+
+/** The way to a first firm: an admin adds it; anyone else is told who can (D-16, review of G7). */
+function CreateBusinessFirst() {
+  const { isAdmin, canCreate } = usePermission();
+  if (!isAdmin) {
+    return (
+      <div className="text-center">
+        <h2 className="text-xl font-display font-bold text-foreground">No firm yet</h2>
+        <p className="text-sm text-muted-foreground mt-2 max-w-sm">
+          {canCreate ? "Ask an admin to add the firm, with its GSTIN: then you can make bills." : "An admin adds the firm, with its GSTIN."}
+        </p>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="text-center">
+        <h2 className="text-xl font-display font-bold text-foreground">Create a Business First</h2>
+        <p className="text-sm text-muted-foreground mt-2 max-w-sm">You need at least one business to start creating invoices. Set up your business with GST details to get started.</p>
+      </div>
+      <Link to="/billing/business/new" className="premium-btn-primary text-[14px] h-11 px-6">
+        <Building2 className="w-4 h-4" /> Create Business
+      </Link>
+    </>
   );
 }

@@ -44,6 +44,8 @@ vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 vi.mock("@/contexts/MobileModeContext", () => ({ useMobileMode: () => ({ mobileMode: "expert" }) }));
 vi.mock("@/components/OnboardingWizard", () => ({ default: () => null, shouldShowOnboarding: () => false }));
 vi.mock("@/components/DataQualityBanner", () => ({ default: () => null }));
+const { perm } = vi.hoisted(() => ({ perm: { isAdmin: true, canCreate: true } }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => perm }));
 
 import Dashboard from "./Dashboard";
 
@@ -88,5 +90,31 @@ describe("This Month at a Glance, early in a month (B-07)", () => {
     } finally {
       stats.fy.monthly.pop();
     }
+  });
+});
+
+describe("the dashboard's quick actions (D-16, review of G7)", () => {
+  afterEach(() => { perm.isAdmin = true; perm.canCreate = true; });
+
+  it("offer a viewer the lists, not forms the server refuses them", () => {
+    perm.isAdmin = false;
+    perm.canCreate = false;
+    open();
+    for (const label of ["Add Customer", "Add Purchase", "Create Invoice", "Add Product"]) expect(screen.queryByText(label)).toBeNull();
+    expect(screen.getByRole("link", { name: /Every bill on file/ })).toHaveAttribute("href", "/billing/invoice/list");
+    expect(screen.getByText("GST Summary").closest("a")).toHaveAttribute("href", "/billing/gst-summary");
+  });
+
+  it("offer Add Business to an admin only: the server refuses anyone else", () => {
+    perm.isAdmin = false;
+    const { unmount } = open();
+    expect(screen.queryByText("Add Business")).toBeNull();
+    expect(screen.getByText("Add Customer")).toBeInTheDocument();
+    // A purchase in its place, so the tiles still fill their grid (review of G7, round 2).
+    expect(screen.getByText("Add Purchase").closest("a")).toHaveAttribute("href", "/billing/inward-bills/add");
+    unmount();
+    perm.isAdmin = true;
+    open();
+    expect(screen.getByText("Add Business")).toBeInTheDocument();
   });
 });

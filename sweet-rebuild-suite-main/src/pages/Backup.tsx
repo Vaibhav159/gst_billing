@@ -18,10 +18,12 @@ import { downloadReportExcel } from "@/utils/generateReportExcel";
 import { everyCustomer } from "@/utils/everyCustomer";
 import api from "@/utils/api";
 import { todayLocal } from "@/utils/localDate";
+import { usePermission } from "@/hooks/usePermission";
 
 const LAST_BACKUP_KEY = "gst_last_backup";
 
 export default function Backup() {
+  const { isAdmin } = usePermission();
   const { toast } = useToast();
   const isMobile = useIsMobile();
   const { items: businesses } = useBusinesses();
@@ -180,7 +182,8 @@ export default function Backup() {
       // Through the real API. This used to write the arrays into localStorage
       // keys nothing reads, toast "Restore Complete" and reload (E1).
       const report = await restoreBackup(data, api);
-      const failed = report.invoices.errors;
+      // A firm the server wouldn't add is said too (D-16, review of G7), with the bills that then had no firm.
+      const failed = [...report.skipped, ...report.invoices.errors];
       toast({
         title: failed.length ? "Restore finished with errors" : "Restore Complete",
         description: `Created ${report.businesses} businesses, ${report.products} products, ${report.customers} customers · ${report.invoices.created} invoices imported, ${report.invoices.skipped} already on file${failed.length ? ` · ${failed.length} failed: ${failed.slice(0, 3).join(" | ")}` : ""}`,
@@ -348,8 +351,9 @@ export default function Backup() {
           ) : (
             <div className="space-y-3">
               <p className="text-[12px] text-muted-foreground">Choose what to import:</p>
-              <div className={cn("grid gap-2", isMobile ? "grid-cols-1" : "grid-cols-3")}>
-                {(["customers", "products", "businesses"] as const).map((e) => {
+              <div className={cn("grid gap-2", isMobile ? "grid-cols-1" : isAdmin ? "grid-cols-3" : "grid-cols-2")}>
+                {/* A firm is an admin's to add (D-16, review of G7): its import ended in refusals for anyone else. */}
+                {(isAdmin ? ["customers", "products", "businesses"] as const : ["customers", "products"] as const).map((e) => {
                   // Surface the current row count on each button so the
                   // user sees what's about to grow before clicking.
                   const count = e === "customers" ? onFile?.customers : e === "products" ? onFile?.products : onFile?.businesses;

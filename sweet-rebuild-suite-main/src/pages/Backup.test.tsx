@@ -20,6 +20,8 @@ vi.mock("@/hooks/useDataStore", () => ({
   fetchAllPages: vi.fn(async () => []),
 }));
 vi.mock("@/utils/api", () => ({ default: { get: (url: string) => get(url), post: vi.fn(async () => ({ data: {} })) } }));
+const { perm } = vi.hoisted(() => ({ perm: { isAdmin: true } }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => perm }));
 
 import Backup from "./Backup";
 
@@ -95,5 +97,20 @@ describe("One full backup at a time (M3)", () => {
 
     finish();
     await waitFor(() => expect(screen.getByRole("button", { name: /Download Full Backup/ })).toBeEnabled());
+  });
+});
+
+
+describe("Backup's imports (D-16, review of G7)", () => {
+  it("offer a firm import to an admin only", async () => {
+    get.mockImplementation(async (url: string) => answer(url));
+    perm.isAdmin = false;
+    try {
+      renderPage();
+      expect(await screen.findByText("customers")).toBeInTheDocument();
+      expect(screen.queryByText("businesses")).toBeNull();
+    } finally {
+      perm.isAdmin = true;
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { Children, cloneElement, isValidElement, useEffect, useId, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { indianStates } from "@/utils/mockData";
 import { useBusinesses, useBusiness } from "@/hooks/useDataStore";
@@ -134,9 +134,10 @@ export default function BusinessForm() {
     if (!form.name.trim()) errs.name = "Business name is required";
     if (form.mobile_number && (form.mobile_number.length !== 10 || !/^\d+$/.test(form.mobile_number))) errs.mobile_number = "Enter valid 10-digit number";
     if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
-    if (form.gst_number) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
+    // Not what this person can't change (review of G7): a GSTIN or IFSC stored before these checks is an admin's to fix.
+    if (form.gst_number && !locked) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
     if (form.pan_number && !/^[A-Z]{5}\d{4}[A-Z]$/.test(form.pan_number)) errs.pan_number = "Invalid PAN format (e.g. AAKPL4741M)";
-    if (form.bank_ifsc_code && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(form.bank_ifsc_code)) errs.bank_ifsc_code = "Enter valid IFSC code";
+    if (form.bank_ifsc_code && !locked && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(form.bank_ifsc_code)) errs.bank_ifsc_code = "Enter valid IFSC code";
     return errs;
   };
 
@@ -446,26 +447,36 @@ export default function BusinessForm() {
 function FormField({ label, icon: Icon, required, error, hint, locked, children }: {
   label: string; icon: React.ElementType; required?: boolean; error?: string; hint?: string; locked?: boolean; children: React.ReactNode;
 }) {
+  // The label names the field and its notes describe it, for a screen reader (review of G7): the lock note was
+  // only seen, and the label named nothing.
+  const id = useId();
+  const notes = [error && `${id}-error`, hint && !error && `${id}-hint`, locked && `${id}-locked`].filter(Boolean).join(" ") || undefined;
+  let tied = false;
+  const field = Children.map(children, (child) => {
+    if (tied || !isValidElement(child) || !["input", "select", "textarea"].includes(child.type as string)) return child;
+    tied = true;
+    return cloneElement(child as React.ReactElement<Record<string, unknown>>, { id, "aria-describedby": notes });
+  });
   return (
     <div className="space-y-2">
-      <label className="flex items-center gap-1.5 text-[12px] font-semibold text-foreground uppercase tracking-wider">
+      <label htmlFor={id} className="flex items-center gap-1.5 text-[12px] font-semibold text-foreground uppercase tracking-wider">
         <Icon className="w-3 h-3 text-muted-foreground" />
         {label}
         {required && <span className="text-destructive">*</span>}
       </label>
-      {children}
+      {field}
       {error && (
-        <p className="text-[11px] text-destructive flex items-center gap-1">
+        <p id={`${id}-error`} className="text-[11px] text-destructive flex items-center gap-1">
           <AlertTriangle className="w-3 h-3" /> {error}
         </p>
       )}
       {hint && !error && (
-        <p className="text-[11px] text-chart-3 flex items-center gap-1">
+        <p id={`${id}-hint`} className="text-[11px] text-chart-3 flex items-center gap-1">
           <CheckCircle2 className="w-3 h-3" /> {hint}
         </p>
       )}
       {locked && (
-        <p className="text-[11px] text-muted-foreground flex items-center gap-1">
+        <p id={`${id}-locked`} className="text-[11px] text-muted-foreground flex items-center gap-1">
           <Lock className="w-3 h-3" /> Only an admin can change this.
         </p>
       )}

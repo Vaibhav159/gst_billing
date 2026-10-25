@@ -158,3 +158,44 @@ class ReportViewTestCase(BaseAPITestCase):
             for c in r:
                 if isinstance(c, str):
                     self.assertFalse(c.startswith("GRAND TOTAL"), f"additive row still present: {c}")
+
+    def test_a_name_starting_with_equals_is_text_in_the_report(self):
+        """openpyxl stores a string starting with = as a formula (B-43, review of G7, round 2)."""
+        import io
+
+        from openpyxl import load_workbook
+
+        # The report prints the party as on the bill (B-27).
+        Invoice.objects.filter(customer=self.customer).update(party_name='=HYPERLINK("http://x.example","CHK")')
+        today = datetime.now().date()
+        response = self.client.post(reverse("generate-report"), {
+            "start_date": (today - timedelta(days=7)).strftime("%Y-%m-%d"),
+            "end_date": (today + timedelta(days=1)).strftime("%Y-%m-%d"), "invoice_type": "both"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        wb = load_workbook(io.BytesIO(response.content))
+        cells = [c for ws in wb.worksheets for row in ws.iter_rows() for c in row
+                 if isinstance(c.value, str) and "HYPERLINK" in c.value]
+        self.assertTrue(cells)
+        self.assertTrue(all(c.data_type == "s" and c.value.startswith("'") for c in cells), [(c.value, c.data_type) for c in cells])
+
+    def test_the_firms_name_is_text_and_any_name_makes_a_sheet(self):
+        """The header row held a live formula, and a firm named with a colon made the report a 500 (review of G7,
+        round 3)."""
+        import io
+
+        from openpyxl import load_workbook
+
+        today = datetime.now().date()
+        period = {"start_date": (today - timedelta(days=7)).strftime("%Y-%m-%d"),
+                  "end_date": (today + timedelta(days=1)).strftime("%Y-%m-%d"), "invoice_type": "both"}
+        for name in ("=1+2 FIRM", "https://x.example [A/B]"):
+            with self.subTest(name=name):
+                self.business.name = name
+                self.business.save()
+                response = self.client.post(reverse("generate-report"), period, format="json")
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                wb = load_workbook(io.BytesIO(response.content))
+                cells = [c for ws in wb.worksheets for row in ws.iter_rows() for c in row
+                         if isinstance(c.value, str) and name in c.value]
+                self.assertTrue(cells)
+                self.assertTrue(all(c.data_type == "s" for c in cells), [(c.value, c.data_type) for c in cells])

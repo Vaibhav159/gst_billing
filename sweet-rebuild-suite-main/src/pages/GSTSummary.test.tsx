@@ -6,7 +6,7 @@
  * cash/bank split is the period's (C-22).
  */
 import { useState } from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import GSTSummary from "./GSTSummary";
@@ -243,10 +243,15 @@ describe("the summary CSV's cash/bank split (C-22)", () => {
     URL.createObjectURL = vi.fn((blob: Blob) => { saved.push(blob); return "blob:csv"; }) as never;
     URL.revokeObjectURL = vi.fn();
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-    answer(summary(zero, zero, zero));
+    // An HSN code is what someone typed on a product: one starting with = ran as a formula (review of G7).
+    answer({ ...summary(zero, zero, zero), hsn_summary: [{ hsn_code: "=1+2", qty: "1", taxable: "100", cgst: "1.5", sgst: "1.5", igst: "0", total: "103" }] as never[] });
     renderPage();
     pickFirm();
     fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    // The month's figures in hand before the file is written.
+    await waitFor(() => expect(get.mock.calls.some(([url]) => String(url).startsWith("invoices/gst_summary") &&
+      String(url).includes("start_date=2026-09-01") && String(url).includes("business_id="))).toBe(true));
+    await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: /Download CSV/ }));
     await waitFor(() => expect(saved).toHaveLength(1));
     const asked = get.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("reconciliation"));
@@ -258,6 +263,14 @@ describe("the summary CSV's cash/bank split (C-22)", () => {
     });
     expect(csv).toContain("Mode,Invoices,Gross,Taxable,CGST,SGST,IGST,Share %");
     expect(csv).toContain("bank,1,10300.00,10000.00,0.00,0.00,300.00,100.0000");
+    expect(csv).toContain("'=1+2,1.000,100.00");
+    // Through the guarded writer, marked UTF-8 (B-43, review of G7).
+    const bytes = new Uint8Array(await new Promise<ArrayBuffer>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.readAsArrayBuffer(saved[0]);
+    }));
+    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
   });
 });
 

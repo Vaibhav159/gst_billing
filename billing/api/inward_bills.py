@@ -184,6 +184,8 @@ class InwardBillListCreateView(APIView):
         # different suppliers is not a duplicate.
         override = str(request.data.get("override_warnings", "")).lower() in ("true", "1")
         if find_duplicate(business, invoice_number, supplier, invoice_date) and not override:
+            # Refused: the supplier just added, or the GSTIN just written, goes too (review of G7, round 2).
+            transaction.set_rollback(True)
             return Response(
                 {"error": "duplicate", "detail":
                  f"An inward bill #{invoice_number} from {supplier.name} already exists "
@@ -206,7 +208,9 @@ class InwardBillListCreateView(APIView):
         for ln, gst_rate in zip(lines_in, rates, strict=True):
             qty = Decimal(str(ln.get("quantity") or "0"))
             price = Decimal(str(ln.get("rate") or "0"))
-            taxable = Decimal(str(ln["taxable"])) if ln.get("taxable") not in (None, "") else qty * price
+            # Quantity x rate, never a taxable as sent: a script sent 1 x Rs 10,000 with a taxable of
+            # Rs 97,086.41 and stored Rs 2,912.60 of credit (C-34, review of G7). The form sends none.
+            taxable = qty * price
             service_lines.append({
                 "product_name": (ln.get("product_name") or "").strip(),
                 "hsn_code": (ln.get("hsn_code") or "").strip(),
@@ -223,6 +227,7 @@ class InwardBillListCreateView(APIView):
         # Rs 10,300 bill at Rs 99,999, ITC and all (C-34).
         _lines, lines_total = compute_lines(service_lines, intra=intra)
         if bill_total is not None and abs(bill_total - lines_total) > 1:
+            transaction.set_rollback(True)
             return Response({"error": f"The bill's total Rs {bill_total:.2f} is more than Rs 1 from its lines' "
                                       f"Rs {lines_total:.2f}. Check the lines or the total."},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -307,8 +312,16 @@ class InwardBillListCreateView(APIView):
             # and GSTR-2B matching see no GSTIN behind a bill claiming credit.
             # A GSTIN already on file is never overwritten.
             if supplier is not None and gstin and not has_gstin(supplier.gst_number):
+                before = AuditLogMixin()._full_snapshot(supplier)
+                old = supplier.gst_number or ""
                 supplier.gst_number = gstin
                 supplier.save(update_fields=["gst_number"])
+                # The party's tax identity changed: written down, and undone like any edit (review of G7).
+                AuditLog.objects.create(
+                    action="updated", entity="customer", entity_id=supplier.pk, entity_name=supplier.name,
+                    user=self.request.user if self.request.user.is_authenticated else None,
+                    details=f"GSTIN {gstin} taken from a purchase", changes={"gst_number": {"old": old, "new": gstin}},
+                    snapshot=before)
         if supplier is None:
             supplier = Customer.objects.create(
                 workspace_id=WORKSPACE_ID, name=name or gstin,

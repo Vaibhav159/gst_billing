@@ -18,6 +18,7 @@ vi.mock("@/hooks/useDataStore", () => ({
     : [])),
 }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(async () => ({ data: { count: 0, next: null, results: [] } })), post: vi.fn(async () => ({ data: {} })) } }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ isAdmin: true }) }));
 vi.mock("@/utils/generateReportExcel", () => ({
   downloadReportExcel: (data: { customers: unknown[] }) => { excel.customers = data.customers; },
 }));

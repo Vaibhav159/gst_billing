@@ -11,6 +11,7 @@ vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
   fetchAllPages: (url: string) => {
     pages.push(url);
     // IGST stored on a bill the party now calls local.
+    if (url.startsWith("customers/")) return Promise.resolve([{ id: 3, name: '=HYPERLINK("https://x.example","Open")', state_name: "RAJASTHAN" }]);
     return Promise.resolve(url.startsWith("invoices/") ? [{
       id: 9, invoice_number: "31", invoice_date: "2026-07-15", type_of_invoice: "outward", total_amount: "10300.00",
       is_igst_applicable: false, line_items: [{ id: 1, product_name: "Silver", quantity: "100", rate: "100", amount: "10300", cgst: "0", sgst: "0", igst: "300", gst_tax_rate: "0.03" }],
@@ -96,5 +97,25 @@ describe("DataExportPanel's all-data export (B-39)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Export All Data/ }));
     await waitFor(() => expect(pages.some((url) => url.startsWith("invoices/"))).toBe(true));
     expect(pages.find((url) => url.startsWith("invoices/"))).toContain("include_items=true");
+  });
+});
+
+describe("DataExportPanel's CSV (B-43, review of G7)", () => {
+  it("runs no formula in a spreadsheet, and is marked UTF-8", async () => {
+    const saved: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob) => { saved.push(blob); return "blob:1"; }) as never;
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<DataExportPanel {...props} onFullBackup={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Customers/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Export customers/ }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    const bytes = new Uint8Array(await new Promise<ArrayBuffer>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.readAsArrayBuffer(saved[0]);
+    }));
+    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(new TextDecoder().decode(bytes)).toContain(`"'=HYPERLINK(""https://x.example"",""Open"")"`);
   });
 });
