@@ -113,6 +113,13 @@ class PartyCopyTest(PartyBase):
         # A customer with none on file leaves blanks, not NULLs the column refuses.
         self.assertEqual(party(walk_in), ("WALK-IN", "", "", ""))
 
+    def test_the_bill_list_gives_its_copy_too(self):
+        # Exports and prints read the list.
+        inv = self._bill()
+        Customer.objects.filter(pk=self.customer.pk).update(address="Somewhere else")
+        row = next(r for r in self.client.get(reverse("invoice-list")).data["results"] if r["id"] == inv.pk)
+        self.assertEqual(tuple(row[field] for field in PARTY), self.ORIGINAL)
+
     def test_the_bill_api_gives_its_copy(self):
         inv = self._bill()
         Customer.objects.filter(pk=self.customer.pk).update(address="Somewhere else")

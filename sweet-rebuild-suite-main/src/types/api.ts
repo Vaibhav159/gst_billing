@@ -26,6 +26,11 @@ export interface DjangoInvoice {
   is_igst_applicable?: boolean;
   payment_mode?: string | null;
   place_of_supply?: string;
+  // The party as on the bill (B-27).
+  party_name?: string;
+  party_address?: string;
+  party_gstin?: string;
+  party_state?: string;
   // Signed /api/media/ links to the AI-import scan; the raw fields are write-only.
   source_file_url?: string | null;
   source_preview_url?: string | null;

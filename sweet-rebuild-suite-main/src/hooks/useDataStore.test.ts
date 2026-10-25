@@ -106,3 +106,16 @@ describe("buildInvoiceParams' data-quality drill-downs", () => {
     expect(buildInvoiceParams({}).has("bad_hsn")).toBe(false);
   });
 });
+
+describe("mapDjangoInvoice — the party as on the bill (B-27)", () => {
+  const base = { id: 9, invoice_number: "9", invoice_date: "2026-07-15", type_of_invoice: "outward", total_amount: "10300.00", line_items: [] };
+
+  it("reads the bill's copy of its party", () => {
+    const inv = mapDjangoInvoice({ ...base, party_name: "LOCAL BUYER", party_address: "Old Bazaar, Jaipur", party_gstin: "", party_state: "RAJASTHAN" } as never);
+    expect(inv.party).toEqual({ name: "LOCAL BUYER", address: "Old Bazaar, Jaipur", gst_number: "", state_name: "RAJASTHAN" });
+  });
+
+  it("has none from a server without it", () => {
+    expect(mapDjangoInvoice(base as never).party).toBeUndefined();
+  });
+});

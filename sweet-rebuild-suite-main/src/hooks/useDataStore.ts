@@ -239,6 +239,9 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     roundedOff: undefined,
     paymentMode: inv.payment_mode || "",
     placeOfSupply: inv.place_of_supply || "",
+    party: inv.party_name === undefined ? undefined : {
+      name: inv.party_name || "", address: inv.party_address || "", gst_number: inv.party_gstin || "", state_name: inv.party_state || "",
+    },
     financialYear: getFinancialYear(inv.invoice_date),
     createdAt: inv.created_at || "",
     updatedAt: inv.updated_at || "",

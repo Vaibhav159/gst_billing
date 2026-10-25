@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx-js-style";
 import type { Invoice, Business } from "./mockData";
 import type { Customer } from "@/hooks/useDataStore";
+import { billedTo } from "./billedTo";
 import { format } from "date-fns";
 
 interface ReportOptions {
@@ -130,7 +131,8 @@ function writeInvoices(ws: any, r: number, invs: Invoice[], custMap: Record<stri
   let sno = 1;
   const startR = r;
   invs.forEach((inv) => {
-    const cust = custMap[inv.customerId];
+    // The party as on the bill, as the return filed it (C-23); PAN stays the record's.
+    const cust = billedTo(inv, custMap[inv.customerId]);
     // Support both API field names (gst_number/pan_number) and old field names (gst/pan)
     const custGst = (cust as any)?.gst_number || (cust as any)?.gst || "";
     const custPan = (cust as any)?.pan_number || (cust as any)?.pan || "";
@@ -143,7 +145,7 @@ function writeInvoices(ws: any, r: number, invs: Invoice[], custMap: Record<stri
       sc(ws, r, 0, sno, dS(ev, "center"));
       sc(ws, r, 1, inv.invoiceNumber, dS(ev, "center"));
       sc(ws, r, 2, ds, dS(ev, "center"));
-      sc(ws, r, 3, inv.customerName, dS(ev, "left"));
+      sc(ws, r, 3, inv.party?.name || inv.customerName, dS(ev, "left"));
       sc(ws, r, 4, cGst, dS(ev, "left"));
       sc(ws, r, 5, item?.productName || "", dS(ev, "left"));
       sc(ws, r, 6, item?.hsn || "", dS(ev, "center"));
@@ -164,7 +166,7 @@ function writeInvoices(ws: any, r: number, invs: Invoice[], custMap: Record<stri
         sc(ws, r, 0, idx === 0 ? sno : "", dS(re, "center"));
         sc(ws, r, 1, idx === 0 ? inv.invoiceNumber : "", dS(re, "center"));
         sc(ws, r, 2, idx === 0 ? ds : "", dS(re, "center"));
-        sc(ws, r, 3, idx === 0 ? inv.customerName : "", dS(re, "left"));
+        sc(ws, r, 3, idx === 0 ? inv.party?.name || inv.customerName : "", dS(re, "left"));
         sc(ws, r, 4, idx === 0 ? cGst : "", dS(re, "left"));
         sc(ws, r, 5, item.productName, dS(re, "left"));
         sc(ws, r, 6, item.hsn, dS(re, "center"));

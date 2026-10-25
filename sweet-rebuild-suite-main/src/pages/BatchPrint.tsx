@@ -15,6 +15,7 @@ import type { Invoice } from "@/utils/mockData";
 import type { Business, Customer } from "@/hooks/useDataStore";
 import { withSignatureForPdf } from "@/utils/printDocument";
 import { invoicePdfName, zipPdfs, zipResultToast } from "@/utils/pdfFileName";
+import { billedTo } from "@/utils/billedTo";
 
 /** Fetch a single invoice with full line items from the API */
 async function fetchFullInvoice(id: string): Promise<Invoice> {
@@ -99,7 +100,8 @@ export default function BatchPrint() {
         try {
           if (biz && cust) {
             const qrDataUrl = await generateQR(inv, biz);
-            return { invoice: inv, business: withSignatureForPdf(biz), customer: cust, qrDataUrl };
+            // The buyer as on the bill (B-27).
+            return { invoice: inv, business: withSignatureForPdf(biz), customer: billedTo(inv, cust), qrDataUrl };
           }
           logger.warn(`Invoice ${inv.id}: biz=${inv.businessId} cust=${inv.customerId} not found in loaded lists, fetching...`);
           const [bizRes, custRes] = await Promise.all([
@@ -107,7 +109,7 @@ export default function BatchPrint() {
             cust ? Promise.resolve({ data: cust }) : api.get<any>(`customers/${inv.customerId}/`),
           ]);
           const qrDataUrl = await generateQR(inv, bizRes.data);
-          return { invoice: inv, business: withSignatureForPdf(bizRes.data), customer: custRes.data, qrDataUrl };
+          return { invoice: inv, business: withSignatureForPdf(bizRes.data), customer: billedTo(inv, custRes.data), qrDataUrl };
         } catch (e) {
           logger.error(`Failed to fetch biz/customer for invoice ${inv.id}`, e);
           skipped++;

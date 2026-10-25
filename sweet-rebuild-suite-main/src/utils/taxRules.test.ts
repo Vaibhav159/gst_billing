@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { defaultPlaceOfSupply, hsnProblem, isIntraState, placeFromHeads, placeLabel, stateCode, stateInfo } from "./taxRules";
+import { defaultPlaceOfSupply, gstTypeOf, hsnProblem, isIntraState, placeFromHeads, placeLabel, stateCode, stateInfo } from "./taxRules";
 
 describe("stateCode", () => {
   it("takes the first two digits of a GSTIN", () => {
@@ -131,5 +131,23 @@ describe("hsnProblem (C-19)", () => {
 
   it("leaves a blank code alone: that's no HSN, said apart", () => {
     for (const code of ["", "  ", null, undefined]) expect(hsnProblem(code), String(code)).toBe("");
+  });
+});
+
+describe("gstTypeOf (B-39)", () => {
+  const line = (cgst: number, sgst: number, igst: number) => ({ cgst, sgst, igst });
+
+  it("reads the tax a bill stores, not the type its party predicts", () => {
+    expect(gstTypeOf({ isIGST: false, items: [line(0, 0, 300)] })).toBe("IGST");
+    expect(gstTypeOf({ isIGST: true, items: [line(150, 150, 0)] })).toBe("CGST/SGST");
+  });
+
+  it("names a bill that stores both", () => {
+    expect(gstTypeOf({ isIGST: true, items: [line(0, 0, 300), line(150, 150, 0)] })).toBe("IGST and CGST/SGST");
+  });
+
+  it("goes by the prediction for a bill that stores no tax", () => {
+    expect(gstTypeOf({ isIGST: true, items: [line(0, 0, 0)] })).toBe("IGST");
+    expect(gstTypeOf({ isIGST: false, items: [] })).toBe("CGST/SGST");
   });
 });

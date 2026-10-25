@@ -231,3 +231,27 @@ describe("buildReconWorkbook", () => {
     expect(texts2.join("|")).toContain("TIE-OUT CHECKS");
   });
 });
+
+describe("generateReportExcel's party (C-23)", () => {
+  it("writes each bill's party as on the bill, as the return filed it", async () => {
+    const bill = tInv({ customerName: "TEST PARTY & SONS",
+      party: { name: "TEST PARTY", address: "", gst_number: "08AAAAA0000A1Z5", state_name: "RAJASTHAN" } });
+    const texts = await tSheetTexts(generateReportExcel({ invoices: [bill], businesses: tBusinesses,
+      customers: [{ id: "1", name: "TEST PARTY & SONS", gst_number: "" }] as unknown as Customer[] }));
+    expect(texts).toContain("TEST PARTY");
+    expect(texts).not.toContain("TEST PARTY & SONS");
+    expect(texts).toContain("08AAAAA0000A1Z5");
+  });
+});
+
+describe("generateReportExcel's party on a bill of several lines (C-23)", () => {
+  it("writes the party as on the bill on its first line", async () => {
+    const line = { productId: "1", productName: "Silver", hsn: "711311", gstRate: 3, qty: 10, rate: 100, unit: "gms", amount: 1030, cgst: 15, sgst: 15, igst: 0 };
+    const bill = tInv({ customerName: "TEST PARTY & SONS", items: [line, { ...line, productName: "Gold" }],
+      party: { name: "TEST PARTY", address: "", gst_number: "08AAAAA0000A1Z5", state_name: "RAJASTHAN" } });
+    const texts = await tSheetTexts(generateReportExcel({ invoices: [bill], businesses: tBusinesses,
+      customers: [{ id: "1", name: "TEST PARTY & SONS", gst_number: "" }] as unknown as Customer[] }));
+    expect(texts).toContain("TEST PARTY");
+    expect(texts).not.toContain("TEST PARTY & SONS");
+  });
+});
