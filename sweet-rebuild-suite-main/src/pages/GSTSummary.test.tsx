@@ -10,8 +10,11 @@ import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import GSTSummary from "./GSTSummary";
 import { formatCompactCurrency } from "@/utils/mockData";
+import { formatMoney } from "@/utils/money";
 
-const { get, update, firms } = vi.hoisted(() => ({
+const { get, update, firms, perm, filed } = vi.hoisted(() => ({
+  perm: { admin: true },
+  filed: { periods: [] as { id: number; year: number; month: number }[] },
   get: vi.fn(),
   update: vi.fn().mockResolvedValue({}),
   firms: [{
@@ -22,7 +25,7 @@ const { get, update, firms } = vi.hoisted(() => ({
 
 vi.mock("@/hooks/useDataStore", () => ({ useBusinesses: () => ({ items: firms, update }) }));
 vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true }) }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin }) }));
 
 const heads = (cgst: number, sgst: number, igst = 0) => ({ cgst, sgst, igst, total: cgst + sgst + igst });
 const zero = heads(0, 0);
@@ -49,7 +52,10 @@ const STATS = {
 };
 
 // The period's cash/bank split, as the reconciliation endpoint gives it for the dates asked.
-const RECON = { payment_split: [{ mode: "bank", invoice_count: 1, gross: "10300.00", taxable: "10000.00", cgst: "0.00", sgst: "0.00", igst: "300.00", share_pct: "100.0000" }] };
+const RECON = {
+  fy: "2026-27", quarters: [], checks: [], total: { gstr3b: {}, b2b: {}, b2c: {}, invoice_count: 1 },
+  payment_split: [{ mode: "bank", invoice_count: 1, gross: "10300.00", taxable: "10000.00", cgst: "0.00", sgst: "0.00", igst: "300.00", share_pct: "100.0000" }],
+};
 
 function answer(perFirm: ReturnType<typeof summary>) {
   get.mockImplementation((url: string) => Promise.resolve({
@@ -57,7 +63,7 @@ function answer(perFirm: ReturnType<typeof summary>) {
       ? (url.includes("business_id=") ? perFirm : summary(null, null, null))
       : url.startsWith("itc-ledger")
         ? { opening_cgst: "0.00", opening_sgst: "0.00", opening_igst: "0.00", opening_as_of: null }
-        : url.startsWith("filed-periods") ? [] : {},
+        : url.startsWith("filed-periods") ? filed.periods : {},
   }));
 }
 
@@ -71,6 +77,8 @@ beforeEach(() => localStorage.setItem("gst_access_token", "token"));
 
 afterEach(() => {
   localStorage.clear();
+  perm.admin = true;
+  filed.periods = [];
   get.mockReset();
   update.mockClear();
   Object.assign(firms[0], { opening_credit_cgst: "0.00", opening_credit_sgst: "0.00", opening_credit_igst: "0.00", opening_credit_month: null });
@@ -211,5 +219,93 @@ describe("the summary CSV's cash/bank split (C-22)", () => {
     });
     expect(csv).toContain("Mode,Invoices,Gross,Taxable,CGST,SGST,IGST,Share %");
     expect(csv).toContain("bank,1,10300.00,10000.00,0.00,0.00,300.00,100.0000");
+  });
+});
+
+describe("review of C-01 and C-06", () => {
+  const asked = (prefix: string) => get.mock.calls.filter(([url]) => String(url).startsWith(prefix)).length;
+
+  it("shows a portal balance inside the period, and what it replaced, so the summary adds up", async () => {
+    const perFirm = summary(heads(500, 500), heads(300, 300), zero);
+    Object.assign(perFirm, { opening_applied: { month: "2026-10-01", portal: zero, replaced: heads(500, 500) } });
+    answer(perFirm);
+    renderPage();
+    pickFirm();
+    const row = (await screen.findByText("± Portal balance, start of October 2026")).closest("tr") as HTMLElement;
+    expect(within(row).getByText(formatMoney(-1000))).toBeInTheDocument();
+    expect(within(row).getByText("in place of ₹1,000.00")).toBeInTheDocument();
+    // So the credit to set against the tax is the period's own and the portal's, not the Rs 1,000 replaced.
+    const effective = screen.getByText("= Effective ITC").closest("tr") as HTMLElement;
+    expect(within(effective).queryByText("₹500.00")).toBeNull();
+  });
+
+  it("says why part of a month has no net tax", async () => {
+    const perFirm = summary(null, null, null);
+    Object.assign(perFirm, { net_payable_note: "Net tax is worked out per return month: pick whole months to see it." });
+    answer(perFirm);
+    renderPage();
+    pickFirm();
+    await waitFor(() => expect(within(card("Net Tax")).getByText(/per return month/)).toBeInTheDocument());
+    expect(within(card("Credit brought forward")).getByText(/per return month/)).toBeInTheDocument();
+  });
+
+  it("works the GSTR-3B tab out again once the starting credit is saved", async () => {
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=itc-ledger");
+    pickFirm();
+    const form = await screen.findByRole("region", { name: "Credit on the GST portal when you started" });
+    await waitFor(() => expect(asked("invoices/gstr_export")).toBeGreaterThan(0));
+    const before = asked("invoices/gstr_export");
+    fireEvent.change(within(form).getByLabelText("As at the start of"), { target: { value: "2026-04" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save credit balance" }));
+    await waitFor(() => expect(asked("invoices/gstr_export")).toBeGreaterThan(before));
+  });
+
+  it("warns that a filed month after the chosen one will show other figures", async () => {
+    filed.periods = [{ id: 1, year: 2026, month: 9 }];
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=itc-ledger");
+    pickFirm();
+    const form = await screen.findByRole("region", { name: "Credit on the GST portal when you started" });
+    fireEvent.change(within(form).getByLabelText("As at the start of"), { target: { value: "2026-04" } });
+    expect(await within(form).findByText(/September 2026 is filed/)).toBeInTheDocument();
+  });
+
+  it("warns for a filed month that is the chosen one", async () => {
+    filed.periods = [{ id: 1, year: 2026, month: 4 }];
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=itc-ledger");
+    pickFirm();
+    const form = await screen.findByRole("region", { name: "Credit on the GST portal when you started" });
+    fireEvent.change(within(form).getByLabelText("As at the start of"), { target: { value: "2026-04" } });
+    expect(await within(form).findByText(/April 2026 is filed/)).toBeInTheDocument();
+  });
+
+  it("lets only an admin change the starting credit", async () => {
+    perm.admin = false;
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=itc-ledger");
+    pickFirm();
+    const form = await screen.findByRole("region", { name: "Credit on the GST portal when you started" });
+    expect(within(form).getByRole("button", { name: "Save credit balance" })).toBeDisabled();
+    expect(within(form).getByText("Only an admin can change this.")).toBeInTheDocument();
+  });
+
+  it("says which balance to take from the portal", async () => {
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=itc-ledger");
+    pickFirm();
+    const form = await screen.findByRole("region", { name: "Credit on the GST portal when you started" });
+    expect(within(form).getByText(/after the last return you filed/)).toBeInTheDocument();
+  });
+
+  it("shows IGST in the reconciliation's cash/bank split", async () => {
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=recon");
+    pickFirm();
+    const header = await screen.findByText("Payment mode");
+    const table = header.closest("table") as HTMLElement;
+    expect(within(table).getByText("IGST")).toBeInTheDocument();
+    expect(within(table).getByText("₹300.00")).toBeInTheDocument();
   });
 });

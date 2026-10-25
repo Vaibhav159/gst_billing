@@ -131,7 +131,7 @@ class GSTSummaryTestCase(TestCase):
         # "credit brought forward" tile on the Summary page (C-01).
         self.assertIn("credit_brought_forward", res.data)
         self.assertIn("effective", res.data)
-        for key in ("carry_forward_itc", "current_itc", "effective_itc", "effective_net_tax"):
+        for key in ("brought_forward", "current_itc", "effective_itc", "effective_net_tax"):
             self.assertIn(key, res.data["effective"])
 
     def test_gst_summary_ecrrs_balance_aggregates_across_businesses(self):

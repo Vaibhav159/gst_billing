@@ -1,8 +1,8 @@
 """Sales reconciliation endpoint — thin ORM adapter over billing.reconciliation."""
 
 import re
-from datetime import date
 
+from django.utils.dateparse import parse_date
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -12,6 +12,31 @@ from billing.reconciliation import QUARTER_LABELS, fy_bounds, payment_split, rec
 from .permissions import RoleBasedPermission
 
 _FY_RE = re.compile(r"^(20\d{2})-(\d{2})$")
+
+
+def _rows(qs):
+    """Each outward invoice as the reconciliation service reads it."""
+    return [
+        {
+            "id": inv.id,
+            "invoice_number": inv.invoice_number,
+            "invoice_date": inv.invoice_date,
+            "customer_gstin": (inv.customer.gst_number or "") if inv.customer_id else "",
+            "payment_mode": inv.payment_mode or "",
+            "total_amount": inv.total_amount or 0,
+            "lines": [
+                {
+                    "taxable": (li.quantity or 0) * (li.rate or 0),
+                    "cgst": li.cgst or 0,
+                    "sgst": li.sgst or 0,
+                    "igst": li.igst or 0,
+                    "rate": li.gst_tax_rate or 0,
+                }
+                for li in inv.lineitem_set.all()
+            ],
+        }
+        for inv in qs.select_related("customer").prefetch_related("lineitem_set")
+    ]
 
 
 class ReconciliationView(APIView):
@@ -24,48 +49,22 @@ class ReconciliationView(APIView):
             return Response({"error": "fy must look like 2025-26."}, status=400)
         start, end = fy_bounds(fy)
 
-        qs = Invoice.objects.filter(
-            type_of_invoice="outward", invoice_date__gte=start, invoice_date__lte=end,
-        )
+        sales = Invoice.objects.filter(type_of_invoice="outward")
         business_id = request.query_params.get("business_id")
         if business_id:
-            qs = qs.filter(business_id=business_id)
-        qs = qs.select_related("customer").prefetch_related("lineitem_set")
+            sales = sales.filter(business_id=business_id)
 
-        rows = [
-            {
-                "id": inv.id,
-                "invoice_number": inv.invoice_number,
-                "invoice_date": inv.invoice_date,
-                "customer_gstin": (inv.customer.gst_number or "") if inv.customer_id else "",
-                "payment_mode": inv.payment_mode or "",
-                "total_amount": inv.total_amount or 0,
-                "lines": [
-                    {
-                        "taxable": (li.quantity or 0) * (li.rate or 0),
-                        "cgst": li.cgst or 0,
-                        "sgst": li.sgst or 0,
-                        "igst": li.igst or 0,
-                        "rate": li.gst_tax_rate or 0,
-                    }
-                    for li in inv.lineitem_set.all()
-                ],
-            }
-            for inv in qs
-        ]
-
-        result = reconcile(fy, rows)
-        # The cash/bank split of the dates asked for, when they are: the GST
-        # page's monthly CSV carried the whole year's (C-22). The year's
-        # figures and checks stay the year's.
+        result = reconcile(fy, _rows(sales.filter(invoice_date__gte=start, invoice_date__lte=end)))
+        # The cash/bank split of the dates asked for, when they are, whatever
+        # the year: the GST page's monthly CSV carried the whole year's (C-22).
+        # The year's figures and checks stay the year's.
         modes = result.modes
         split_start, split_end = request.query_params.get("start_date"), request.query_params.get("end_date")
         if split_start and split_end:
-            try:
-                first, last = date.fromisoformat(split_start), date.fromisoformat(split_end)
-            except ValueError:
+            first, last = parse_date(split_start), parse_date(split_end)
+            if not (first and last):
                 return Response({"error": "start_date and end_date must look like 2025-09-01."}, status=400)
-            modes = payment_split([r for r in rows if first <= r["invoice_date"] <= last])
+            modes = payment_split(_rows(sales.filter(invoice_date__gte=first, invoice_date__lte=last)))
 
         def cell(c):
             d = c.as_dict()

@@ -75,6 +75,18 @@ class BusinessSerializer(serializers.ModelSerializer):
         # The balance at the start of a month (C-06): kept as its first day.
         return value.replace(day=1) if value else value
 
+    def validate(self, attrs):
+        # A starting credit counts at the start of its month: without one it
+        # would count nowhere (review of C-06).
+        def value(name):
+            return attrs[name] if name in attrs else getattr(self.instance, name, None)
+
+        if not value("opening_credit_month") and any(
+            (value(f"opening_credit_{head}") or 0) > 0 for head in ("cgst", "sgst", "igst")
+        ):
+            raise serializers.ValidationError({"opening_credit_month": "Choose the month whose start the balance is for."})
+        return super().validate(attrs)
+
     def validate_invoice_prefix(self, value):
         # It goes before "/2026-27/1" (D-15). The next-number count can't read
         # a number whose prefix holds a slash or a space, so it stayed at 1. A
