@@ -9,7 +9,7 @@ import { useEscapeKey } from "@/hooks/useEscapeKey";
 import {
   Save, X, AlertTriangle, UserPlus, Pencil, Phone, Mail, MapPin,
   Building2, Hash, CreditCard, FileText, CheckCircle2, Info,
-  Search, Users, GitMerge, ArrowRight, CheckCheck,
+  Search, Users, GitMerge, CheckCheck,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
@@ -18,6 +18,8 @@ import { validateGstin } from "@/utils/gstin";
 import GstinStatus from "@/components/GstinStatus";
 import { cn } from "@/utils/utils";
 import { formatApiError, errorTag } from "@/utils/apiError";
+import MergeReview from "@/components/MergeReview";
+import { mergeAsks } from "@/utils/mergeParties";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
@@ -68,6 +70,8 @@ export default function CustomerForm() {
   const [showMergeModal, setShowMergeModal] = useState(false);
   const [mergeSearch, setMergeSearch] = useState("");
   const [mergeTarget, setMergeTarget] = useState<string | null>(null);
+  // The server found the two differ, which the form didn't know (D-04).
+  const [mergeAsked, setMergeAsked] = useState(false);
   useEscapeKey(showMergeModal, () => setShowMergeModal(false));
   const nameRef = useRef<HTMLDivElement>(null);
 
@@ -204,15 +208,19 @@ export default function CustomerForm() {
     return !q || c.name.toLowerCase().includes(q) || (c.gst_number ?? "").toLowerCase().includes(q) || (c.mobile_number ?? "").includes(q);
   });
 
+  const mergeTargetCustomer = customers.find((c) => String(c.id) === String(mergeTarget));
+  // Two that differ in GSTIN or State are merged only when asked to anyway (D-04).
+  const mergeAsking = !!existing && !!mergeTargetCustomer && (mergeAsks(existing, mergeTargetCustomer) || mergeAsked);
   const handleMerge = async () => {
     if (!mergeTarget || !id) return;
-    const target = customers.find((c) => String(c.id) === String(mergeTarget));
+    const target = mergeTargetCustomer;
     if (!target) return;
     try {
       const { default: api } = await import("@/utils/api");
       const res = await api.post("customers/merge/", {
         source_id: id,
         target_id: mergeTarget,
+        ...(mergeAsking ? { confirm: true } : {}),
       });
       toast({
         title: "Customers Merged",
@@ -223,6 +231,11 @@ export default function CustomerForm() {
       setDirty(false);
       leave(`/billing/customer/${mergeTarget}`);
     } catch (err: any) {
+      if (err?.response?.data?.needs_confirm) {
+        setMergeAsked(true);
+        toast({ title: "Check before merging", description: err.response.data.error });
+        return;
+      }
       toast({
         title: `Merge Failed ${errorTag(err)}`,
         description: formatApiError(err, "Could not merge customers."),
@@ -584,7 +597,7 @@ export default function CustomerForm() {
                   const revenue = invoices.filter((inv) => String(inv.customerId) === String(c.id) && inv.type === "OUTWARD").reduce((s, i) => s + i.total, 0);
                   return (
                     <button key={c.id} type="button"
-                      onClick={() => setMergeTarget(selected ? null : c.id)}
+                      onClick={() => { setMergeAsked(false); setMergeTarget(selected ? null : c.id); }}
                       className={cn(
                         "w-full flex items-center gap-3.5 p-3.5 rounded-xl transition-all text-left",
                         selected
@@ -601,6 +614,8 @@ export default function CustomerForm() {
                         <p className="text-[13px] font-semibold text-foreground truncate">{c.name}</p>
                         <div className="flex items-center gap-3 text-[11px] text-muted-foreground mt-0.5">
                           <span>{c.mobile_number}</span>
+                          <span>·</span>
+                          <span className="font-mono">{c.gst_number || "No GSTIN"}</span>
                           <span>·</span>
                           <span>{c.state_name}</span>
                           <span>·</span>
@@ -638,19 +653,10 @@ export default function CustomerForm() {
 
               {/* Merge Preview & Action */}
               <div className="p-5 border-t border-border/30 space-y-3">
-                {mergeTarget && (
-                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }}
-                    className="flex items-center gap-3 p-3 rounded-xl bg-chart-4/5 border border-chart-4/20 text-[12px]">
-                    <div className="flex items-center gap-2 flex-1">
-                      <span className="font-semibold text-foreground">
-                        {isEdit ? existing?.name : "Current entry"}
-                      </span>
-                      <ArrowRight className="w-3.5 h-3.5 text-chart-4" />
-                      <span className="font-semibold text-chart-4">
-                        {customers.find((c) => String(c.id) === String(mergeTarget))?.name}
-                      </span>
-                    </div>
-                    <span className="text-muted-foreground">All invoices will be transferred</span>
+                {existing && mergeTargetCustomer && (
+                  // Clipped while it grows, or it spilled over the buttons.
+                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} className="overflow-hidden">
+                    <MergeReview source={existing} target={mergeTargetCustomer} serverAsked={mergeAsked} />
                   </motion.div>
                 )}
                 <div className="flex gap-3">
@@ -665,7 +671,7 @@ export default function CustomerForm() {
                         ? "bg-chart-4 text-primary-foreground hover:brightness-110"
                         : "bg-secondary/40 text-muted-foreground cursor-not-allowed"
                     )}>
-                    <GitMerge className="w-4 h-4" /> Merge Customers
+                    <GitMerge className="w-4 h-4" /> {mergeAsking ? "Merge anyway" : "Merge Customers"}
                   </button>
                 </div>
               </div>

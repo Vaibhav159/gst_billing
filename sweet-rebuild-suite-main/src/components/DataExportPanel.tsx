@@ -6,6 +6,7 @@ import { fetchAllPages, mapDjangoInvoice, mapDjangoProduct } from "@/hooks/useDa
 import { formatApiError } from "@/utils/apiError";
 import { gstTypeOf } from "@/utils/taxRules";
 import type { BackupCounts } from "@/utils/fullBackup";
+import type { DjangoInvoice } from "@/types/api";
 
 import { todayLocal } from "@/utils/localDate";
 
@@ -103,7 +104,7 @@ export default function DataExportPanel({ defaultEntity = "all", onFile, invoice
       const none = Promise.resolve([] as any[]);
       const [invoiceRows, customers, productRows, businesses] = await Promise.all([
         // With their lines: the GST type is the tax they store, not the party's prediction (B-39).
-        want("invoices") ? fetchAllPages<any>(entity === "all" ? "invoices/?page_size=200&include_items=true" : `invoices/?${invoiceScope.query}&include_items=true`) : none,
+        want("invoices") ? fetchAllPages<DjangoInvoice>(entity === "all" ? "invoices/?page_size=200&include_items=true" : `invoices/?${invoiceScope.query}&include_items=true`) : none,
         want("customers") ? fetchAllPages<any>("customers/?page_size=1000") : none,
         want("products") ? fetchAllPages<any>("products/?page_size=1000") : none,
         want("businesses") ? fetchAllPages<any>("businesses/?page_size=200") : none,

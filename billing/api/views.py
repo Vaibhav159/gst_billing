@@ -37,6 +37,7 @@ from rest_framework.views import APIView
 from billing.cache import invalidate
 from billing.constants import (
     DOWNLOAD_SHEET_FIELD_NAMES,
+    GST_CODE,
     INVOICE_TYPE_INWARD,
     INVOICE_TYPE_OUTWARD,
     PAYMENT_MODE_VALUES,
@@ -499,15 +500,33 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
         ):
             assert_period_unlocked(biz_id, inv_date, "edit")
 
+        # Two records that differ in GSTIN or State may be two parties: asked
+        # first, as the pop-up shows them (D-04).
+        differences = _merge_differences(source, target)
+        if differences and not request.data.get("confirm"):
+            return Response(
+                {
+                    "error": f"'{source.name}' and '{target.name}' differ in "
+                             f"{' and '.join('GSTIN' if k == 'gst_number' else 'State' for k in differences)}. "
+                             "Their bills keep the details they were made with; confirm to merge.",
+                    "needs_confirm": True,
+                    "differences": differences,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
         with transaction.atomic():
-            # Through save(), so each invoice's lines follow it and are re-filed
-            # for the target's state (M14). A queryset update skipped that: a
-            # local sale merged into an out-of-state record kept CGST + SGST.
-            moving = list(Invoice.objects.filter(customer=source).select_related("business"))
-            for invoice in moving:
-                invoice.customer = target
-                invoice.save()
-            invoices_transferred = len(moving)
+            # The target keeps its details and takes the source's where it has
+            # none, so nothing is lost. By update(): its own bills were made out
+            # without them and stay so (D-04).
+            filled = _merge_fills(source, target)
+            if filled:
+                Customer.objects.filter(pk=target.pk).update(**filled)
+            # A merge changes no bill (D-04): each keeps the party it was made
+            # out to (B-27) and its heads. By update(), so save() neither copies
+            # the target's details nor re-files the heads for its State, as M14
+            # did: a dealer's sale turned B2C, an IGST sale CGST + SGST.
+            invoices_transferred = Invoice.objects.filter(customer=source).update(customer=target)
             # Every line follows its own invoice (H6). Moving lines by their
             # customer field left a drifted line on the source's invoice behind
             # and dragged another invoice's stray line along.
@@ -519,7 +538,7 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
             source_name = source.name
             source_id = source.pk
             source.delete()
-        invalidate(LineItem)  # the line update above sends no signal
+        invalidate(Customer, Invoice, LineItem)  # the updates above send no signal
 
         # Log merge
         with contextlib.suppress(Exception):
@@ -537,6 +556,7 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
                 "message": f"Successfully merged '{source_name}' into '{target.name}'.",
                 "invoices_transferred": invoices_transferred,
                 "target_id": target.id,
+                "filled": sorted(filled),
             }
         )
 
@@ -770,6 +790,37 @@ def _bad_hsn_lines():
     return (LineItem.objects.filter(invoice__type_of_invoice=INVOICE_TYPE_OUTWARD)
             .exclude(hsn_code__isnull=True).exclude(hsn_code="")
             .exclude(hsn_code__regex=r"^ *([0-9]{4}|[0-9]{6}|[0-9]{8}) *$"))
+
+
+# What a merge's target takes from its source when it has none (D-04).
+MERGE_FILLS = ("gst_number", "pan_number", "address", "state_name", "mobile_number", "email")
+
+
+def _merge_differences(source, target):
+    """Where two customers to merge disagree: a GSTIN or a State both have and
+    don't share (D-04). A GSTIN's State counts, as the tax rules read it."""
+    from billing.tax_rules import state_code
+
+    differences = {}
+    gstins = clean_gstin(source.gst_number), clean_gstin(target.gst_number)
+    if all(gstins) and gstins[0] != gstins[1]:
+        differences["gst_number"] = list(gstins)
+    states = state_code(source), state_code(target)
+    if all(states) and states[0] != states[1]:
+        differences["state"] = [GST_CODE.get(code, code).upper() for code in states]
+    return differences
+
+
+def _merge_fills(source, target):
+    """The source's details a merge's target has none of. Not a GSTIN of
+    another State than the target's: it would contradict its record."""
+    from billing.tax_rules import state_code
+
+    filled = {field: getattr(source, field) for field in MERGE_FILLS
+              if (getattr(source, field) or "").strip() and not (getattr(target, field) or "").strip()}
+    if "gst_number" in filled and state_code(target) and clean_gstin(filled["gst_number"])[:2] != state_code(target):
+        del filled["gst_number"]
+    return filled
 
 
 def _supplier_key():

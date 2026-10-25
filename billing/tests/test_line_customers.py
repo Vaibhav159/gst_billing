@@ -89,19 +89,19 @@ class LineCustomerTest(BaseAPITestCase):
         self.assertEqual(self.line_item.customer_id, third.id)
 
 
-    def test_merging_into_an_out_of_state_record_refiles_the_heads(self):
-        # Review of M14: the merge moved invoices by a queryset update, which
-        # skips Invoice.save, so a local sale merged into an out-of-state
-        # record kept CGST + SGST.
+    def test_merging_into_an_out_of_state_record_keeps_the_heads(self):
+        # M14 re-filed a merged sale for the target's State: a local sale
+        # merged into an out-of-state record turned IGST. D-04 found that
+        # harmful: each bill now keeps the party it was made out to (B-27), so
+        # a merge changes no bill, its heads included.
         mumbai = Customer.objects.create(name="MUMBAI BUYER", gst_number="27ABCDE1234A1Z5", state_name="MAHARASHTRA")
-        r = self.client.post(reverse("customer-merge"), {"source_id": self.customer.id, "target_id": mumbai.id},
+        heads = (self.line_item.cgst, self.line_item.sgst, self.line_item.igst)
+        r = self.client.post(reverse("customer-merge"), {"source_id": self.customer.id, "target_id": mumbai.id, "confirm": True},
                              format="json")
         self.assertEqual(r.status_code, 200, getattr(r, "data", None))
         self.line_item.refresh_from_db()
         self.assertEqual(self.line_item.customer_id, mumbai.id)
-        self.assertEqual((self.line_item.cgst, self.line_item.sgst, self.line_item.igst), (D("0"), D("0"), D("180")))
-        self.invoice.refresh_from_db()
-        self.assertEqual(self.invoice.total_amount, D("1180"))
+        self.assertEqual((self.line_item.cgst, self.line_item.sgst, self.line_item.igst), heads)
 
 
     @override_settings(CACHEOPS_ENABLED=True, CACHEOPS_FAKE=False)
@@ -113,7 +113,9 @@ class LineCustomerTest(BaseAPITestCase):
             r = self.client.post(reverse("customer-merge"), {"source_id": self.customer.id, "target_id": third.id},
                                  format="json")
         self.assertEqual(r.status_code, 200, getattr(r, "data", None))
-        self.assertIn(LineItem, [c.args[0] for c in dropped.call_args_list])
+        # The bills move, and the target takes the source's details, by queryset updates too (D-04).
+        for model in (LineItem, Invoice, Customer):
+            self.assertIn(model, [c.args[0] for c in dropped.call_args_list], model)
 
 
 class AdminLineCustomerTest(BaseAPITestCase):
