@@ -121,3 +121,26 @@ class EditedNumberTest(BaseAPITestCase):
     def test_the_duplicate_check_can_leave_out_the_bill_being_edited(self):
         self.assertTrue(self._check("109")["exists"])
         self.assertFalse(self._check("109", exclude_id=self.bill.id)["exists"])
+
+
+class FourthDecimalTest(BaseAPITestCase):
+    """The form's API paths refuse a quantity or rate with more than 3 decimals (B-12)."""
+
+    LINE = {"product_name": "Gold", "hsn_code": "711319", "gst_tax_rate": "0.03", "quantity": "10.1235",
+            "rate": "1000", "cgst": "151.85", "sgst": "151.85", "igst": "0", "amount": "10427.20", "unit": "gms"}
+
+    def test_a_new_bill_is_refused_and_not_created(self):
+        r = self.client.post(reverse("invoice-list"), {
+            "business": self.business.id, "customer": self.customer.id, "invoice_number": "DEC-1",
+            "invoice_date": "2026-08-01", "type_of_invoice": INVOICE_TYPE_OUTWARD, "line_items": [self.LINE],
+        }, format="json")
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn("3 digits after the point", str(r.data))
+        self.assertFalse(Invoice.objects.filter(invoice_number="DEC-1").exists())
+
+    def test_an_edit_is_refused_and_the_lines_stay(self):
+        r = self.client.post(reverse("invoice-update-line-items", args=[self.invoice.id]),
+                             {"line_items": [self.LINE]}, format="json")
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertEqual(
+            list(self.invoice.lineitem_set.values_list("product_name", flat=True)), ["Test Product"])

@@ -36,20 +36,26 @@ export const storedLineKey = (lineId: string | number) => `line:${lineId}`;
 // Commas that group digits: international (123,456) or Indian (1,23,456).
 const GROUPED = /^(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d*)?$/;
 
+// A comma is only ever digit grouping (M2): "10,5" from a comma-decimal
+// keypad is refused, not read as 105.
+const unreadable = (s: string) => s.includes(",") && !GROUPED.test(s);
+
 /**
- * Why typed text can't be read as a figure, or null (M2). A comma is only
- * ever digit grouping: "10,5" from a comma-decimal keypad is refused, not
- * read as 105.
+ * Why a typed figure can't go on the bill, or null. Unreadable (M2), or more
+ * than the 3 decimals a line's quantity and rate keep (B-12): 10.1235 g was
+ * stored as 10.124 while the amount and tax kept 10.1235, so the printed line
+ * no longer added up to the total.
  */
 export function figureProblem(text: string | number | null | undefined): string | null {
   const s = String(text ?? "").trim();
-  if (!s.includes(",") || GROUPED.test(s)) return null;
-  return "Use a point for decimals (10.5); a comma only groups digits (1,23,456).";
+  if (unreadable(s)) return "Use a point for decimals (10.5); a comma only groups digits (1,23,456).";
+  if ((s.split(".")[1] ?? "").replace(/0+$/, "").length > 3) return "Use at most 3 digits after the point (10.125). The bill keeps 3.";
+  return null;
 }
 
 /** Typed text (or a number from an older draft) as an amount; anything not above zero, or unreadable, is 0. */
 export function typedNumber(text: string | number | null | undefined): number {
-  if (typeof text !== "number" && figureProblem(text)) return 0;
+  if (typeof text !== "number" && unreadable(String(text ?? "").trim())) return 0;
   const n = typeof text === "number" ? text : parseFloat(String(text ?? "").replace(/,/g, ""));
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
