@@ -1151,11 +1151,13 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # that would otherwise re-sum line items + UPDATE invoice each time.
             # We're already setting total_amount explicitly below.
             old_lis_qs = LineItem.objects.filter(invoice=invoice)
+            # The lines as stored, for those the edit left as they were.
+            kept = {str(li.pk): li for li in old_lis_qs}
             old_lis_qs._raw_delete(old_lis_qs.db)
 
             # After the in-memory patch above, so a changed customer/business
             # is reflected in the interstate decision.
-            new_lis, new_total = build_line_items(invoice, line_items_data, source="form")
+            new_lis, new_total = build_line_items(invoice, line_items_data, source="form", kept=kept)
             if new_lis:
                 LineItem.objects.bulk_create(new_lis, batch_size=100)
 
