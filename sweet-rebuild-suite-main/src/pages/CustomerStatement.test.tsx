@@ -91,4 +91,12 @@ describe("CustomerStatement's PDF (C-17)", () => {
     fireEvent.click(screen.getByRole("button", { name: /PDF/ }));
     expect(pdfs).toEqual(["MEHTA-BULLION-CO_FY2025-26_statement.pdf"]);
   });
+
+  it("shows each bill and the running total to the paisa, as the PDF does (B-28)", async () => {
+    renderStatement();
+    await screen.findByText("Transactions (2)");
+    const row = screen.getAllByRole("row").find((r) => within(r).queryByText("49"))!;
+    expect(within(row).getByText("₹4,47,606.71")).toBeInTheDocument();
+    expect(within(row).getByText("₹7,47,606.71")).toBeInTheDocument();
+  });
 });
