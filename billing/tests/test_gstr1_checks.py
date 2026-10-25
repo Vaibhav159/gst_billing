@@ -10,9 +10,11 @@ another State, invoice numbers longer than the portal takes.
 
 from decimal import Decimal as D
 
+from django.test import SimpleTestCase
 from django.urls import reverse
 
 from billing.models import Customer, Invoice, LineItem
+from billing.tax_rules import hsn_problem
 from billing.tests.test_base import BaseAPITestCase
 
 
@@ -175,3 +177,18 @@ class DataQualityTest(BaseAPITestCase):
         self.assertTrue(data["has_issues"])
         listed = self.client.get(reverse("invoice-list"), {"bad_hsn": "1"}).data["results"]
         self.assertEqual([row["id"] for row in listed], [bad.id])
+
+    def test_a_purchases_hsn_is_the_suppliers_and_isnt_counted(self):
+        # GSTR-1's HSN summary is of sales; a supplier's 5-digit code blocks no filing of ours.
+        self._bill("SUP-5", "inward", self.customer, hsn="71131")
+        data = self._quality()
+        self.assertEqual(data["line_items_bad_hsn"], 0)
+        self.assertEqual(self.client.get(reverse("invoice-list"), {"bad_hsn": "1"}).data["results"], [])
+
+
+class HsnProblemTest(SimpleTestCase):
+    def test_only_the_digits_0_to_9_count(self):
+        # As the data-quality count's [0-9]: str.isdigit() also takes "٧١١٣" and "²".
+        for code in ("\u0667\u0661\u0661\u0663", "7113\u00b2\u00b2"):
+            self.assertIn("4, 6 or 8 digits", hsn_problem(code), code)
+        self.assertEqual(hsn_problem(" 7113 "), "")
