@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { csvCell, toCSV } from "./csv";
+import { describe, it, expect, vi } from "vitest";
+import { csvCell, downloadCSV, toCSV } from "./csv";
 
 describe("csvCell", () => {
   it("returns plain string as-is", () => {
@@ -50,5 +50,32 @@ describe("toCSV", () => {
   it("handles mixed types", () => {
     const result = toCSV([["Item", "Qty", "Rate"], ["Gold", 5.25, 6500]]);
     expect(result).toBe("Item,Qty,Rate\nGold,5.25,6500");
+  });
+});
+
+describe("CSV safety (B-43)", () => {
+  it("keeps a cell from being read as a formula", () => {
+    expect(csvCell("@SUM(A1)")).toBe("'@SUM(A1)");
+    expect(csvCell("+91 98290 12345")).toBe("'+91 98290 12345");
+    expect(csvCell("\t=1")).toBe("'\t=1");
+    expect(csvCell('=HYPERLINK("http://x")')).toBe('"\'=HYPERLINK(""http://x"")"');
+  });
+
+  it("leaves numbers as numbers, negative ones too", () => {
+    expect(csvCell(-500)).toBe("-500");
+    expect(csvCell("-500.25")).toBe("-500.25");
+  });
+
+  it("downloads with a UTF-8 mark first, so Excel reads ₹ and Hindi names", async () => {
+    let saved: Blob | undefined;
+    URL.createObjectURL = vi.fn((blob: Blob) => { saved = blob; return "blob:1"; });
+    URL.revokeObjectURL = vi.fn();
+    downloadCSV("Name\nराम ₹", "x.csv");
+    const bytes = await new Promise<Uint8Array>((done) => {
+      const reader = new FileReader();
+      reader.onload = () => done(new Uint8Array(reader.result as ArrayBuffer));
+      reader.readAsArrayBuffer(saved!);
+    });
+    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
   });
 });

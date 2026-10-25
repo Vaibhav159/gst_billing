@@ -82,6 +82,18 @@ class UserManagementGuardTest(TestCase):
         self.assertEqual((rows["owner"]["is_owner"], rows["staff_admin"]["is_owner"]), (True, False))
 
 
+class ProfileRoleTest(TestCase):
+    """D-32: the role as it is now; the login token's is the one at login."""
+
+    def test_the_profile_says_the_role_and_whether_an_owner(self):
+        staff = _user("staff", "editor")
+        self.assertEqual(_client(staff).get(reverse("profile")).data["role"], "editor")
+        staff.groups.set([Group.objects.get_or_create(name="viewer")[0]])
+        data = _client(staff).get(reverse("profile")).data
+        self.assertEqual((data["role"], data["is_owner"]), ("viewer", False))
+        self.assertTrue(_client(_user("owner", owner=True)).get(reverse("profile")).data["is_owner"])
+
+
 class FirmAdminFieldsTest(TestCase):
     """D-16, decided 25 Oct: the firm's GSTIN and bank are the admin's and the owner's; and the starting credit (C-06)."""
 

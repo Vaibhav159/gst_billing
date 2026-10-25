@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { USER_KEYS } from "@/utils/userStorage";
 
 export interface AppNotification {
   id: string;
@@ -9,7 +10,7 @@ export interface AppNotification {
   read: boolean;
 }
 
-const STORE_KEY = "gst_notifications";
+const STORE_KEY = USER_KEYS.notifications;
 
 function loadNotifications(): AppNotification[] {
   try {

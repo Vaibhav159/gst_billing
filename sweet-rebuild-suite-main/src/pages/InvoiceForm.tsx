@@ -34,6 +34,7 @@ import { pushNotification } from "@/hooks/useNotifications";
 import { todayLocal, invoiceDateWarning } from "@/utils/localDate";
 import { round2, formatMoney, formatRate } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
+import { USER_KEYS } from "@/utils/userStorage";
 
 interface InvoiceFormProps { mode: "create" | "edit" }
 
@@ -256,7 +257,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const [showQuickCustomer, setShowQuickCustomer] = useState(false);
   const [showDraftBanner, setShowDraftBanner] = useState(false);
 
-  const DRAFT_KEY = "gst_invoice_draft";
+  const DRAFT_KEY = USER_KEYS.draft;
 
   // Settings' "Default Business" finally does something: preselect it on a
   // fresh create (never over a draft, duplicate, or a choice already made).

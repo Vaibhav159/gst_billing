@@ -12,9 +12,10 @@ import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import api from "@/utils/api";
+import { USER_KEYS } from "@/utils/userStorage";
 
-const PROFILE_KEY = "gst_app_profile";
-const NOTIFICATIONS_KEY = "gst_app_notifications";
+const PROFILE_KEY = USER_KEYS.profile;
+const NOTIFICATIONS_KEY = USER_KEYS.notificationPrefs;
 
 const ROLE_LABELS: Record<string, string> = {
   admin: "Administrator",

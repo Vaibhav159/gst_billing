@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from "react";
 import api from "@/utils/api";
 import { jwtDecode } from "jwt-decode";
+import { clearUserStorage, LAST_USER_KEY } from "@/utils/userStorage";
 
 export type UserRole = "admin" | "editor" | "viewer";
 
@@ -8,6 +9,8 @@ export interface AppUser {
   id: string;
   username: string;
   role: UserRole;
+  // The owner's account is the owner's to change (D-03).
+  isOwner?: boolean;
 }
 
 interface AuthContextType {
@@ -26,6 +29,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  // The role as the server has it now (D-32): the token's is the one at login, so a role changed since showed only
+  // after logging in again. Until it answers, the token's stands.
+  const loadProfile = async () => {
+    try {
+      const { data } = await api.get("profile/");
+      setUser((current) => current && {
+        ...current,
+        username: data.username || current.username,
+        role: (data.role as UserRole) || current.role,
+        isOwner: !!data.is_owner,
+      });
+    } catch {
+      // Offline or signed out: the token's role stands.
+    }
+  };
+
   useEffect(() => {
     // Attempt to hydrate user from token on startup
     const accessToken = localStorage.getItem(ACCESS_KEY);
@@ -33,6 +52,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const decoded = jwtDecode<{ user_id: string; username?: string; full_name?: string; role?: string }>(accessToken);
         setUser({ id: decoded.user_id, username: decoded.username || decoded.full_name || "User", role: (decoded.role as UserRole) || "viewer" });
+        // Known from now on, so another person signing in after this session runs out is told apart (D-17).
+        if (!localStorage.getItem(LAST_USER_KEY)) localStorage.setItem(LAST_USER_KEY, String(decoded.user_id));
+        void loadProfile();
       } catch (e) {
         localStorage.removeItem(ACCESS_KEY);
         localStorage.removeItem(REFRESH_KEY);
@@ -50,7 +72,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(REFRESH_KEY, refresh);
 
       const decoded = jwtDecode<{ user_id: string; username?: string; full_name?: string; role?: string }>(access);
+      // Someone else on this browser: the last person's half-made bill and profile aren't theirs (D-17).
+      if (localStorage.getItem(LAST_USER_KEY) !== String(decoded.user_id)) clearUserStorage();
+      localStorage.setItem(LAST_USER_KEY, String(decoded.user_id));
       setUser({ id: decoded.user_id, username: decoded.username || decoded.full_name || username, role: (decoded.role as UserRole) || "viewer" });
+      void loadProfile();
 
       return { success: true };
     } catch (error: any) {
@@ -69,6 +95,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     localStorage.removeItem(ACCESS_KEY);
     localStorage.removeItem(REFRESH_KEY);
+    // What was this person's goes with them (D-17).
+    clearUserStorage();
+    localStorage.removeItem(LAST_USER_KEY);
     // Let the router bounce the user visually, or redirect:
     window.location.href = "/login";
   };
