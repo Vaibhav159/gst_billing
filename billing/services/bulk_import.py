@@ -9,6 +9,7 @@ contract.
 import contextlib
 import logging
 from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
 
 from django.db import transaction
 from rest_framework import status
@@ -236,13 +237,14 @@ def run_bulk_import(request):
     inward_seen = {}
 
     def inward_on_file(biz_id):
+        # The supplier as on each bill, as find_duplicate reads it (B-27).
         if biz_id not in inward_seen:
             inward_seen[biz_id] = {
-                ident: f"{inv.invoice_number} of {inv.invoice_date} from {inv.customer.name}"
+                ident: f"{inv.invoice_number} of {inv.invoice_date} from {inv.party_name}"
                 for inv in Invoice.objects.filter(business_id=biz_id, type_of_invoice=INVOICE_TYPE_INWARD)
-                .select_related("customer").only("invoice_number", "invoice_date", "customer__name",
-                                                 "customer__gst_number")
-                if (ident := _inward_identity(biz_id, inv.customer, inv.invoice_number, inv.invoice_date))
+                .only("invoice_number", "invoice_date", "customer", "party_name", "party_gstin")
+                if (ident := _inward_identity(biz_id, SimpleNamespace(pk=inv.customer_id, gst_number=inv.party_gstin),
+                                              inv.invoice_number, inv.invoice_date))
             }
         return inward_seen[biz_id]
 

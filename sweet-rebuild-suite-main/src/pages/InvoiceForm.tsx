@@ -9,7 +9,8 @@ import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
-import type { ItemUnit } from "@/utils/mockData";
+import type { BilledParty, ItemUnit } from "@/utils/mockData";
+import { billedTo } from "@/utils/billedTo";
 import { useInvoices, useBusinesses, useCustomers, useProducts, generateId } from "@/hooks/useDataStore";
 import api from "@/utils/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -126,6 +127,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     products: { id: string; name: string; hsn: string; gstRate: number }[];
   }>({ products: [] });
 
+  // The saved bill's own copy of its party (B-27), with the customer it was made out to.
+  const [billParty, setBillParty] = useState<{ customerId: string; party: BilledParty } | null>(null);
+
   // Fetch invoice by ID directly from API when editing
   useEffect(() => {
     if (mode !== "edit" || !id) return;
@@ -146,6 +150,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         });
         placeFor.current = `${inv.business || ""}|${inv.customer || ""}`;
         loaded.current = { parties: placeFor.current, place: inv.place_of_supply || "", heads: inv.line_items || [] };
+        setBillParty(inv.party_name ? {
+          customerId: String(inv.customer || ""),
+          party: { name: inv.party_name, address: inv.party_address || "", gst_number: inv.party_gstin || "", state_name: inv.party_state || "" },
+        } : null);
 
         // Store fallback names for dropdown rendering
         setFallbackEntities({
@@ -420,7 +428,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // disabled BOTH the interstate badge and the auto-IGST switch below — every
   // interstate invoice was saved as CGST+SGST with the right total but the
   // wrong tax heads.
-  const selectedCustomer = localCustomers.find((c) => String(c.id) === String(form.customerId));
+  // While the bill keeps its customer, the party as the bill was made out (B-27): the server works a save's tax out
+  // from that copy. A customer picked instead is copied as they are now, so the form reads their record.
+  const billedBuyer = billParty && billParty.customerId === String(form.customerId) ? billParty.party : undefined;
+  const selectedCustomer = billedTo({ party: billedBuyer }, localCustomers.find((c) => String(c.id) === String(form.customerId)));
   // Rule 46(f), Sec 269ST and Rule 114B. They only warn: the bill may already be written in the paper book.
   const taxNotes = taxWarnings({
     type: form.type, subtotal, total, paymentMode: form.paymentMode, customer: selectedCustomer,
@@ -447,7 +458,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Not from a stand-in record, though: past the customers this page loads,
   // the bill's buyer is a name with no State, which would read as local. A
   // buyer added with New carries its real State (blank included).
-  const buyerKnown = allCustomers.some((c) => String(c.id) === String(form.customerId))
+  const buyerKnown = allCustomers.some((c) => String(c.id) === String(form.customerId)) || !!billedBuyer
     || (fallbackEntities.customer?.id === String(form.customerId) && fallbackEntities.customer.state_name !== undefined);
   const partiesKnown = buyerKnown && businesses.some((b) => String(b.id) === String(form.businessId));
   useEffect(() => {

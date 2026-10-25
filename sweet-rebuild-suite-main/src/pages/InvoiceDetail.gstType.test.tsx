@@ -40,7 +40,9 @@ describe("InvoiceDetail's GST type (B-39)", () => {
     );
     expect(screen.getByText("GST Type").nextElementSibling).toHaveTextContent("CGST/SGST (Intrastate)");
     expect(screen.getByText(/This bill charges CGST \+ SGST, but it's an inter-state supply, which takes IGST\./)).toBeInTheDocument();
-    expect(screen.getByText(/Ask for the tax-head repair \(fix_tax_heads\) to be run on the server/)).toBeInTheDocument();
+    // The buyer's details first (review of B-27): a later edit to the customer can change them, and the repair
+    // would then change the tax of a bill already issued.
+    expect(screen.getByText(/Check the buyer's GSTIN and State on this bill first: an edit to the customer can change them\. If they're right, ask for the tax-head repair \(fix_tax_heads\) to be run on the server/)).toBeInTheDocument();
     expect(screen.queryByText(/manage\.py/)).toBeNull();
   });
 });

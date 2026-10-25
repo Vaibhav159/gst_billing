@@ -59,6 +59,9 @@ class CustomerAPITestCase(BaseAPITestCase):
             "state_name": "DELHI",
             "mobile_number": "9876543211",
             "businesses": [self.business.id],
+            # The base bill is in a month not filed: the API asks whether
+            # the edit reaches it (B-27). A change from now on.
+            "reach_bills": False,
         }
         response = self.client.put(url, data, format="json")
 
@@ -70,7 +73,7 @@ class CustomerAPITestCase(BaseAPITestCase):
     def test_partial_update_customer(self):
         """Test partially updating an existing customer."""
         url = reverse("customer-detail", args=[self.customer.id])
-        data = {"name": "Partially Updated Customer"}
+        data = {"name": "Partially Updated Customer", "reach_bills": False}
         response = self.client.patch(url, data, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)

@@ -4,6 +4,7 @@ import logging
 from calendar import monthrange
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -33,6 +34,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from simple_history.utils import bulk_update_with_history
 
 from billing.cache import invalidate
 from billing.constants import (
@@ -241,6 +243,58 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
     serializer_class = CustomerSerializer
     permission_classes = [RoleBasedPermission]
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+
+    def update(self, request, *args, **kwargs):
+        try:
+            return super().update(request, *args, **kwargs)
+        except _AskFirst as ask:
+            return Response(ask.payload, status=status.HTTP_409_CONFLICT)
+
+    def perform_update(self, serializer):
+        """A real change to what bills copy (a valid GSTIN or a known State for
+        another, a new name or address) may be a correction or a move: when it
+        would reach bills not yet filed, the form says which, as reach_bills
+        (review of B-27). A fill-in needs no asking (billing.party)."""
+        from billing import party
+
+        instance = serializer.instance
+        reach = self.request.data.get("reach_bills")
+        reach = None if reach is None else reach in (True, "true", "True", "1", 1)
+        if reach is None:
+            before = Customer.objects.nocache().filter(pk=instance.pk).values(*party.PARTY_FIELDS.values()).first() or {}
+            proposed = SimpleNamespace(**{source: serializer.validated_data.get(source, before.get(source))
+                                          for source in party.PARTY_FIELDS.values()})
+            open_bills = party.open_bills(instance)
+            # Only details a bill not yet filed still carries, each named with
+            # what it was and is to be, so the shop knows what it answers for.
+            carried = {field: [old, new] for field, (old, new) in party.changes(before, proposed).items()
+                       if open_bills.filter(**{field: old}).exists()}
+            real = {field: change for field, change in carried.items() if not party.needs_no_asking(field, *change)}
+            if real:
+                carrying = Q()
+                for field, (old, _new) in real.items():
+                    carrying |= Q(**{field: old})
+                bills = open_bills.filter(carrying).count()
+                raise _AskFirst({
+                    "error": f"{bills} bill{' not yet filed carries' if bills == 1 else 's not yet filed carry'} the old "
+                             f"{party.listed([party.NAMES[field] for field in real])}. Say whether it was a mistake "
+                             "(they take the new details) or a change from now on (they keep theirs).",
+                    "needs_choice": True,
+                    "bills": bills,
+                    "changes": {party.PARTY_FIELDS[field]: change for field, change in real.items()},
+                    # Filled in or put right: these reach the bills whatever the
+                    # answer. Not the same detail written another way, which the
+                    # shop didn't change ("Maharashtra" saved as "MAHARASHTRA").
+                    "fills": {party.PARTY_FIELDS[field]: change for field, change in carried.items()
+                              if field not in real and party.is_fill(field, change[0])},
+                })
+        instance._reach_bills = reach
+        super().perform_update(serializer)
+
+    def audit_extra(self, instance):
+        # The bills this edit reached, for its undo to put back (review of B-27).
+        reached = getattr(instance, "_reached_bills", None)
+        return {"_reached_bills": reached} if reached else {}
 
     def perform_create(self, serializer):
         super().perform_create(serializer)
@@ -526,7 +580,16 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
             # out to (B-27) and its heads. By update(), so save() neither copies
             # the target's details nor re-files the heads for its State, as M14
             # did: a dealer's sale turned B2C, an IGST sale CGST + SGST.
-            invoices_transferred = Invoice.objects.filter(customer=source).update(customer=target)
+            # By a bulk update with history (review of D-04): each bill gets a
+            # version and its time, as an edit does, so an admin Revert brings
+            # back the target, not the source this deletes.
+            moving = list(Invoice.objects.nocache().filter(customer=source))
+            moved_at = timezone.now()
+            for inv in moving:
+                inv.customer, inv.updated_at = target, moved_at
+            bulk_update_with_history(moving, Invoice, ["customer", "updated_at"], batch_size=500,
+                                     default_user=request.user if request.user.is_authenticated else None)
+            invoices_transferred = len(moving)
             # Every line follows its own invoice (H6). Moving lines by their
             # customer field left a drifted line on the source's invoice behind
             # and dragged another invoice's stray line along.
@@ -548,7 +611,8 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
                 entity_id=target.pk,
                 entity_name=target.name,
                 user=request.user if request.user and request.user.is_authenticated else None,
-                details=f"Merged '{source_name}' (#{source_id}) into '{target.name}' ({invoices_transferred} invoices transferred)",
+                details=f"Merged '{source_name}' (#{source_id}) into '{target.name}' ({invoices_transferred} invoices transferred)"
+                        + (f"; took {', '.join(MERGE_FILLS[field] for field in sorted(filled))}" if filled else ""),
             )
 
         return Response(
@@ -792,8 +856,17 @@ def _bad_hsn_lines():
             .exclude(hsn_code__regex=r"^ *([0-9]{4}|[0-9]{6}|[0-9]{8}) *$"))
 
 
-# What a merge's target takes from its source when it has none (D-04).
-MERGE_FILLS = ("gst_number", "pan_number", "address", "state_name", "mobile_number", "email")
+class _AskFirst(Exception):
+    """A customer edit that needs the form's word first; its 409 answer."""
+
+    def __init__(self, payload):
+        super().__init__(payload.get("error"))
+        self.payload = payload
+
+
+# What a merge's target takes from its source when it has none (D-04), as the audit log names it.
+MERGE_FILLS = {"gst_number": "GSTIN", "pan_number": "PAN", "address": "address", "state_name": "State",
+               "mobile_number": "mobile number", "email": "email"}
 
 
 def _merge_differences(source, target):
@@ -812,15 +885,35 @@ def _merge_differences(source, target):
 
 
 def _merge_fills(source, target):
-    """The source's details a merge's target has none of. Not a GSTIN of
-    another State than the target's: it would contradict its record."""
+    """The source's details a merge's target has none of. None that would
+    contradict its record: a placeholder for a GSTIN, a GSTIN of another State
+    or PAN than the target's, or a State or PAN the GSTIN it ends with doesn't
+    have, its own or the one it takes (review of D-04)."""
     from billing.tax_rules import state_code
 
     filled = {field: getattr(source, field) for field in MERGE_FILLS
               if (getattr(source, field) or "").strip() and not (getattr(target, field) or "").strip()}
-    if "gst_number" in filled and state_code(target) and clean_gstin(filled["gst_number"])[:2] != state_code(target):
-        del filled["gst_number"]
+    pan = (target.pan_number or "").strip().upper()
+    if "gst_number" in filled:
+        gstin = clean_gstin(filled["gst_number"])
+        if not gstin or (state_code(target) and gstin[:2] != state_code(target)) or (pan and gstin[2:12] != pan):
+            del filled["gst_number"]
+    if own := clean_gstin(target.gst_number) or clean_gstin(filled.get("gst_number")):
+        if "state_name" in filled and state_code(SimpleNamespace(state_name=filled["state_name"])) != own[:2]:
+            del filled["state_name"]
+        if "pan_number" in filled and filled["pan_number"].strip().upper() != own[2:12]:
+            del filled["pan_number"]
     return filled
+
+
+def _supplier_for_credit(invoice, moved):
+    """Whose GSTIN a purchase's input tax rests on: the supplier as on the
+    bill, while it keeps them (B-27); a supplier it moves to, as the save
+    copies them then. A supplier "changed from now on" refused the bill its
+    own credit (review of B-27). None without a supplier."""
+    from billing import party
+
+    return invoice.customer if moved else party.on_bill(invoice)
 
 
 def _supplier_key():
@@ -1140,10 +1233,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         # the lines on file under a new supplier's GSTIN. Other edits to a bill
         # recorded before C1b go through; check_inward_rates lists those.
         new_type = vd.get("type_of_invoice", inst.type_of_invoice)
-        supplier = vd.get("customer", inst.customer)
-        if new_type == INVOICE_TYPE_INWARD and (
-            new_type != inst.type_of_invoice or getattr(supplier, "pk", None) != inst.customer_id
-        ):
+        moved = getattr(vd.get("customer", inst.customer), "pk", None) != inst.customer_id
+        if new_type == INVOICE_TYPE_INWARD and (new_type != inst.type_of_invoice or moved):
+            supplier = vd["customer"] if moved else _supplier_for_credit(inst, False)
             lines = inst.lineitem_set.values("gst_tax_rate", "cgst", "sgst", "igst")
             problem = itc_refusal(getattr(supplier, "gst_number", ""), list(lines))
             if problem:
@@ -1249,6 +1341,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # the row lock serialises them.
             invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
             stored_place = _number_place(invoice)
+            stored_customer = invoice.customer_id
             # 1. Patch invoice-level fields if provided (in-memory only)
             if invoice_data:
                 if "customer" in parties:
@@ -1270,8 +1363,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # C1b, as on create, against the supplier as patched. Nothing has
             # been written yet, so returning here leaves the invoice as it was.
             if invoice.type_of_invoice == INVOICE_TYPE_INWARD:
-                supplier_gstin = invoice.customer.gst_number if invoice.customer_id else ""
-                problem = itc_refusal(supplier_gstin, line_items_data)
+                supplier = _supplier_for_credit(invoice, invoice.customer_id != stored_customer)
+                problem = itc_refusal(getattr(supplier, "gst_number", ""), line_items_data)
                 if problem:
                     return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -3059,7 +3152,15 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                                 setattr(obj, k, None if field.null else "")
                             else:
                                 setattr(obj, k, v)
+                    # A customer's bills: only those its edit reached, put back
+                    # below, and nothing its own save would reach (review of B-27).
+                    obj._leave_bills = model is Customer
                     obj.save(**({"recalc_total": True} if model is Invoice else {}))
+                    put_back = 0
+                    if model is Customer:
+                        from billing import party
+
+                        put_back = party.undo_reach(obj, snap.get("_reached_bills") or {}, entry.changes or {})
                     log = AuditLog.objects.create(
                         action="updated",
                         entity=entry.entity,
@@ -3068,7 +3169,8 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                         user=request.user if request.user.is_authenticated else None,
                         details=f"Reverted via undo to state before: {entry.details}",
                     )
-                    return _undone(Response({"message": f"Reverted {entry.entity}: {entry.entity_name}"}), log)
+                    put_back_note = f"; {put_back} bill{'' if put_back == 1 else 's'} put back" if put_back else ""
+                    return _undone(Response({"message": f"Reverted {entry.entity}: {entry.entity_name}{put_back_note}"}), log)
 
                 elif entry.action == "created":
                     # Delete the created object

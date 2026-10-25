@@ -153,8 +153,10 @@ def find_duplicate(business, invoice_number, supplier=None, invoice_date=None, e
     if supplier is not None:
         kind, value = supplier_key(supplier)
         if kind == "gstin":
-            # As clean_gstin reads it: a GSTIN on file with stray spaces is the same supplier.
-            qs = qs.annotate(supplier_gstin=Upper(Trim("customer__gst_number"))).filter(supplier_gstin=value)
+            # As clean_gstin reads it: a GSTIN on file with stray spaces is the
+            # same supplier. The GSTIN on the bill, as the data-quality count
+            # reads it: the record's may have changed since (B-27).
+            qs = qs.annotate(supplier_gstin=Upper(Trim("party_gstin"))).filter(supplier_gstin=value)
         else:
             qs = qs.filter(customer=supplier)
     start = fy_start(invoice_date) if invoice_date else None

@@ -191,7 +191,9 @@ class InvoiceSerializer(serializers.ModelSerializer):
         # The total is derived from the lines; a PATCH used to persist any
         # figure at all, breaking the invariant every export and GSTR table
         # depends on.
-        read_only_fields = ("total_amount", "workspace_id")
+        # The party as on the bill is copied, never written: a PATCH stored any
+        # GSTIN there unchecked, and the portal file filed it (review of B-27).
+        read_only_fields = ("total_amount", "workspace_id", "party_name", "party_address", "party_gstin", "party_state")
         extra_kwargs = {"source_file": {"write_only": True}, "source_preview": {"write_only": True}}
 
     def get_source_file_url(self, obj):
@@ -287,8 +289,9 @@ class InwardBillListSerializer(serializers.ModelSerializer):
         ]
 
     def get_supplier(self, obj):
+        # As on the bill (B-27): the record may have changed since.
         c = obj.customer
-        return {"id": c.id, "name": c.name, "gst_number": c.gst_number} if c else None
+        return {"id": c.id, "name": obj.party_name or c.name, "gst_number": obj.party_gstin} if c else None
 
     def _lines(self, obj):
         return obj.lineitem_set.all()
