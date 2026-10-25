@@ -63,3 +63,61 @@ class OutwardNumberConstraintTest(BaseAPITestCase):
         }, format="json")
         self.assertEqual(resp.status_code, 409, resp.data)
         self.assertEqual(resp.data["error"], "duplicate_invoice_number")
+
+
+class EditedNumberTest(BaseAPITestCase):
+    """An edited number is stored trimmed, as on create, so "108 " can't sit beside "108" (B-35)."""
+
+    LINES = [{"product_name": "Gold", "hsn_code": "711319", "gst_tax_rate": "0.03",
+              "quantity": "1", "rate": "100", "cgst": "1.5", "sgst": "1.5", "igst": "0",
+              "amount": "103", "unit": "gms"}]
+
+    def setUp(self):
+        super().setUp()
+        self.bill = self._mk("109")
+
+    def _mk(self, number):
+        return Invoice.objects.create(
+            workspace_id=1, business=self.business, customer=self.customer,
+            invoice_number=number, invoice_date="2026-08-01",
+            type_of_invoice=INVOICE_TYPE_OUTWARD, total_amount=0,
+        )
+
+    def _edit(self, number):
+        return self.client.post(
+            reverse("invoice-update-line-items", args=[self.bill.id]),
+            {"invoice": {"invoice_number": number}, "line_items": self.LINES}, format="json")
+
+    def _stored(self):
+        return Invoice.objects.get(pk=self.bill.pk).invoice_number
+
+    def _check(self, number, **extra):
+        return self.client.get(reverse("invoice-check-duplicate"), {
+            "invoice_number": number, "business_id": self.business.id,
+            "type_of_invoice": "outward", "invoice_date": "2026-08-01", **extra}).data
+
+    def test_an_edited_number_is_stored_trimmed(self):
+        r = self._edit(" 110 ")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self._stored(), "110")
+
+    def test_a_taken_number_with_spaces_around_it_is_a_409(self):
+        self._mk("108")
+        r = self._edit("108 ")
+        self.assertEqual(r.status_code, 409, r.data)
+        self.assertEqual(self._stored(), "109")
+
+    def test_a_blank_number_is_refused(self):
+        for blank in ("", "   ", None):
+            r = self._edit(blank)
+            self.assertEqual(r.status_code, 400, repr(blank))
+            self.assertIn("Invoice number", r.data["error"])
+        self.assertEqual(self._stored(), "109")
+
+    def test_the_duplicate_check_reads_a_number_with_spaces_as_trimmed(self):
+        self._mk("108")
+        self.assertTrue(self._check(" 108 ")["exists"])
+
+    def test_the_duplicate_check_can_leave_out_the_bill_being_edited(self):
+        self.assertTrue(self._check("109")["exists"])
+        self.assertFalse(self._check("109", exclude_id=self.bill.id)["exists"])

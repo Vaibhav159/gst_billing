@@ -182,20 +182,23 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // invoice_date, type) instead of just (business, number, today's-FY).
   // Re-runs when type or date changes, so back-dated entries get checked
   // against the *correct* FY and outward/inward can legitimately share a
-  // number.
+  // number. An edit is checked too, leaving out the bill itself (B-35): it
+  // used to fail only at save.
   useEffect(() => {
-    if (mode !== "create" || !form.invoiceNumber || !form.businessId) {
+    const number = form.invoiceNumber.trim();
+    if (!number || !form.businessId) {
       setWarnings(w => { const n = { ...w }; delete n.invoiceNumber; return n; });
       return;
     }
     const t = setTimeout(async () => {
       try {
         const params = new URLSearchParams({
-          invoice_number: form.invoiceNumber,
+          invoice_number: number,
           business_id: form.businessId,
           type_of_invoice: (form.type || "OUTWARD").toLowerCase(),
         });
         if (form.date) params.set("invoice_date", form.date);
+        if (mode === "edit" && id) params.set("exclude_id", id);
         const res = await api.get<any>(`invoices/check_duplicate/?${params.toString()}`);
         if (res.data?.exists) {
           setWarnings(w => ({ ...w, invoiceNumber: res.data.message }));
@@ -205,7 +208,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       } catch {}
     }, 500);
     return () => clearTimeout(t);
-  }, [form.invoiceNumber, form.businessId, form.type, form.date, mode]);
+  }, [form.invoiceNumber, form.businessId, form.type, form.date, mode, id]);
 
   // Date validation, on calendar dates (M20): as Date objects 31 March read as
   // outside the FY in IST, and today before 05:30 as in the future.
@@ -421,11 +424,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   useEffect(() => {
     if (!form.businessId) { setFiledPeriods([]); return; }
     let alive = true;
-    import("@/utils/api").then(({ default: api }) =>
-      api.get<any>(`filed-periods/?business_id=${form.businessId}`)
-        .then((r) => { if (alive) setFiledPeriods(r.data?.results ?? r.data ?? []); })
-        .catch(() => { if (alive) setFiledPeriods([]); })
-    );
+    api.get<any>(`filed-periods/?business_id=${form.businessId}`)
+      .then((r) => { if (alive) setFiledPeriods(r.data?.results ?? r.data ?? []); })
+      .catch(() => { if (alive) setFiledPeriods([]); });
     return () => { alive = false; };
   }, [form.businessId]);
   const lockedPeriodForDate = (() => {
@@ -443,6 +444,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     e.preventDefault();
     if (isSaving) return;
     if (!form.businessId || !form.customerId) { toast({ title: "Missing fields", description: "Select business and customer.", variant: "destructive" }); return; }
+    if (!form.invoiceNumber.trim()) { toast({ title: "Missing invoice number", description: "Enter the invoice number.", variant: "destructive" }); return; }
     if (items.some((it) => !it.productId)) { toast({ title: "Incomplete items", description: "Select a product for all line items.", variant: "destructive" }); return; }
     if (figureProblems.length) { toast({ title: "Check the figures", description: figureProblems[0], variant: "destructive" }); return; }
     setShowReview(true);
@@ -458,6 +460,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
 
     const selectedBiz = effectiveBusinesses.find(b => String(b.id) === String(form.businessId));
     const selectedCust = localCustomers.find(c => String(c.id) === String(form.customerId));
+    const invoiceNumber = form.invoiceNumber.trim();
     // Each line's own name, HSN and rate; heads split in whole paise.
     const invoiceItems = items.map((it) => lineToSave(it, form.isIGST));
 
@@ -472,7 +475,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       const newId = generateId("inv-");
       const newInvoice = {
         id: newId,
-        invoiceNumber: form.invoiceNumber,
+        invoiceNumber,
         invoice_date: form.date,
         customerId: form.customerId,
         customerName: selectedCust?.name || "",
@@ -495,13 +498,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       try {
         const created = await createInvoice(newInvoice);
         clearDraft();
-        toast({ title: "Invoice Created", description: `${form.invoiceNumber} — ${formatCurrency(total)}` });
+        toast({ title: "Invoice Created", description: `${invoiceNumber} — ${formatCurrency(total)}` });
         // Persist a notification so it's discoverable from the bell after the
         // toast dismisses — handy for audit ("did I save invoice 108 today?").
         pushNotification({
           type: "success",
           title: "Invoice created",
-          message: `${form.invoiceNumber} · ${selectedCust?.name || "Customer"} · ${formatCurrency(total)}`,
+          message: `${invoiceNumber} · ${selectedCust?.name || "Customer"} · ${formatCurrency(total)}`,
         });
         const navId = created?.id ? String(created.id) : newId;
         if (isMobile) {
@@ -519,7 +522,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     } else if (id) {
       try {
         await updateInvoice(id, {
-          invoiceNumber: form.invoiceNumber,
+          invoiceNumber,
           invoice_date: form.date,
           customerId: form.customerId,
           customerName: selectedCust?.name || "",
@@ -537,7 +540,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           total,
           updatedAt: new Date().toISOString(),
         });
-        toast({ title: "Invoice Updated", description: `${form.invoiceNumber} — ${formatCurrency(total)}` });
+        toast({ title: "Invoice Updated", description: `${invoiceNumber} — ${formatCurrency(total)}` });
         navigate("/billing/invoice/list");
       } catch (err: any) {
         toast({ title: `Update Failed ${errorTag(err)}`, description: formatApiError(err, "Update failed."), variant: "destructive", duration: 12000 });
