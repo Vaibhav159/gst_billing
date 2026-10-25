@@ -123,6 +123,93 @@ class PortalIssuesTest(BaseAPITestCase):
         self._sale("KGH/2026-27/0123")
         self.assertEqual(self._issues(), [])
 
+    def test_a_number_with_a_character_the_portal_refuses_is_named(self):
+        # Rule 46(b) allows letters, digits, "-" and "/" only (review of C-04).
+        for number, said in (("INV 12", "a space"), ("INV#13", '"#"')):
+            inv = self._sale(number)
+            issue = self._one(self._issues(), invoice_id=inv.id)
+            self.assertIn(said, issue["detail"])
+            self.assertIn('letters, digits, "-" and "/"', issue["detail"])
+
+    def test_a_b2cl_sale_with_cgst_and_sgst_is_named(self):
+        # B2CL files IGST only: CGST + SGST on an inter-state sale over Rs 1 lakh dropped out in silence.
+        far = self._party("JAIPUR WALK-IN", state_name="RAJASTHAN")
+        inv = Invoice.objects.create(
+            workspace_id=1, business=self.business, customer=far, invoice_number="B-1", invoice_date="2026-07-15",
+            type_of_invoice="outward", total_amount=D("154500"))
+        for igst, cgst in (("2250", "0"), ("0", "1125")):
+            LineItem.objects.create(
+                workspace_id=1, customer=far, invoice=inv, product_name="Gold Chain", hsn_code="711311",
+                gst_tax_rate=D("0.03"), quantity=D("75000"), rate=D("1"), unit="gms", amount=D("77250"),
+                cgst=D(cgst), sgst=D(cgst), igst=D(igst))
+        issue = self._one(self._issues(), invoice_id=inv.id)
+        self.assertIn("CGST/SGST", issue["detail"])
+        self.assertIn("B2CL", issue["detail"])
+
+    def test_a_bill_is_named_once_for_one_problem(self):
+        inv = self._sale("H-1", hsn="71131")
+        LineItem.objects.create(
+            workspace_id=1, customer=self.walk_in, invoice=inv, product_name="Silver Chain", hsn_code="71131",
+            gst_tax_rate=D("0.03"), quantity=D("100"), rate=D("100"), unit="gms", amount=D("10300"),
+            cgst=D("150"), sgst=D("150"), igst=D("0"))
+        self.assertEqual(len([i for i in self._issues() if i["invoice_id"] == inv.id]), 1)
+
+    def test_a_bill_with_no_number_gives_its_amount(self):
+        # The only way to tell two such bills apart.
+        inv, numbered = self._sale("", lines=False), self._sale("P-9", lines=False)
+        issues = self._issues()
+        self.assertEqual(self._one(issues, invoice_id=inv.id)["amount"], "10300.00")
+        self.assertIsNone(self._one(issues, invoice_id=numbered.id)["amount"])
+
+    def test_the_file_gives_its_taxable_value_by_table(self):
+        # The tab sets the file's own figures against the books (review of C-03).
+        dealer = self._party("RAIPUR DEALER", gst_number="22CCCCC0000C1Z5", state_name="CHHATTISGARH")
+        far = self._party("JAIPUR WALK-IN", state_name="RAJASTHAN")
+        self._sale("S-1", customer=dealer)
+        self._sale("S-2")
+        big = Invoice.objects.create(
+            workspace_id=1, business=self.business, customer=far, invoice_number="S-3", invoice_date="2026-07-15",
+            type_of_invoice="outward", total_amount=D("154500"))
+        LineItem.objects.create(
+            workspace_id=1, customer=far, invoice=big, product_name="Gold Chain", hsn_code="711311",
+            gst_tax_rate=D("0.03"), quantity=D("150000"), rate=D("1"), unit="gms", amount=D("154500"),
+            cgst=D("0"), sgst=D("0"), igst=D("4500"))
+        self._sale("", lines=True)  # left out: no number
+        meta = self.client.get(reverse("invoice-gstr1-portal-json"),
+                               {"business_id": self.business.id, "month": 7, "year": 2026}).data["meta"]
+        self.assertEqual(meta["taxable_by_table"], {"b2b": 10000.0, "b2cl": 150000.0, "b2cs": 10000.0})
+        self.assertEqual(meta["taxable_total"], 170000.0)
+        self.assertEqual(meta["rows"], 3)
+
+    def test_the_files_b2cs_value_is_its_rows_as_filed(self):
+        # Each row to the paisa: 74,153.834 and 74,244.984 file as 74,153.83 and 74,244.98.
+        far = self._party("JAIPUR WALK-IN", state_name="RAJASTHAN")
+        for number, customer, grams, rate, heads in (("R-1", self.walk_in, "10.238", "7243", ("1112.31", "1112.30", "0")),
+                                                     ("R-2", far, "10.252", "7242", ("0", "0", "2227.35"))):
+            inv = Invoice.objects.create(
+                workspace_id=1, business=self.business, customer=customer, invoice_number=number,
+                invoice_date="2026-07-15", type_of_invoice="outward", total_amount=D("76378.45"))
+            LineItem.objects.create(
+                workspace_id=1, customer=customer, invoice=inv, product_name="Gold Chain", hsn_code="711311",
+                gst_tax_rate=D("0.03"), quantity=D(grams), rate=D(rate), unit="gms", amount=D("76378.45"),
+                cgst=D(heads[0]), sgst=D(heads[1]), igst=D(heads[2]))
+        meta = self.client.get(reverse("invoice-gstr1-portal-json"),
+                               {"business_id": self.business.id, "month": 7, "year": 2026}).data["meta"]
+        self.assertEqual(meta["taxable_by_table"]["b2cs"], 148398.81)
+
+    def test_the_export_links_each_b2cl_sale_by_its_id(self):
+        far = self._party("JAIPUR WALK-IN", state_name="RAJASTHAN")
+        big = Invoice.objects.create(
+            workspace_id=1, business=self.business, customer=far, invoice_number="51", invoice_date="2026-07-15",
+            type_of_invoice="outward", total_amount=D("154500"))
+        LineItem.objects.create(
+            workspace_id=1, customer=far, invoice=big, product_name="Gold Chain", hsn_code="711311",
+            gst_tax_rate=D("0.03"), quantity=D("150000"), rate=D("1"), unit="gms", amount=D("154500"),
+            cgst=D("0"), sgst=D("0"), igst=D("4500"))
+        r = self.client.get(reverse("invoice-gstr-export"),
+                            {"business_id": self.business.id, "start_date": "2026-07-01", "end_date": "2026-07-31"})
+        self.assertEqual([v["id"] for e in r.data["gstr1"]["b2cl"] for v in e["inv"]], [big.id])
+
     def test_a_gap_in_the_numbers_points_at_the_months_bills(self):
         self._sale("40")
         self._sale("95")
@@ -161,6 +248,23 @@ class DataQualityTest(BaseAPITestCase):
         self.assertEqual(self._quality()["duplicate_invoice_groups"], 0)
         listed = self.client.get(reverse("invoice-list"), {"dups": "1"}).data["results"]
         self.assertEqual(listed, [])
+
+    def test_two_suppliers_with_no_gstin_are_two_suppliers(self):
+        a = Customer.objects.create(workspace_id=1, name="LOCAL KARIGAR")
+        b = Customer.objects.create(workspace_id=1, name="OTHER KARIGAR")
+        self._bill("1", "inward", a)
+        self._bill("1", "inward", b)
+        self.assertEqual(self._quality()["duplicate_invoice_groups"], 0)
+        self.assertEqual(self.client.get(reverse("invoice-list"), {"dups": "1"}).data["results"], [])
+
+    def test_one_gstin_on_two_records_is_one_supplier(self):
+        # Two import paths can make two records for one registration (review of C-33).
+        a = Customer.objects.create(workspace_id=1, name="SHREE GEMS", gst_number="22EEEEE0000E1Z5")
+        b = Customer.objects.create(workspace_id=1, name="SHREE GEMS RAIPUR", gst_number=" 22eeeee0000e1z5 ")
+        self._bill("1", "inward", a)
+        self._bill("1", "inward", b)
+        self.assertEqual(self._quality()["duplicate_invoice_groups"], 1)
+        self.assertEqual(len(self.client.get(reverse("invoice-list"), {"dups": "1"}).data["results"]), 2)
 
     def test_one_suppliers_bill_1_twice_is_a_duplicate(self):
         self._bill("1", "inward", self.customer)

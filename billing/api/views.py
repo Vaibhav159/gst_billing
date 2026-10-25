@@ -47,7 +47,7 @@ from billing.services import gstr1
 from billing.services.ai_import import create_from_ai
 from billing.services.bulk_import import run_bulk_import
 from billing.services.line_items import build_line_items
-from billing.tax_rules import GSTIN_SHAPE, itc_refusal
+from billing.tax_rules import GSTIN_SHAPE, clean_gstin, itc_refusal
 from billing.utils import (
     AIInvoiceProcessingError,
     AIInvoiceProcessor,
@@ -774,11 +774,17 @@ def _bad_hsn_lines():
 
 def _supplier_key():
     """A purchase's supplier, for telling duplicates: two suppliers may both
-    number a bill "1" (C-33). None for a sale, whose number is the firm's."""
+    number a bill "1" (C-33). By GSTIN, or the record when it has none, as
+    inward_bills_service.supplier_key has it: one registration on two records
+    is one supplier (review of C-33). None for a sale, whose number is the firm's."""
     from django.db.models import Case, When
+    from django.db.models.functions import Upper
+    from django.db.models.lookups import Regex
 
-    return Case(When(type_of_invoice=INVOICE_TYPE_INWARD, then=F("customer_id")), default=None,
-                output_field=IntegerField())
+    gstin = Trim("customer__gst_number")
+    by_gstin = Case(When(Regex(gstin, GSTIN_SHAPE), then=Upper(gstin)),
+                    default=Concat(Value("id:"), Cast("customer_id", CharField())), output_field=CharField())
+    return Case(When(type_of_invoice=INVOICE_TYPE_INWARD, then=by_gstin), default=None, output_field=CharField())
 
 
 def _number_place(invoice):
@@ -954,12 +960,14 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             from collections import defaultdict
             buckets = defaultdict(list)
             for inv in queryset.values("id", "business_id", "invoice_number", "invoice_date", "type_of_invoice",
-                                       "customer_id"):
+                                       "customer_id", "customer__gst_number"):
                 d = inv["invoice_date"]
                 if not d or not inv["invoice_number"]:
                     continue
                 fy = d.year if d.month >= 4 else d.year - 1
-                supplier = inv["customer_id"] if inv["type_of_invoice"] == INVOICE_TYPE_INWARD else None
+                # By GSTIN, or the record without one, as the count (review of C-33).
+                supplier = (clean_gstin(inv["customer__gst_number"]) or f"id:{inv['customer_id']}"
+                            if inv["type_of_invoice"] == INVOICE_TYPE_INWARD else None)
                 key = (inv["business_id"], inv["invoice_number"], fy, inv["type_of_invoice"], supplier)
                 buckets[key].append(inv["id"])
             dup_ids = [i for ids in buckets.values() if len(ids) > 1 for i in ids]

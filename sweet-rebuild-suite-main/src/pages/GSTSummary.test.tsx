@@ -453,10 +453,16 @@ describe("the GSTR-1 tab (C-03, C-04, C-18)", () => {
   const september = () => {
     EXPORT.gstr1 = {
       b2b: [{ ctin: "24TYDPZ8035S1ZX", inv: [{ inum: "48", idt: "09-09-2026", val: 319320, itms: [{ num: 1, itm_det: { txval: 310019.42, rt: 3, camt: 0, samt: 0, iamt: 9300.58 } }] }] }],
-      b2cl: [{ pos: "19", inv: [{ inum: "51", idt: "14-09-2026", val: 163165.15, itms: [{ num: 1, itm_det: { txval: 158412.77, rt: 3, iamt: 4752.38 } }] }] }],
+      b2cl: [{ pos: "19", inv: [{ id: 601, inum: "51", idt: "14-09-2026", val: 163165.15, itms: [{ num: 1, itm_det: { txval: 158412.77, rt: 3, iamt: 4752.38 } }] }] }],
       b2cs: [{ sply_ty: "INTRA", pos: "08", rt: 3, txval: 52701, camt: 790.52, samt: 790.51, iamt: 0 }],
       hsn: {},
     };
+    fileHolds(310019.42, 158412.77, 52701, 3);
+  };
+  // The portal file's own taxable value by table, and its rows.
+  const fileHolds = (b2b: number, b2cl: number, b2cs: number, rows: number) => {
+    Object.assign(PORTAL.meta, {
+      taxable_by_table: { b2b, b2cl, b2cs }, taxable_total: Math.round((b2b + b2cl + b2cs) * 100) / 100, rows });
   };
   const openTab = async (outwardTaxable: number) => {
     const perFirm = summary(zero, zero, zero);
@@ -467,53 +473,118 @@ describe("the GSTR-1 tab (C-03, C-04, C-18)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sep" }));
     return screen.findByRole("heading", { name: "GSTR-1 — Outward Supplies" });
   };
+  const totals = async () => (await screen.findByText(/^Taxable value (in the portal file|by table)$/)).closest("section") as HTMLElement;
 
-  it("lists every B2CL sale, with its place of supply and figures", async () => {
+  it("lists every B2CL sale, with its place of supply and figures, linked by its id", async () => {
     september();
     await openTab(521133.19);
-    const table = (await screen.findByText(/^B2CL — unregistered, other State, over ₹1 lakh/)).parentElement?.parentElement as HTMLElement;
+    const table = (await screen.findByText(/^B2CL — unregistered, other State, over ₹1 lakh/)).closest("section") as HTMLElement;
     const row = within(table).getByRole("link", { name: "51" }).closest("tr") as HTMLElement;
-    expect(within(table).getByRole("link", { name: "51" })).toHaveAttribute("href", "/billing/invoice/aarav-jewellers/2026-27/51");
+    // By id: a purchase numbered 51 too would open a picker by number (review of C-03).
+    expect(within(table).getByRole("link", { name: "51" })).toHaveAttribute("href", "/billing/invoice/601");
     for (const text of [formatDate("2026-09-14"), "19 · West Bengal", "3%", "₹1,58,412.77", "₹4,752.38", "₹1,63,165.15"]) {
       expect(within(row).getByText(text)).toBeInTheDocument();
     }
+    // The mockup's "New" marked what was new in it, not for the page to keep.
+    expect(screen.queryByText("New")).toBeNull();
   });
 
-  it("adds the tables up to the month's outward taxable value", async () => {
+  it("sets the portal file's own taxable value against the month's", async () => {
     september();
     await openTab(521133.19);
-    const totals = (await screen.findByText("Taxable value by table")).closest("section") as HTMLElement;
-    expect(within(totals).getByText("₹3,10,019.42")).toBeInTheDocument();
-    expect(within(totals).getByText("₹1,58,412.77")).toBeInTheDocument();
-    expect(within(totals).getByText("₹52,701.00")).toBeInTheDocument();
-    expect(within(totals).getByText("₹5,21,133.19")).toBeInTheDocument();
-    expect(within(totals).getByText("Matches September's outward taxable value, ₹5,21,133.19")).toBeInTheDocument();
+    const section = await totals();
+    expect(within(section).getByText("Taxable value in the portal file")).toBeInTheDocument();
+    for (const text of ["₹3,10,019.42", "₹1,58,412.77", "₹52,701.00", "₹5,21,133.19"]) expect(within(section).getByText(text)).toBeInTheDocument();
+    expect(await within(section).findByText("Matches September's outward taxable value, ₹5,21,133.19")).toBeInTheDocument();
   });
 
-  it("says by how much the tables fall short of the month", async () => {
+  it("says by how much the portal file falls short, and where to look", async () => {
+    // A ₹11,133.19 bill with no number: in the books, out of the file.
     september();
-    await openTab(531133.19);
-    const totals = (await screen.findByText("Taxable value by table")).closest("section") as HTMLElement;
-    expect(within(totals).getByText(/₹10,000.00 short of September's outward taxable value, ₹5,31,133.19/)).toBeInTheDocument();
+    fileHolds(310019.42, 158412.77, 41567.81, 3);
+    await openTab(521133.19);
+    const section = await totals();
+    expect(await within(section).findByText(
+      "₹11,133.19 short of September's outward taxable value, ₹5,21,133.19: see what the portal file leaves out, above.")).toBeInTheDocument();
+  });
+
+  it("allows a paisa a row: the file rounds each row", async () => {
+    september();
+    fileHolds(310019.42, 158412.77, 52700.98, 3);
+    await openTab(521133.19);
+    expect(await within(await totals()).findByText(/^Matches September's outward taxable value/)).toBeInTheDocument();
+  });
+
+  it("gives no verdict when the month's figures fail", async () => {
+    september();
+    fileHolds(310019.42, 158412.77, 41567.81, 3);
+    await openTab(521133.19);
+    get.mockImplementation((url: string) => (String(url).startsWith("invoices/gst_summary")
+      ? Promise.reject(new Error("offline")) : Promise.resolve({ data: String(url).startsWith("invoices/gstr1-portal-json") ? PORTAL : String(url).startsWith("invoices/gstr_export") ? EXPORT : {} })));
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await screen.findAllByText("Couldn't load: try again");
+    const section = await totals();
+    expect(within(section).queryByText(/Matches|short of|over /)).toBeNull();
+  });
+
+  it("gives the tables' figures for a year, with no verdict, and says why the portal file needs a month", async () => {
+    september();
+    const perFirm = summary(zero, zero, zero);
+    perFirm.rate_slabs.outward = [{ rate: 3, taxable: 521133.19, cgst: 0, sgst: 0, igst: 0, total: 521133.19, invoice_count: 3 }] as never;
+    answer(perFirm);
+    renderPage("/billing/gst-summary?tab=gstr1");
+    pickFirm();
+    const section = await totals();
+    expect(within(section).getByText("Taxable value by table")).toBeInTheDocument();
+    expect(within(section).getByText("₹5,21,133.19")).toBeInTheDocument();
+    expect(within(section).queryByText(/Matches|short of/)).toBeNull();
+    expect(screen.getByText("Pick one firm and one month for the portal file.")).toBeInTheDocument();
   });
 
   it("names what the portal file leaves out, and what to check, with where to fix each", async () => {
     PORTAL.meta.issues = [
-      { level: "skipped", title: "AUDIT-C-OUT-002", detail: "has no items, so it can't be filed", invoice_id: 12, date: "2026-09-03", customer_id: null, link: "bill" },
-      { level: "check", title: "61", detail: "SHREE TRADERS's GSTIN 08AABCS1429B1Z isn't a GSTIN", invoice_id: 61, date: "2026-09-20", customer_id: 5, link: "customer" },
-      { level: "check", title: "Table 13", detail: "numbers 40 to 95 leave 54 unused", invoice_id: null, date: null, customer_id: null, link: "bills" },
+      { level: "skipped", title: "AUDIT-C-OUT-002", detail: "has no items, so it can't be filed", invoice_id: 12, date: "2026-09-03", customer_id: null, link: "bill", amount: null },
+      { level: "skipped", title: "Bill with no number", detail: "missing invoice number or date, so it can't be filed", invoice_id: 14, date: "2026-09-09", customer_id: null, link: "bill", amount: "4120.00" },
+      { level: "check", title: "61", detail: "SHREE TRADERS's GSTIN 08AABCS1429B1Z isn't a GSTIN", invoice_id: 61, date: "2026-09-20", customer_id: 5, link: "customer", amount: null },
+      { level: "check", title: "Table 13", detail: "numbers 40 to 95 leave 54 unused", invoice_id: null, date: null, customer_id: null, link: "bills", amount: null },
     ];
     september();
     await openTab(521133.19);
-    const left = (await screen.findByText("Left out of the portal file (1)")).closest("section") as HTMLElement;
-    expect(within(left).getByText("AUDIT-C-OUT-002")).toBeInTheDocument();
+    const left = (await screen.findByText("Left out of the portal file (2)")).closest("section") as HTMLElement;
     expect(within(left).getByText((_, el) => el?.tagName === "SPAN"
       && el.textContent === `AUDIT-C-OUT-002 · ${formatDate("2026-09-03")} — has no items, so it can't be filed`)).toBeInTheDocument();
-    expect(within(left).getByRole("link", { name: "Open bill" })).toHaveAttribute("href", "/billing/invoice/12");
+    // A bill with no number is told apart by its amount.
+    expect(within(left).getByText((_, el) => el?.tagName === "SPAN"
+      && el.textContent === `Bill with no number · ${formatDate("2026-09-09")} · ₹4,120.00 — missing invoice number or date, so it can't be filed`)).toBeInTheDocument();
+    // Each link names its bill (review of C-04).
+    expect(within(left).getByRole("link", { name: "Open bill AUDIT-C-OUT-002" })).toHaveAttribute("href", "/billing/invoice/12");
     const check = screen.getByText("In the file, but check before uploading (2)").closest("section") as HTMLElement;
-    expect(within(check).getByRole("link", { name: "Open customer" })).toHaveAttribute("href", "/billing/customer/5");
-    expect(within(check).getByRole("link", { name: "See bills" })).toHaveAttribute(
+    expect(within(check).getByRole("link", { name: "Open the customer on bill 61" })).toHaveAttribute("href", "/billing/customer/5");
+    expect(within(check).getByRole("link", { name: "See the month's bills" })).toHaveAttribute(
       "href", "/billing/invoice/list?business_id=1&start_date=2026-09-01&end_date=2026-09-30&type=outward");
+  });
+
+  it("says so when nothing is left out", async () => {
+    september();
+    await openTab(521133.19);
+    expect(await screen.findByText("Nothing left out of the portal file, and nothing to check.")).toBeInTheDocument();
+  });
+
+  it("says why the portal file can't be checked", async () => {
+    // A failed check looked like a clean month (review of C-04).
+    september();
+    const perFirm = summary(zero, zero, zero);
+    answer(perFirm);
+    const answered = get.getMockImplementation()!;
+    get.mockImplementation((url: string) => (String(url).startsWith("invoices/gstr1-portal-json")
+      ? Promise.reject({ response: { data: { error: "Business 'AARAV JEWELLERS' has no 15-character GSTIN — set it before generating a portal file." } } })
+      : answered(url)));
+    renderPage("/billing/gst-summary?tab=gstr1");
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    expect(await screen.findByText(
+      "Couldn't check the portal file: Business 'AARAV JEWELLERS' has no 15-character GSTIN — set it before generating a portal file.")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing left out of the portal file, and nothing to check.")).toBeNull();
   });
 
   it("makes the portal file the main button, and says the raw JSON isn't for upload", async () => {
@@ -522,6 +593,7 @@ describe("the GSTR-1 tab (C-03, C-04, C-18)", () => {
     expect(screen.getByRole("button", { name: /Portal JSON/ })).toHaveClass("premium-btn-primary");
     expect(screen.getByRole("button", { name: /Raw data \(not for upload\)/ })).not.toHaveClass("premium-btn-primary");
     expect(screen.queryByRole("button", { name: /^Download JSON$/ })).toBeNull();
+    expect(screen.queryByText("Pick one firm and one month for the portal file.")).toBeNull();
     for (const tab of ["GSTR-3B (Tax)", "GSTR-2B (Inward)"]) {
       fireEvent.click(screen.getByRole("button", { name: tab }));
       expect(await screen.findByRole("button", { name: /Raw data \(not for upload\)/ }), tab).toBeInTheDocument();
@@ -545,27 +617,30 @@ describe("the GSTR-1 tab (C-03, C-04, C-18)", () => {
 
   it("drops a month's issues once the period is no longer one month", async () => {
     PORTAL.meta.issues = [
-      { level: "skipped", title: "AUDIT-C-OUT-002", detail: "has no items, so it can't be filed", invoice_id: 12, date: "2026-09-03", customer_id: null, link: "bill" },
+      { level: "skipped", title: "AUDIT-C-OUT-002", detail: "has no items, so it can't be filed", invoice_id: 12, date: "2026-09-03", customer_id: null, link: "bill", amount: null },
     ];
     september();
     await openTab(521133.19);
     await screen.findByText("Left out of the portal file (1)");
     fireEvent.click(screen.getAllByRole("button", { name: "All" })[0]);
     // Once the year's figures are in: the tab shows a loader while they come.
-    await screen.findByText(/FY 2026-27's outward taxable value/);
+    await screen.findByText("Taxable value by table");
     expect(screen.queryByText("Left out of the portal file (1)")).toBeNull();
   });
 
-  it("lists what the download found, and says where", async () => {
+  const download = () => {
     URL.createObjectURL = vi.fn(() => "blob:portal") as never;
     URL.revokeObjectURL = vi.fn();
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  };
+  const emptied = { level: "skipped", title: "P-9", detail: "has no items, so it can't be filed", invoice_id: 9, date: "2026-09-21", customer_id: null, link: "bill", amount: null };
+
+  it("lists what the download found, and says where", async () => {
+    download();
     september();
     await openTab(521133.19);
     // A bill was emptied since the tab asked: the download finds it.
-    PORTAL.meta.issues = [
-      { level: "skipped", title: "P-9", detail: "has no items, so it can't be filed", invoice_id: 9, date: "2026-09-21", customer_id: null, link: "bill" },
-    ];
+    PORTAL.meta.issues = [emptied];
     PORTAL.meta.skipped = ["P-9: has no items, so it can't be filed"];
     try {
       fireEvent.click(screen.getByRole("button", { name: /Portal JSON/ }));
@@ -578,24 +653,89 @@ describe("the GSTR-1 tab (C-03, C-04, C-18)", () => {
     }
   });
 
-  it("links a January B2CL sale under its own financial year", async () => {
-    EXPORT.gstr1 = { ...BLANK_GSTR1,
-      b2cl: [{ pos: "19", inv: [{ inum: "77", idt: "15-01-2027", val: 154500, itms: [{ num: 1, itm_det: { txval: 150000, rt: 3, iamt: 4500 } }] }] }] };
-    await openTab(150000);
-    expect(await screen.findByRole("link", { name: "77" })).toHaveAttribute("href", "/billing/invoice/aarav-jewellers/2026-27/77");
-  });
-
-  it("names the year the tables add up to, for a year", async () => {
+  // September's check answers only when told to, after the page has gone on to October.
+  const lateSeptember = async () => {
     september();
-    const perFirm = summary(zero, zero, zero);
-    perFirm.rate_slabs.outward = [{ rate: 3, taxable: 521133.19, cgst: 0, sgst: 0, igst: 0, total: 521133.19, invoice_count: 3 }] as never;
-    answer(perFirm);
+    answer(summary(zero, zero, zero));
+    const answered = get.getMockImplementation()!;
+    let settle: { resolve: (value: unknown) => void; reject: (reason: unknown) => void } | null = null;
+    get.mockImplementation((url: string) => (String(url).startsWith("invoices/gstr1-portal-json") && String(url).includes("month=9")
+      ? new Promise((resolve, reject) => { settle = { resolve, reject }; }) : answered(url)));
     renderPage("/billing/gst-summary?tab=gstr1");
     pickFirm();
-    expect(await screen.findByText("Matches FY 2026-27's outward taxable value, ₹5,21,133.19")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    await waitFor(() => expect(settle).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await screen.findByText("Nothing left out of the portal file, and nothing to check.");
+    return settle!;
+  };
+
+  it("keeps an earlier month's late answer off the next month", async () => {
+    (await lateSeptember()).resolve({ data: { file: {}, meta: { ...PORTAL.meta, issues: [emptied] } } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("P-9")).toBeNull();
+  });
+
+  it("keeps an earlier month's late failure off the next month", async () => {
+    (await lateSeptember()).reject({ response: { data: { error: "late" } } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText(/Couldn't check the portal file/)).toBeNull();
+  });
+
+  it("drops the reason a check failed once another month's check works", async () => {
+    september();
+    answer(summary(zero, zero, zero));
+    const answered = get.getMockImplementation()!;
+    get.mockImplementation((url: string) => (String(url).startsWith("invoices/gstr1-portal-json") && String(url).includes("month=9")
+      ? Promise.reject({ response: { data: { error: "no GSTIN" } } }) : answered(url)));
+    renderPage("/billing/gst-summary?tab=gstr1");
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    await screen.findByText("Couldn't check the portal file: no GSTIN");
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await screen.findByText("Nothing left out of the portal file, and nothing to check.");
+    expect(screen.queryByText(/Couldn't check the portal file/)).toBeNull();
+  });
+
+  it("gives no verdict while the month's figures are coming, nor the file's figures before they come", async () => {
+    september();
+    fileHolds(310019.42, 158412.77, 41567.81, 3);
+    await openTab(521133.19);
+    await within(await totals()).findByText(/short of September's/);
+    const answered = get.getMockImplementation()!;
+    let landFile: (value: unknown) => void = () => {};
+    get.mockImplementation((url: string) => (String(url).startsWith("invoices/gst_summary") ? new Promise(() => {})
+      : String(url).startsWith("invoices/gstr1-portal-json") ? new Promise((resolve) => { landFile = resolve; }) : answered(url)));
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await waitFor(() => expect(portalAsks().some((url) => url.includes("month=10"))).toBe(true));
+    expect(screen.queryByText("Taxable value in the portal file")).toBeNull();
+    landFile({ data: PORTAL });
+    const section = await totals();
+    expect(within(section).getByText("Taxable value in the portal file")).toBeInTheDocument();
+    expect(within(section).queryByText(/Matches|short of|over /)).toBeNull();
+  });
+
+  it("keeps a download's list off another month it lands on", async () => {
+    // Downloaded for September, switched to October before it came (review of C-04).
+    download();
+    september();
+    await openTab(521133.19);
+    await screen.findByText("Nothing left out of the portal file, and nothing to check.");
+    let land: (value: unknown) => void = () => {};
+    const answered = get.getMockImplementation()!;
+    get.mockImplementationOnce(() => new Promise((resolve) => { land = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: /Portal JSON/ }));
+    get.mockImplementation(answered);
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await waitFor(() => expect(portalAsks().some((url) => url.includes("month=10"))).toBe(true));
+    land({ data: { file: {}, meta: { ...PORTAL.meta, issues: [emptied], skipped: ["P-9: has no items, so it can't be filed"] } } });
+    await screen.findByText("Nothing left out of the portal file, and nothing to check.");
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(screen.queryByText("P-9")).toBeNull();
+    // The file still downloads; the toast doesn't send anyone to a list that isn't there.
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringMatching(/1 item to look at\.$/) }));
   });
 });
-
 describe("filing readiness and ITC aging (C-20)", () => {
   const aging = { buckets: { fresh: { label: "≤ 60 days to cutoff", count: 36, tax: 1147755 }, warning: { count: 0, tax: 0 },
     stale: { count: 0, tax: 0 }, expired: { count: 0, tax: 0 } },

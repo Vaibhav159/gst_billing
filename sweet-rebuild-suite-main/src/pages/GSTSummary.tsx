@@ -3,7 +3,7 @@ import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 import { format } from "date-fns";
 import { formatCompactCurrency, formatChartK, formatDate } from "@/utils/mockData";
-import { businessSlug, fetchAllPages, useBusinesses } from "@/hooks/useDataStore";
+import { fetchAllPages, useBusinesses } from "@/hooks/useDataStore";
 import { STATE_CODES } from "@/utils/taxRules";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
@@ -112,25 +112,55 @@ function useGSTSummary(bizFilter: string, startDate: string, endDate: string, ve
 type PortalIssue = {
   level: "skipped" | "check"; title: string; detail: string; date: string | null;
   invoice_id: number | null; customer_id: number | null; link: "bill" | "customer" | "bills";
+  // A bill with no number, told apart by its amount.
+  amount?: string | null;
 };
 
-/** The parts of the portal file's invoices the GSTR-1 tab reads (C-03). */
-type PortalInvoice = { inum: string; idt: string; val: number; itms: { itm_det: { txval: number; rt: number; iamt: number } }[] };
+/** The parts of the export's invoices the GSTR-1 tab reads (C-03). */
+type PortalInvoice = { id?: number; inum: string; idt: string; val: number; itms: { itm_det: { txval: number; rt: number; iamt: number } }[] };
 
-/** The portal file's issues for one firm and month, asked when the GSTR-1 tab shows (C-04). */
-function usePortalIssues(enabled: boolean, bizFilter: string, year: number, month: number) {
-  const [issues, setIssues] = useState<PortalIssue[] | null>(null);
+type PortalMeta = {
+  issues?: PortalIssue[]; taxable_by_table?: { b2b: number; b2cl: number; b2cs: number }; taxable_total?: number; rows?: number;
+};
+/** What the portal file holds for one firm and month: its issues (C-04), and its own taxable value by table (C-03). */
+type PortalCheck = { issues: PortalIssue[]; byTable: { b2b: number; b2cl: number; b2cs: number }; total: number; rows: number };
+
+const portalCheckOf = (meta: PortalMeta | undefined): PortalCheck => ({
+  issues: meta?.issues ?? [],
+  byTable: meta?.taxable_by_table ?? { b2b: 0, b2cl: 0, b2cs: 0 },
+  total: meta?.taxable_total ?? 0,
+  rows: meta?.rows ?? 0,
+});
+
+/**
+ * The portal file's check for one firm and month, asked when the GSTR-1 tab shows. `failed` is the server's reason
+ * when it can't build the file. Each ask, the tab's or a download's, takes a turn and only the latest one's answer
+ * shows: a download that lands after the period changed listed September's bills under October (review of C-04).
+ */
+function usePortalCheck(enabled: boolean, bizFilter: string, year: number, month: number) {
+  const [check, setCheck] = useState<PortalCheck | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const turn = useRef(0);
   useEffect(() => {
-    setIssues(null);
+    const mine = ++turn.current;
+    setCheck(null);
+    setFailed(null);
     if (!enabled || !localStorage.getItem("gst_access_token")) return;
-    let alive = true;
-    api.get<{ meta?: { issues?: PortalIssue[] } }>(`invoices/gstr1-portal-json/?business_id=${bizFilter}&month=${month}&year=${year}`)
-      .then((r) => { if (alive) setIssues(r.data?.meta?.issues ?? []); })
-      // No panel then; the download says what failed. Clearing here could wipe what a download just listed.
-      .catch(() => {});
-    return () => { alive = false; };
+    api.get<{ meta?: PortalMeta }>(`invoices/gstr1-portal-json/?business_id=${bizFilter}&month=${month}&year=${year}`)
+      .then((r) => { if (turn.current === mine) setCheck(portalCheckOf(r.data?.meta)); })
+      .catch((e) => { if (turn.current === mine) setFailed(e?.response?.data?.error || "the server didn't answer"); });
   }, [enabled, bizFilter, year, month]);
-  return { issues, setIssues };
+  /** A turn for a download: hand its meta to the result, which shows it unless the tab has moved on (then false). */
+  const take = () => {
+    const mine = ++turn.current;
+    return (meta: PortalMeta | undefined) => {
+      if (turn.current !== mine) return false;
+      setCheck(portalCheckOf(meta));
+      setFailed(null);
+      return true;
+    };
+  };
+  return { check, failed, take };
 }
 
 /** Fetch dashboard stats for the monthly tax-trend chart */
@@ -392,13 +422,14 @@ export default function GSTSummary() {
   const [portalBusy, setPortalBusy] = useState(false);
   const portalYear = monthIdx < 9 ? fyStart : fyStart + 1;
   const portalMonth = monthIdx < 9 ? monthIdx + 4 : monthIdx - 8;
-  const { issues: portalIssues, setIssues: setPortalIssues } = usePortalIssues(
+  const { check: portalCheck, failed: portalFailed, take: takePortalCheck } = usePortalCheck(
     activeTab === "gstr1" && portalReady, bizFilter, portalYear, portalMonth);
   const handleDownloadPortalJSON = async () => {
     if (!portalReady || portalBusy) return;
     const y = monthIdx < 9 ? fyStart : fyStart + 1;
     const m = monthIdx < 9 ? monthIdx + 4 : monthIdx - 8;
     setPortalBusy(true);
+    const show = takePortalCheck();
     try {
       const res = await api.get<any>(`invoices/gstr1-portal-json/?business_id=${bizFilter}&month=${m}&year=${y}`);
       const { file, meta } = res.data;
@@ -409,11 +440,11 @@ export default function GSTSummary() {
       URL.revokeObjectURL(url);
       const c = meta.invoice_counts;
       const issues = (meta.skipped?.length || 0) + (meta.warnings?.length || 0);
-      // Named on the GSTR-1 tab, each with where to fix it (C-04).
-      setPortalIssues(meta.issues ?? []);
+      // Named on the GSTR-1 tab, each with where to fix it (C-04), unless the tab has moved to another period.
+      const listed = show(meta);
       toast({
         title: "Portal JSON ready",
-        description: `${c.b2b} B2B, ${c.b2cl} B2CL, ${c.b2cs} B2C invoices — upload on the portal via Returns → GSTR-1 → Prepare Offline${issues ? `. ${pluralize(issues, "item")} to look at: listed on the GSTR-1 tab.` : ""}`,
+        description: `${c.b2b} B2B, ${c.b2cl} B2CL, ${c.b2cs} B2C invoices — upload on the portal via Returns → GSTR-1 → Prepare Offline${issues ? `. ${pluralize(issues, "item")} to look at${listed ? ": listed on the GSTR-1 tab" : ""}.` : ""}`,
       });
     } catch (e: any) {
       toast({ title: "Export failed", description: e?.response?.data?.error || "Could not build the portal file", variant: "destructive" });
@@ -1108,9 +1139,11 @@ export default function GSTSummary() {
                     <button onClick={() => handleDownloadJSON("gstr1")} className="premium-btn-ghost text-[12px] h-9"><FileJson className="w-3.5 h-3.5" /> Raw data (not for upload)</button>
                   </div>
                 </div>
+                {/* The reason was only in the button's tooltip, which phones don't show. */}
+                {!portalReady && <p className="text-[12px] text-muted-foreground">Pick one firm and one month for the portal file.</p>}
                 {/* What the portal file leaves out, and what to check before uploading it, with where to fix each (C-04). */}
                 {(["skipped", "check"] as const).map((level) => {
-                  const list = (portalIssues || []).filter((i) => i.level === level);
+                  const list = (portalCheck?.issues || []).filter((i) => i.level === level);
                   if (!list.length) return null;
                   const tone = level === "skipped" ? "border-destructive/45 bg-destructive/[0.08] text-destructive" : "border-warning/45 bg-warning/[0.08] text-warning";
                   return (
@@ -1121,11 +1154,14 @@ export default function GSTSummary() {
                       </h4>
                       {list.map((i, n) => (
                         <div key={n} className="flex justify-between gap-4 text-[13px] leading-relaxed text-foreground">
-                          <span><b>{i.title}</b>{i.date ? ` · ${formatDate(i.date)}` : ""} — {i.detail}</span>
+                          <span><b>{i.title}</b>{i.date ? ` · ${formatDate(i.date)}` : ""}{i.amount ? ` · ${formatMoney(Number(i.amount))}` : ""} — {i.detail}</span>
                           <RouterLink
                             to={i.link === "customer" ? `/billing/customer/${i.customer_id}`
                               : i.link === "bills" ? `/billing/invoice/list?business_id=${bizFilter}&start_date=${startDate}&end_date=${endDate}&type=outward`
                               : `/billing/invoice/${i.invoice_id}`}
+                            // Named after its bill: a list of "Open bill" links read the same (review of C-04).
+                            aria-label={i.link === "customer" ? `Open the customer on bill ${i.title}`
+                              : i.link === "bills" ? "See the month's bills" : `Open bill ${i.title}`}
                             className="text-primary hover:underline whitespace-nowrap shrink-0"
                           >
                             {i.link === "customer" ? "Open customer" : i.link === "bills" ? "See bills" : "Open bill"}
@@ -1135,6 +1171,13 @@ export default function GSTSummary() {
                     </section>
                   );
                 })}
+                {/* A check that failed looked like a clean month (review of C-04). */}
+                {portalReady && portalFailed && (
+                  <p className="flex items-center gap-2 text-[13px] text-warning"><AlertTriangle className="w-4 h-4 shrink-0" />{`Couldn't check the portal file: ${portalFailed}`}</p>
+                )}
+                {portalReady && portalCheck && portalCheck.issues.length === 0 && (
+                  <p className="flex items-center gap-2 text-[13px] text-success"><CheckCircle2 className="w-4 h-4 shrink-0" />Nothing left out of the portal file, and nothing to check.</p>
+                )}
                 <div className="space-y-2">
                   <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">B2B — Registered Dealers ({pluralize(exGstr1.b2b?.length || 0, "party", "parties")})</h4>
                   {(exGstr1.b2b || []).length > 0 ? (
@@ -1157,7 +1200,6 @@ export default function GSTSummary() {
                   <section className="rounded-xl border border-primary/45 p-3.5 space-y-2">
                     <div className="flex items-center gap-2.5">
                       <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">B2CL — unregistered, other State, over ₹1 lakh ({pluralize(exGstr1.b2cl.length, "invoice")})</h4>
-                      <span className="premium-badge text-[10px] font-bold bg-primary/15 text-primary">New</span>
                     </div>
                     <div className="overflow-x-auto"><table className="table-premium text-[12px] min-w-[640px] whitespace-nowrap">
                       <thead><tr><th>Invoice</th><th>Date</th><th>Place of supply</th><th className="text-right">Rate</th><th className="text-right">Taxable</th><th className="text-right">IGST</th><th className="text-right">Invoice value</th></tr></thead>
@@ -1165,12 +1207,12 @@ export default function GSTSummary() {
                         {exGstr1.b2cl.flatMap((entry: { pos: string; inv: PortalInvoice[] }) => entry.inv.map((inv) => {
                           const [dd, mm, yyyy] = String(inv.idt).split("-");
                           const day = `${yyyy}-${mm}-${dd}`;
-                          const fy = Number(mm) >= 4 ? `${yyyy}-${String(Number(yyyy) + 1).slice(-2)}` : `${Number(yyyy) - 1}-${yyyy.slice(-2)}`;
                           const items = inv.itms;
                           return (
                             <tr key={`${entry.pos}-${inv.inum}`}>
-                              <td>{firm
-                                ? <RouterLink to={`/billing/invoice/${businessSlug(firm.name)}/${fy}/${encodeURIComponent(inv.inum)}`} className="text-primary hover:underline">{inv.inum}</RouterLink>
+                              {/* By id: by number, a purchase numbered the same opened a picker (review of C-03). */}
+                              <td>{inv.id
+                                ? <RouterLink to={`/billing/invoice/${inv.id}`} className="text-primary hover:underline">{inv.inum}</RouterLink>
                                 : inv.inum}</td>
                               <td>{formatDate(day)}</td>
                               <td>{entry.pos} · {STATE_CODES[entry.pos] || ""}</td>
@@ -1218,35 +1260,43 @@ export default function GSTSummary() {
                     </>);
                   })()}
                 </div>
-                {/* The tables add up to the period's outward taxable value, or say by how much they don't (C-03). */}
+                {/* For one firm and month, the portal file's own taxable value against the month's: a bill the file
+                    leaves out shows as a gap. Elsewhere the tab's tables, with no verdict: both sides would be the same
+                    lines (review of C-03). */}
                 {(() => {
+                  const fromFile = portalReady;
+                  if (fromFile && !portalCheck) return null; // until the file's figures come; a failed check says why above
                   const taxable = (invoices: PortalInvoice[]) => invoices.reduce((t, inv) => t + inv.itms.reduce((u, i) => u + i.itm_det.txval, 0), 0);
-                  const b2b = ((exGstr1.b2b || []) as { inv: PortalInvoice[] }[]).reduce((t, party) => t + taxable(party.inv), 0);
-                  const b2cl = ((exGstr1.b2cl || []) as { inv: PortalInvoice[] }[]).reduce((t, entry) => t + taxable(entry.inv), 0);
-                  const b2cs = ((exGstr1.b2cs || []) as { txval?: number | string }[]).reduce((t, row) => t + Number(row.txval || 0), 0);
-                  const total = b2b + b2cl + b2cs;
+                  const tables = fromFile && portalCheck ? portalCheck.byTable : {
+                    b2b: ((exGstr1.b2b || []) as { inv: PortalInvoice[] }[]).reduce((t, party) => t + taxable(party.inv), 0),
+                    b2cl: ((exGstr1.b2cl || []) as { inv: PortalInvoice[] }[]).reduce((t, entry) => t + taxable(entry.inv), 0),
+                    b2cs: ((exGstr1.b2cs || []) as { txval?: number | string }[]).reduce((t, row) => t + Number(row.txval || 0), 0),
+                  };
+                  const total = fromFile && portalCheck ? portalCheck.total : tables.b2b + tables.b2cl + tables.b2cs;
                   const outward = (gstr1Rows as { taxable?: number | string }[]).reduce((t, r) => t + Number(r.taxable || 0), 0);
                   const gap = Math.round((outward - total) * 100) / 100;
-                  const period = useCustomRange ? "the range" : selectedMonth === "All" ? `FY ${selectedFY}` : selectedMonth;
+                  // The file rounds each row to the paisa; the month's figures must be in, and its own.
+                  const matches = Math.abs(gap) <= Math.max(1, portalCheck?.rows ?? 0) * 0.01 + 1e-9;
+                  const verdict = fromFile && !gstLoading && !gstFailed;
+                  const period = selectedMonth;
                   return (
                     <section className="rounded-xl border border-primary/45 p-3.5 space-y-2.5">
-                      <div className="flex items-center gap-2.5">
-                        <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">Taxable value by table</h4>
-                        <span className="premium-badge text-[10px] font-bold bg-primary/15 text-primary">New</span>
-                      </div>
+                      <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">{fromFile ? "Taxable value in the portal file" : "Taxable value by table"}</h4>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[13px] tabular-nums">
-                        {([["B2B", b2b], ["B2CL", b2cl], ["B2CS", b2cs], ["Total", total]] as const).map(([label, value]) => (
+                        {([["B2B", tables.b2b], ["B2CL", tables.b2cl], ["B2CS", tables.b2cs], ["Total", total]] as const).map(([label, value]) => (
                           <div key={label} className="flex flex-col gap-1">
                             <span className="text-[12px] text-muted-foreground">{label}</span>
                             <span className={cn(label === "Total" && "font-bold")}>{formatMoney(value)}</span>
                           </div>
                         ))}
                       </div>
-                      {gap === 0 ? (
+                      {verdict && (matches ? (
                         <p className="flex items-center gap-2 text-[13px] text-success"><CheckCircle2 className="w-4 h-4 shrink-0" />{`Matches ${period}'s outward taxable value, ${formatMoney(outward)}`}</p>
                       ) : (
-                        <p className="flex items-center gap-2 text-[13px] text-warning"><AlertTriangle className="w-4 h-4 shrink-0" />{`${formatMoney(Math.abs(gap))} ${gap > 0 ? "short of" : "over"} ${period}'s outward taxable value, ${formatMoney(outward)}: see what the portal file leaves out, above.`}</p>
-                      )}
+                        <p className="flex items-center gap-2 text-[13px] text-warning"><AlertTriangle className="w-4 h-4 shrink-0" />{gap > 0
+                          ? `${formatMoney(gap)} short of ${period}'s outward taxable value, ${formatMoney(outward)}: see what the portal file leaves out, above.`
+                          : `${formatMoney(-gap)} over ${period}'s outward taxable value, ${formatMoney(outward)}.`}</p>
+                      ))}
                     </section>
                   );
                 })()}
