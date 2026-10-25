@@ -2,7 +2,7 @@ import { logger } from "@/utils/logger";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 import { format } from "date-fns";
-import { formatCurrency, formatCompactCurrency, formatChartK } from "@/utils/mockData";
+import { formatCompactCurrency, formatChartK } from "@/utils/mockData";
 import { useBusinesses } from "@/hooks/useDataStore";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
@@ -267,13 +267,14 @@ export default function GSTSummary() {
   const exGstr3b = exportData?.gstr3b;
   const exGstr2b = exportData?.gstr2b;
 
-  // Monthly tax trend (always visible above tabs)
+  // Monthly tax trend (always visible above tabs): each month's output tax
+  // and input credit. It plotted the invoice totals (C-13).
   const monthlyTax = SHORT.map((m, idx) => {
     const monthly = statsData?.monthly || [];
     const y = idx < 9 ? fyStart : fyStart + 1;
     const mn = idx < 9 ? idx + 4 : idx - 8;
     const found = monthly.find((r: any) => r.month === mn && r.year === y);
-    return { month: m, output: (found?.outward_total || 0) / 1000, itc: (found?.inward_total || 0) / 1000, isCurrent: m === SHORT[monthIdx] };
+    return { month: m, output: (found?.outward_tax || 0) / 1000, itc: (found?.inward_tax || 0) / 1000, isCurrent: m === SHORT[monthIdx] };
   });
 
   const handleDownloadCSV = async () => {
@@ -308,20 +309,19 @@ export default function GSTSummary() {
       ]);
     });
     if (includeSplit) {
-      // The split rides the reconciliation endpoint so CSV and recon tab can
-      // never disagree; fetched on demand when the tab hasn't loaded it.
+      // The split rides the reconciliation endpoint, for the period this CSV
+      // is of: the recon tab's is the whole year's, which a monthly file
+      // carried, without its IGST (C-22).
       try {
-        let rd = reconData;
-        if (!rd) {
-          const params = new URLSearchParams({ fy: selectedFY });
-          if (bizFilter !== "all") params.set("business_id", bizFilter);
-          rd = (await api.get<any>(`reconciliation/?${params.toString()}`)).data;
-        }
+        const params = new URLSearchParams({ fy: selectedFY, start_date: startDate, end_date: endDate });
+        if (bizFilter !== "all") params.set("business_id", bizFilter);
+        type ModeRow = { mode: string; invoice_count: number; gross: string; taxable: string; cgst: string; sgst: string; igst: string; share_pct: string };
+        const rd = (await api.get<{ payment_split: ModeRow[] }>(`reconciliation/?${params.toString()}`)).data;
         rows.push([]);
         rows.push(["PAYMENT SPLIT (cash / bank)"]);
-        rows.push(["Mode", "Invoices", "Gross", "Taxable", "CGST", "SGST", "Share %"]);
-        rd.payment_split.forEach((m: any) => {
-          rows.push([m.mode, m.invoice_count, m.gross, m.taxable, m.cgst, m.sgst, m.share_pct]);
+        rows.push(["Mode", "Invoices", "Gross", "Taxable", "CGST", "SGST", "IGST", "Share %"]);
+        rd.payment_split.forEach((m) => {
+          rows.push([m.mode, String(m.invoice_count), m.gross, m.taxable, m.cgst, m.sgst, m.igst, m.share_pct]);
         });
       } catch { /* split unavailable — export the plain report */ }
     }
@@ -734,7 +734,7 @@ export default function GSTSummary() {
                   "stat-card rounded-2xl p-4 w-full text-left transition-all",
                   s.interactive && "hover:bg-secondary/30 hover:border-primary/30 cursor-pointer"
                 )}
-                title={isHydrating ? "Loading" : s.raw === null ? s.sub : formatCurrency(s.raw)}
+                title={isHydrating ? "Loading" : s.raw === null ? s.sub : formatMoney(s.raw)}
               >
                 <p className="text-[10px] sm:text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">{s.label}</p>
                 {isHydrating ? (
@@ -880,12 +880,12 @@ export default function GSTSummary() {
                     {gstr1Rows.map((r: any, i: number) => (
                       <motion.tr key={r.rate} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.4 + i * 0.05 }}>
                         <td><span className="premium-badge bg-primary/12 text-primary">{r.rate}%</span></td>
-                        <td className="font-medium text-foreground tabular-nums">{formatCurrency(r.taxable)}</td>
-                        <td className="tabular-nums">{formatCurrency(r.cgst)}</td>
-                        <td className="tabular-nums">{formatCurrency(r.sgst)}</td>
-                        <td className="tabular-nums">{formatCurrency(r.igst)}</td>
-                        <td className="font-semibold text-foreground tabular-nums">{formatCurrency(r.tax_total)}</td>
-                        <td className="tabular-nums text-muted-foreground">{formatCurrency(r.gross_total)}</td>
+                        <td className="font-medium text-foreground tabular-nums">{formatMoney(r.taxable)}</td>
+                        <td className="tabular-nums">{formatMoney(r.cgst)}</td>
+                        <td className="tabular-nums">{formatMoney(r.sgst)}</td>
+                        <td className="tabular-nums">{formatMoney(r.igst)}</td>
+                        <td className="font-semibold text-foreground tabular-nums">{formatMoney(r.tax_total)}</td>
+                        <td className="tabular-nums text-muted-foreground">{formatMoney(r.gross_total)}</td>
                         <td>
                           <RouterLink
                             to={`/billing/invoice/list?gst_rate=${r.rate}&start_date=${startDate}&end_date=${endDate}${bizFilter !== "all" ? `&business_id=${bizFilter}` : ""}&type=outward`}
@@ -916,50 +916,50 @@ export default function GSTSummary() {
                   <tbody>
                     <tr>
                       <td className="font-medium">Output Tax (Sales)</td>
-                      <td className="text-right tabular-nums">{formatCurrency(gstr3b.output_tax.cgst)}</td>
-                      <td className="text-right tabular-nums">{formatCurrency(gstr3b.output_tax.sgst)}</td>
-                      <td className="text-right tabular-nums">{formatCurrency(gstr3b.output_tax.igst)}</td>
-                      <td className="text-right font-semibold tabular-nums">{formatCurrency(gstr3b.output_tax.total)}</td>
+                      <td className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.cgst)}</td>
+                      <td className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.sgst)}</td>
+                      <td className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.igst)}</td>
+                      <td className="text-right font-semibold tabular-nums">{formatMoney(gstr3b.output_tax.total)}</td>
                     </tr>
                     <tr>
                       <td className="font-medium text-success">Period ITC</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.cgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.sgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.igst)}</td>
-                      <td className="text-right font-semibold text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.total)}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.cgst)}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.sgst)}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.igst)}</td>
+                      <td className="text-right font-semibold text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.total)}</td>
                     </tr>
                     <tr>
                       <td className="font-medium text-success">+ Credit brought forward</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(broughtHeads.cgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(broughtHeads.sgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(broughtHeads.igst)}</td>
-                      <td className="text-right font-semibold text-success tabular-nums">{formatCurrency(broughtHeads.total)}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(broughtHeads.cgst)}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(broughtHeads.sgst)}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(broughtHeads.igst)}</td>
+                      <td className="text-right font-semibold text-success tabular-nums">{formatMoney(broughtHeads.total)}</td>
                     </tr>
                     <tr className="border-t border-border/40 bg-foreground/[0.02]">
                       <td className="font-medium text-success">= Effective ITC</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.cgst + broughtHeads.cgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.sgst + broughtHeads.sgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.igst + broughtHeads.igst)}</td>
-                      <td className="text-right font-semibold text-success tabular-nums">{formatCurrency(effective.effective_itc)}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.cgst + broughtHeads.cgst)}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.sgst + broughtHeads.sgst)}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.igst + broughtHeads.igst)}</td>
+                      <td className="text-right font-semibold text-success tabular-nums">{formatMoney(effective.effective_itc)}</td>
                     </tr>
                     <tr className="border-t-2 border-border">
                       <td className="font-bold">Net Tax Payable</td>
                       {(["cgst", "sgst", "igst"] as const).map((h) => (
                         <td key={h} className={cn("text-right font-bold tabular-nums", cash && cash[h] > 0 ? "text-destructive" : "text-success")}>
-                          {cash ? formatCurrency(cash[h]) : "—"}
+                          {cash ? formatMoney(cash[h]) : "—"}
                         </td>
                       ))}
                       <td className={cn("text-right font-bold text-lg tabular-nums", netTax !== null && netTax > 0 ? "text-destructive" : "text-success")}>
-                        {netTax === null ? "—" : formatCurrency(netTax)}
+                        {netTax === null ? "—" : formatMoney(netTax)}
                       </td>
                     </tr>
                     {carriedOn > 0 && effective.effective_carry_forward && (
                       <tr>
                         <td className="font-medium text-success">ITC carried on</td>
                         {(["cgst", "sgst", "igst"] as const).map((h) => (
-                          <td key={h} className="text-right text-success tabular-nums">{formatCurrency(effective.effective_carry_forward[h])}</td>
+                          <td key={h} className="text-right text-success tabular-nums">{formatMoney(effective.effective_carry_forward[h])}</td>
                         ))}
-                        <td className="text-right font-semibold text-success tabular-nums">{formatCurrency(carriedOn)}</td>
+                        <td className="text-right font-semibold text-success tabular-nums">{formatMoney(carriedOn)}</td>
                       </tr>
                     )}
                   </tbody>
@@ -987,11 +987,11 @@ export default function GSTSummary() {
                       <motion.tr key={h.hsn_code} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}>
                         <td><span className="premium-badge bg-chart-2/12 text-chart-2 font-mono">{h.hsn_code || "N/A"}</span></td>
                         <td className="text-right tabular-nums">{Number(h.qty || 0).toFixed(3)}</td>
-                        <td className="text-right font-medium tabular-nums">{formatCurrency(h.taxable)}</td>
-                        <td className="text-right tabular-nums">{formatCurrency(h.cgst)}</td>
-                        <td className="text-right tabular-nums">{formatCurrency(h.sgst)}</td>
-                        <td className="text-right tabular-nums">{formatCurrency(h.igst)}</td>
-                        <td className="text-right font-semibold tabular-nums">{formatCurrency(h.total)}</td>
+                        <td className="text-right font-medium tabular-nums">{formatMoney(h.taxable)}</td>
+                        <td className="text-right tabular-nums">{formatMoney(h.cgst)}</td>
+                        <td className="text-right tabular-nums">{formatMoney(h.sgst)}</td>
+                        <td className="text-right tabular-nums">{formatMoney(h.igst)}</td>
+                        <td className="text-right font-semibold tabular-nums">{formatMoney(h.total)}</td>
                         <td className="text-right text-muted-foreground">{h.count}</td>
                       </motion.tr>
                     ))}
@@ -1034,7 +1034,7 @@ export default function GSTSummary() {
                           <tr key={party.ctin}>
                             <td className="font-mono">{party.ctin}</td>
                             <td className="text-right">{party.inv.length}</td>
-                            <td className="text-right font-semibold">{formatCurrency(party.inv.reduce((s: number, i: any) => s + i.val, 0))}</td>
+                            <td className="text-right font-semibold">{formatMoney(party.inv.reduce((s: number, i: { val: number }) => s + i.val, 0))}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1048,7 +1048,7 @@ export default function GSTSummary() {
                       <thead><tr><th>Supply</th><th>POS</th><th>Rate</th><th className="text-right">Taxable</th><th className="text-right">CGST</th><th className="text-right">SGST</th><th className="text-right">IGST</th></tr></thead>
                       <tbody>
                         {exGstr1.b2cs.map((row: any, i: number) => (
-                          <tr key={i}><td>{row.sply_ty || "INTRA"}</td><td>{row.pos}</td><td>{row.rt}%</td><td className="text-right">{formatCurrency(row.txval)}</td><td className="text-right">{formatCurrency(row.camt)}</td><td className="text-right">{formatCurrency(row.samt)}</td><td className="text-right">{formatCurrency(row.iamt || 0)}</td></tr>
+                          <tr key={i}><td>{row.sply_ty || "INTRA"}</td><td>{row.pos}</td><td>{row.rt}%</td><td className="text-right">{formatMoney(row.txval)}</td><td className="text-right">{formatMoney(row.camt)}</td><td className="text-right">{formatMoney(row.samt)}</td><td className="text-right">{formatMoney(row.iamt || 0)}</td></tr>
                         ))}
                       </tbody>
                     </table></div>
@@ -1066,7 +1066,7 @@ export default function GSTSummary() {
                           <thead><tr><th>Tab</th><th>HSN</th><th className="text-right">Qty</th><th className="text-right">Taxable</th><th className="text-right">CGST</th><th className="text-right">SGST</th><th className="text-right">IGST</th></tr></thead>
                           <tbody>
                             {rows.map((h) => (
-                              <tr key={`${h.tab}-${h.hsn_sc}`}><td>{h.tab}</td><td className="font-mono">{h.hsn_sc}</td><td className="text-right">{h.qty.toFixed(3)}</td><td className="text-right">{formatCurrency(h.txval)}</td><td className="text-right">{formatCurrency(h.camt)}</td><td className="text-right">{formatCurrency(h.samt)}</td><td className="text-right">{formatCurrency(h.iamt)}</td></tr>
+                              <tr key={`${h.tab}-${h.hsn_sc}`}><td>{h.tab}</td><td className="font-mono">{h.hsn_sc}</td><td className="text-right">{h.qty.toFixed(3)}</td><td className="text-right">{formatMoney(h.txval)}</td><td className="text-right">{formatMoney(h.camt)}</td><td className="text-right">{formatMoney(h.samt)}</td><td className="text-right">{formatMoney(h.iamt)}</td></tr>
                             ))}
                           </tbody>
                         </table></div>
@@ -1095,22 +1095,22 @@ export default function GSTSummary() {
                   <tbody>
                     <tr>
                       <td className="font-medium">3.1 — Outward Supplies</td>
-                      <td className="text-right">{formatCurrency(exGstr3b.sup_details?.osup_det?.camt || 0)}</td>
-                      <td className="text-right">{formatCurrency(exGstr3b.sup_details?.osup_det?.samt || 0)}</td>
-                      <td className="text-right">{formatCurrency(exGstr3b.sup_details?.osup_det?.iamt || 0)}</td>
+                      <td className="text-right">{formatMoney(exGstr3b.sup_details?.osup_det?.camt || 0)}</td>
+                      <td className="text-right">{formatMoney(exGstr3b.sup_details?.osup_det?.samt || 0)}</td>
+                      <td className="text-right">{formatMoney(exGstr3b.sup_details?.osup_det?.iamt || 0)}</td>
                     </tr>
                     <tr>
                       <td className="font-medium text-success">4 — Eligible ITC</td>
-                      <td className="text-right text-success">{formatCurrency(exGstr3b.itc_elg?.itc_avl?.[0]?.camt || 0)}</td>
-                      <td className="text-right text-success">{formatCurrency(exGstr3b.itc_elg?.itc_avl?.[0]?.samt || 0)}</td>
-                      <td className="text-right text-success">{formatCurrency(exGstr3b.itc_elg?.itc_avl?.[0]?.iamt || 0)}</td>
+                      <td className="text-right text-success">{formatMoney(exGstr3b.itc_elg?.itc_avl?.[0]?.camt || 0)}</td>
+                      <td className="text-right text-success">{formatMoney(exGstr3b.itc_elg?.itc_avl?.[0]?.samt || 0)}</td>
+                      <td className="text-right text-success">{formatMoney(exGstr3b.itc_elg?.itc_avl?.[0]?.iamt || 0)}</td>
                     </tr>
                     <tr className="border-t-2 border-border font-bold">
                       <td>6.1 — Net Tax Payable</td>
                       {/* Cash after Rule 88A credit use, per GSTIN; null for all firms (M29). */}
                       {(["cgst", "sgst", "igst"] as const).map((h) => (
                         <td key={h} className={cn("text-right", (exGstr3b.tax_pmt?.[h] || 0) > 0 ? "text-destructive" : "text-success")}>
-                          {exGstr3b.tax_pmt ? formatCurrency(exGstr3b.tax_pmt[h]) : "Pick one firm"}
+                          {exGstr3b.tax_pmt ? formatMoney(exGstr3b.tax_pmt[h]) : "Pick one firm"}
                         </td>
                       ))}
                     </tr>
@@ -1126,27 +1126,27 @@ export default function GSTSummary() {
                         <thead><tr><th>Row</th><th className="text-right">CGST</th><th className="text-right">SGST</th><th className="text-right">IGST</th></tr></thead>
                         <tbody>
                           <tr><td colSpan={4} className="bg-secondary/20 font-semibold text-[11px] uppercase tracking-wider">4(A) ITC Available</td></tr>
-                          <tr className="bg-foreground/[0.02]"><td className="pl-6">4(A)(1) Import of goods</td><td className="text-right">{formatCurrency(table4.a_1_imports_goods.cgst)}</td><td className="text-right">{formatCurrency(table4.a_1_imports_goods.sgst)}</td><td className="text-right">{formatCurrency(table4.a_1_imports_goods.igst)}</td></tr>
-                          <tr><td className="pl-6">4(A)(2) Import of services</td><td className="text-right">{formatCurrency(table4.a_2_imports_services.cgst)}</td><td className="text-right">{formatCurrency(table4.a_2_imports_services.sgst)}</td><td className="text-right">{formatCurrency(table4.a_2_imports_services.igst)}</td></tr>
-                          <tr className="bg-foreground/[0.02]"><td className="pl-6">4(A)(3) Inward supplies (RCM)</td><td className="text-right">{formatCurrency(table4.a_3_rcm.cgst)}</td><td className="text-right">{formatCurrency(table4.a_3_rcm.sgst)}</td><td className="text-right">{formatCurrency(table4.a_3_rcm.igst)}</td></tr>
-                          <tr><td className="pl-6">4(A)(4) Inward from ISD</td><td className="text-right">{formatCurrency(table4.a_4_isd.cgst)}</td><td className="text-right">{formatCurrency(table4.a_4_isd.sgst)}</td><td className="text-right">{formatCurrency(table4.a_4_isd.igst)}</td></tr>
-                          <tr className="bg-foreground/[0.02]"><td className="pl-6">4(A)(5) All other ITC</td><td className="text-right">{formatCurrency(table4.a_5_all_other_itc.cgst)}</td><td className="text-right">{formatCurrency(table4.a_5_all_other_itc.sgst)}</td><td className="text-right">{formatCurrency(table4.a_5_all_other_itc.igst)}</td></tr>
-                          <tr className="font-semibold bg-secondary/10"><td className="pl-6">Total 4(A)</td><td className="text-right">{formatCurrency(table4.a_total.cgst)}</td><td className="text-right">{formatCurrency(table4.a_total.sgst)}</td><td className="text-right">{formatCurrency(table4.a_total.igst)}</td></tr>
+                          <tr className="bg-foreground/[0.02]"><td className="pl-6">4(A)(1) Import of goods</td><td className="text-right">{formatMoney(table4.a_1_imports_goods.cgst)}</td><td className="text-right">{formatMoney(table4.a_1_imports_goods.sgst)}</td><td className="text-right">{formatMoney(table4.a_1_imports_goods.igst)}</td></tr>
+                          <tr><td className="pl-6">4(A)(2) Import of services</td><td className="text-right">{formatMoney(table4.a_2_imports_services.cgst)}</td><td className="text-right">{formatMoney(table4.a_2_imports_services.sgst)}</td><td className="text-right">{formatMoney(table4.a_2_imports_services.igst)}</td></tr>
+                          <tr className="bg-foreground/[0.02]"><td className="pl-6">4(A)(3) Inward supplies (RCM)</td><td className="text-right">{formatMoney(table4.a_3_rcm.cgst)}</td><td className="text-right">{formatMoney(table4.a_3_rcm.sgst)}</td><td className="text-right">{formatMoney(table4.a_3_rcm.igst)}</td></tr>
+                          <tr><td className="pl-6">4(A)(4) Inward from ISD</td><td className="text-right">{formatMoney(table4.a_4_isd.cgst)}</td><td className="text-right">{formatMoney(table4.a_4_isd.sgst)}</td><td className="text-right">{formatMoney(table4.a_4_isd.igst)}</td></tr>
+                          <tr className="bg-foreground/[0.02]"><td className="pl-6">4(A)(5) All other ITC</td><td className="text-right">{formatMoney(table4.a_5_all_other_itc.cgst)}</td><td className="text-right">{formatMoney(table4.a_5_all_other_itc.sgst)}</td><td className="text-right">{formatMoney(table4.a_5_all_other_itc.igst)}</td></tr>
+                          <tr className="font-semibold bg-secondary/10"><td className="pl-6">Total 4(A)</td><td className="text-right">{formatMoney(table4.a_total.cgst)}</td><td className="text-right">{formatMoney(table4.a_total.sgst)}</td><td className="text-right">{formatMoney(table4.a_total.igst)}</td></tr>
 
                           <tr><td colSpan={4} className="bg-secondary/20 font-semibold text-[11px] uppercase tracking-wider">4(B) ITC Reversed</td></tr>
-                          <tr className="bg-foreground/[0.02]"><td className="pl-6">4(B)(1) Non-reclaimable (Rules 38, 42, 43, 17(5))</td><td className="text-right">{formatCurrency(table4.b_1_non_reclaimable.cgst)}</td><td className="text-right">{formatCurrency(table4.b_1_non_reclaimable.sgst)}</td><td className="text-right">{formatCurrency(table4.b_1_non_reclaimable.igst)}</td></tr>
-                          <tr><td className="pl-6">4(B)(2) Reclaimable (Rule 37, Sec 16(2))</td><td className="text-right">{formatCurrency(table4.b_2_reclaimable.cgst)}</td><td className="text-right">{formatCurrency(table4.b_2_reclaimable.sgst)}</td><td className="text-right">{formatCurrency(table4.b_2_reclaimable.igst)}</td></tr>
+                          <tr className="bg-foreground/[0.02]"><td className="pl-6">4(B)(1) Non-reclaimable (Rules 38, 42, 43, 17(5))</td><td className="text-right">{formatMoney(table4.b_1_non_reclaimable.cgst)}</td><td className="text-right">{formatMoney(table4.b_1_non_reclaimable.sgst)}</td><td className="text-right">{formatMoney(table4.b_1_non_reclaimable.igst)}</td></tr>
+                          <tr><td className="pl-6">4(B)(2) Reclaimable (Rule 37, Sec 16(2))</td><td className="text-right">{formatMoney(table4.b_2_reclaimable.cgst)}</td><td className="text-right">{formatMoney(table4.b_2_reclaimable.sgst)}</td><td className="text-right">{formatMoney(table4.b_2_reclaimable.igst)}</td></tr>
 
-                          <tr className="font-bold border-t-2 border-border"><td>4(C) Net ITC available</td><td className="text-right text-success">{formatCurrency(table4.c_net_itc.cgst)}</td><td className="text-right text-success">{formatCurrency(table4.c_net_itc.sgst)}</td><td className="text-right text-success">{formatCurrency(table4.c_net_itc.igst)}</td></tr>
+                          <tr className="font-bold border-t-2 border-border"><td>4(C) Net ITC available</td><td className="text-right text-success">{formatMoney(table4.c_net_itc.cgst)}</td><td className="text-right text-success">{formatMoney(table4.c_net_itc.sgst)}</td><td className="text-right text-success">{formatMoney(table4.c_net_itc.igst)}</td></tr>
 
                           <tr><td colSpan={4} className="bg-secondary/20 font-semibold text-[11px] uppercase tracking-wider">4(D) Other Details</td></tr>
-                          <tr className="bg-foreground/[0.02]"><td className="pl-6">4(D)(1) ITC reclaimed</td><td className="text-right">{formatCurrency(table4.d_1_reclaimed.cgst)}</td><td className="text-right">{formatCurrency(table4.d_1_reclaimed.sgst)}</td><td className="text-right">{formatCurrency(table4.d_1_reclaimed.igst)}</td></tr>
-                          <tr><td className="pl-6">4(D)(2) Ineligible ITC</td><td className="text-right">{formatCurrency(table4.d_2_ineligible.cgst)}</td><td className="text-right">{formatCurrency(table4.d_2_ineligible.sgst)}</td><td className="text-right">{formatCurrency(table4.d_2_ineligible.igst)}</td></tr>
+                          <tr className="bg-foreground/[0.02]"><td className="pl-6">4(D)(1) ITC reclaimed</td><td className="text-right">{formatMoney(table4.d_1_reclaimed.cgst)}</td><td className="text-right">{formatMoney(table4.d_1_reclaimed.sgst)}</td><td className="text-right">{formatMoney(table4.d_1_reclaimed.igst)}</td></tr>
+                          <tr><td className="pl-6">4(D)(2) Ineligible ITC</td><td className="text-right">{formatMoney(table4.d_2_ineligible.cgst)}</td><td className="text-right">{formatMoney(table4.d_2_ineligible.sgst)}</td><td className="text-right">{formatMoney(table4.d_2_ineligible.igst)}</td></tr>
                         </tbody>
                       </table>
                     </div>
                     {table4.ecrrs_opening_balance ? (
-                      <p className="text-[11px] text-muted-foreground flex items-start gap-1.5"><Clock className="w-3 h-3 mt-0.5 shrink-0" />ECRRS opening balance — CGST {formatCurrency(table4.ecrrs_opening_balance.cgst)}, SGST {formatCurrency(table4.ecrrs_opening_balance.sgst)}, IGST {formatCurrency(table4.ecrrs_opening_balance.igst)}{table4.ecrrs_opening_balance.as_of ? ` (as of ${table4.ecrrs_opening_balance.as_of})` : ""}. Edit on the <button onClick={() => setTab("itc-ledger")} className="text-primary underline underline-offset-2">ITC Ledger</button> tab.</p>
+                      <p className="text-[11px] text-muted-foreground flex items-start gap-1.5"><Clock className="w-3 h-3 mt-0.5 shrink-0" />ECRRS opening balance — CGST {formatMoney(table4.ecrrs_opening_balance.cgst)}, SGST {formatMoney(table4.ecrrs_opening_balance.sgst)}, IGST {formatMoney(table4.ecrrs_opening_balance.igst)}{table4.ecrrs_opening_balance.as_of ? ` (as of ${table4.ecrrs_opening_balance.as_of})` : ""}. Edit on the <button onClick={() => setTab("itc-ledger")} className="text-primary underline underline-offset-2">ITC Ledger</button> tab.</p>
                     ) : (
                       <p className="text-[11px] text-muted-foreground">Select a single business above to see + edit the ECRRS opening balance for Table 4(B)(2)/(D)(1) reclaim tracking.</p>
                     )}
@@ -1179,9 +1179,9 @@ export default function GSTSummary() {
                           <td>{inv.invoice_date}</td>
                           <td>{inv.supplier_name}</td>
                           <td className="font-mono text-[10px]">{inv.supplier_gstin || "-"}</td>
-                          <td className="text-right">{formatCurrency(inv.taxable_value)}</td>
-                          <td className="text-right">{formatCurrency(inv.tax_amount)}</td>
-                          <td className="text-right font-semibold">{formatCurrency(inv.total)}</td>
+                          <td className="text-right">{formatMoney(inv.taxable_value)}</td>
+                          <td className="text-right">{formatMoney(inv.tax_amount)}</td>
+                          <td className="text-right font-semibold">{formatMoney(inv.total)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1223,7 +1223,8 @@ export default function GSTSummary() {
                 if (bizFilter !== "all") p.set("business_id", bizFilter);
                 return `/billing/invoice/list?${p.toString()}`;
               };
-              const num = (v: string) => formatCurrency(Number(v));
+              // To the paisa, so a rounding of under a rupee shows (C-21).
+              const num = (v: string) => formatMoney(Number(v));
               const Cell = ({ v, bold = false }: { v: string; bold?: boolean }) => (
                 <td className={cn("text-right tabular-nums whitespace-nowrap px-3 py-2", bold && "font-semibold")}>{num(v)}</td>
               );
@@ -1457,13 +1458,13 @@ export default function GSTSummary() {
                           {/* Stack vertically below sm so the +/-/= chain doesn't wrap awkwardly on
                               narrow viewports. On sm+ keep the single-line equation. */}
                           <div className="text-right tabular-nums text-[12px] flex flex-wrap items-baseline justify-end gap-x-1">
-                            <span className="text-muted-foreground">{formatCurrency(opening)}</span>
+                            <span className="text-muted-foreground">{formatMoney(opening)}</span>
                             <span className="text-muted-foreground">+</span>
-                            <span className="text-warning">{formatCurrency(reversed)}</span>
+                            <span className="text-warning">{formatMoney(reversed)}</span>
                             <span className="text-muted-foreground">−</span>
-                            <span className="text-success">{formatCurrency(reclaimed)}</span>
+                            <span className="text-success">{formatMoney(reclaimed)}</span>
                             <span className="text-muted-foreground">=</span>
-                            <span className="font-bold text-foreground">{formatCurrency(closing)}</span>
+                            <span className="font-bold text-foreground">{formatMoney(closing)}</span>
                           </div>
                         </div>
                       );
@@ -1500,7 +1501,7 @@ export default function GSTSummary() {
                       <div key={k} className="stat-card rounded-2xl p-4">
                         <p className="text-[10px] text-muted-foreground font-medium">{b.label}</p>
                         <p className={cn("font-display font-bold mt-1 text-xl", tone)}>{b.count}</p>
-                        <p className="text-[11px] text-muted-foreground mt-0.5">tax {formatCurrency(b.tax)}</p>
+                        <p className="text-[11px] text-muted-foreground mt-0.5">tax {formatMoney(b.tax)}</p>
                       </div>
                     );
                   })}
@@ -1517,7 +1518,7 @@ export default function GSTSummary() {
                             <tr key={inv.id}>
                               <td className="font-medium">{inv.invoice_number}</td>
                               <td>{inv.invoice_date}</td>
-                              <td>{formatCurrency(inv.tax)}</td>
+                              <td>{formatMoney(inv.tax)}</td>
                               <td className="text-muted-foreground">{inv.cutoff}</td>
                               <td className={cn("font-semibold tabular-nums", inv.days_left < 0 ? "text-destructive" : inv.days_left <= 30 ? "text-destructive" : "text-warning")}>{inv.days_left < 0 ? `${Math.abs(inv.days_left)} days past` : `${inv.days_left}`}</td>
                               <td>

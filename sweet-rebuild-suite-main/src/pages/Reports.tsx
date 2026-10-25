@@ -385,7 +385,7 @@ export default function Reports() {
               </div>
             </motion.div>
             <motion.div variants={fadeUp} className="elevated-card rounded-2xl p-4">
-              <h2 className="text-[12px] font-display font-semibold text-foreground uppercase tracking-wider mb-2">Tax Distribution</h2>
+              <h2 className="text-[12px] font-display font-semibold text-foreground uppercase tracking-wider mb-2">Output Tax Distribution</h2>
               {pieData.length === 0 ? <div className="h-[160px] flex items-center justify-center text-muted-foreground text-sm">No data</div> : (
                 <div className="h-[160px]"><ResponsiveContainer width="100%" height="100%"><RPieChart><Pie data={pieData} cx="50%" cy="50%" innerRadius={42} outerRadius={68} paddingAngle={3} dataKey="value">{pieData.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}</Pie><Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 12, fontSize: 12, color: "hsl(var(--foreground))" }} itemStyle={{ color: "hsl(var(--foreground))" }} formatter={(v: number) => formatCurrency(v)} /></RPieChart></ResponsiveContainer></div>
               )}
