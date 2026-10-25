@@ -112,6 +112,16 @@ describe("a line holds what was typed (UX7)", () => {
     for (const text of ["1,2345", "12,3,456", "1.5,0"]) expect(figureProblem(text)).not.toBeNull();
   });
 
+  it("asks for at most 3 digits after the point, which is all the bill keeps (B-12)", () => {
+    // 10.1235 g was stored as 10.124, while the amount and tax kept 10.1235: the printed line no longer added up.
+    for (const text of ["10.1235", "6153.5005", "1,23,456.1234"]) expect(figureProblem(text)).toMatch(/3 digits after the point/);
+    for (const text of ["10.123", "10.1230", "6153.5", "10", "10."]) expect(figureProblem(text)).toBeNull();
+  });
+
+  it("still works out the amount of a figure with too many digits, while it asks for fewer", () => {
+    expect(lineMoney({ qty: "10.1235", rate: "1000", gstRate: 0 }).amount).toBe(10123.5);
+  });
+
   it("restores a draft saved while lines held numbers", () => {
     const saved = { _key: "k9", productId: "line:7", productName: "Ruby (Cut)", hsn: "710391", gstRate: 0.25, qty: 2, rate: 20000, unit: "ct" as const };
     const restored = draftFromSaved(saved, []);

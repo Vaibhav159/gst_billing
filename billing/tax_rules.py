@@ -39,6 +39,11 @@ def to_paise(value):
     return Decimal(str(value or 0)).quantize(PAISA, rounding=ROUND_HALF_UP)
 
 
+def to_thousandth(value):
+    """Round to the 3 decimals a line's quantity and rate keep, half-up."""
+    return Decimal(str(value or 0)).quantize(THOUSANDTH, rounding=ROUND_HALF_UP)
+
+
 # The legal GST rate slabs, as percents. This list is what makes a rate of
 # unknown shape resolvable without guessing: no slab is a slab again when
 # multiplied by 100, so at most one reading of any value is legal.
@@ -344,6 +349,25 @@ def check_line_money(item_data, qty, rate, amount):
                 f"quantity x rate ({taxable}) plus tax ({heads})."
             )
         })
+
+
+def check_line_figures(item_data, qty, rate):
+    """Refuse a quantity or rate with more decimals than a line keeps (B-12).
+
+    The columns hold 3. A fourth was rounded off on save while the amount and
+    the tax kept it, so the printed line no longer added up to the total.
+    """
+    from rest_framework.exceptions import ValidationError
+
+    for name, figure in (("quantity", qty), ("rate", rate)):
+        exponent = figure.normalize().as_tuple().exponent
+        if isinstance(exponent, int) and exponent < -3:
+            raise ValidationError({
+                "line_items": (
+                    f"'{item_data.get('product_name', '')}': {name} {figure} has more than 3 digits "
+                    "after the point. The bill keeps 3."
+                )
+            })
 
 
 def check_tax_rate(item_data, taxable, gst_rate):

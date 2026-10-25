@@ -75,6 +75,18 @@ describe("InvoiceForm, editing a stored invoice", () => {
     }));
   });
 
+  it("won't review or save a weight with 4 digits after the point (B-12)", async () => {
+    renderEdit();
+    await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
+    fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "2.0005" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("button", { name: /Confirm & Save/ })).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "2.001" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);
+    expect(await screen.findByRole("button", { name: /Confirm & Save/ })).toBeInTheDocument();
+  });
+
   it("saves a changed payment mode with the lines (B-02)", async () => {
     renderEdit();
     await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
@@ -141,6 +153,14 @@ describe("typing a line's quantity and rate (UX7)", () => {
     expect(rate.value).toBe("10,5");
     expect(rate).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByText(/use a point for decimals/i)).toBeInTheDocument();
+  });
+
+  it("flags a weight with 4 digits after the point (B-12)", () => {
+    const { container } = renderCreate();
+    const [qty] = lineInputs(container);
+    typeInto(qty, "10.1235");
+    expect(qty).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText(/at most 3 digits after the point/)).toBeInTheDocument();
   });
 
   it("takes 1,23,456 with its grouping commas (M2)", () => {
