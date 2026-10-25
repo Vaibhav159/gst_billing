@@ -6,6 +6,7 @@ import { cn } from "@/utils/utils";
 import { useProducts, generateId } from "@/hooks/useDataStore";
 import { formatApiError } from "@/utils/apiError";
 import { GST_SLABS } from "@/utils/gstRate";
+import { hsnProblem } from "@/utils/taxRules";
 import type { DjangoProduct } from "@/types/api";
 
 interface QuickProductModalProps {
@@ -30,6 +31,8 @@ export default function QuickProductModal({ open, onClose, onCreated }: QuickPro
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = "Name is required";
     if (!form.hsn.trim()) errs.hsn = "HSN code is required";
+    // As the product form: GSTR-1 takes 4, 6 or 8 digits (C-19).
+    else if (hsnProblem(form.hsn)) errs.hsn = "HSN must be 4, 6 or 8 digits";
     if (!form.gstRate) errs.gstRate = "GST rate is required";
     return errs;
   };
@@ -42,7 +45,7 @@ export default function QuickProductModal({ open, onClose, onCreated }: QuickPro
     const newProduct = {
       id: newId,
       name: form.name,
-      hsn: form.hsn,
+      hsn: form.hsn.trim(),
       gstRate: Number(form.gstRate),
       description: form.description,
       createdAt: new Date().toISOString(),

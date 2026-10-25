@@ -133,3 +133,12 @@ export function stateInfo(gstin: string | null | undefined, stateName: string | 
   if (fromGstin && STATE_CODES[fromGstin]) return { name: STATE_CODES[fromGstin], code: fromGstin };
   return { name: stateName || "", code: stateCodeOf("", stateName) };
 }
+
+/**
+ * Why an HSN code won't file in GSTR-1's Table 12 (C-19), or "". Codes are 4, 6 or 8 of the digits 0-9: "71131" and
+ * "71" went into the portal file unremarked. A blank code is no HSN, said apart. Mirrors tax_rules.hsn_problem.
+ */
+export function hsnProblem(code: string | null | undefined): string {
+  const trimmed = (code || "").trim();
+  return trimmed && !/^([0-9]{4}|[0-9]{6}|[0-9]{8})$/.test(trimmed) ? `HSN ${trimmed} isn't 4, 6 or 8 digits` : "";
+}

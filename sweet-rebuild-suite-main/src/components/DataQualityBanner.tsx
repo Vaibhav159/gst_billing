@@ -9,6 +9,7 @@ import { cn } from "@/utils/utils";
 interface DataQuality {
   invoices_no_line_items: number;
   line_items_missing_hsn: number;
+  line_items_bad_hsn: number;
   duplicate_invoice_groups: number;
   has_issues: boolean;
 }
@@ -70,6 +71,15 @@ export default function DataQualityBanner() {
       label: data.line_items_missing_hsn === 1 ? "line item missing HSN" : "line items missing HSN",
       value: data.line_items_missing_hsn,
       href: "/billing/invoice/list?no_hsn=1",
+      tone: "text-warning",
+    });
+  }
+  if (data.line_items_bad_hsn > 0) {
+    items.push({
+      icon: Hash,
+      label: data.line_items_bad_hsn === 1 ? "line item whose HSN isn't 4, 6 or 8 digits" : "line items whose HSN isn't 4, 6 or 8 digits",
+      value: data.line_items_bad_hsn,
+      href: "/billing/invoice/list?bad_hsn=1",
       tone: "text-warning",
     });
   }

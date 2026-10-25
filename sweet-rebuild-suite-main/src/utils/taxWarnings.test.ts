@@ -125,6 +125,39 @@ describe("taxWarnings: when it says nothing at all", () => {
   });
 });
 
+describe("taxWarnings: HSN codes GSTR-1 won't take (C-19)", () => {
+  const line = (name: string, hsn: string) => ({ name, hsn });
+
+  it("names each item whose HSN isn't 4, 6 or 8 digits, or that has none", () => {
+    const [w, ...rest] = taxWarnings(sale({ lines: [line("Silver Chain", "71131"), line("Gold Ring", "711319"), line("Anklet", "")] }));
+    expect(rest).toEqual([]);
+    expect(w.key).toBe("hsn");
+    expect(w.title).toBe("The items' HSN codes");
+    expect(w.text).toBe("GSTR-1 takes HSN codes of 4, 6 or 8 digits: Silver Chain has 71131 and Anklet has none. "
+      + "Correct them in Products, then pick the products again on this bill.");
+  });
+
+  it("speaks of one item in the singular, and names it once however many lines it's on", () => {
+    const [w] = taxWarnings(sale({ lines: [line("Silver Chain", "71131"), line("Silver Chain", "71131")] }));
+    expect(w.text).toBe("GSTR-1 takes HSN codes of 4, 6 or 8 digits: Silver Chain has 71131. "
+      + "Correct it in Products, then pick the product again on this bill.");
+  });
+
+  it("checks the items before a customer is picked", () => {
+    expect(keys(sale({ customer: null, lines: [line("Silver Chain", "71")] }))).toEqual(["hsn"]);
+  });
+
+  it("comes after the buyer's warnings", () => {
+    expect(keys(sale({ subtotal: 300_000, total: 309_000, paymentMode: "cash", customer: { ...buyer, address: "", pan_number: "" },
+      lines: [line("Silver Chain", "71")] }))).toEqual(["buyer_address", "cash_2_lakh", "pan", "hsn"]);
+  });
+
+  it("says nothing of good codes, of a line with no item picked, or of a purchase", () => {
+    expect(keys(sale({ lines: [line("Gold Ring", "7113"), line("Payal", "71171900"), line("", "")] }))).toEqual([]);
+    expect(keys(sale({ type: "INWARD", lines: [line("Silver Chain", "71131")] }))).toEqual([]);
+  });
+});
+
 describe("isCounterCustomer", () => {
   it("knows the names people give a general counter customer", () => {
     for (const n of ["Cash", "cash sale", "CASH SALES", "Walk-in", "walk in customer", "Walkin", "Counter", "Counter Sale", "Customer",

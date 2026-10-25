@@ -422,7 +422,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // wrong tax heads.
   const selectedCustomer = localCustomers.find((c) => String(c.id) === String(form.customerId));
   // Rule 46(f), Sec 269ST and Rule 114B. They only warn: the bill may already be written in the paper book.
-  const taxNotes = taxWarnings({ type: form.type, subtotal, total, paymentMode: form.paymentMode, customer: selectedCustomer });
+  const taxNotes = taxWarnings({
+    type: form.type, subtotal, total, paymentMode: form.paymentMode, customer: selectedCustomer,
+    lines: items.map((it) => ({ name: it.productName, hsn: it.hsn })),
+  });
   const selectedBusiness = effectiveBusinesses.find((b) => String(b.id) === String(form.businessId));
   // Same rule as billing/tax_rules.py (GSTIN state codes first, state_name
   // fallback) so the chip below, the client math, and the server's re-derived

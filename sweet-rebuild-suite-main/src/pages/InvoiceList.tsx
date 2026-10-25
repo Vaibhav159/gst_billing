@@ -75,13 +75,15 @@ export default function InvoiceList() {
 
   // Drill-down URL params from DataQualityBanner.
   // `?dups=1` → only colliding invoice numbers, `?empty=1` → no-item invoices,
-  // `?no_hsn=1` → invoices with line items missing HSN. The user lands here
+  // `?no_hsn=1` → invoices with line items missing HSN, `?bad_hsn=1` → sales
+  // with an HSN that isn't 4, 6 or 8 digits (C-19). The user lands here
   // already filtered; clearing happens via the existing Clear button below.
   const [searchParams, setSearchParams] = useSearchParams();
   const dupsFilter = searchParams.get("dups") === "1";
   const emptyFilter = searchParams.get("empty") === "1";
   const noHsnFilter = searchParams.get("no_hsn") === "1";
-  const hasHygieneFilter = dupsFilter || emptyFilter || noHsnFilter;
+  const badHsnFilter = searchParams.get("bad_hsn") === "1";
+  const hasHygieneFilter = dupsFilter || emptyFilter || noHsnFilter || badHsnFilter;
   // Reconciliation drill-down from the GST page: ?gst_rate=3&start_date=…&
   // end_date=…&business_id=…&type=outward lands here pre-filtered to the
   // exact invoices behind a rate-slab figure.
@@ -118,7 +120,8 @@ export default function InvoiceList() {
     dups: dupsFilter || undefined,
     empty: emptyFilter || undefined,
     noHsn: noHsnFilter || undefined,
-  }), [debouncedSearch, bizFilter, custFilter, typeFilter, paymentFilter, fyFilter, monthFilter, dupsFilter, emptyFilter, noHsnFilter, hasHygieneFilter, hasSlabDrill, gstRateParam, segParam, drillStart, drillEnd, drillBiz, drillType]);
+    badHsn: badHsnFilter || undefined,
+  }), [debouncedSearch, bizFilter, custFilter, typeFilter, paymentFilter, fyFilter, monthFilter, dupsFilter, emptyFilter, noHsnFilter, badHsnFilter, hasHygieneFilter, hasSlabDrill, gstRateParam, segParam, drillStart, drillEnd, drillBiz, drillType]);
 
   // The period the list shows, for its heading and its Excel's name: a drill-down's month, a picked month, or the FY.
   const period = narrowPeriod(apiFilters) ?? `FY ${apiFilters.fyFilter === "all" ? "All" : apiFilters.fyFilter}`;
@@ -206,7 +209,7 @@ export default function InvoiceList() {
     setBizFilter("all"); setCustFilter("all"); setTypeFilter("all"); setPaymentFilter("all"); setFyFilter(selectedFY); setMonthFilter("all"); setSearch("");
     // Also drop hygiene URL params so "Clear" really does clear everything.
     if (hasHygieneFilter) {
-      searchParams.delete("dups"); searchParams.delete("empty"); searchParams.delete("no_hsn");
+      searchParams.delete("dups"); searchParams.delete("empty"); searchParams.delete("no_hsn"); searchParams.delete("bad_hsn");
       setSearchParams(searchParams, { replace: true });
     }
     if (hasSlabDrill) {
@@ -222,7 +225,9 @@ export default function InvoiceList() {
       ? "Invoices with zero line items"
       : noHsnFilter
         ? "Invoices with HSN-less line items"
-        : null;
+        : badHsnFilter
+          ? "Invoices with an HSN that isn't 4, 6 or 8 digits"
+          : null;
 
   // ─── MOBILE VIEW ───
   if (isMobile) {

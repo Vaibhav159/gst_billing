@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { defaultPlaceOfSupply, isIntraState, placeFromHeads, placeLabel, stateCode, stateInfo } from "./taxRules";
+import { defaultPlaceOfSupply, hsnProblem, isIntraState, placeFromHeads, placeLabel, stateCode, stateInfo } from "./taxRules";
 
 describe("stateCode", () => {
   it("takes the first two digits of a GSTIN", () => {
@@ -115,5 +115,21 @@ describe("placeFromHeads (review of B-05)", () => {
     expect(placeFromHeads([{ cgst: 0, sgst: 0, igst: 0 }], "08", "32")).toBe("");
     expect(placeFromHeads([{ igst: 300 }], "08", "08")).toBe("");
     expect(placeFromHeads([{ igst: 300 }], "08", "")).toBe("");
+  });
+});
+
+describe("hsnProblem (C-19)", () => {
+  it("takes a code of 4, 6 or 8 digits", () => {
+    for (const code of ["7113", "711311", "71131910", " 7113 "]) expect(hsnProblem(code), code).toBe("");
+  });
+
+  it("names a code of any other length, or with anything but the digits 0-9", () => {
+    expect(hsnProblem("71131")).toBe("HSN 71131 isn't 4, 6 or 8 digits");
+    for (const code of ["71", "7113191", "711319100", "7113A1", "71-13", "\u0667\u0661\u0661\u0663"])
+      expect(hsnProblem(code), code).toMatch(/isn't 4, 6 or 8 digits$/);
+  });
+
+  it("leaves a blank code alone: that's no HSN, said apart", () => {
+    for (const code of ["", "  ", null, undefined]) expect(hsnProblem(code), String(code)).toBe("");
   });
 });

@@ -281,6 +281,7 @@ export interface InvoiceFilters {
   dups?: boolean;       // only invoices with collision in (biz, no, FY, type)
   empty?: boolean;      // only invoices with zero line items
   noHsn?: boolean;      // only invoices with at least one HSN-less line item
+  badHsn?: boolean;     // only sales with an HSN that isn't 4, 6 or 8 digits (C-19)
 }
 
 /**
@@ -337,6 +338,7 @@ export function buildInvoiceParams(f: InvoiceFilters = {}): URLSearchParams {
   if (f.dups) params.set("dups", "1");
   if (f.empty) params.set("empty", "1");
   if (f.noHsn) params.set("no_hsn", "1");
+  if (f.badHsn) params.set("bad_hsn", "1");
   return params;
 }
 
