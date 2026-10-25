@@ -183,6 +183,16 @@ class InvoiceSerializer(serializers.ModelSerializer):
     def get_source_preview_url(self, obj):
         return signed_url(obj.source_preview)
 
+    def validate_place_of_supply(self, value):
+        # A State's 2-digit code (B-05), or blank for the buyer's State. 99 is
+        # the Centre's jurisdiction, no place goods are supplied in.
+        from billing.constants import GST_CODE
+
+        value = (value or "").strip()
+        if value and (value not in GST_CODE or value == "99"):
+            raise serializers.ValidationError("Use a State's 2-digit GST code, as 08 for Rajasthan, or leave it blank.")
+        return value
+
 
 class InvoiceListSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)

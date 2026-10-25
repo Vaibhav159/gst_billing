@@ -1137,6 +1137,18 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 )
             if number == invoice.invoice_number:
                 number = None
+        # The sale's place of supply, read as create reads it (B-05).
+        place = None
+        if "place_of_supply" in _incoming:
+            checks = InvoiceSerializer()
+            try:
+                place = checks.validate_place_of_supply(
+                    checks.fields["place_of_supply"].run_validation(_incoming["place_of_supply"]))
+            except ValidationError as e:
+                return Response(
+                    {"error": f"Place of supply: {' '.join(map(str, e.detail))}"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         line_items_data = request.data.get("line_items", [])
         invoice_data = request.data.get("invoice", {})
 
@@ -1144,6 +1156,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         old_inv_number = invoice.invoice_number
         old_inv_date = invoice.invoice_date
         old_payment_mode = invoice.payment_mode
+        old_place = invoice.place_of_supply
 
         with transaction.atomic():
             # Two concurrent replaces persisted BOTH line sets under one total;
@@ -1162,6 +1175,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                     invoice.type_of_invoice = invoice_data["type_of_invoice"]
                 if "payment_mode" in invoice_data:
                     invoice.payment_mode = invoice_data["payment_mode"]
+                if place is not None:
+                    invoice.place_of_supply = place
                 # Last, against the firm, year and type as patched.
                 if number is not None and not _keeps_padded_twin(invoice, number, stored_place):
                     invoice.invoice_number = number
@@ -1183,8 +1198,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             kept = {str(li.pk): li for li in old_lis_qs}
             old_lis_qs._raw_delete(old_lis_qs.db)
 
-            # After the in-memory patch above, so a changed customer/business
-            # is reflected in the interstate decision.
+            # After the in-memory patch above, so a changed customer, business or
+            # place of supply is reflected in the interstate decision.
             new_lis, new_total = build_line_items(invoice, line_items_data, source="form", kept=kept)
             if new_lis:
                 LineItem.objects.bulk_create(new_lis, batch_size=100)
@@ -1236,6 +1251,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                     changes["invoice_date"] = {"old": str(old_inv_date), "new": str(invoice.invoice_date)}
                 if old_payment_mode != invoice.payment_mode:
                     changes["payment_mode"] = {"old": old_payment_mode, "new": invoice.payment_mode}
+                if old_place != invoice.place_of_supply:
+                    changes["place_of_supply"] = {"old": old_place, "new": invoice.place_of_supply}
                 details = f"Updated line items ({len(line_items_data)} items)"
                 if changes:
                     details += f" + {', '.join(changes.keys())}"

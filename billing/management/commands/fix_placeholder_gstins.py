@@ -28,7 +28,7 @@ from django.db.models import Q
 
 from billing.management.commands._repair import fresh_lines, invalidate, log_repair
 from billing.models import Business, Customer, Invoice
-from billing.tax_rules import gstin_problem, has_gstin, is_interstate
+from billing.tax_rules import gstin_problem, has_gstin, supply_interstate
 
 
 def _placeholders(qs):
@@ -77,7 +77,10 @@ class Command(BaseCommand):
             unregistered = SimpleNamespace(gst_number="", state_name=c.state_name)
             refile = 0
             for inv in invoices:
-                inter = is_interstate(inv.business, unregistered)
+                # A sale's recorded place of supply (B-05) stands without the GSTIN.
+                inter = supply_interstate(SimpleNamespace(
+                    business=inv.business, customer=unregistered,
+                    type_of_invoice=inv.type_of_invoice, place_of_supply=inv.place_of_supply))
                 for li in inv.lineitem_set.all():
                     on_igst = bool(li.igst) and not (li.cgst or li.sgst)
                     taxed = bool(li.igst or li.cgst or li.sgst)
