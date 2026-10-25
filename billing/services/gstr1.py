@@ -23,8 +23,10 @@ from billing.tax_rules import (
     clean_gstin,
     credit_chain,
     gstin_problem,
+    hsn_problem,
     rate_as_percent,
     recorded_place_of_supply,
+    state_code,
 )
 
 TWO_PLACES = Decimal("0.01")
@@ -758,7 +760,20 @@ def gstr1_portal_json(view, request):
         .order_by("invoice_date", "id")
     )
 
-    skipped, warnings = [], []
+    skipped, warnings, issues = [], [], []
+
+    def issue(level, title, detail, inv=None, customer=None, link="bill"):
+        """Something the file left out ("skipped") or to check before uploading
+        it ("check"), naming where to fix it, for the GSTR-1 tab to list (C-04).
+        skipped and warnings keep the same words as text for other readers."""
+        (skipped if level == "skipped" else warnings).append(f"{title}: {detail}")
+        issues.append({
+            "level": level, "title": title, "detail": detail, "link": link,
+            "invoice_id": inv.id if inv else None,
+            "date": inv.invoice_date.isoformat() if inv and inv.invoice_date else None,
+            "customer_id": customer.id if customer else None,
+        })
+
     b2b_data, b2cl_data, b2cs_agg = {}, {}, {}
     hsn_agg = {"hsn_b2b": {}, "hsn_b2c": {}}
     counts = {"b2b": 0, "b2cl": 0, "b2cs": 0}
@@ -778,13 +793,17 @@ def gstr1_portal_json(view, request):
 
     for inv in invoices:
         items = list(inv.lineitem_set.all())
-        label = f"{inv.invoice_number or '(no number)'} / {inv.invoice_date}"
+        label = inv.invoice_number or "Bill with no number"
         if not inv.invoice_number or not inv.invoice_date:
-            skipped.append(f"{label}: missing invoice number or date")
+            issue("skipped", label, "missing invoice number or date, so it can't be filed", inv)
             continue
         if not items:
-            skipped.append(f"{label}: no line items")
+            issue("skipped", label, "has no items, so it can't be filed", inv)
             continue
+        if len(inv.invoice_number) > 16:
+            # CGST Rule 46(b): the portal rejects a longer number.
+            issue("check", label, f"the number is {len(inv.invoice_number)} characters; the portal takes 16 at most "
+                  "(CGST Rule 46(b))", inv)
 
         agg = slabs(items)
         idt = inv.invoice_date.strftime("%d-%m-%Y")
@@ -793,8 +812,9 @@ def gstr1_portal_json(view, request):
         if gstin_problem(inv.customer.gst_number):
             # On file from before the API refused typos: filed as B2C, the
             # buyer gets no credit, so say so before it goes up.
-            warnings.append(f"{label}: {inv.customer.name}'s GSTIN {inv.customer.gst_number.strip()} isn't a GSTIN, "
-                            "so the sale is filed as B2C. Correct it on the customer and download again.")
+            issue("check", label, f"{inv.customer.name}'s GSTIN {inv.customer.gst_number.strip()} isn't a GSTIN, "
+                  "so the sale is filed as B2C and the buyer gets no credit. Correct it on the customer, then "
+                  "download again.", inv, inv.customer, link="customer")
 
         if cust_gstin:
             itms = [
@@ -805,16 +825,24 @@ def gstr1_portal_json(view, request):
                 }}
                 for i, (rt, s) in enumerate(sorted(agg.items()))
             ]
+            pos = recorded_place_of_supply(inv) or cust_gstin[:2]
             b2b_data.setdefault(cust_gstin, {"ctin": cust_gstin, "inv": []})["inv"].append({
                 "inum": inv.invoice_number, "idt": idt, "val": val,
-                "pos": recorded_place_of_supply(inv) or cust_gstin[:2], "rchrg": "N", "inv_typ": "R", "itms": itms,
+                "pos": pos, "rchrg": "N", "inv_typ": "R", "itms": itms,
             })
             counts["b2b"] += 1
+            if pos == state_code(business) != cust_gstin[:2]:
+                # A counter sale to a dealer registered elsewhere (review of
+                # B-05): their credit for CGST + SGST charged here is refused.
+                issue("check", label, f"{inv.customer.name} is registered in another State and can't claim the "
+                      "CGST + SGST of a sale at the counter. If the goods were sent to them, make it IGST.", inv)
             continue
 
         table, inter, pos, downgraded = classify_b2c(business, inv)
         if downgraded:
-            warnings.append(f"{label}: inter-state but customer state unknown — filed as intra-state")
+            issue("check", label, f"{inv.customer.name}'s State \"{inv.customer.state_name.strip()}\" isn't one the "
+                  "app knows, so the sale is filed as local. Correct the State on the customer.", inv, inv.customer,
+                  link="customer")
 
         if table == "b2cl":
             itms = [
@@ -843,9 +871,9 @@ def gstr1_portal_json(view, request):
             b["samt"] += s["samt"]
             b["iamt"] += s["iamt"]
             if sply == "INTRA" and s["iamt"]:
-                warnings.append(f"{label}: intra-state supply carries IGST — run fix_tax_heads")
+                issue("check", label, "a local sale carries IGST: run fix_tax_heads", inv)
             if sply == "INTER" and (s["camt"] or s["samt"]):
-                warnings.append(f"{label}: inter-state supply carries CGST/SGST — run fix_tax_heads")
+                issue("check", label, "an inter-state sale carries CGST/SGST: run fix_tax_heads", inv)
         counts["b2cs"] += 1
 
     # HSN summary (table 12) over everything that made it into the file, in
@@ -871,7 +899,9 @@ def gstr1_portal_json(view, request):
             h["samt"] += li.sgst or 0
             h["iamt"] += li.igst or 0
             if not hsn:
-                warnings.append(f"{inv.invoice_number}: line '{li.product_name}' has no HSN")
+                issue("check", inv.invoice_number, f'the line "{li.product_name}" has no HSN code', inv)
+            elif problem := hsn_problem(hsn):
+                issue("check", inv.invoice_number, f'the line "{li.product_name}": {problem}', inv)
 
     fp = f"{month:02d}{year}"
     file_obj = {"gstin": gstin, "fp": fp, "version": "GST3.2.1", "hash": "hash"}
@@ -915,10 +945,8 @@ def gstr1_portal_json(view, request):
         file_obj["doc_issue"] = {"doc_det": [{"doc_num": 1, "docs": docs}]}
     for d in docs:
         if d["cancel"] > max(10, d["net_issue"]):
-            warnings.append(
-                f"Table 13: {d['from']} to {d['to']} leaves {d['cancel']} numbers unused, filed as cancelled. "
-                "If an invoice number was mistyped, correct it before filing."
-            )
+            issue("check", "Table 13", f"numbers {d['from']} to {d['to']} leave {d['cancel']} unused, filed as "
+                  "cancelled. If a number was mistyped, correct it before filing.", link="bills")
 
     total_txval = sum(
         r2(b["txval"]) for b in b2cs_agg.values()
@@ -934,7 +962,7 @@ def gstr1_portal_json(view, request):
             "business": business.name, "gstin": gstin, "fp": fp,
             "invoice_counts": counts,
             "taxable_total": round(total_txval, 2),
-            "skipped": skipped, "warnings": warnings,
+            "skipped": skipped, "warnings": warnings, "issues": issues,
         },
     })
 
