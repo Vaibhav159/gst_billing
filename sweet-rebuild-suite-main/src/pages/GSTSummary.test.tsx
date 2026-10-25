@@ -366,6 +366,39 @@ describe("re-review of C-01 and C-06", () => {
     expect(within(card("Net Tax")).queryByText("Pick one firm: it's per GSTIN")).toBeNull();
   });
 
+  it("says it couldn't load the firm's figures, not that nothing is payable", async () => {
+    // Re-review of C-01: with the figures cleared, the page's zero fallbacks read "Rs 0 payable", in green.
+    get.mockImplementation((url: string) => (String(url).startsWith("invoices/gst_summary") && String(url).includes("business_id=")
+      ? Promise.reject(new Error("offline"))
+      : Promise.resolve({ data: url.startsWith("invoices/gst_summary") ? { ...summary(null, null, null), net_payable_reason: "per_gstin" } : {} })));
+    renderPage();
+    pickFirm();
+    expect(await within(card("Net Tax")).findByText("Couldn't load: try again")).toBeInTheDocument();
+    expect(within(card("Net Tax")).getByText("—")).toBeInTheDocument();
+    const row = screen.getByText("Net Tax Payable").closest("tr") as HTMLElement;
+    expect(within(row).queryByText("₹0.00")).toBeNull();
+  });
+
+  it("drops the failure once the figures come", async () => {
+    let failOnce = true;
+    get.mockImplementation((url: string) => {
+      if (String(url).startsWith("invoices/gst_summary") && String(url).includes("business_id=")) {
+        if (failOnce) { failOnce = false; return Promise.reject(new Error("offline")); }
+        return Promise.resolve({ data: summary(zero, heads(250, 250), zero) });
+      }
+      return Promise.resolve({ data: url.startsWith("invoices/gst_summary") ? { ...summary(null, null, null), net_payable_reason: "per_gstin" } : {} });
+    });
+    renderPage();
+    pickFirm();
+    expect(await within(card("Net Tax")).findByText("Couldn't load: try again")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    await waitFor(() => expect(card("Net Tax")).toHaveAttribute("title", "₹500.00"));
+    expect(within(card("Net Tax")).queryByText("Couldn't load: try again")).toBeNull();
+    // Nor does it linger where there is no figure for another reason.
+    fireEvent.change(screen.getByDisplayValue("AARAV JEWELLERS"), { target: { value: "all" } });
+    expect(await within(card("Net Tax")).findByText("Pick one firm: it's per GSTIN")).toBeInTheDocument();
+  });
+
   it("gives row 6.1 the reason too", async () => {
     answer({ ...summary(null, null, null), net_payable_reason: "per_month" } as never);
     renderPage("/billing/gst-summary?tab=gstr3b");
