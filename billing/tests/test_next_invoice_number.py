@@ -60,6 +60,25 @@ class NextNumberTest(BaseAPITestCase):
         self._bill(firm, "KGH2/2026-27/7")
         self.assertEqual(self._next(firm), "KGH2/2026-27/8")
 
+    def test_a_stray_older_series_doesnt_push_a_plain_firms_count(self):
+        # The firm's newest bill decides its series; only that series counts on (re-review of D-15).
+        firm = self._firm()
+        self._bill(firm, "B2/2026-27/900")
+        self._bill(firm, "21")
+        self.assertEqual(self._next(firm), "22")
+
+    def test_a_new_prefix_carries_on_from_the_years_count(self):
+        firm = self._firm("KGH")
+        self._bill(firm, "45")
+        self.assertEqual(self._next(firm), "KGH/2026-27/46")
+
+    def test_with_two_series_in_use_the_firms_own_counts_on(self):
+        # Counted across both, the KGH series jumped from 7 to 46, and Table 13 filed 8 to 45 as cancelled.
+        firm = self._firm("KGH")
+        self._bill(firm, "45")
+        self._bill(firm, "KGH/2026-27/7")
+        self.assertEqual(self._next(firm), "KGH/2026-27/8")
+
     def test_a_timestamp_like_number_still_doesnt_count(self):
         firm = self._firm()
         self._bill(firm, "3")

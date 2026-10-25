@@ -763,6 +763,35 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
         )
 
 
+def _number_place(invoice):
+    """(firm, FY start year, type): where an invoice number has to be unique."""
+    day = invoice.invoice_date
+    if not hasattr(day, "month"):
+        day = datetime.strptime(str(day), "%Y-%m-%d").date()
+    return invoice.business_id, day.year if day.month >= 4 else day.year - 1, invoice.type_of_invoice
+
+
+def _keeps_padded_twin(invoice, number, stored_place):
+    """Whether an edit keeps a number stored with spaces around it (review of B-35).
+
+    A bill stored as "108 " may sit beside a "108" from before numbers were
+    trimmed. Trimmed, it would collide on every edit of the bill, so it keeps
+    its spelling while it stays in that firm, year and type. Anywhere else, or
+    with no twin, it is saved trimmed: GSTR-1 sends the number as stored, and
+    the portal refuses spaces.
+    """
+    if number == invoice.invoice_number or number != (invoice.invoice_number or "").strip():
+        return False
+    place = _number_place(invoice)
+    if place != stored_place:
+        return False
+    firm, fy, kind = place
+    return Invoice.objects.filter(
+        business_id=firm, invoice_number=number, type_of_invoice=kind,
+        invoice_date__gte=f"{fy}-04-01", invoice_date__lte=f"{fy + 1}-03-31",
+    ).exclude(pk=invoice.pk).exists()
+
+
 @method_decorator(csrf_exempt, name="dispatch")
 class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
     audit_entity = "invoice"
@@ -1106,10 +1135,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                     {"error": f"Invoice number: {' '.join(map(str, e.detail))}"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            # Unchanged but for spaces: the stored number stays. "108 " stored
-            # beside a "108" from before numbers were trimmed collided on every
-            # edit of that bill otherwise, its payment mode included.
-            if number == (invoice.invoice_number or "").strip():
+            if number == invoice.invoice_number:
                 number = None
         line_items_data = request.data.get("line_items", [])
         invoice_data = request.data.get("invoice", {})
@@ -1123,20 +1149,22 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # Two concurrent replaces persisted BOTH line sets under one total;
             # the row lock serialises them.
             invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
+            stored_place = _number_place(invoice)
             # 1. Patch invoice-level fields if provided (in-memory only)
             if invoice_data:
                 if "customer" in parties:
                     invoice.customer = parties["customer"]
                 if "business" in parties:
                     invoice.business = parties["business"]
-                if number is not None:
-                    invoice.invoice_number = number
                 if "invoice_date" in invoice_data:
                     invoice.invoice_date = invoice_data["invoice_date"]
                 if "type_of_invoice" in invoice_data:
                     invoice.type_of_invoice = invoice_data["type_of_invoice"]
                 if "payment_mode" in invoice_data:
                     invoice.payment_mode = invoice_data["payment_mode"]
+                # Last, against the firm, year and type as patched.
+                if number is not None and not _keeps_padded_twin(invoice, number, stored_place):
+                    invoice.invoice_number = number
 
             # C1b, as on create, against the supplier as patched. Nothing has
             # been written yet, so returning here leaves the invoice as it was.
@@ -1649,14 +1677,21 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         )
         if type_of_invoice in ("outward", "inward"):
             qs = qs.filter(type_of_invoice=type_of_invoice)
-        # Two suppliers may both number a bill "1": a purchase repeats only
-        # from the same supplier, when the caller names one.
-        if type_of_invoice == "inward" and customer_id:
-            qs = qs.filter(customer_id=customer_id)
         if exclude_id:
             qs = qs.exclude(id=exclude_id)
 
-        exists = qs.exists()
+        # A purchase named with its supplier goes by the one inward rule
+        # (find_duplicate): the supplier by GSTIN, so one supplier on two
+        # records is one supplier; the number spelt one way; that FY. Two
+        # suppliers may both number a bill "1".
+        supplier = Customer.objects.filter(pk=customer_id).first() if type_of_invoice == "inward" and customer_id else None
+        if supplier is not None:
+            from billing.api.inward_bills_service import find_duplicate
+            business = Business.objects.filter(pk=business_id).first()
+            exists = business is not None and find_duplicate(
+                business, invoice_number, supplier, target_date, exclude_id=exclude_id or None) is not None
+        else:
+            exists = qs.exists()
         return Response({
             "exists": exists,
             "message": (
@@ -1764,79 +1799,60 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             else datetime(ref_date.year, 4, 1).date()
         )
 
-        # Find the highest trailing number, but only among invoice_numbers
-        # whose shape we recognize. Without this filter, an invoice with a
-        # programmatically-generated body like "P1778291284" would extract
-        # the timestamp suffix and become the "max", leaking 1.7-billion as
-        # the suggested next number.
-        # Recognized shapes: pure digits ("100"), or PREFIX/FY/digits
-        # ("SGJ/2024-25/108", "KGH2/2024-25/108": the firm form allows digits
-        # and dashes in the prefix). Anything else is skipped.
+        # Only numbers whose shape we recognize count: pure digits ("100"), or
+        # PREFIX/FY/digits ("SGJ/2024-25/108", "KGH2/2024-25/108": the firm form
+        # allows digits and dashes in the prefix). Without this filter, an
+        # invoice with a programmatically-generated body like "P1778291284"
+        # would extract the timestamp suffix and become the "max", leaking
+        # 1.7-billion as the suggested next number.
         import re
 
-        # Scope to the chosen FY (start_date .. start_date + 1 year - 1 day),
-        # so a back-dated entry in FY 2024-25 doesn't get its next-number
-        # inferred from FY 2025-26 invoices.
-        fy_end = datetime(start_date.year + 1, 3, 31).date()
-        fy_invoices = Invoice.objects.filter(
-            business_id=business_id,
-            invoice_date__gte=start_date,
-            invoice_date__lte=fy_end,
-            type_of_invoice=invoice_type,
-        ).only("invoice_number")
+        recognized = r"^(?:\d+|[A-Za-z0-9-]+/\d{4}-\d{2}/\d+)\s*$"
 
-        recognized_pattern = re.compile(r"^(?:\d+|[A-Za-z0-9-]+/\d{4}-\d{2}/\d+)\s*$")
-        max_num = 0
-        last_invoice = None
-        for inv in fy_invoices:
-            if not recognized_pattern.match(inv.invoice_number or ""):
-                continue
-            m = re.search(r"(\d+)\s*$", inv.invoice_number)
-            if m:
-                n = int(m.group(1))
-                if n > max_num:
-                    max_num = n
-                    last_invoice = inv
-
-        next_number = 1
-        if last_invoice:
-            inv_num = last_invoice.invoice_number
-            try:
-                next_number = int(inv_num) + 1
-            except (ValueError, IndexError):
-                match = re.search(r"(\d+)\s*$", inv_num)
-                if match:
-                    next_number = int(match.group(1)) + 1
-                else:
-                    logger.warning(
-                        f"Could not parse invoice_number '{inv_num}' "
-                        f"for business {business_id}, type {invoice_type}."
-                    )
-                    next_number = 1
-
-        # Build the next invoice number
-        fy_start = start_date.year
-        fy_str = f"{fy_start}-{str(fy_start + 1)[2:]}"
-
-        # Use business's invoice_prefix field first, then fall back to detecting from existing invoices
+        # The series: the firm's own prefix; with none set, the series of the
+        # firm's newest bill of this type, plain numbers included (a supplier's
+        # "SRT/2026-27/0099" typed in as a purchase made the next sale
+        # "SRT/2026-27/22" when every type was read; an older stray series made
+        # a plain-number firm's next sale "B2/2026-27/901").
         try:
             biz = Business.objects.get(id=business_id)
             prefix = biz.invoice_prefix.strip() if biz.invoice_prefix else ""
         except Business.DoesNotExist:
             prefix = ""
-
         if not prefix:
-            # Fall back on the firm's own latest PREFIX/FY/N bill of this type.
-            # Read across types, a supplier's "SRT/2026-27/0099" typed in as a
-            # purchase made the next sale "SRT/2026-27/22".
-            sample = Invoice.objects.filter(
-                business_id=business_id,
-                type_of_invoice=invoice_type,
-                invoice_number__regex=r"^[A-Za-z0-9-]+/\d{4}-\d{2}/\d+\s*$",
+            newest = Invoice.objects.filter(
+                business_id=business_id, type_of_invoice=invoice_type, invoice_number__regex=recognized,
             ).order_by("-id").first()
-            if sample:
-                prefix = sample.invoice_number.split("/", 1)[0]
+            if newest and "/" in newest.invoice_number:
+                prefix = newest.invoice_number.split("/", 1)[0]
 
+        # Scope to the chosen FY (start_date .. start_date + 1 year - 1 day),
+        # so a back-dated entry in FY 2024-25 doesn't get its next-number
+        # inferred from FY 2025-26 invoices.
+        fy_end = datetime(start_date.year + 1, 3, 31).date()
+        fy_numbers = Invoice.objects.filter(
+            business_id=business_id,
+            invoice_date__gte=start_date,
+            invoice_date__lte=fy_end,
+            type_of_invoice=invoice_type,
+            invoice_number__regex=recognized,
+        ).values_list("invoice_number", flat=True)
+
+        # The series counts on from its own highest number this year. A series
+        # with none yet (a prefix set mid-year) carries on from the year's
+        # highest number of any series, as the paper book does (re-review of D-15).
+        in_series = re.compile(rf"^{re.escape(prefix)}/\d{{4}}-\d{{2}}/\d+\s*$") if prefix else re.compile(r"^\d+\s*$")
+        series_max = year_max = 0
+        for number in fy_numbers:
+            n = int(re.search(r"(\d+)\s*$", number).group(1))
+            year_max = max(year_max, n)
+            if in_series.match(number):
+                series_max = max(series_max, n)
+        next_number = (series_max or year_max) + 1
+
+        # Build the next invoice number
+        fy_start = start_date.year
+        fy_str = f"{fy_start}-{str(fy_start + 1)[2:]}"
         next_invoice_number_str = f"{prefix}/{fy_str}/{next_number}" if prefix else str(next_number)
 
         return Response({"next_invoice_number": next_invoice_number_str})

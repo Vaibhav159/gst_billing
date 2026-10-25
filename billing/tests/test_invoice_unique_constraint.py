@@ -178,10 +178,35 @@ class LegacyNumberTest(BaseAPITestCase):
             legacy = Invoice.objects.get(pk=self.legacy.pk)
             self.assertEqual((legacy.invoice_number, legacy.payment_mode), ("108 ", "cash"))
 
-    def test_a_changed_number_is_still_checked(self):
-        r = self._edit("109")
+    def test_a_changed_number_is_trimmed_and_checked(self):
+        Invoice.objects.create(workspace_id=1, business=self.business, customer=self.customer, invoice_number="111",
+                               invoice_date="2026-08-03", type_of_invoice=INVOICE_TYPE_OUTWARD, total_amount=0)
+        self.assertEqual(self._edit("111").status_code, 409)
+        r = self._edit(" 110 ")
         self.assertEqual(r.status_code, 200, r.data)
-        self.assertEqual(Invoice.objects.get(pk=self.legacy.pk).invoice_number, "109")
+        self.assertEqual(Invoice.objects.get(pk=self.legacy.pk).invoice_number, "110")
+
+    def test_a_padded_number_with_no_twin_is_saved_trimmed(self):
+        # GSTR-1 sends the number as stored, and the portal refuses spaces.
+        alone = Invoice.objects.create(workspace_id=1, business=self.business, customer=self.customer,
+                                       invoice_number="77 ", invoice_date="2026-08-01",
+                                       type_of_invoice=INVOICE_TYPE_OUTWARD, total_amount=0)
+        r = self.client.post(reverse("invoice-update-line-items", args=[alone.id]),
+                             {"invoice": {"invoice_number": "77"}, "line_items": self.LINES}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(Invoice.objects.get(pk=alone.pk).invoice_number, "77")
+
+    def test_a_padded_twin_moved_into_its_twins_year_is_a_409(self):
+        old = Invoice.objects.create(workspace_id=1, business=self.business, customer=self.customer,
+                                     invoice_number="55 ", invoice_date="2025-08-01",
+                                     type_of_invoice=INVOICE_TYPE_OUTWARD, total_amount=0)
+        Invoice.objects.create(workspace_id=1, business=self.business, customer=self.customer, invoice_number="55",
+                               invoice_date="2026-08-01", type_of_invoice=INVOICE_TYPE_OUTWARD, total_amount=0)
+        r = self.client.post(reverse("invoice-update-line-items", args=[old.id]),
+                             {"invoice": {"invoice_number": "55", "invoice_date": "2026-08-05"}, "line_items": self.LINES},
+                             format="json")
+        self.assertEqual(r.status_code, 409, r.data)
+        self.assertEqual(str(Invoice.objects.get(pk=old.pk).invoice_date), "2025-08-01")
 
 
 class InwardDuplicateTest(BaseAPITestCase):
@@ -208,3 +233,22 @@ class InwardDuplicateTest(BaseAPITestCase):
 
     def test_without_a_supplier_any_bill_1_counts_as_before(self):
         self.assertTrue(self._check())
+
+    def test_one_supplier_on_two_records_is_one_supplier(self):
+        # The same GSTIN on two customer records: the purchase rule (find_duplicate) matches suppliers by GSTIN.
+        twin = Customer.objects.create(workspace_id=1, name="TEST CUSTOMER (OLD RECORD)",
+                                       gst_number=self.customer.gst_number, state_name="MAHARASHTRA")
+        self.assertTrue(self._check(customer_id=twin.id))
+
+    def test_a_number_spelt_another_way_is_the_same_bill(self):
+        Invoice.objects.create(workspace_id=1, business=self.business, customer=self.customer,
+                               invoice_number="SJ/101", invoice_date="2026-08-01",
+                               type_of_invoice=INVOICE_TYPE_INWARD, total_amount=0)
+        found = self.client.get(reverse("invoice-check-duplicate"), {
+            "invoice_number": "SJ-101", "business_id": self.business.id, "type_of_invoice": "inward",
+            "invoice_date": "2026-08-05", "customer_id": self.customer.id}).data["exists"]
+        self.assertTrue(found)
+
+    def test_the_bill_being_edited_is_left_out(self):
+        bill = Invoice.objects.get(invoice_number="1", type_of_invoice=INVOICE_TYPE_INWARD)
+        self.assertFalse(self._check(customer_id=self.customer.id, exclude_id=bill.id))
