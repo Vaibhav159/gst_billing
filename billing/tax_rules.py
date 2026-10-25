@@ -39,11 +39,6 @@ def to_paise(value):
     return Decimal(str(value or 0)).quantize(PAISA, rounding=ROUND_HALF_UP)
 
 
-def to_thousandth(value):
-    """Round to the 3 decimals a line's quantity and rate keep, half-up."""
-    return Decimal(str(value or 0)).quantize(THOUSANDTH, rounding=ROUND_HALF_UP)
-
-
 # The legal GST rate slabs, as percents. This list is what makes a rate of
 # unknown shape resolvable without guessing: no slab is a slab again when
 # multiplied by 100, so at most one reading of any value is legal.

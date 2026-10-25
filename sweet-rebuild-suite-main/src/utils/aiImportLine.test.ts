@@ -57,3 +57,12 @@ describe("the review's figures are the server's (review of M19)", () => {
     expect(bookedTax({ quantity: 2, rate: 549.67, gst_tax_rate: 0.03 }, "outward")).toBe(32.98);
   });
 });
+
+describe("a weight with 4 decimals (review of B-12)", () => {
+  // The document's money stands: a supplier's bill must match its GSTR-1, a sale the paper the buyer holds.
+  // build_line_items stores the same figure (test_line_item_service.LineFiguresTests).
+  it("shows the amount the server will store: Rs 62,294.96 taxable + Rs 1,868.85 tax", () => {
+    expect(bookedAmount({ quantity: 10.1235, rate: 6153.5, gst_tax_rate: 0.03 }, "inward")).toBe(64163.81);
+    expect(bookedTax({ quantity: 10.1235, rate: 6153.5, gst_tax_rate: 0.03 }, "inward")).toBe(1868.85);
+  });
+});

@@ -124,13 +124,13 @@ class LineFiguresTests(TestCase):
         (line,), _ = build_line_items(self.invoice, [self._as_the_form_sends("10.1230", "6153.5000")], source="form")
         self.assertEqual((line.quantity, line.rate), (Decimal("10.123"), Decimal("6153.5")))
 
-    def test_derived_sources_round_the_figures_first_so_the_line_adds_up(self):
-        item = {"product_name": "GOLD", "hsn_code": "711319", "quantity": "10.1235", "rate": "6153.5005", "gst_tax_rate": "0.03"}
+    def test_derived_sources_keep_the_documents_money(self):
+        # A supplier's bill must match its GSTR-1, a sale the paper the buyer holds. The AI review shows this same
+        # figure (aiImportLine.test.ts pins it too): Rs 62,294.96 taxable + Rs 1,868.85 tax.
+        item = {"product_name": "GOLD", "hsn_code": "711319", "quantity": "10.1235", "rate": "6153.50", "gst_tax_rate": "0.03"}
         for src in ("ai", "csv", "api"):
             with self.subTest(source=src):
                 (line,), total = build_line_items(self.invoice, [item], source=src)
-                self.assertEqual((line.quantity, line.rate), (Decimal("10.124"), Decimal("6153.501")))
-                taxable = to_paise(line.quantity * line.rate)
-                self.assertEqual(line.amount, taxable + line.cgst + line.sgst + line.igst)
-                self.assertEqual(line.cgst + line.sgst, to_paise(taxable * Decimal("0.03")))
+                self.assertEqual(line.amount, Decimal("64163.81"))
+                self.assertEqual(line.cgst + line.sgst, Decimal("1868.85"))
                 self.assertEqual(total, line.amount)
