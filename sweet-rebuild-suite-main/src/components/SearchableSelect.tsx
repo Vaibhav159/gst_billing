@@ -29,6 +29,7 @@ export default function SearchableSelect({
   const [openUpward, setOpenUpward] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const selectedOption = options.find((o) => String(o.value) === String(value));
@@ -70,10 +71,17 @@ export default function SearchableSelect({
     setTimeout(() => inputRef.current?.focus(), 0);
   };
 
-  const select = (val: string) => {
-    onChange(val);
+  // Focus goes back to the picker (B-23): it fell to the page, so Tab started
+  // again from the top and letter keys reached the page's shortcuts.
+  const close = () => {
     setIsOpen(false);
     setSearch("");
+    setTimeout(() => triggerRef.current?.focus(), 0);
+  };
+
+  const select = (val: string) => {
+    onChange(val);
+    close();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -85,14 +93,12 @@ export default function SearchableSelect({
       setHighlightIdx((p) => (p <= 0 ? filtered.length - 1 : p - 1));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (highlightIdx >= 0 && filtered[highlightIdx]) {
-        select(filtered[highlightIdx].value);
-      } else if (filtered.length === 1) {
-        select(filtered[0].value);
-      }
+      // The marked option; typing marks the top match (B-23: with three
+      // matches Enter used to pick nothing).
+      const pick = filtered[highlightIdx];
+      if (pick) select(pick.value);
     } else if (e.key === "Escape") {
-      setIsOpen(false);
-      setSearch("");
+      close();
     }
   };
 
@@ -100,6 +106,7 @@ export default function SearchableSelect({
     <div ref={containerRef} className={cn("relative", className)}>
       {/* Trigger button */}
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => (isOpen ? setIsOpen(false) : open())}
         className={cn(
@@ -127,7 +134,7 @@ export default function SearchableSelect({
               ref={inputRef}
               type="text"
               value={search}
-              onChange={(e) => { setSearch(e.target.value); setHighlightIdx(-1); }}
+              onChange={(e) => { setSearch(e.target.value); setHighlightIdx(e.target.value.trim() ? 0 : -1); }}
               onKeyDown={handleKeyDown}
               placeholder={placeholder}
               className="w-full bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground outline-none"

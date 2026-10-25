@@ -1,0 +1,82 @@
+/**
+ * Picking from a SearchableSelect with the keyboard (B-23). With three matches Enter picked nothing (only one match,
+ * or a press of the down arrow, worked), and after a pick the focus fell to the page, so Tab started again from the
+ * top and letter keys reached the page's shortcuts.
+ */
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { describe, expect, it, vi } from "vitest";
+import SearchableSelect from "./SearchableSelect";
+
+// jsdom lays nothing out, so it has no scrollIntoView for the marked option.
+Element.prototype.scrollIntoView ??= () => {};
+
+const OPTIONS = [
+  { value: "1", label: "Gold Ornaments 22K" },
+  { value: "2", label: "Gold Coin 24K" },
+  { value: "3", label: "Gold Chain 18K" },
+  { value: "4", label: "Silver Payal" },
+];
+
+function Picker({ onChange = () => {} }: { onChange?: (v: string) => void }) {
+  const [value, setValue] = useState("");
+  return <SearchableSelect value={value} onChange={(v) => { setValue(v); onChange(v); }} options={OPTIONS} placeholder="Search Product" />;
+}
+const openAndType = async (text: string) => {
+  fireEvent.click(screen.getByRole("button", { name: "Search Product" }));
+  const search = await screen.findByPlaceholderText("Search Product");
+  fireEvent.change(search, { target: { value: text } });
+  return search;
+};
+
+describe("a SearchableSelect", () => {
+  it("takes the top match on Enter when several match", async () => {
+    const onChange = vi.fn();
+    render(<Picker onChange={onChange} />);
+    const search = await openAndType("gold");
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith("1");
+  });
+
+  it("marks the top match while typing, so Enter's pick is in view", async () => {
+    render(<Picker />);
+    await openAndType("gold");
+    expect(screen.getByText("Gold Ornaments 22K").parentElement).toHaveClass("bg-primary/10");
+  });
+
+  it("picks nothing on Enter with nothing typed or marked, a search cleared included", async () => {
+    const onChange = vi.fn();
+    render(<Picker onChange={onChange} />);
+    const search = await openAndType("gold");
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("still takes the marked option after the arrow keys", async () => {
+    const onChange = vi.fn();
+    render(<Picker onChange={onChange} />);
+    const search = await openAndType("gold");
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith("2");
+  });
+
+  it("puts the focus back on itself after a pick, by keyboard or click", async () => {
+    render(<Picker />);
+    const search = await openAndType("silver");
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Silver Payal" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Silver Payal" }));
+    fireEvent.click(await screen.findByText("Gold Coin 24K"));
+    expect(await screen.findByRole("button", { name: "Gold Coin 24K" })).toHaveFocus();
+  });
+
+  it("puts the focus back on itself when Escape closes it", async () => {
+    render(<Picker />);
+    const search = await openAndType("go");
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(screen.queryByPlaceholderText("Search Product", { exact: true })).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Search Product" })).toHaveFocus());
+  });
+});
