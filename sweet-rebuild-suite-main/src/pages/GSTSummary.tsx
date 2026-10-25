@@ -78,10 +78,12 @@ function useITCLedger(businessId: string) {
 function useGSTSummary(bizFilter: string, startDate: string, endDate: string, version = 0) {
   const [data, setData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
 
   const fetchSummary = useCallback(async () => {
     if (!localStorage.getItem("gst_access_token")) return;
     setIsLoading(true);
+    setFailed(false);
     try {
       const params = new URLSearchParams();
       params.set("start_date", startDate);
@@ -91,8 +93,10 @@ function useGSTSummary(bizFilter: string, startDate: string, endDate: string, ve
       setData(res.data);
     } catch (e) {
       logger.error("Failed to fetch GST summary", e);
-      // No figures rather than the last period's, under this one's name.
+      // No figures rather than the last period's, under this one's name, and
+      // said, not shown as nothing payable (re-review of C-01).
       setData(null);
+      setFailed(true);
     } finally {
       setIsLoading(false);
     }
@@ -100,7 +104,7 @@ function useGSTSummary(bizFilter: string, startDate: string, endDate: string, ve
   }, [bizFilter, startDate, endDate, version]);
 
   useEffect(() => { fetchSummary(); }, [fetchSummary]);
-  return { data, isLoading };
+  return { data, isLoading, failed };
 }
 
 /** Fetch dashboard stats for the monthly tax-trend chart */
@@ -205,7 +209,7 @@ export default function GSTSummary() {
 
   // Bumped when the firm's starting credit is saved, so the summary is worked out again.
   const [summaryVersion, setSummaryVersion] = useState(0);
-  const { data: gstData, isLoading: gstLoading } = useGSTSummary(bizFilter, startDate, endDate, summaryVersion);
+  const { data: gstData, isLoading: gstLoading, failed: gstFailed } = useGSTSummary(bizFilter, startDate, endDate, summaryVersion);
   const { data: statsData, isLoading: statsLoading } = useGSTStats(selectedFY, bizFilter);
   const isFilingTab = activeTab !== "summary";
   const { data: exportData, isLoading: exportLoading } = useGSTRExport(isFilingTab, bizFilter, startDate, endDate, summaryVersion);
@@ -230,7 +234,8 @@ export default function GSTSummary() {
     }))
     .sort((a: any, b: any) => Number(a.rate) - Number(b.rate));
   const hsnRows = gstData?.hsn_summary || [];
-  const gstr3b = gstData?.gstr3b || { output_tax: { cgst: 0, sgst: 0, igst: 0, total: 0 }, input_tax_credit: { cgst: 0, sgst: 0, igst: 0, total: 0 }, net_payable: { cgst: 0, sgst: 0, igst: 0, total: 0 } };
+  // With no figures, no net payable: a zero read as "nothing to pay", in green.
+  const gstr3b = gstData?.gstr3b || { output_tax: { cgst: 0, sgst: 0, igst: 0, total: 0 }, input_tax_credit: { cgst: 0, sgst: 0, igst: 0, total: 0 }, net_payable: null };
   // Outward Supply must honour the month/range filter like every other card
   // on this row. statsData is FY-scoped (it fed this card ₹24.3L on an empty
   // February); the gst_summary payload is period-scoped and its outward
@@ -255,7 +260,8 @@ export default function GSTSummary() {
   // Why there is no net tax, as the server says it: per GSTIN, or per return
   // month (review of C-01). Nothing while the figures are coming.
   const reason = gstLoading ? null : gstData?.net_payable_reason;
-  const noNetTax = reason === "per_gstin" ? "Pick one firm: it's per GSTIN"
+  const noNetTax = gstFailed ? "Couldn't load: try again"
+    : reason === "per_gstin" ? "Pick one firm: it's per GSTIN"
     : reason === "per_month" ? "Worked out per return month: pick whole months" : "";
   // Cash due after using this period's ITC and the carry-forward in the legal
   // order (Rule 88A, worked out by the server). Null with "All firms": it is
