@@ -50,7 +50,8 @@ vi.mock("@/utils/api", () => ({
 afterEach(() => {
   update.mockClear();
   data.customers = [data.local, data.kerala];
-  Object.assign(stored, { customer: 5, customer_name: "LOCAL BUYER", is_igst_applicable: false });
+  Object.assign(stored, { customer: 5, customer_name: "LOCAL BUYER", is_igst_applicable: false, type_of_invoice: "outward" });
+  for (const field of ["party_name", "party_address", "party_gstin", "party_state"]) delete stored[field];
 });
 
 async function renderEdit() {
@@ -132,6 +133,41 @@ describe("opening a saved bill", () => {
     data.customers = [data.local];
     Object.assign(stored, { customer: 6, customer_name: "KERALA BUYER", is_igst_applicable: true });
     await renderEdit();
+    expect(heads(await openReview())).toEqual(["IGST"]);
+  });
+});
+
+describe("a saved bill's party as on the bill (B-27)", () => {
+  // The server works a save's tax out from the bill's own copy of its party while the bill keeps its customer.
+  it("works a purchase's tax out from the supplier as the bill was made, as the server does", async () => {
+    // Bought from KERALA BUYER when they were in Rajasthan: CGST + SGST. Their record says Kerala now, from then on.
+    Object.assign(stored, {
+      type_of_invoice: "inward", customer: 6, customer_name: "KERALA BUYER", is_igst_applicable: false,
+      party_name: "KERALA BUYER", party_address: "", party_gstin: "", party_state: "RAJASTHAN",
+    });
+    await renderEdit();
+    expect(heads(await openReview())).toEqual(["CGST", "SGST"]);
+  });
+
+  it("knows where the party is from the copy when the page hasn't loaded them", async () => {
+    // Past the customers the page loads (B-08). Stored as CGST + SGST, but the copy says Kerala: a save stores IGST.
+    data.customers = [data.local];
+    Object.assign(stored, {
+      type_of_invoice: "inward", customer: 6, customer_name: "KERALA BUYER", is_igst_applicable: false,
+      party_name: "KERALA BUYER", party_address: "", party_gstin: "", party_state: "KERALA",
+    });
+    await renderEdit();
+    expect(heads(await openReview())).toEqual(["IGST"]);
+  });
+
+  it("takes another party's record when the bill moves to them, as the server copies it then", async () => {
+    Object.assign(stored, {
+      type_of_invoice: "inward", customer: 5, customer_name: "LOCAL BUYER", is_igst_applicable: false,
+      party_name: "LOCAL BUYER", party_address: "", party_gstin: "", party_state: "RAJASTHAN",
+    });
+    await renderEdit();
+    fireEvent.click(screen.getByRole("button", { name: "LOCAL BUYER" }));
+    fireEvent.click(screen.getByText("KERALA BUYER"));
     expect(heads(await openReview())).toEqual(["IGST"]);
   });
 });

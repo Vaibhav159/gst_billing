@@ -31,14 +31,28 @@ export default function MergeReview({ source, target, serverAsked = false }: { s
         <ArrowRight className="w-3.5 h-3.5 text-chart-4 shrink-0" />
         <span className="font-semibold text-success truncate">{target.name}</span>
       </div>
-      <dl className="grid grid-cols-[auto_1fr_1fr] gap-x-3 gap-y-1">
-        <dt className="text-muted-foreground">GSTIN</dt>
-        <dd className="font-mono break-all">{gstinOf(source)}</dd>
-        <dd className="font-mono break-all">{gstinOf(target)}</dd>
-        <dt className="text-muted-foreground">State</dt>
-        <dd>{stateOf(source)}</dd>
-        <dd>{stateOf(target)}</dd>
-      </dl>
+      {/* A table, so a screen reader names whose each value is (review of D-04); the names above say it to the eye. */}
+      <table className="w-full border-collapse">
+        <thead className="sr-only">
+          <tr>
+            <td />
+            <th scope="col">{source.name}</th>
+            <th scope="col">{target.name}</th>
+          </tr>
+        </thead>
+        <tbody className="align-top">
+          <tr>
+            <th scope="row" className="w-px whitespace-nowrap pr-3 pb-1 text-left font-normal text-muted-foreground">GSTIN</th>
+            <td className="w-1/2 pr-3 pb-1 font-mono break-all">{gstinOf(source)}</td>
+            <td className="w-1/2 pb-1 font-mono break-all">{gstinOf(target)}</td>
+          </tr>
+          <tr>
+            <th scope="row" className="w-px whitespace-nowrap pr-3 text-left font-normal text-muted-foreground">State</th>
+            <td className="w-1/2 pr-3">{stateOf(source)}</td>
+            <td className="w-1/2">{stateOf(target)}</td>
+          </tr>
+        </tbody>
+      </table>
       {fills.length > 0 && <p>{target.name} takes the {listed(fills.map((field) => FIELD_NAMES[field]))} of {source.name}.</p>}
       <p className="text-muted-foreground">All bills move to {target.name}. Each bill keeps the GSTIN and State it was made with.</p>
       {(differ.length > 0 || serverAsked) && (

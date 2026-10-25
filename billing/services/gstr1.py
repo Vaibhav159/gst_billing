@@ -16,7 +16,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework.response import Response
 
-from billing.models import Business, Invoice, LineItem
+from billing.models import Business, FiledPeriod, Invoice, LineItem
 from billing.tax_rules import (
     HEADS,
     classify_b2c,
@@ -30,6 +30,11 @@ from billing.tax_rules import (
 )
 
 TWO_PLACES = Decimal("0.01")
+
+
+# A filed month's bill keeps the party it was filed with, and an edit to the
+# customer doesn't reach it (C-23): "correct it on the customer" fixed nothing.
+FILED_FIX = "This month is filed: amend it in a later month's GSTR-1, or unlock the month first."
 
 
 def _hsn_tab(customer):
@@ -562,13 +567,16 @@ def gstr_export(view, request):
     b2cl = []
     warnings = []
     flagged = set()
+    filed = set(FiledPeriod.objects.filter(business_id__in={inv.business_id for inv in outward_invoices})
+                .values_list("business_id", "year", "month"))
     for inv in outward_invoices:
         table, inter, pos, _downgraded = classify_b2c(inv.business, inv)
         if table == "b2b":
             continue  # Registered — belongs in B2B
         if gstin_problem(inv.party_gstin):
+            in_filed = inv.invoice_date and (inv.business_id, inv.invoice_date.year, inv.invoice_date.month) in filed
             warnings.append(f"{inv.invoice_number}: {inv.party_name}'s GSTIN {inv.party_gstin.strip()} "
-                            "isn't a GSTIN, so the sale is filed as B2C. Correct it on the customer.")
+                            f"isn't a GSTIN, so the sale is filed as B2C. {FILED_FIX if in_filed else 'Correct it on the customer.'}")
 
         items = inv.lineitem_set.all()
 
@@ -764,6 +772,7 @@ def gstr1_portal_json(view, request):
 
     skipped, warnings, issues = [], [], []
     said = set()
+    filed = FiledPeriod.objects.filter(business=business, year=year, month=month).exists()
 
     def issue(level, title, detail, inv=None, customer=None, link="bill", amount=None):
         """Something the file left out ("skipped") or to check before uploading
@@ -829,8 +838,9 @@ def gstr1_portal_json(view, request):
             # On file from before the API refused typos: filed as B2C, the
             # buyer gets no credit, so say so before it goes up.
             issue("check", label, f"{inv.party_name}'s GSTIN {inv.party_gstin.strip()} isn't a GSTIN, "
-                  "so the sale is filed as B2C and the buyer gets no credit. Correct it on the customer, then "
-                  "download again.", inv, inv.customer, link="customer")
+                  "so the sale is filed as B2C and the buyer gets no credit. "
+                  + (FILED_FIX if filed else "Correct it on the customer, then download again."),
+                  inv, inv.customer, link="bill" if filed else "customer")
 
         if cust_gstin:
             itms = [
@@ -857,8 +867,9 @@ def gstr1_portal_json(view, request):
         table, inter, pos, downgraded = classify_b2c(business, inv)
         if downgraded:
             issue("check", label, f"{inv.party_name}'s State \"{inv.party_state.strip()}\" isn't one the "
-                  "app knows, so the sale is filed as local. Correct the State on the customer.", inv, inv.customer,
-                  link="customer")
+                  "app knows, so the sale is filed as local. "
+                  + (FILED_FIX if filed else "Correct the State on the customer."),
+                  inv, inv.customer, link="bill" if filed else "customer")
 
         if table == "b2cl":
             itms = [

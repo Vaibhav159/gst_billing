@@ -28,6 +28,7 @@ from billing.constants import (
     UNIT_CHOICES,
     UNIT_GMS,
 )
+from billing.party import PARTY_FIELDS
 from billing.tax_rules import (
     normalize_state_name,
     normalize_tax_heads,
@@ -423,7 +424,7 @@ class Invoice(AbstractBaseModel):
     DIRECTION_FIELDS = ("business_id", "customer_id", "place_of_supply")
 
     # Each copied field of the party, and the customer's field it copies (B-27).
-    PARTY_FIELDS = {"party_name": "name", "party_address": "address", "party_gstin": "gst_number", "party_state": "state_name"}
+    PARTY_FIELDS = PARTY_FIELDS
 
     def copy_party(self):
         """Take the customer's details as they are now, for the bill to keep."""
@@ -495,8 +496,10 @@ class Invoice(AbstractBaseModel):
         # As text: an id assigned from a request ("5") is the 5 loaded, not a move.
         moved = loaded is not None and tuple(map(str, loaded)) != tuple(map(str, direction))
         # A new bill, or one moved to another party, takes the party's details
-        # as they are now; any other save keeps the bill's own (B-27).
-        if self._state.adding or (moved and str(loaded[1]) != str(self.customer_id)):
+        # as they are now; any other save keeps the bill's own (B-27). A bill
+        # with no copy takes one: every party has a name, so a blank one is
+        # none (a revert to a version from before the copy, say).
+        if self._state.adding or (moved and str(loaded[1]) != str(self.customer_id)) or not self.party_name:
             self.copy_party()
             if kwargs.get("update_fields") is not None:
                 kwargs["update_fields"] = [*kwargs["update_fields"], *self.PARTY_FIELDS]

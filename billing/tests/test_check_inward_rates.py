@@ -73,6 +73,12 @@ class CheckInwardRatesTest(TestCase):
         self.assertIn("no GSTIN", out)
         self.assertIn("3500.00 on file, 0.00 at the suggested rates", out)
 
+    def test_reads_the_supplier_on_the_bill(self):
+        # Review of G5: the bill keeps the GSTIN it was bought under; the record's was cancelled since.
+        self._line("G-2", "711319", "0.03", "10", "9000")
+        Customer.objects.filter(pk=self.supplier.pk).update(gst_number="")
+        self.assertNotIn("#G-2", self._report())
+
     def test_never_writes(self):
         li = self._line("D-1", "710239", "0.03", "2", "500000")
         self._report()

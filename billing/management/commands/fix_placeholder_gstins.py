@@ -119,6 +119,10 @@ class Command(BaseCommand):
         if placeholders:
             with transaction.atomic():
                 Customer.objects.filter(pk__in=[c.pk for c in placeholders]).update(gst_number="")
+                # The bills' copies too: no GSTIN files from them, but a reprint
+                # showed "GSTIN/UIN : NA" (review of B-27).
+                for c in placeholders:
+                    Invoice.objects.filter(customer=c, party_gstin=c.gst_number).update(party_gstin="")
                 log_repair("fix_placeholder_gstins", "customer",
                            f"blanked {len(placeholders)} placeholder GSTIN(s): "
                            + ", ".join(f"{c.name} ({c.gst_number!r})" for c in placeholders[:20]),

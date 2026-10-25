@@ -19,6 +19,7 @@ import GstinStatus from "@/components/GstinStatus";
 import { cn } from "@/utils/utils";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import MergeReview from "@/components/MergeReview";
+import ReachBillsDialog, { type ReachAsk } from "@/components/ReachBillsDialog";
 import { mergeAsks } from "@/utils/mergeParties";
 
 const fadeUp = {
@@ -178,11 +179,17 @@ export default function CustomerForm() {
       toast({ title: "Validation Error", description: "Please fix the highlighted fields.", variant: "destructive" });
       return;
     }
+    await save();
+  };
+
+  // While the server asks whether the edit reaches the bills not yet filed that carry the old details.
+  const [reachAsk, setReachAsk] = useState<ReachAsk | null>(null);
+  const save = async (answer: { reach_bills?: boolean } = {}) => {
     // Uppercase state_name for backend compatibility
     const payload = { ...form, state_name: form.state_name ? form.state_name.toUpperCase() : "" };
     try {
       if (isEdit) {
-        await updateCustomer(id!, payload);
+        await updateCustomer(id!, { ...payload, ...answer });
         toast({ title: "Customer Updated", description: form.name });
       } else {
         await createCustomer(payload);
@@ -191,6 +198,12 @@ export default function CustomerForm() {
       setDirty(false);
       leave("/billing/customer/list");
     } catch (err: any) {
+      // A mistake put right, or a change from now on? Only the shop knows (review of B-27).
+      if (err?.response?.data?.needs_choice) {
+        const { bills, changes, fills } = err.response.data;
+        setReachAsk({ bills: Number(bills) || 0, changes: changes || {}, fills: fills || {} });
+        return;
+      }
       toast({ title: `Save Failed ${errorTag(err)}`, description: formatApiError(err, "Could not save customer."), variant: "destructive", duration: 12000 });
     }
   };
@@ -681,6 +694,8 @@ export default function CustomerForm() {
       </AnimatePresence>
 
       <UnsavedChangesDialog blocker={blocker} />
+      <ReachBillsDialog ask={reachAsk} name={existing?.name || form.name} onCancel={() => setReachAsk(null)}
+        onAnswer={(reach) => { setReachAsk(null); save({ reach_bills: reach }); }} />
     </div>
   );
 }

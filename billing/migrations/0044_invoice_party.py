@@ -9,13 +9,16 @@ PARTY = {"party_name": "name", "party_address": "address", "party_gstin": "gst_n
 
 def fill_party(apps, schema_editor):
     """Each bill made before this keeps its party's details as they are today,
-    the best record of them there is (B-27). One UPDATE."""
-    Invoice = apps.get_model("billing", "Invoice")
+    the best record of them there is (B-27). One UPDATE, and one for the
+    bills' history: an admin Revert to a version from before this wrote its
+    blank copy back (review of B-27)."""
     Customer = apps.get_model("billing", "Customer")
-    Invoice.objects.update(**{
+    copy = {
         field: Coalesce(Subquery(Customer.objects.filter(pk=OuterRef("customer_id")).values(source)[:1]), Value(""))
         for field, source in PARTY.items()
-    })
+    }
+    apps.get_model("billing", "Invoice").objects.update(**copy)
+    apps.get_model("billing", "HistoricalInvoice").objects.update(**copy)
 
 
 class Migration(migrations.Migration):

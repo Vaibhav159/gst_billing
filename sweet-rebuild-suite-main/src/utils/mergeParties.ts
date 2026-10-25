@@ -1,5 +1,5 @@
 import { hasGstin } from "./gstin";
-import { STATE_CODES, stateInfo } from "./taxRules";
+import { STATE_CODES, stateCodeOf, stateInfo } from "./taxRules";
 
 /** The details of a customer that a merge reads (D-04). */
 export interface MergeParty {
@@ -31,11 +31,24 @@ export function mergeDifferences(source: MergeParty, target: MergeParty): { gsti
 /** Whether merging these two asks first: they differ in GSTIN or State. */
 export const mergeAsks = (source: MergeParty, target: MergeParty) => Object.keys(mergeDifferences(source, target)).length > 0;
 
-/** What a merge's target takes from its source, having none: not a GSTIN of another State than its own. */
+/**
+ * What a merge's target takes from its source, having none. Nothing that contradicts its record: a placeholder for a
+ * GSTIN, a GSTIN of another State or PAN than its own, or a State or PAN the GSTIN it ends with doesn't have, its own
+ * or the one it takes. Mirrors views._merge_fills (review of D-04).
+ */
 export const MERGE_FILLS = ["gst_number", "pan_number", "address", "state_name", "mobile_number", "email"] as const;
 
 export function mergeFills(source: MergeParty, target: MergeParty): (typeof MERGE_FILLS)[number][] {
-  const own = stateInfo(target.gst_number, target.state_name).code;
-  return MERGE_FILLS.filter((field) => (source[field] || "").trim() && !(target[field] || "").trim())
-    .filter((field) => field !== "gst_number" || !own || cleanGstin(source.gst_number).slice(0, 2) === own);
+  const takes = (field: (typeof MERGE_FILLS)[number]) => !!(source[field] || "").trim() && !(target[field] || "").trim();
+  const ownState = stateInfo(target.gst_number, target.state_name).code;
+  const ownPan = (target.pan_number || "").trim().toUpperCase();
+  const gstin = cleanGstin(source.gst_number);
+  const gstinFits = !!gstin && (!ownState || gstin.slice(0, 2) === ownState) && (!ownPan || gstin.slice(2, 12) === ownPan);
+  const own = cleanGstin(target.gst_number) || (takes("gst_number") && gstinFits ? gstin : "");
+  const fits: Partial<Record<(typeof MERGE_FILLS)[number], boolean>> = {
+    gst_number: gstinFits,
+    state_name: !own || stateCodeOf("", source.state_name) === own.slice(0, 2),
+    pan_number: !own || (source.pan_number || "").trim().toUpperCase() === own.slice(2, 12),
+  };
+  return MERGE_FILLS.filter((field) => takes(field) && fits[field] !== false);
 }

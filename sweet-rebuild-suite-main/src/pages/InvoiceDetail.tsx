@@ -357,7 +357,8 @@ export default function InvoiceDetail() {
           <span className="text-[13px] text-foreground flex-1">
             {/* For the shop, not a developer (B-39). */}
             This bill charges {storedIsIGST ? "IGST" : "CGST + SGST"}, but it's
-            {inv?.isIGST ? " an inter-state supply, which takes IGST." : " a local supply, which takes CGST + SGST."} Ask
+            {inv?.isIGST ? " an inter-state supply, which takes IGST." : " a local supply, which takes CGST + SGST."} Check
+            the buyer's GSTIN and State on this bill first: an edit to the customer can change them. If they're right, ask
             for the tax-head repair (fix_tax_heads) to be run on the server: it corrects bills like this.
           </span>
         </div>

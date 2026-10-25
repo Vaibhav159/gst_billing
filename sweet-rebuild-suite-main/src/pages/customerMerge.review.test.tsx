@@ -61,6 +61,19 @@ describe("Merge Customers on the list (D-04)", () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith("customers/merge/", { source_id: "5", target_id: "6", confirm: true }));
   });
 
+  it("tells whose GSTIN and State each is, to a screen reader too (review of D-04)", async () => {
+    await onTheList();
+    pick("RAMESH JEWELLERS");
+    pick("Ramesh Jewellers");
+    const table = within(within(dialog()).getByRole("region", { name: "Merge review" })).getByRole("table");
+    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["RAMESH JEWELLERS", "Ramesh Jewellers"]);
+    const gstin = within(table).getByRole("row", { name: /^GSTIN/ });
+    expect(within(gstin).getByRole("rowheader")).toHaveTextContent("GSTIN");
+    expect(within(gstin).getAllByRole("cell").map((c) => c.textContent)).toEqual(["24AAAAA0000A1Z5", "—"]);
+    const state = within(table).getByRole("row", { name: /^State/ });
+    expect(within(state).getAllByRole("cell").map((c) => c.textContent)).toEqual(["Gujarat", "Maharashtra"]);
+  });
+
   it("says what the one kept takes, and merges without asking when they agree", async () => {
     post.mockResolvedValue({ data: { message: "merged" } });
     await onTheList();

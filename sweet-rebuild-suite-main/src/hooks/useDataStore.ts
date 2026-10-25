@@ -582,7 +582,8 @@ export function useCustomers(fy?: string, businessId?: string, enabled = true) {
     return res.data;
   };
 
-  const update = async (id: string | number, updates: Partial<Customer>) => {
+  // reach_bills: whether an edit to details unfiled bills carry reaches them, when the server asks (review of B-27).
+  const update = async (id: string | number, updates: Partial<Customer> & { reach_bills?: boolean }) => {
     const res = await api.patch<Customer>(`customers/${id}/`, updates);
     setItems((prev) => prev.map((it) => (String(it.id) === String(id) ? res.data : it)));
   };

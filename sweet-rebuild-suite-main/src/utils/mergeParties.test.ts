@@ -26,4 +26,25 @@ describe("mergeFills (D-04)", () => {
   it("gives no GSTIN of another State than the target's", () => {
     expect(mergeFills({ gst_number: "24AAAAA0000A1Z5", state_name: "GUJARAT" }, { state_name: "MAHARASHTRA" })).toEqual([]);
   });
+
+  // As views._merge_fills (review of D-04): a Maharashtra GSTIN on a record with no State took "GUJARAT".
+  it("gives no State or PAN the target's GSTIN contradicts", () => {
+    expect(mergeFills({ state_name: "GUJARAT", pan_number: "ZZZZZ9999Z" }, { gst_number: "27EEEEE0000E1Z5" })).toEqual([]);
+    expect(mergeFills({ state_name: "BOMBAY" }, { gst_number: "27EEEEE0000E1Z5" })).toEqual([]);
+  });
+
+  it("gives the State and PAN the target's GSTIN has", () => {
+    expect(mergeFills({ state_name: "Maharashtra", pan_number: "eeeee0000e" }, { gst_number: "27EEEEE0000E1Z5" })).toEqual(["pan_number", "state_name"]);
+  });
+
+  // Review round 2: the source's own contradiction, or a placeholder, passed on.
+  it("gives no State or PAN the GSTIN it takes contradicts, and no placeholder for a GSTIN", () => {
+    expect(mergeFills({ gst_number: "27EEEEE0000E1Z5", state_name: "GUJARAT", pan_number: "ZZZZZ9999Z" }, {})).toEqual(["gst_number"]);
+    expect(mergeFills({ gst_number: "NA", address: "Pune" }, {})).toEqual(["address"]);
+  });
+
+  it("gives no GSTIN the target's PAN contradicts", () => {
+    expect(mergeFills({ gst_number: "27EEEEE0000E1Z5", state_name: "MAHARASHTRA" }, { pan_number: "ZZZZZ9999Z", state_name: "MAHARASHTRA" })).toEqual([]);
+    expect(mergeFills({ gst_number: "27EEEEE0000E1Z5", state_name: "MAHARASHTRA" }, { pan_number: " eeeee0000e", state_name: "MAHARASHTRA" })).toEqual(["gst_number"]);
+  });
 });

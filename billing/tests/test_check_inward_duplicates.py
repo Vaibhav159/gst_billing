@@ -57,3 +57,13 @@ class CheckInwardDuplicatesTest(BaseAPITestCase):
         self._bill("SJ/101", "2026-05-07")
         self._run()
         self.assertEqual(Invoice.objects.filter(type_of_invoice="inward").count(), 2)
+
+    def test_reads_the_supplier_on_each_bill(self):
+        # Review of G5: by the GSTIN each bill was entered under, as find_duplicate reads it.
+        first = self._bill("SJ-101", "2026-05-05")
+        Customer.objects.filter(pk=self.supplier.pk).update(name="SJ GOLD NEW", gst_number="22FFFFF0000F1Z5")
+        twin = Customer.objects.create(name="SJ GOLD (2A)", gst_number="22CCCCC0000C1Z5")
+        self._bill("SJ/101", "2026-05-07", supplier=twin)
+        output = self._run()
+        self.assertIn(f"#{first.pk}", output)
+        self.assertIn("SJ GOLD (22CCCCC0000C1Z5)", output)

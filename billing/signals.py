@@ -1,12 +1,12 @@
 import contextlib
 
-from django.db.models import Exists, OuterRef, Sum
-from django.db.models.functions import ExtractMonth, ExtractYear
-from django.db.models.signals import post_delete, post_save
+from django.db.models import Sum
+from django.db.models.signals import post_delete, post_save, pre_save
 from django.dispatch import receiver
 
+from billing import party
 from billing.cache import invalidate
-from billing.models import Business, Customer, FiledPeriod, Invoice, LineItem
+from billing.models import Business, Customer, Invoice, LineItem
 
 # Safety net for one-off saves (admin edits, shell fixes). Every bulk path —
 # invoice create/update_line_items, inward capture, CSV/AI/GSTR-2A imports —
@@ -38,24 +38,51 @@ def update_invoice_total_on_line_item_delete(sender, instance, **kwargs):
         _resync_invoice_total(instance.invoice)
 
 
+@receiver(pre_save, sender=Customer)
+def remember_customer(sender, instance, raw=False, **kwargs):
+    """The details as stored before this save, past cacheops: an edit reaches
+    bills field by field, old value to new (review of D-04)."""
+    if raw or not instance.pk:
+        return
+    instance._party_before = Customer.objects.nocache().filter(pk=instance.pk).values(*party.PARTY_FIELDS.values()).first()
+
+
 @receiver(post_save, sender=Customer)
 def follow_customer_edit(sender, instance, created, raw=False, **kwargs):
-    """A customer's edit reaches its bills of months not filed and locked; a
-    filed month keeps what it was filed with (B-27, C-23). Then cacheops'
+    """A customer's edit reaches its bills of months not filed and locked,
+    where they still carry the old value; a filed month keeps what it was
+    filed with (B-27, C-23). A fill-in reaches them by itself; a real change
+    only when the form says it was a mistake (billing.party). Then cacheops'
     cached bill queries go: their join to the customer isn't invalidated by
     it, and the portal file filed the old GSTIN for up to an hour (C-02)."""
-    if created or raw:
+    before = getattr(instance, "_party_before", None)
+    reach, instance._reach_bills = getattr(instance, "_reach_bills", None), None
+    if created or raw or before is None:
         return
-    copy = {field: getattr(instance, source) or "" for field, source in Invoice.PARTY_FIELDS.items()}
-    filed = FiledPeriod.objects.filter(business_id=OuterRef("business_id"), year=OuterRef("_year"), month=OuterRef("_month"))
-    stale = (
-        Invoice.objects.filter(customer=instance).exclude(**copy)
-        .annotate(_year=ExtractYear("invoice_date"), _month=ExtractMonth("invoice_date"))
-        .filter(~Exists(filed))
-    )
-    ids = list(stale.values_list("id", flat=True))
-    if ids:
-        Invoice.objects.filter(id__in=ids).update(**copy)
+    found = party.changes(before, instance)
+    if not found:
+        return
+    if getattr(instance, "_leave_bills", False):
+        # An undo: it puts back exactly the bills its edit reached
+        # (party.undo_reach). As a fill-in, a GSTIN typed back reached a sale
+        # made since without one (review of B-27).
+        instance._leave_bills = False
+        invalidate(Invoice, LineItem)
+        return
+    bills = party.open_bills(instance)
+    reached = {}
+    for field, (old, new) in found.items():
+        # A fill-in, or the same detail written another way, reaches them
+        # whatever the answer: "a change from now on", meaning a new address,
+        # stopped a GSTIN put right in the same save (review of B-27).
+        if reach is not True and not party.needs_no_asking(field, old, new):
+            continue
+        ids = list(bills.filter(**{field: old}).values_list("id", flat=True))
+        if ids:
+            Invoice.objects.filter(id__in=ids).update(**{field: new})
+            reached[field] = ids
+    # For the edit's audit entry: its undo puts back exactly these.
+    instance._reached_bills = reached
     invalidate(Invoice, LineItem)
 
 
