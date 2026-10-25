@@ -71,6 +71,10 @@ class BusinessSerializer(serializers.ModelSerializer):
         # The firm's own GSTIN, by the rule the parties' follow.
         return _gst_number(value)
 
+    def validate_opening_credit_month(self, value):
+        # The balance at the start of a month (C-06): kept as its first day.
+        return value.replace(day=1) if value else value
+
     def validate_invoice_prefix(self, value):
         # It goes before "/2026-27/1" (D-15). The next-number count can't read
         # a number whose prefix holds a slash or a space, so it stayed at 1. A

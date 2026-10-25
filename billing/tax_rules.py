@@ -523,21 +523,43 @@ def _with_total(heads):
     return {**heads, "total": sum(heads.values(), Decimal("0"))}
 
 
-def utilise_by_month(months, opening=None):
-    """Rule 88A month by month, as GSTR-3B is filed (review of M29).
+def credit_chain(before, period, start=None, opening=None, opening_month=None):
+    """Rule 88A month by month over a firm's book, as GSTR-3B is filed (C-01, C-06).
 
-    `months` is [(liability, credit), ...] in date order. Each month's tax is
-    paid from the credit on hand then: what earlier months carried forward
-    plus its own. Over a range run once on the totals, a later month's credit
-    paid an earlier month's tax and the cash due came out short. `opening` is
-    credit carried into the first month. Returns the range's cash and the
-    credit left after its last month, as utilise_itc does.
+    `before` and `period` are [(month, liability, credit), ...] in date order:
+    the firm's months before `start` and the period's own, each `month` the
+    date of its first day. Each month's tax is paid from the credit on hand
+    then: what earlier months left plus its own (review of M29). The credit on
+    hand starts at nothing and, at the start of `opening_month`, becomes
+    `opening`: the balance the portal's credit ledger showed then, which holds
+    all that came before it. A period that started at nothing showed tax to
+    pay that earlier months' credit covered (C-01).
+
+    Returns the credit brought forward to the period, the period's cash due
+    and the credit left after it, each per head with a total.
     """
-    carry = {h: Decimal(str((opening or {}).get(h) or 0)) for h in HEADS}
-    cash = {h: Decimal("0") for h in HEADS}
-    for liability, credit in months:
-        month = utilise_itc(liability, {h: carry[h] + Decimal(str(credit.get(h) or 0)) for h in HEADS})
-        for h in HEADS:
-            cash[h] += month["cash"][h]
-            carry[h] = month["carry_forward"][h]
-    return {"cash": _with_total(cash), "carry_forward": _with_total(carry)}
+    carry = dict.fromkeys(HEADS, Decimal("0"))
+    opened = opening_month is None
+
+    def reach(when):
+        nonlocal carry, opened
+        if not opened and when >= opening_month:
+            carry = {h: Decimal(str((opening or {}).get(h) or 0)) for h in HEADS}
+            opened = True
+
+    def pay(months):
+        cash = dict.fromkeys(HEADS, Decimal("0"))
+        for month, liability, credit in months:
+            reach(month)
+            paid = utilise_itc(liability, {h: carry[h] + Decimal(str(credit.get(h) or 0)) for h in HEADS})
+            for h in HEADS:
+                cash[h] += paid["cash"][h]
+                carry[h] = paid["carry_forward"][h]
+        return cash
+
+    pay(before)
+    if start is not None:
+        reach(start)
+    brought = dict(carry)
+    cash = pay(period)
+    return {"brought_forward": _with_total(brought), "cash": _with_total(cash), "carry_forward": _with_total(carry)}

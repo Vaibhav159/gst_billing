@@ -20,10 +20,10 @@ from billing.tax_rules import (
     HEADS,
     classify_b2c,
     clean_gstin,
+    credit_chain,
     gstin_problem,
     rate_as_percent,
     recorded_place_of_supply,
-    utilise_by_month,
 )
 
 TWO_PLACES = Decimal("0.01")
@@ -109,9 +109,10 @@ def document_series(numbers, elsewhere=()):
 
 
 def _months(items):
-    """[(output tax, input credit), ...] per calendar month of `items`, in order.
+    """[(month, output tax, input credit), ...] per calendar month of `items`, in order.
 
-    GSTR-3B pays each month from the credit on hand then (utilise_by_month).
+    `month` is the date of its first day. GSTR-3B pays each month from the
+    credit on hand then (credit_chain).
     """
     rows = (
         items.annotate(y=ExtractYear("invoice__invoice_date"), m=ExtractMonth("invoice__invoice_date"))
@@ -123,8 +124,30 @@ def _months(items):
     months = {}
     for r in rows:
         side = 0 if r["invoice__type_of_invoice"] == "outward" else 1
-        months.setdefault((r["y"], r["m"]), ({}, {}))[side].update({h: r[h] for h in HEADS})
-    return [months[k] for k in sorted(months)]
+        months.setdefault(date(r["y"], r["m"], 1), ({}, {}))[side].update({h: r[h] for h in HEADS})
+    return [(month, *months[month]) for month in sorted(months)]
+
+
+def _period_start(request):
+    """The first day of the period asked for, as the invoice list filters it
+    (both dates or neither), or None for the whole book."""
+    start, end = request.query_params.get("start_date"), request.query_params.get("end_date")
+    return date.fromisoformat(start) if start and end else None
+
+
+def _credit(business_id, items, start):
+    """One firm's credit over the period whose lines are `items` (C-01, C-06).
+
+    The period begins with the credit its earlier months left, worked out from
+    the firm's whole book, or from the portal balance the firm entered, counted
+    once at the start of its month (credit_chain).
+    """
+    business = Business.objects.filter(pk=business_id).first()
+    before = (LineItem.objects.filter(invoice__business_id=business_id, invoice__invoice_date__lt=start)
+              if start else LineItem.objects.none())
+    opening = {h: getattr(business, f"opening_credit_{h}") for h in HEADS} if business else None
+    return credit_chain(_months(before), _months(items), start, opening,
+                        business.opening_credit_month if business else None)
 
 
 def gst_summary(view, request):
@@ -243,11 +266,13 @@ def gst_summary(view, request):
         "net_payable": None,
         "itc_carry_forward": None,
     }
+    # The credit the period begins with, per firm only (C-01).
+    brought = None
     if business_id:
-        months = _months(items)
-        period = utilise_by_month(months)
-        gstr3b["net_payable"] = {k: float(v) for k, v in period["cash"].items()}
-        gstr3b["itc_carry_forward"] = {k: float(v) for k, v in period["carry_forward"].items()}
+        chain = _credit(business_id, items, _period_start(request))
+        gstr3b["net_payable"] = {k: float(v) for k, v in chain["cash"].items()}
+        gstr3b["itc_carry_forward"] = {k: float(v) for k, v in chain["carry_forward"].items()}
+        brought = {k: float(v) for k, v in chain["brought_forward"].items()}
 
     # ── GSTR-3B Table 4 (current portal structure as of May 2026) ──
     # Sub-rows: 4(A)(1) imports, 4(A)(5) all other ITC (= current period
@@ -394,32 +419,24 @@ def gst_summary(view, request):
     # (A "GSTR-1 vs 3B" variance used to sit here. Both sides summed the same
     # outward lines, so it was always about 0 and could detect nothing: M29.)
 
-    # ── Effective ITC + Net Tax including carry-forward ──
-    # The user came looking for "last year's carry-forward GST" on the
-    # main summary, not buried inside Table 4. We compute effective
-    # numbers here so the frontend can show:
+    # ── Effective ITC + Net Tax including the credit brought forward ──
     #     Output Tax            = period output
     #     Current-period ITC    = period inward tax
-    # +   Carry-forward ITC     = opening balance from ledger
+    # +   Credit brought forward = what earlier months left (C-01)
     # =   Effective ITC         = sum of the two
-    # =   Effective Net Tax     = Output - Effective ITC
-    carry_total = opening_balance["total"] if opening_balance else 0.0
+    # =   Effective Net Tax     = cash due after Rule 88A, month by month
+    # The ECRRS balance is credit reversed and not yet reclaimed: it pays no
+    # tax, and counting it in every period paid the same rupees again (C-06).
+    carry_total = brought["total"] if brought else 0.0
     current_itc_total = gstr3b["input_tax_credit"]["total"]
     effective = {
         "carry_forward_itc": carry_total,
         "current_itc": current_itc_total,
         "effective_itc": current_itc_total + carry_total,
-        # Rule 88A over the period's credit plus the carry-forward, per head.
-        "effective_net_tax": None,
-        "effective_cash": None,
-        "effective_carry_forward": None,
+        "effective_net_tax": gstr3b["net_payable"]["total"] if business_id else None,
+        "effective_cash": gstr3b["net_payable"],
+        "effective_carry_forward": gstr3b["itc_carry_forward"],
     }
-    if business_id:
-        opening = {h: Decimal(str((opening_balance or {}).get(h) or 0)) for h in HEADS}
-        both = utilise_by_month(months, opening)
-        effective["effective_net_tax"] = float(both["cash"]["total"])
-        effective["effective_cash"] = {k: float(v) for k, v in both["cash"].items()}
-        effective["effective_carry_forward"] = {k: float(v) for k, v in both["carry_forward"].items()}
 
     return Response({
         "rate_slabs": rate_slabs,
@@ -433,10 +450,8 @@ def gst_summary(view, request):
         "net_payable_note": None if business_id else (
             "Net payable is worked out per GSTIN: pick one firm to see it."
         ),
-        # Promoted to top-level so the Summary view doesn't have to
-        # reach into gstr3b_table4.ecrrs_opening_balance. Keeps the old
-        # nested copy for backwards compat with the GSTR-3B tab.
-        "carry_forward_itc": opening_balance,
+        # The credit the period begins with, per head; none across firms.
+        "credit_brought_forward": brought,
         "effective": effective,
     })
 
@@ -623,8 +638,8 @@ def gstr_export(view, request):
         "tax_pmt": None,
     }
     if request.query_params.get("business_id"):
-        cash = utilise_by_month(_months(items_all))["cash"]
-        gstr3b["tax_pmt"] = {h: float(cash[h]) for h in ("cgst", "sgst", "igst")}
+        cash = _credit(request.query_params["business_id"], items_all, _period_start(request))["cash"]
+        gstr3b["tax_pmt"] = {h: float(cash[h]) for h in HEADS}
 
     # ── GSTR-2B Matching (basic) ──
     # Compare inward invoices against expected data

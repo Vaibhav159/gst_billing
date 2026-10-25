@@ -149,6 +149,27 @@ class Business(AbstractBaseModel):
         blank=True,
         null=True,
     )
+    # The credit the GST portal's Electronic Credit Ledger showed when the firm
+    # started with the app, as at the start of opening_credit_month. Counted
+    # once, there; after it the app carries unused credit forward by itself
+    # (C-01, C-06). Not the ECRRS balance: credit reversed and not yet
+    # reclaimed can't pay tax.
+    opening_credit_cgst = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00"), validators=[MinValueValidator(Decimal("0"))],
+        help_text="Electronic Credit Ledger CGST at the start of opening_credit_month.",
+    )
+    opening_credit_sgst = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00"), validators=[MinValueValidator(Decimal("0"))],
+        help_text="Electronic Credit Ledger SGST at the start of opening_credit_month.",
+    )
+    opening_credit_igst = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00"), validators=[MinValueValidator(Decimal("0"))],
+        help_text="Electronic Credit Ledger IGST at the start of opening_credit_month.",
+    )
+    opening_credit_month = models.DateField(
+        null=True, blank=True,
+        help_text="First day of the month whose opening balance the opening credit is; blank = none entered.",
+    )
 
     class Meta:
         verbose_name = "Business"
