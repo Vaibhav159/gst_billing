@@ -75,6 +75,16 @@ describe("InvoiceForm, editing a stored invoice", () => {
     }));
   });
 
+  it("saves a changed payment mode with the lines (B-02)", async () => {
+    renderEdit();
+    await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
+    fireEvent.change(screen.getByDisplayValue("Cash"), { target: { value: "bank" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update.mock.calls.at(-1)![1]).toEqual(expect.objectContaining({ paymentMode: "bank", items: [expect.anything()] }));
+  });
+
   it("doesn't call 31 March outside its FY (M20)", async () => {
     renderEdit();
     await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
