@@ -49,7 +49,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const duplicateFrom = (location.state as any)?.duplicateFrom;
   const { create: createInvoice, update: updateInvoice } = useInvoices();
   const { items: businesses } = useBusinesses();
-  const { items: allCustomers } = useCustomers();
+  const { items: allCustomers, hasMore: moreCustomers } = useCustomers();
   const { items: allProducts } = useProducts();
 
   const [form, setForm] = useState({
@@ -348,9 +348,28 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const clearDraft = () => { localStorage.removeItem(DRAFT_KEY); };
   const [showQuickProduct, setShowQuickProduct] = useState(false);
 
+  // Past the customers the page loads, the picker asks the server as the shop types (B-08): customer #1,001 found
+  // "No results" and couldn't be billed. Each found is kept, so a pick stays in the list through the next search.
+  const [foundCustomers, setFoundCustomers] = useState<typeof allCustomers>([]);
+  const customerSearch = useRef(0);
+  const searchCustomers = (text: string) => {
+    const turn = ++customerSearch.current;
+    const q = text.trim();
+    if (!moreCustomers || q.length < 2) return;
+    window.setTimeout(() => {
+      if (turn !== customerSearch.current) return;
+      api.get("customers/", { params: { search: q, page_size: 20 } })
+        .then((res) => {
+          const found: typeof allCustomers = res.data?.results || res.data || [];
+          setFoundCustomers((had) => [...had, ...found.filter((c) => !had.some((h) => String(h.id) === String(c.id)))]);
+        })
+        .catch((err) => logger.error("Customer search failed", err));
+    }, 300);
+  };
+
   // Merge fallback entities into the loaded lists so dropdowns always have the selected option
   const localCustomers = (() => {
-    const list = [...allCustomers];
+    const list = [...allCustomers, ...foundCustomers.filter((f) => !allCustomers.some((c) => String(c.id) === String(f.id)))];
     if (fallbackEntities.customer && !list.some(c => String(c.id) === fallbackEntities.customer!.id)) {
       list.push({
         id: fallbackEntities.customer.id,
@@ -458,7 +477,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Not from a stand-in record, though: past the customers this page loads,
   // the bill's buyer is a name with no State, which would read as local. A
   // buyer added with New carries its real State (blank included).
-  const buyerKnown = allCustomers.some((c) => String(c.id) === String(form.customerId)) || !!billedBuyer
+  const buyerKnown = [...allCustomers, ...foundCustomers].some((c) => String(c.id) === String(form.customerId)) || !!billedBuyer
     || (fallbackEntities.customer?.id === String(form.customerId) && fallbackEntities.customer.state_name !== undefined);
   const partiesKnown = buyerKnown && businesses.some((b) => String(b.id) === String(form.businessId));
   useEffect(() => {
@@ -736,6 +755,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                     value={form.customerId}
                     onChange={(val) => set("customerId", val)}
                     options={localCustomers.map((c) => ({ value: String(c.id), label: c.name, sublabel: c.gst_number ?? undefined }))}
+                    onSearch={searchCustomers}
                     placeholder="Search Customer"
                   />
                   <div className="flex items-center gap-2 mt-1">

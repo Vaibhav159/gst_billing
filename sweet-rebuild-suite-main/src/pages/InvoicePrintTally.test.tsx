@@ -34,7 +34,8 @@ vi.mock("qrcode", () => ({ default: { toDataURL: () => new Promise<string>(() =>
 vi.mock("@/hooks/useDataStore", () => ({
   useInvoice: () => data.invoice,
   useBusinesses: () => data.businesses,
-  useCustomers: () => data.customers,
+  // The page finds the bill's customer by id (B-08).
+  useCustomer: (id?: string) => ({ item: data.customers.items.find((c) => c.id === id) ?? null, isLoading: false }),
 }));
 
 const bill = (type: string) => ({

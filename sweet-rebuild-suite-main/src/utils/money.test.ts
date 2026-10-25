@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { round2, halveTax, formatMoney, formatRate } from "./money";
+import { round2, halveTax, formatMoney, formatRate, lineTaxable } from "./money";
 
 describe("round2", () => {
   it("quantizes a raw float sum to paise", () => {
@@ -93,5 +93,12 @@ describe("formatRate (B-09)", () => {
     expect(formatRate(6153.5)).toBe("₹6,153.50");
     expect(formatRate(6153.505)).toBe("₹6,153.505");
     expect(formatRate(1000)).toBe("₹1,000.00");
+  });
+});
+
+describe("lineTaxable (B-28)", () => {
+  it("is the amount less its tax, to the paisa", () => {
+    expect(lineTaxable({ amount: 64163.81, igst: 1868.85 })).toBe(62294.96);
+    expect(lineTaxable({ amount: 0.3, cgst: 0.1 })).toBe(0.2);
   });
 });

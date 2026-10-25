@@ -27,6 +27,9 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { shareViaWhatsApp } from "@/utils/shareInvoice";
 import { billedTo } from "@/utils/billedTo";
 
+// A line's weight with its unit: the page showed "10.125" beside a figure that includes the tax (B-28).
+const withUnit = (item: { qty: number; unit?: string }) => (item.unit ? `${item.qty} ${item.unit}` : String(item.qty));
+
 export default function InvoiceDetail() {
   // Route can be either /billing/invoice/:id  OR  /billing/invoice/:bizSlug/:fy/:slug
   const params = useParams<{ id?: string; slug?: string; bizSlug?: string; fy?: string }>();
@@ -460,8 +463,10 @@ export default function InvoiceDetail() {
                       <span className="premium-badge bg-success/12 text-success text-[10px]">{item.gstRate}%</span>
                     </div>
                     <div className="flex items-center justify-between text-[12px]">
-                      <span className="text-muted-foreground">{item.qty} × {formatMoney(item.rate)}</span>
-                      <span className="font-bold text-foreground">{formatMoney(item.amount)}</span>
+                      <span className="text-muted-foreground">{`${withUnit(item)} × ${formatMoney(item.rate)}`}</span>
+                      <span className="font-bold text-foreground">
+                        {formatMoney(item.amount)} <span className="text-[10px] font-normal text-muted-foreground">incl. GST</span>
+                      </span>
                     </div>
                     <div className="text-[11px] text-muted-foreground text-right">
                       Tax: {showIGST ? formatMoney(item.igst) : `${formatMoney(item.cgst)} + ${formatMoney(item.sgst)}`}
@@ -472,7 +477,7 @@ export default function InvoiceDetail() {
             ) : (
               <table className="table-premium">
                 <thead><tr>
-                  <th>#</th><th>Product</th><th>HSN</th><th>GST%</th><th>Qty</th><th>Rate</th><th>Amount</th><th>{showIGST ? "IGST" : "CGST/SGST"}</th>
+                  <th>#</th><th>Product</th><th>HSN</th><th>GST%</th><th>Qty</th><th>Rate</th><th>Amount (incl. GST)</th><th>{showIGST ? "IGST" : "CGST/SGST"}</th>
                 </tr></thead>
                 <tbody>{inv.items.map((item, i) => (
                   <tr key={i}>
@@ -480,7 +485,7 @@ export default function InvoiceDetail() {
                     <td className="font-medium text-foreground">{item.productName}</td>
                     <td className="font-mono text-muted-foreground text-[11px]">{item.hsn}</td>
                     <td><span className="premium-badge bg-success/12 text-success">{item.gstRate}%</span></td>
-                    <td className="text-foreground font-medium">{item.qty}</td>
+                    <td className="text-foreground font-medium">{withUnit(item)}</td>
                     <td className="text-foreground">{formatMoney(item.rate)}</td>
                     <td className="font-bold text-foreground">{formatMoney(item.amount)}</td>
                     <td className="text-muted-foreground">{showIGST ? formatMoney(item.igst) : `${formatMoney(item.cgst)} + ${formatMoney(item.sgst)}`}</td>

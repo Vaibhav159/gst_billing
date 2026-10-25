@@ -22,6 +22,14 @@ export function round2(value: number): number {
 }
 
 /**
+ * A line's taxable value as stored: its amount less its tax, to the paisa (B-28). Weight × rate worked out again
+ * misses it: a document's line keeps the document's taxable (B-12), and 62,304.1875 isn't the stored 62,304.19.
+ */
+export function lineTaxable(line: { amount?: number; cgst?: number; sgst?: number; igst?: number }): number {
+  return round2((line.amount || 0) - (line.cgst || 0) - (line.sgst || 0) - (line.igst || 0));
+}
+
+/**
  * Split a tax into its CGST and SGST halves without losing or inventing a
  * paisa. Rounding both halves independently makes 16.49 into 8.24 + 8.24.
  * CGST takes the half rounded up, SGST the rest: tax_rules.split_tax on the
