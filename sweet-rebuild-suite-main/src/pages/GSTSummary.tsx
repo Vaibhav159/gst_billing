@@ -80,9 +80,13 @@ function useGSTSummary(bizFilter: string, startDate: string, endDate: string, ve
   const [data, setData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  // Only the latest ask's answer counts: September's, landing after October's,
+  // set October's figures and verdict (re-review of C-03).
+  const turn = useRef(0);
 
   const fetchSummary = useCallback(async () => {
     if (!localStorage.getItem("gst_access_token")) return;
+    const mine = ++turn.current;
     setIsLoading(true);
     setFailed(false);
     try {
@@ -91,15 +95,17 @@ function useGSTSummary(bizFilter: string, startDate: string, endDate: string, ve
       params.set("end_date", endDate);
       if (bizFilter !== "all") params.set("business_id", bizFilter);
       const res = await api.get<any>(`invoices/gst_summary/?${params.toString()}`);
-      setData(res.data);
+      if (turn.current === mine) setData(res.data);
     } catch (e) {
       logger.error("Failed to fetch GST summary", e);
       // No figures rather than the last period's, under this one's name, and
       // said, not shown as nothing payable (re-review of C-01).
-      setData(null);
-      setFailed(true);
+      if (turn.current === mine) {
+        setData(null);
+        setFailed(true);
+      }
     } finally {
-      setIsLoading(false);
+      if (turn.current === mine) setIsLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bizFilter, startDate, endDate, version]);
@@ -150,14 +156,21 @@ function usePortalCheck(enabled: boolean, bizFilter: string, year: number, month
       .then((r) => { if (turn.current === mine) setCheck(portalCheckOf(r.data?.meta)); })
       .catch((e) => { if (turn.current === mine) setFailed(e?.response?.data?.error || "the server didn't answer"); });
   }, [enabled, bizFilter, year, month]);
-  /** A turn for a download: hand its meta to the result, which shows it unless the tab has moved on (then false). */
+  /**
+   * A turn for a download. `show` hands it the file's meta, `fail` the reason it failed; each lands unless the tab
+   * has moved on (then show says false). A failure said nothing, and the tab's own check, dropped for it, left the
+   * tab blank (re-review of C-04).
+   */
   const take = () => {
     const mine = ++turn.current;
-    return (meta: PortalMeta | undefined) => {
-      if (turn.current !== mine) return false;
-      setCheck(portalCheckOf(meta));
-      setFailed(null);
-      return true;
+    return {
+      show: (meta: PortalMeta | undefined) => {
+        if (turn.current !== mine) return false;
+        setCheck(portalCheckOf(meta));
+        setFailed(null);
+        return true;
+      },
+      fail: (reason: string) => { if (turn.current === mine) setFailed(reason); },
     };
   };
   return { check, failed, take };
@@ -429,7 +442,7 @@ export default function GSTSummary() {
     const y = monthIdx < 9 ? fyStart : fyStart + 1;
     const m = monthIdx < 9 ? monthIdx + 4 : monthIdx - 8;
     setPortalBusy(true);
-    const show = takePortalCheck();
+    const turn = takePortalCheck();
     try {
       const res = await api.get<any>(`invoices/gstr1-portal-json/?business_id=${bizFilter}&month=${m}&year=${y}`);
       const { file, meta } = res.data;
@@ -441,13 +454,14 @@ export default function GSTSummary() {
       const c = meta.invoice_counts;
       const issues = (meta.skipped?.length || 0) + (meta.warnings?.length || 0);
       // Named on the GSTR-1 tab, each with where to fix it (C-04), unless the tab has moved to another period.
-      const listed = show(meta);
+      const listed = turn.show(meta);
       toast({
         title: "Portal JSON ready",
         description: `${c.b2b} B2B, ${c.b2cl} B2CL, ${c.b2cs} B2C invoices — upload on the portal via Returns → GSTR-1 → Prepare Offline${issues ? `. ${pluralize(issues, "item")} to look at${listed ? ": listed on the GSTR-1 tab" : ""}.` : ""}`,
       });
     } catch (e: any) {
       toast({ title: "Export failed", description: e?.response?.data?.error || "Could not build the portal file", variant: "destructive" });
+      turn.fail(e?.response?.data?.error || "the server didn't answer");
     } finally {
       setPortalBusy(false);
     }
@@ -704,7 +718,8 @@ export default function GSTSummary() {
             ? `${pluralize(freshCount, "purchase")} within 60 days of the cutoff, unless claimed already`
             : warningCount > 0
               ? `${pluralize(warningCount, "purchase")} within 180 days of the cutoff, unless claimed already`
-              : "No urgent ITC",
+              // It sees this period's purchases only (review of C-20).
+              : "This period's purchases are inside the cutoff",
         href: itcSafe ? undefined : "?tab=aging",
       },
       {
