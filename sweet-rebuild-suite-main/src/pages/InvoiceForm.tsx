@@ -145,11 +145,19 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       .finally(() => setIsLoadingInvoice(false));
   }, [id, mode]);
 
+  // The number box holds the server's suggestion or a number typed from the
+  // paper book (B-01). The suggestion follows the firm, type and date; a typed
+  // number is never replaced, and a draft records which one it holds.
+  const numberTyped = useRef(false);
+  // Asks again with nothing else changed: a restored draft's suggestion may be taken.
+  const [suggestAgain, setSuggestAgain] = useState(0);
+
   // Auto-fetch next invoice number when business, type, or date changes
   // (create mode only). Passing invoice_date means a back-dated entry gets
   // the correct per-FY prefix (e.g. SGJ/2024-25/108 not SGJ/2025-26/1).
   useEffect(() => {
     if (mode !== "create" || !form.businessId) return;
+    let current = true;
     const typeParam = form.type === "INWARD" ? "inward" : "outward";
     const params = new URLSearchParams({
       business_id: form.businessId,
@@ -159,10 +167,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     api.get<any>(`invoices/next_invoice_number/?${params.toString()}`)
       .then((res) => {
         const next = res.data?.next_invoice_number;
-        if (next) setForm((prev) => ({ ...prev, invoiceNumber: next }));
+        // An answer for a firm or date picked before this one is stale.
+        if (!next || !current) return;
+        setForm((prev) => (numberTyped.current ? prev : { ...prev, invoiceNumber: next }));
       })
       .catch(() => {}); // silently fail
-  }, [form.businessId, form.type, form.date, mode]);
+    return () => { current = false; };
+  }, [form.businessId, form.type, form.date, mode, suggestAgain]);
 
   // ─── Validation state ───
   const [warnings, setWarnings] = useState<Record<string, string>>({});
@@ -249,7 +260,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     if (mode !== "create" || !dirty) return;
     const t = setTimeout(() => {
       try {
-        localStorage.setItem(DRAFT_KEY, JSON.stringify({ form, items, savedAt: new Date().toISOString() }));
+        localStorage.setItem(DRAFT_KEY, JSON.stringify({ form, items, numberTyped: numberTyped.current, savedAt: new Date().toISOString() }));
       } catch { /* storage full */ }
     }, 2000);
     return () => clearTimeout(t);
@@ -260,7 +271,14 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       const saved = localStorage.getItem(DRAFT_KEY);
       if (saved) {
         const draft = JSON.parse(saved);
-        if (draft.form) setForm(draft.form);
+        if (draft.form) {
+          // A draft from before numberTyped was saved: a number in it may be typed, so it stays.
+          const typed = typeof draft.numberTyped === "boolean" ? draft.numberTyped : String(draft.form.invoiceNumber ?? "").trim() !== "";
+          numberTyped.current = typed;
+          // A suggested number may since have gone to another bill: ask for a fresh one.
+          setForm({ ...draft.form, invoiceNumber: typed ? draft.form.invoiceNumber : "" });
+          if (!typed) setSuggestAgain((n) => n + 1);
+        }
         if (draft.items?.length > 0) {
           // Re-key restored items — drafts saved before _key existed
           // won't have the field, and re-generating is harmless either
@@ -611,7 +629,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Invoice Number</label>
-                  <input type="text" value={form.invoiceNumber} onChange={(e) => set("invoiceNumber", e.target.value)} className={cn("premium-input", warnings.invoiceNumber && "border-amber-500")} />
+                  <input type="text" value={form.invoiceNumber} onChange={(e) => { numberTyped.current = e.target.value.trim() !== ""; set("invoiceNumber", e.target.value); }} className={cn("premium-input", warnings.invoiceNumber && "border-amber-500")} />
                   {warnings.invoiceNumber && <p className="text-[10px] text-amber-500 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{warnings.invoiceNumber}</p>}
                 </div>
                 <div className="space-y-1.5">
