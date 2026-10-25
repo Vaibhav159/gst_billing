@@ -255,3 +255,90 @@ describe("generateReportExcel's party on a bill of several lines (C-23)", () => 
     expect(texts).not.toContain("TEST PARTY & SONS");
   });
 });
+
+// ── The CA Excel, group 6 (C-10, C-15, C-16) ──
+async function workbookOf(blob: Blob) {
+  return XLSX.read(await tBlobToArrayBuffer(blob), { type: "array" });
+}
+const cellsOf = (ws: XLSX.WorkSheet) => Object.keys(ws).filter((k) => !k.startsWith("!"));
+const rowOf = (ws: XLSX.WorkSheet, text: string) => {
+  const key = cellsOf(ws).find((k) => (ws[k] as XLSX.CellObject).v === text);
+  return key ? XLSX.utils.decode_cell(key).r : -1;
+};
+const at = (ws: XLSX.WorkSheet, r: number, c: number) => (ws[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined)?.v;
+
+describe("generateReportExcel's sheet names (C-10)", () => {
+  it("makes a sheet for a firm whose name has / or [ ], and for two that match in their first 31 characters", async () => {
+    const firms = [
+      { id: "1", name: "M/S AARAV [JEWELLERS] (SANDBOX)", gst_number: "08AAGPL3375F1ZO" },
+      { id: "2", name: "KIRAN GOLD HOUSE AND JEWELLERS PVT LTD JAIPUR", gst_number: "08AAAAA0000A1Z5" },
+      { id: "3", name: "KIRAN GOLD HOUSE AND JEWELLERS PVT LTD UDAIPUR", gst_number: "08BBBBB0000B1Z5" },
+      { id: "4", name: "Summary", gst_number: "08CCCCC0000C1Z5" },
+    ] as unknown as Business[];
+    const wb = await workbookOf(generateReportExcel({
+      invoices: firms.map((f) => tInv({ id: f.id, businessId: f.id })), businesses: firms, customers: tCustomers }));
+    expect(wb.SheetNames).toHaveLength(5);
+    expect(new Set(wb.SheetNames).size).toBe(5);
+    for (const name of wb.SheetNames) {
+      expect(name.length, name).toBeLessThanOrEqual(31);
+      expect(name, name).not.toMatch(/[\\/?*[\]:]/);
+    }
+    expect(wb.SheetNames[1]).toBe("M-S AARAV -JEWELLERS- (SANDBOX)");
+  });
+});
+
+describe("generateReportExcel's net (C-15)", () => {
+  // A sale of 10,300 and a purchase of 5,150 at TEST JEWELLERS.
+  const both = [
+    tInv(),
+    tInv({ id: "2", invoiceNumber: "P-1", type: "INWARD", subtotal: 500, totalCGST: 7.5, totalSGST: 7.5, totalTax: 15, total: 515,
+      items: [{ productId: "1", productName: "Silver", hsn: "711311", gstRate: 3, qty: 5, rate: 100, unit: "gms", amount: 515, cgst: 7.5, sgst: 7.5, igst: 0 }] }),
+  ];
+
+  it("takes purchases from sales in the summary's net column", async () => {
+    const ws = (await workbookOf(generateReportExcel({ invoices: both, businesses: tBusinesses, customers: tCustomers }))).Sheets.Summary;
+    expect(at(ws, 2, 15)).toBe("Net: Sales less Purchases (₹)");
+    const firm = rowOf(ws, "TEST JEWELLERS");
+    expect(at(ws, firm, 15)).toBe(515);
+    expect(at(ws, rowOf(ws, "GRAND TOTAL"), 15)).toBe(515);
+  });
+
+  it("closes each firm's period summary with the net, not sales and purchases added", async () => {
+    const ws = (await workbookOf(generateReportExcel({ invoices: both, businesses: tBusinesses, customers: tCustomers }))).Sheets["TEST JEWELLERS"];
+    const net = rowOf(ws, "NET: SALES LESS PURCHASES");
+    expect(net).toBeGreaterThan(0);
+    expect(rowOf(ws, "GRAND TOTAL")).toBe(-1);
+    // Taxable 1,000 − 500; CGST 15 − 7.5 (output tax less credit); total 1,030 − 515.
+    expect([at(ws, net, 10), at(ws, net, 11), at(ws, net, 15)]).toEqual([500, 7.5, 515]);
+  });
+});
+
+describe("generateReportExcel's place of supply and GSTR-1 table (C-16)", () => {
+  const firm = [{ id: "1", name: "TEST JEWELLERS", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" }] as unknown as Business[];
+  const sale = (over: Partial<Invoice>) => tInv({ ...over, invoiceNumber: String(over.id) });
+
+  it("says where each sale went and which table it files in, after the CA's usual columns", async () => {
+    const invoices = [
+      sale({ id: "1", party: { name: "DEALER", address: "", gst_number: "24AAAAA0000A1Z5", state_name: "GUJARAT" } }),
+      sale({ id: "2", total: 154500, subtotal: 150000, placeOfSupply: "24", party: { name: "WALK-IN", address: "", gst_number: "", state_name: "GUJARAT" } }),
+      sale({ id: "3", placeOfSupply: "08", party: { name: "WALK-IN", address: "", gst_number: "", state_name: "GUJARAT" } }),
+      tInv({ id: "4", invoiceNumber: "P-4", type: "INWARD", party: { name: "SUPPLIER", address: "", gst_number: "27BBBBB0000B1Z5", state_name: "MAHARASHTRA" } }),
+    ];
+    const ws = (await workbookOf(generateReportExcel({ invoices, businesses: firm, customers: tCustomers }))).Sheets["TEST JEWELLERS"];
+    const head = rowOf(ws, "S.No.");
+    expect([at(ws, head, 15), at(ws, head, 16), at(ws, head, 17)]).toEqual(["Total Invoice Value (₹)", "Place of Supply", "GSTR-1 Table"]);
+    const line = (number: string) => rowOf(ws, number);
+    expect([at(ws, line("1"), 16), at(ws, line("1"), 17)]).toEqual(["Gujarat (24)", "B2B"]);
+    expect([at(ws, line("2"), 16), at(ws, line("2"), 17)]).toEqual(["Gujarat (24)", "B2CL"]);
+    // A counter sale to a Gujarat walk-in, supplied in the shop's State.
+    expect([at(ws, line("3"), 16), at(ws, line("3"), 17)]).toEqual(["Rajasthan (08)", "B2CS"]);
+    // A purchase: the supplier's State; no GSTR-1 table.
+    expect([at(ws, line("P-4"), 16), at(ws, line("P-4"), 17) ?? ""]).toEqual(["Maharashtra (27)", ""]);
+  });
+
+  it("puts them after Payment when the split is asked for", async () => {
+    const ws = (await workbookOf(generateReportExcel({ invoices: [tInv()], businesses: firm, customers: tCustomers, includePayment: true }))).Sheets["TEST JEWELLERS"];
+    const head = rowOf(ws, "S.No.");
+    expect([at(ws, head, 16), at(ws, head, 17), at(ws, head, 18)]).toEqual(["Payment", "Place of Supply", "GSTR-1 Table"]);
+  });
+});

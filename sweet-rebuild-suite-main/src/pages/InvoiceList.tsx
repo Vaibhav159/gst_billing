@@ -461,7 +461,13 @@ export default function InvoiceList() {
                   toast({ title: "Export failed", description: formatApiError(e, "Could not load invoices."), variant: "destructive" });
                   return;
                 }
-                downloadReportExcel({ invoices: all, businesses, customers }, `GST Invoices ${narrowPeriod(apiFilters) ?? apiFilters.fyFilter}.xlsx`, { includePayment: includeSplit });
+                try {
+                  downloadReportExcel({ invoices: all, businesses, customers }, `GST Invoices ${narrowPeriod(apiFilters) ?? apiFilters.fyFilter}.xlsx`, { includePayment: includeSplit });
+                } catch (e) {
+                  // It made no file, said nothing, and toasted "Excel Exported" (C-10).
+                  toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
+                  return;
+                }
                 toast({ title: "Excel Exported", description: `${all.length} invoices${includeSplit ? " · with cash/bank split" : ""}` });
               }}>
                 <FileSpreadsheet className="w-4 h-4 mr-2" /> Export to Excel

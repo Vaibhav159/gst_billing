@@ -48,7 +48,8 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
   // renders inv.customerName directly (already denormalized by the adapter).
   void customers;
 
-  const { outward, inward, grand } = useMemo(() => {
+  // The net, sales less purchases: its tax is output tax less credit. "Grand Total" added the two (C-15).
+  const { outward, inward, net } = useMemo(() => {
     const sum = (arr: Invoice[]): SectionSums => ({
       count: arr.length,
       taxable: arr.reduce((s, i) => s + i.subtotal, 0),
@@ -62,13 +63,12 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
     return {
       outward: o,
       inward: inw,
-      grand: {
-        count: o.count + inw.count,
-        taxable: o.taxable + inw.taxable,
-        cgst: o.cgst + inw.cgst,
-        sgst: o.sgst + inw.sgst,
-        igst: o.igst + inw.igst,
-        total: o.total + inw.total,
+      net: {
+        taxable: o.taxable - inw.taxable,
+        cgst: o.cgst - inw.cgst,
+        sgst: o.sgst - inw.sgst,
+        igst: o.igst - inw.igst,
+        total: o.total - inw.total,
       },
     };
   }, [invoices]);
@@ -115,7 +115,7 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
               <div className="flex-1 min-w-0">
                 <h2 className="text-lg font-display font-bold leading-tight">Report Preview</h2>
                 <p className="text-xs text-muted-foreground truncate">
-                  {filename} · {grand.count} {grand.count === 1 ? "invoice" : "invoices"}
+                  {filename} · {invoices.length} {invoices.length === 1 ? "invoice" : "invoices"}
                 </p>
               </div>
               {onSplitChange && (
@@ -157,13 +157,13 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                     <SummaryRow label="Outward Supply" dotClass="bg-success" data={outward} />
                     <SummaryRow label="Inward Supply" dotClass="bg-blue-500" data={inward} />
                     <tr className="border-t border-border/60 font-semibold">
-                      <td className="px-3 py-2 whitespace-nowrap">Grand Total</td>
-                      <td className={NUM}>{grand.count}</td>
-                      <td className={NUM}>{fmt(grand.taxable)}</td>
-                      <td className={NUM}>{fmt(grand.cgst)}</td>
-                      <td className={NUM}>{fmt(grand.sgst)}</td>
-                      <td className={NUM}>{fmt(grand.igst)}</td>
-                      <td className={`${NUM} text-primary`}>{fmt(grand.total)}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">Net: sales less purchases</td>
+                      <td className={NUM}>—</td>
+                      <td className={NUM}>{fmt(net.taxable)}</td>
+                      <td className={NUM}>{fmt(net.cgst)}</td>
+                      <td className={NUM}>{fmt(net.sgst)}</td>
+                      <td className={NUM}>{fmt(net.igst)}</td>
+                      <td className={`${NUM} text-primary`}>{fmt(net.total)}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -232,12 +232,12 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                   </tbody>
                   <tfoot className="sticky bottom-0 z-10">
                     <tr className="font-semibold">
-                      <td colSpan={7} className="bg-card border-t-2 border-primary/40 px-3 py-2.5 text-right">TOTAL</td>
-                      <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(grand.taxable)}</td>
-                      <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(grand.cgst)}</td>
-                      <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(grand.sgst)}</td>
-                      <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(grand.igst)}</td>
-                      <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5 text-primary`}>{fmt(grand.total)}</td>
+                      <td colSpan={7} className="bg-card border-t-2 border-primary/40 px-3 py-2.5 text-right">NET: SALES LESS PURCHASES</td>
+                      <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(net.taxable)}</td>
+                      <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(net.cgst)}</td>
+                      <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(net.sgst)}</td>
+                      <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(net.igst)}</td>
+                      <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5 text-primary`}>{fmt(net.total)}</td>
                     </tr>
                   </tfoot>
                 </table>

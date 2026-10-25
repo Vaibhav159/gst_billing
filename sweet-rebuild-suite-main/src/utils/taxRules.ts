@@ -158,3 +158,19 @@ export function hsnProblem(code: string | null | undefined): string {
   const trimmed = (code || "").trim();
   return trimmed && !/^([0-9]{4}|[0-9]{6}|[0-9]{8})$/.test(trimmed) ? `HSN ${trimmed} isn't 4, 6 or 8 digits` : "";
 }
+
+/**
+ * The GSTR-1 table a sale files in (C-16), as tax_rules.classify_b2c has it: B2B to a party with a GSTIN; to anyone
+ * else B2CL when supplied in another State with an invoice value over ₹1 lakh, else B2CS. The place is the bill's
+ * own when it records one, else the party's State.
+ */
+export function gstr1TableOf(
+  inv: { placeOfSupply?: string; total: number },
+  party: { gst_number?: string | null; state_name?: string | null } | undefined,
+  firm: { gst_number?: string | null; state_name?: string | null } | undefined,
+): "B2B" | "B2CL" | "B2CS" {
+  if (hasGstin(party?.gst_number)) return "B2B";
+  const pos = inv.placeOfSupply || stateInfo(party?.gst_number, party?.state_name).code;
+  const own = stateInfo(firm?.gst_number, firm?.state_name).code;
+  return own && pos && pos !== own && inv.total > 100000 ? "B2CL" : "B2CS";
+}

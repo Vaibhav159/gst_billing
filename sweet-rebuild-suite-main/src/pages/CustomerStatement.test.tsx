@@ -9,7 +9,11 @@ import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import CustomerStatement from "./CustomerStatement";
 
-const { asked } = vi.hoisted(() => ({ asked: [] as string[] }));
+const { asked, pdfs } = vi.hoisted(() => ({ asked: [] as string[], pdfs: [] as string[] }));
+
+vi.mock("@/utils/generateStatementPDF", () => ({
+  downloadStatementPDF: (_opts: unknown, name: string) => { pdfs.push(name); },
+}));
 
 vi.mock("@/hooks/useDataStore", () => ({
   // Not among the customers loaded: the statement asks for it by id.
@@ -77,5 +81,14 @@ describe("CustomerStatement and the year at the top (C-07)", () => {
     expect(await screen.findByDisplayValue("2026-04-01")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "FY 2025-26" }));
     expect(await screen.findByDisplayValue("2025-04-01")).toBeInTheDocument();
+  });
+});
+
+describe("CustomerStatement's PDF (C-17)", () => {
+  it("names the customer, the period and what it is", async () => {
+    renderStatement("2025-26");
+    await screen.findByText("Transactions (2)");
+    fireEvent.click(screen.getByRole("button", { name: /PDF/ }));
+    expect(pdfs).toEqual(["MEHTA-BULLION-CO_FY2025-26_statement.pdf"]);
   });
 });

@@ -19,12 +19,15 @@ import { motion } from "framer-motion";
 import { stagger, fadeUp } from "@/utils/animations";
 import api from "@/utils/api";
 import { toCSV, downloadCSV } from "@/utils/csv";
+import { exportFileName } from "@/utils/pdfFileName";
+import { useToast } from "@/hooks/use-toast";
 
 interface OutletCtx { selectedFY: string }
 const MONTHS = ["Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec","Jan","Feb","Mar"];
 
 export default function Reports() {
   const { selectedFY } = useOutletContext<OutletCtx>();
+  const { toast } = useToast();
   const isMobile = useIsMobile();
   const fyStartYear = parseInt(selectedFY.split("-")[0]);
   const [startDate, setStartDate] = useState(new Date(fyStartYear, 3, 1));
@@ -39,6 +42,10 @@ export default function Reports() {
   const [typeFilter, setTypeFilter] = useState("all");
   const { items: businesses } = useBusinesses();
   const { items: customers } = useCustomers();
+  // Each download names the firm, the period and what it holds (C-17).
+  const fileName = (kind: string, ext: string) => exportFileName(
+    bizFilter === "all" ? null : businesses.find((b) => String(b.id) === bizFilter)?.name,
+    format(startDate, "yyyy-MM-dd"), format(endDate, "yyyy-MM-dd"), kind, ext);
 
   // ─── Server-side stats for accurate totals ───
   const statsFilters: InvoiceFilters = useMemo(() => ({
@@ -173,7 +180,7 @@ export default function Reports() {
       // party name contains a comma ("RAMLAL & SONS, JAIPUR"). InvoiceList
       // already exports through these helpers.
       const csv = toCSV([headers, ...rows]);
-      downloadCSV(csv, `report-${selectedFY}.csv`);
+      downloadCSV(csv, fileName("report", "csv"));
     } catch (e) {
       logger.error("CSV export failed", e);
     }
@@ -216,16 +223,23 @@ export default function Reports() {
 
   const handleConfirmDownload = () => {
     if (!previewInvoices) return;
-    const filename = `GST Report ${selectedFY}.xlsx`;
-    downloadReportExcel({ invoices: previewInvoices, businesses, customers }, filename, { includePayment: includeSplit });
+    const filename = fileName("GST-report", "xlsx");
+    try {
+      downloadReportExcel({ invoices: previewInvoices, businesses, customers }, filename, { includePayment: includeSplit });
+    } catch (e) {
+      // It made no file and no message (C-10).
+      logger.error("Excel export failed", e);
+      toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
+      return;
+    }
     setShowPreview(false);
-    // Log to audit
+    // Log to audit: the file, which names the firm and the period, not the year picked (C-17).
     api.post("audit-logs/log/", {
       action: "exported",
       entity: "invoice",
       entity_id: 0,
-      entity_name: `Excel Report FY ${selectedFY}`,
-      details: `Exported ${previewInvoices.length} invoices as Excel report for FY ${selectedFY}`,
+      entity_name: filename,
+      details: `Exported ${previewInvoices.length} invoices as ${filename}`,
     }).catch(() => {});
   };
 

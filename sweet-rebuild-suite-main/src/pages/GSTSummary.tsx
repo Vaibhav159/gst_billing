@@ -4,6 +4,7 @@ import { useOutletContext, useSearchParams } from "react-router-dom";
 import { format } from "date-fns";
 import { formatCompactCurrency, formatChartK, formatDate } from "@/utils/mockData";
 import { fetchAllPages, useBusinesses } from "@/hooks/useDataStore";
+import { exportFileName } from "@/utils/pdfFileName";
 import { STATE_CODES } from "@/utils/taxRules";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
@@ -274,6 +275,7 @@ export default function GSTSummary() {
   const fyStart = parseInt(selectedFY.split("-")[0]);
   const monthIdx = MONTHS.indexOf(selectedMonth);
 
+  const firmName = bizFilter === "all" ? null : businesses.find((b) => String(b.id) === bizFilter)?.name;
   const { startDate, endDate } = useMemo(() => {
     if (useCustomRange) {
       return { startDate: format(customStart, "yyyy-MM-dd"), endDate: format(customEnd, "yyyy-MM-dd") };
@@ -425,7 +427,8 @@ export default function GSTSummary() {
     }
     const csv = rows.map((r: any) => r.join(",")).join("\n");
     const blob = new Blob([csv], { type: "text/csv" }); const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = `gst-summary-${selectedFY}.csv`; a.click(); URL.revokeObjectURL(url);
+    // The firm, the period and what it holds (C-17): it said only the year picked.
+    const a = document.createElement("a"); a.href = url; a.download = exportFileName(firmName, startDate, endDate, "GST-summary", "csv"); a.click(); URL.revokeObjectURL(url);
   };
 
   const handleDownloadJSON = (section: "gstr1" | "gstr3b" | "gstr2b") => {
@@ -434,7 +437,7 @@ export default function GSTSummary() {
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url; a.download = `${section.toUpperCase()}_${selectedMonth === "All" ? "FY" + selectedFY : selectedMonth}.json`; a.click();
+    a.href = url; a.download = exportFileName(firmName, startDate, endDate, `${section.toUpperCase()}-raw-data`, "json"); a.click();
     URL.revokeObjectURL(url);
     toast({ title: "Downloaded", description: `${section.toUpperCase()} JSON exported` });
   };
@@ -526,7 +529,6 @@ export default function GSTSummary() {
     if (!periodSelected || bundleBusy) return;
     setBundleBusy(true);
     try {
-      const fp = `${String(lockM).padStart(2, "0")}${lockY}`;
       const dl = (obj: any, name: string) => {
         const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
         const url = URL.createObjectURL(blob);
@@ -534,10 +536,11 @@ export default function GSTSummary() {
         URL.revokeObjectURL(url);
       };
       const portal = await api.get<any>(`invoices/gstr1-portal-json/?business_id=${bizFilter}&month=${lockM}&year=${lockY}`);
-      dl(portal.data.file, `CA_${portal.data.meta.gstin}_${fp}_GSTR1_portal.json`);
+      // Named alike, as the summary CSV (C-17).
+      dl(portal.data.file, exportFileName(firmName, startDate, endDate, "GSTR1-portal", "json"));
       const params = new URLSearchParams({ start_date: startDate, end_date: endDate, business_id: String(bizFilter) });
       const ex = await api.get<any>(`invoices/gstr_export/?${params.toString()}`);
-      dl(ex.data.gstr3b, `CA_${portal.data.meta.gstin}_${fp}_GSTR3B.json`);
+      dl(ex.data.gstr3b, exportFileName(firmName, startDate, endDate, "GSTR3B", "json"));
       handleDownloadCSV();
       toast({ title: "CA bundle downloaded", description: "GSTR-1 portal JSON, GSTR-3B JSON and the summary CSV — same period, same names." });
     } catch (e: any) {
@@ -1500,7 +1503,8 @@ export default function GSTSummary() {
                     <button
                       onClick={async () => {
                         const { downloadReconExcel } = await import("@/utils/generateReconExcel");
-                        downloadReconExcel(reconData, includeSplit);
+                        downloadReconExcel(reconData, includeSplit, exportFileName(firmName, `${fyStart}-04-01`, `${fyStart + 1}-03-31`,
+                          includeSplit ? "reconciliation-with-split" : "reconciliation", "xlsx"));
                         toast({ title: "Reconciliation exported", description: includeSplit ? "With the payment split." : "Plain, as the CA's sheet." });
                       }}
                       className="premium-btn-primary h-9 text-[12px]"

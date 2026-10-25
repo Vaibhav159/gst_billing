@@ -4,6 +4,7 @@ import { formatCurrency, formatCompactCurrency, formatDate, currentFY } from "@/
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { ArrowLeft, Printer, Receipt, Download, Users, Loader2 } from "lucide-react";
 import { downloadStatementPDF } from "@/utils/generateStatementPDF";
+import { exportFileName } from "@/utils/pdfFileName";
 
 import { cn } from "@/utils/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -109,7 +110,8 @@ export default function CustomerStatement() {
               dateRange: { from: formatDate(startDate), to: formatDate(endDate) },
               invoices: stmtInvoices,
               totals: { outward: totalOutward, inward: totalInward, net: netAmount },
-            });
+            // The customer, the period and what it is (C-17).
+            }, exportFileName(customer.name, startDate, endDate, "statement", "pdf"));
           }} className="premium-btn-outline text-[12px] h-8"><Download className="w-3.5 h-3.5" /> PDF</button>
         </div>
       </div>
