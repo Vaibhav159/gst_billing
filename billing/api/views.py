@@ -1745,7 +1745,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         # the timestamp suffix and become the "max", leaking 1.7-billion as
         # the suggested next number.
         # Recognized shapes: pure digits ("100"), or PREFIX/FY/digits
-        # ("SGJ/2024-25/108"). Anything else is skipped.
+        # ("SGJ/2024-25/108", "KGH2/2024-25/108": the firm form allows digits
+        # and dashes in the prefix). Anything else is skipped.
         import re
 
         # Scope to the chosen FY (start_date .. start_date + 1 year - 1 day),
@@ -1759,7 +1760,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             type_of_invoice=invoice_type,
         ).only("invoice_number")
 
-        recognized_pattern = re.compile(r"^(?:\d+|[A-Za-z]+/\d{4}-\d{2}/\d+)\s*$")
+        recognized_pattern = re.compile(r"^(?:\d+|[A-Za-z0-9-]+/\d{4}-\d{2}/\d+)\s*$")
         max_num = 0
         last_invoice = None
         for inv in fy_invoices:
@@ -1800,14 +1801,16 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             prefix = ""
 
         if not prefix:
-            # Fall back: detect from existing invoices
-            sample = Invoice.objects.filter(business_id=business_id).exclude(
-                invoice_number__regex=r"^\d+$"
+            # Fall back on the firm's own latest PREFIX/FY/N bill of this type.
+            # Read across types, a supplier's "SRT/2026-27/0099" typed in as a
+            # purchase made the next sale "SRT/2026-27/22".
+            sample = Invoice.objects.filter(
+                business_id=business_id,
+                type_of_invoice=invoice_type,
+                invoice_number__regex=r"^[A-Za-z0-9-]+/\d{4}-\d{2}/\d+\s*$",
             ).order_by("-id").first()
             if sample:
-                match = re.match(r"^([A-Za-z]+)/\d{4}-\d{2}/", sample.invoice_number)
-                if match:
-                    prefix = match.group(1)
+                prefix = sample.invoice_number.split("/", 1)[0]
 
         next_invoice_number_str = f"{prefix}/{fy_str}/{next_number}" if prefix else str(next_number)
 

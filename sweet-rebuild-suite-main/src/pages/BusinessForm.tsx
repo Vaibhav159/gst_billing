@@ -253,7 +253,7 @@ export default function BusinessForm() {
                 </FormField>
 
                 <FormField label="Invoice Prefix" icon={FileText} hint={form.invoice_prefix ? `Preview: ${form.invoice_prefix}/2026-27/1` : "Plain numbers (1, 2, 3...)"}>
-                  <input type="text" value={form.invoice_prefix} onChange={(e) => handleChange("invoice_prefix", e.target.value.toUpperCase())}
+                  <input type="text" value={form.invoice_prefix} onChange={(e) => handleChange("invoice_prefix", e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ""))}
                     placeholder="e.g. SGJ, LJ (optional)" className="premium-input font-mono uppercase" maxLength={20} />
                 </FormField>
 
