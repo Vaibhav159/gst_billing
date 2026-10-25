@@ -102,3 +102,11 @@ describe("a v4.0 backup's invoices (review of H8)", () => {
     expect(sent).toMatchObject({ invoiceNumber: "INV/41", customerName: "Registered Buyer", customerGST: "27AAAAA0000A1Z5" });
   });
 });
+
+describe("a backup's sale and its place of supply (review of B-05)", () => {
+  it("carries the place the sale records", () => {
+    const sale = { id: 42, invoice_number: "INV/42", invoice_date: "2026-04-01", customer: 7, customer_name: "Kerala Walk-in",
+      business: "b1", type_of_invoice: "outward", total_amount: "10300.000", place_of_supply: "32", line_items: [] };
+    expect(backupInvoiceToImportRow(sale, new Map(backup.businesses.map((b) => [b.id, b]))).placeOfSupply).toBe("32");
+  });
+});

@@ -55,6 +55,8 @@ export function backupInvoiceToImportRow(raw: any, bizById: Map<string, any>, cu
     firmName: inv.businessName || biz.name || "",
     firmGSTIN: biz.gst_number || "",
     type: inv.type || "OUTWARD",
+    // A sale's place of supply (B-05); bulk import otherwise reads it off the heads.
+    placeOfSupply: inv.placeOfSupply || "",
     total: inv.total,
     items: (inv.items || []).map((it: any) => ({
       productName: it.productName, hsn: it.hsn || "", gstRate: it.gstRate ?? 0,

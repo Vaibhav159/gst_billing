@@ -109,17 +109,20 @@ describe("editing a saved bill's buyer", () => {
 });
 
 describe("opening a saved bill", () => {
-  it("shows the direction its buyer's State gives now, which is what a save stores", async () => {
+  // Since the place of supply (B-05) a save stores the place the form sends, so a bill saved before it opens on the
+  // side its tax was filed: a change of payment mode no longer moves it to the other heads.
+  it("keeps the heads it was filed with when its buyer's State says otherwise now", async () => {
     // Saved as local; the buyer's record now says Kerala.
     Object.assign(stored, { customer: 6, customer_name: "KERALA BUYER", is_igst_applicable: false });
     await renderEdit();
-    expect(heads(await openReview())).toEqual(["IGST"]);
+    await waitFor(() => expect(screen.getByRole("radio", { name: "At the counter · Rajasthan (08)" })).toBeChecked());
+    expect(heads(await openReview())).toEqual(["CGST", "SGST"]);
   });
 
-  it("doesn't count that as an unsaved change", async () => {
+  it("doesn't count the place worked out on opening as an unsaved change", async () => {
     Object.assign(stored, { customer: 6, customer_name: "KERALA BUYER", is_igst_applicable: false });
     await renderEdit();
-    await waitFor(() => expect(screen.getByText("IGST")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("radio", { name: "At the counter · Rajasthan (08)" })).toBeChecked());
     fireEvent.click(screen.getAllByRole("button", { name: /^Cancel$/ })[0]);
     expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).toBeNull();
   });

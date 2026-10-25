@@ -184,13 +184,12 @@ class InvoiceSerializer(serializers.ModelSerializer):
         return signed_url(obj.source_preview)
 
     def validate_place_of_supply(self, value):
-        # A State's 2-digit code (B-05), or blank for the buyer's State. 99 is
-        # the Centre's jurisdiction, no place goods are supplied in.
-        from billing.constants import GST_CODE
+        # A State's 2-digit code (B-05), or blank for the buyer's State.
+        from billing.tax_rules import place_of_supply_problem
 
         value = (value or "").strip()
-        if value and (value not in GST_CODE or value == "99"):
-            raise serializers.ValidationError("Use a State's 2-digit GST code, as 08 for Rajasthan, or leave it blank.")
+        if problem := place_of_supply_problem(value):
+            raise serializers.ValidationError(problem)
         return value
 
 
@@ -213,6 +212,8 @@ class InvoiceListSerializer(serializers.ModelSerializer):
             "total_amount",
             "type_of_invoice",
             "payment_mode",
+            # A duplicate made from the list keeps the sale's place (review of B-05).
+            "place_of_supply",
             "customer",
             "customer_name",
             "business",
