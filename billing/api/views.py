@@ -3037,10 +3037,15 @@ class ITCReclaimLedgerView(APIView):
         return ledger, None
 
     def get(self, request, business_id):
-        ledger, err = self._get_or_create(business_id)
-        if err:
-            return err
+        # Reading writes nothing (C-31): a GET created the row, and the GST
+        # page then said the balance had been set.
+        business = Business.objects.filter(id=business_id).first()
+        if business is None:
+            return Response({"error": f"Business {business_id} not found"}, status=status.HTTP_404_NOT_FOUND)
+        from billing.models import ITCReclaimLedger
+
         from .serializers import ITCReclaimLedgerSerializer
+        ledger = ITCReclaimLedger.objects.filter(business=business).first() or ITCReclaimLedger(business=business)
         return Response(ITCReclaimLedgerSerializer(ledger).data)
 
     def patch(self, request, business_id):
