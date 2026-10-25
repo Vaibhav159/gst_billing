@@ -61,7 +61,10 @@ class ReconciliationView(APIView):
         modes = result.modes
         split_start, split_end = request.query_params.get("start_date"), request.query_params.get("end_date")
         if split_start and split_end:
-            first, last = parse_date(split_start), parse_date(split_end)
+            try:
+                first, last = parse_date(split_start), parse_date(split_end)
+            except ValueError:  # a day the month hasn't got
+                first = last = None
             if not (first and last):
                 return Response({"error": "start_date and end_date must look like 2025-09-01."}, status=400)
             modes = payment_split(_rows(sales.filter(invoice_date__gte=first, invoice_date__lte=last)))

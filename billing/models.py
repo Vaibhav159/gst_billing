@@ -178,6 +178,15 @@ class Business(AbstractBaseModel):
     def __str__(self):
         return self.name
 
+    def clean(self):
+        # A starting credit counts at the start of its month (C-06): the admin
+        # mustn't store one without it.
+        from django.core.exceptions import ValidationError
+
+        amounts = (self.opening_credit_cgst, self.opening_credit_sgst, self.opening_credit_igst)
+        if not self.opening_credit_month and any((amount or 0) > 0 for amount in amounts):
+            raise ValidationError({"opening_credit_month": "Choose the month whose start the balance is for."})
+
     def get_bank_details(self):
         return {
             "bank_name": self.bank_name,

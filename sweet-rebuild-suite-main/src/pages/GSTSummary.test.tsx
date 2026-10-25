@@ -14,7 +14,7 @@ import { formatMoney } from "@/utils/money";
 
 const { get, update, firms, perm, filed } = vi.hoisted(() => ({
   perm: { admin: true },
-  filed: { periods: [] as { id: number; year: number; month: number }[] },
+  filed: { periods: [] as { id: number; year: number; month: number }[], pages: null as null | unknown[] },
   get: vi.fn(),
   update: vi.fn().mockResolvedValue({}),
   firms: [{
@@ -23,7 +23,19 @@ const { get, update, firms, perm, filed } = vi.hoisted(() => ({
   }],
 }));
 
-vi.mock("@/hooks/useDataStore", () => ({ useBusinesses: () => ({ items: firms, update }) }));
+vi.mock("@/hooks/useDataStore", () => ({
+  useBusinesses: () => ({ items: firms, update }),
+  // Every page, as the real one walks `next`.
+  fetchAllPages: async (url: string) => {
+    const rows: unknown[] = [];
+    for (let next: string | null = url; next;) {
+      const page = (await get(next)).data as { results?: unknown[]; next?: string | null } | unknown[] | undefined;
+      rows.push(...(Array.isArray(page) ? page : page?.results ?? []));
+      next = Array.isArray(page) ? null : page?.next ?? null;
+    }
+    return rows;
+  },
+}));
 vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin }) }));
 
@@ -35,7 +47,12 @@ function summary(brought: ReturnType<typeof heads> | null, cash: ReturnType<type
   return {
     rate_slabs: { outward: [], inward: [] }, hsn_summary: [],
     gstr3b: { output_tax: zero, input_tax_credit: zero, net_payable: cash, itc_carry_forward: carried },
-    gstr3b_table4: { ecrrs_opening_balance: null, ecrrs_closing_balance: null },
+    gstr3b_table4: {
+      ...Object.fromEntries(["a_1_imports_goods", "a_2_imports_services", "a_3_rcm", "a_4_isd", "a_5_all_other_itc", "a_total",
+        "b_1_non_reclaimable", "b_2_reclaimable", "b_total", "c_net_itc", "d_1_reclaimed", "d_2_ineligible"]
+        .map((row) => [row, { cgst: 0, sgst: 0, igst: 0 }])),
+      ecrrs_opening_balance: null, ecrrs_closing_balance: null,
+    },
     itc_aging: { buckets: {}, urgent_invoices: [] },
     credit_brought_forward: brought,
     effective: {
@@ -57,13 +74,18 @@ const RECON = {
   payment_split: [{ mode: "bank", invoice_count: 1, gross: "10300.00", taxable: "10000.00", cgst: "0.00", sgst: "0.00", igst: "300.00", share_pct: "100.0000" }],
 };
 
+// The export for one firm and part of a month: no 6.1 cash of its own.
+const EXPORT = { gstr1: { b2b: [], b2cs: [], b2cl: [], hsn: [] }, gstr3b: { sup_details: {}, itc_elg: {}, tax_pmt: null },
+  gstr2b: { inward_invoices: [] }, warnings: [] };
+
 function answer(perFirm: ReturnType<typeof summary>) {
   get.mockImplementation((url: string) => Promise.resolve({
     data: url.startsWith("invoices/stats") ? STATS : url.startsWith("reconciliation") ? RECON : url.startsWith("invoices/gst_summary")
-      ? (url.includes("business_id=") ? perFirm : summary(null, null, null))
+      ? (url.includes("business_id=") ? perFirm : { ...summary(null, null, null), net_payable_reason: "per_gstin" })
       : url.startsWith("itc-ledger")
         ? { opening_cgst: "0.00", opening_sgst: "0.00", opening_igst: "0.00", opening_as_of: null }
-        : url.startsWith("filed-periods") ? filed.periods : {},
+        : url.startsWith("filed-periods") ? (filed.pages ? filed.pages[url.includes("page=2") ? 1 : 0] : filed.periods)
+        : url.startsWith("invoices/gstr_export") ? EXPORT : {},
   }));
 }
 
@@ -79,6 +101,7 @@ afterEach(() => {
   localStorage.clear();
   perm.admin = true;
   filed.periods = [];
+  filed.pages = null;
   get.mockReset();
   update.mockClear();
   Object.assign(firms[0], { opening_credit_cgst: "0.00", opening_credit_sgst: "0.00", opening_credit_igst: "0.00", opening_credit_month: null });
@@ -241,7 +264,8 @@ describe("review of C-01 and C-06", () => {
 
   it("says why part of a month has no net tax", async () => {
     const perFirm = summary(null, null, null);
-    Object.assign(perFirm, { net_payable_note: "Net tax is worked out per return month: pick whole months to see it." });
+    Object.assign(perFirm, { net_payable_note: "Net tax is worked out per return month: pick whole months to see it.",
+      net_payable_reason: "per_month" });
     answer(perFirm);
     renderPage();
     pickFirm();
@@ -307,5 +331,76 @@ describe("review of C-01 and C-06", () => {
     const table = header.closest("table") as HTMLElement;
     expect(within(table).getByText("IGST")).toBeInTheDocument();
     expect(within(table).getByText("₹300.00")).toBeInTheDocument();
+  });
+});
+
+describe("re-review of C-01 and C-06", () => {
+  const ledger = async () => {
+    renderPage("/billing/gst-summary?tab=itc-ledger");
+    pickFirm();
+    return screen.findByRole("region", { name: "Credit on the GST portal when you started" });
+  };
+
+  it("says nothing of why while the firm's figures are coming", async () => {
+    get.mockImplementation((url: string) => (String(url).includes("business_id=")
+      ? new Promise(() => {})
+      : Promise.resolve({ data: url.startsWith("invoices/gst_summary") ? { ...summary(null, null, null), net_payable_reason: "per_gstin" } : {} })));
+    renderPage();
+    await waitFor(() => expect(within(card("Net Tax")).getByText("Pick one firm: it's per GSTIN")).toBeInTheDocument());
+    pickFirm();
+    await waitFor(() => expect(within(card("Net Tax")).queryByText("Pick one firm: it's per GSTIN")).toBeNull());
+    expect(within(card("Net Tax")).queryByText(/per return month/)).toBeNull();
+  });
+
+  it("keeps no other period's figures when the firm's can't be had", async () => {
+    get.mockImplementation((url: string) => (String(url).startsWith("invoices/gst_summary") && String(url).includes("business_id=")
+      ? Promise.reject(new Error("offline"))
+      : Promise.resolve({ data: url.startsWith("invoices/gst_summary") ? { ...summary(null, null, null), net_payable_reason: "per_gstin" } : {} })));
+    renderPage();
+    await waitFor(() => expect(within(card("Net Tax")).getByText("Pick one firm: it's per GSTIN")).toBeInTheDocument());
+    pickFirm();
+    // Once the firm's request has failed, not before.
+    await waitFor(() => expect(get.mock.calls.some(([url]) => String(url).startsWith("invoices/gst_summary")
+      && String(url).includes("business_id="))).toBe(true));
+    await new Promise((settle) => setTimeout(settle, 50));
+    expect(within(card("Net Tax")).queryByText("Pick one firm: it's per GSTIN")).toBeNull();
+  });
+
+  it("gives row 6.1 the reason too", async () => {
+    answer({ ...summary(null, null, null), net_payable_reason: "per_month" } as never);
+    renderPage("/billing/gst-summary?tab=gstr3b");
+    pickFirm();
+    const row = (await screen.findByText("6.1 — Net Tax Payable")).closest("tr") as HTMLElement;
+    await waitFor(() => expect(within(row).getAllByText("Worked out per return month: pick whole months")).toHaveLength(3));
+  });
+
+  it("names a filed month only when the balance would change", async () => {
+    Object.assign(firms[0], { opening_credit_cgst: "100.00", opening_credit_sgst: "100.00", opening_credit_month: "2026-04-01" });
+    filed.periods = [{ id: 1, year: 2026, month: 9 }];
+    answer(summary(zero, zero, zero));
+    const form = await ledger();
+    expect(within(form).queryByText(/is filed/)).toBeNull();
+    fireEvent.change(within(form).getByLabelText("CGST"), { target: { value: "250" } });
+    expect(within(form).getByText(/September 2026 is filed/)).toBeInTheDocument();
+  });
+
+  it("reads every page of the filed months", async () => {
+    // 15 a page, newest first: September 2026 is on the second.
+    const later = Array.from({ length: 15 }, (_, i) => ({ id: 100 + i, year: 2026 + Math.floor((9 + i) / 12), month: ((9 + i) % 12) + 1 }));
+    filed.pages = [{ results: later, next: "filed-periods/?business_id=1&page=2" }, { results: [{ id: 1, year: 2026, month: 9 }], next: null }];
+    answer(summary(zero, zero, zero));
+    const form = await ledger();
+    fireEvent.change(within(form).getByLabelText("As at the start of"), { target: { value: "2026-04" } });
+    expect(await within(form).findByText(/September 2026 and 15 later months are filed/)).toBeInTheDocument();
+  });
+
+  it("shows a portal balance that takes credit away as a loss, not in green", async () => {
+    const perFirm = summary(heads(500, 500), heads(300, 300), zero);
+    Object.assign(perFirm, { opening_applied: { month: "2026-10-01", portal: zero, replaced: heads(500, 500) } });
+    answer(perFirm);
+    renderPage();
+    pickFirm();
+    const row = (await screen.findByText("± Portal balance, start of October 2026")).closest("tr") as HTMLElement;
+    expect(within(row).getByText(formatMoney(-1000))).toHaveClass("text-destructive");
   });
 });

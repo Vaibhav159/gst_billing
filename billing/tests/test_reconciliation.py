@@ -217,6 +217,9 @@ class PeriodSplitTest(BaseAPITestCase):
     def test_a_date_that_is_no_date_is_400(self):
         r = self.client.get(reverse("reconciliation"), {"fy": "2025-26", "start_date": "Sep", "end_date": "2025-09-30"})
         self.assertEqual(r.status_code, 400)
+        # Nor a day the month hasn't got.
+        r = self.client.get(reverse("reconciliation"), {"fy": "2025-26", "start_date": "2025-09-01", "end_date": "2025-09-31"})
+        self.assertEqual(r.status_code, 400)
 
 
 class InterstateReconTest(BaseAPITestCase):
