@@ -13,6 +13,7 @@ import Breadcrumbs from "@/components/Breadcrumbs";
 import { cn } from "@/utils/utils";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { deleteWithFeedback } from "@/utils/deleteFeedback";
 import DeleteConfirmDialog from "@/components/DeleteConfirmDialog";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -38,6 +39,7 @@ export default function CustomerList() {
   const [mergeSearch, setMergeSearch] = useState("");
   const [mergeSource, setMergeSource] = useState<string | null>(null);
   const [mergeTarget, setMergeTarget] = useState<string | null>(null);
+  useEscapeKey(showMergeModal, () => setShowMergeModal(false));
   const [filterOpen, setFilterOpen] = useState(false);
   const [sortBy, setSortBy] = useState<"name" | "revenue" | "invoices">("name");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");

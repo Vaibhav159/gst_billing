@@ -1,8 +1,8 @@
-import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import type { Blocker } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertTriangle } from "lucide-react";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
 
 /**
  * The Unsaved Changes dialog for a navigation that useUnsavedChanges is holding. Stay keeps the form; so do Escape
@@ -12,12 +12,7 @@ import { AlertTriangle } from "lucide-react";
 export default function UnsavedChangesDialog({ blocker }: { blocker: Blocker }) {
   const open = blocker.state === "blocked";
 
-  useEffect(() => {
-    if (blocker.state !== "blocked") return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") blocker.reset(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [blocker]);
+  useEscapeKey(open, () => blocker.reset?.());
 
   return createPortal(
     <AnimatePresence>

@@ -1,0 +1,27 @@
+/**
+ * The command palette shows only shortcut letters that work (D-20): B, W, R, G and S were listed and did nothing.
+ */
+import { act, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import CommandPalette from "./CommandPalette";
+
+vi.mock("@/hooks/useDataStore", () => ({
+  useInvoices: () => ({ items: [] }),
+  useCustomers: () => ({ items: [] }),
+  useProducts: () => ({ items: [] }),
+  useBusinesses: () => ({ items: [] }),
+}));
+vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: [] })) } }));
+
+describe("the command palette", () => {
+  it("lists the letters the shortcut keys answer to, and no others", async () => {
+    globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+    Element.prototype.scrollIntoView ??= () => {};
+    render(<MemoryRouter><CommandPalette /></MemoryRouter>);
+    act(() => { window.dispatchEvent(new Event("open-command-palette")); });
+    await screen.findByText("Dashboard");
+    const letters = [...document.querySelectorAll("kbd")].map((k) => k.textContent?.trim()).filter(Boolean).sort();
+    expect(letters).toEqual(["C", "D", "I", "N", "P"]);
+  });
+});

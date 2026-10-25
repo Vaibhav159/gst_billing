@@ -5,6 +5,7 @@ import { useCustomers, useCustomer, useBusinesses, useInvoices } from "@/hooks/u
 import Breadcrumbs from "@/components/Breadcrumbs";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
 import {
   Save, X, AlertTriangle, UserPlus, Pencil, Phone, Mail, MapPin,
   Building2, Hash, CreditCard, FileText, CheckCircle2, Info,
@@ -67,6 +68,7 @@ export default function CustomerForm() {
   const [showMergeModal, setShowMergeModal] = useState(false);
   const [mergeSearch, setMergeSearch] = useState("");
   const [mergeTarget, setMergeTarget] = useState<string | null>(null);
+  useEscapeKey(showMergeModal, () => setShowMergeModal(false));
   const nameRef = useRef<HTMLDivElement>(null);
 
   // Close name suggestions on outside click
@@ -280,7 +282,7 @@ export default function CustomerForm() {
         </motion.div>
       )}
 
-      <form onSubmit={handleSubmit}>
+      <form onSubmit={handleSubmit} data-unsaved={dirty || undefined}>
         <motion.div variants={stagger} initial="hidden" animate="visible"
           className="grid grid-cols-1 lg:grid-cols-12 gap-6">
 
