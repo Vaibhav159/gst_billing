@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useParams, Link, useOutletContext } from "react-router-dom";
-import { formatCurrency, formatCompactCurrency, formatDate, currentFY } from "@/utils/mockData";
+import { formatCompactCurrency, formatDate, currentFY } from "@/utils/mockData";
+import { formatMoney } from "@/utils/money";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { ArrowLeft, Printer, Receipt, Download, Users, Loader2 } from "lucide-react";
 import { downloadStatementPDF } from "@/utils/generateStatementPDF";
@@ -15,7 +16,8 @@ import { formatApiError } from "@/utils/apiError";
 
 
 // Sales add, purchases take away: a running total of what was billed, not a balance owed (C-08).
-const signedCurrency = (n: number) => `${n < 0 ? "−" : ""}${formatCurrency(Math.abs(n))}`;
+// To the paisa, as the PDF and the books hold it: whole rupees disagreed with both (B-28).
+const signedCurrency = (n: number) => `${n < 0 ? "−" : ""}${formatMoney(Math.abs(n))}`;
 
 export default function CustomerStatement() {
   const { id } = useParams<{ id: string }>();
@@ -147,12 +149,12 @@ export default function CustomerStatement() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
           { label: "Invoices", value: filtered.length.toLocaleString("en-IN"), full: `${filtered.length} invoices`, color: "text-chart-1" },
-          { label: "Outward", value: formatCompactCurrency(totalOutward), full: formatCurrency(totalOutward), color: "text-success" },
-          { label: "Inward", value: formatCompactCurrency(totalInward), full: formatCurrency(totalInward), color: "text-warning" },
+          { label: "Outward", value: formatCompactCurrency(totalOutward), full: formatMoney(totalOutward), color: "text-success" },
+          { label: "Inward", value: formatCompactCurrency(totalInward), full: formatMoney(totalInward), color: "text-warning" },
           {
             label: "Net billed",
             value: `${netAmount < 0 ? "−" : ""}${formatCompactCurrency(Math.abs(netAmount))}`,
-            full: `Sales less purchases: ${netAmount < 0 ? "−" : ""}${formatCurrency(Math.abs(netAmount))}`,
+            full: `Sales less purchases: ${netAmount < 0 ? "−" : ""}${formatMoney(Math.abs(netAmount))}`,
             color: "text-foreground",
           },
         ].map((s) => (
@@ -182,7 +184,7 @@ export default function CustomerStatement() {
                       <p className="text-[11px] text-muted-foreground">{formatDate(inv.invoice_date || "")}</p>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-[13px] font-bold text-foreground tabular-nums">{formatCurrency(inv.total)}</p>
+                      <p className="text-[13px] font-bold text-foreground tabular-nums">{formatMoney(inv.total)}</p>
                       <span className={cn("text-[10px] font-bold", inv.type === "OUTWARD" ? "text-success" : "text-warning")}>{inv.type}</span>
                     </div>
                   </div>
@@ -219,7 +221,7 @@ export default function CustomerStatement() {
                       <td className="text-muted-foreground text-[13px] tabular-nums">{formatDate(inv.invoice_date || "")}</td>
                       <td className="text-[13px]">{inv.businessName}</td>
                       <td><span className={cn("premium-badge text-[10px]", inv.type === "OUTWARD" ? "bg-success/10 text-success" : "bg-warning/10 text-warning")}>{inv.type}</span></td>
-                      <td className="tabular-nums text-[13px] font-semibold">{formatCurrency(inv.total)}</td>
+                      <td className="tabular-nums text-[13px] font-semibold">{formatMoney(inv.total)}</td>
                       <td className="tabular-nums text-[13px] font-bold text-foreground">{signedCurrency(rb)}</td>
                     </tr>
                   );
