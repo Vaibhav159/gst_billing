@@ -158,3 +158,21 @@ describe("TallyInvoicePDF's place of supply (B-05)", () => {
     expect(pageTexts(await render(purchase))[0]).toContain("Place of Supply : Maharashtra (27)");
   });
 });
+
+describe("TallyInvoicePDF's amounts (B-28)", () => {
+  // A supplier's bill read with a 4-decimal weight keeps the bill's taxable (B-12): weight × rate is 62,298.03.
+  const doc = {
+    ...props,
+    invoice: {
+      ...props.invoice,
+      items: [{ ...props.invoice.items[0], qty: 10.124, rate: 6153.5, amount: 64163.81, igst: 1868.85 }],
+      totalIGST: 1868.85, total: 64163.81,
+    },
+  } as Props;
+
+  it("prints each line's taxable as stored, on the line and in the tax table", async () => {
+    const text = pageTexts(await render(doc))[0];
+    expect(text.match(/62,294\.96/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(text).not.toContain("62,298.03");
+  });
+});

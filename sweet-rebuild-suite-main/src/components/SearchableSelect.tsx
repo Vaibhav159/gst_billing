@@ -14,6 +14,8 @@ interface SearchableSelectProps {
   options: Option[];
   placeholder?: string;
   className?: string;
+  // Told what is typed, for a page whose options are only some of them to ask its server for more (B-08).
+  onSearch?: (text: string) => void;
 }
 
 export default function SearchableSelect({
@@ -22,6 +24,7 @@ export default function SearchableSelect({
   options,
   placeholder = "Search...",
   className,
+  onSearch,
 }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -34,8 +37,9 @@ export default function SearchableSelect({
 
   const selectedOption = options.find((o) => String(o.value) === String(value));
 
+  // By name or by what it shows beside it (a GSTIN, an HSN): a customer a server found by GSTIN showed as no result.
   const filtered = search.trim()
-    ? options.filter((o) => o.label.toLowerCase().includes(search.toLowerCase()))
+    ? options.filter((o) => `${o.label}\n${o.sublabel || ""}`.toLowerCase().includes(search.toLowerCase()))
     : options;
 
   // Close on click outside
@@ -114,6 +118,7 @@ export default function SearchableSelect({
           e.preventDefault();
           open();
           setSearch(e.key);
+          onSearch?.(e.key);
           setHighlightIdx(0);
         }}
         className={cn(
@@ -144,7 +149,7 @@ export default function SearchableSelect({
               autoFocus
               type="text"
               value={search}
-              onChange={(e) => { setSearch(e.target.value); setHighlightIdx(e.target.value.trim() ? 0 : -1); }}
+              onChange={(e) => { setSearch(e.target.value); onSearch?.(e.target.value); setHighlightIdx(e.target.value.trim() ? 0 : -1); }}
               onKeyDown={handleKeyDown}
               placeholder={placeholder}
               className="w-full bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground outline-none"

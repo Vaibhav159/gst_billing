@@ -119,3 +119,36 @@ describe("mapDjangoInvoice — the party as on the bill (B-27)", () => {
     expect(mapDjangoInvoice(base as never).party).toBeUndefined();
   });
 });
+
+describe("mapDjangoInvoice — each line's taxable as stored (B-28)", () => {
+  const line = (amount: string, heads: { cgst?: string; sgst?: string; igst?: string } = {}, qty = "1", rate = amount) => ({
+    product_name: "Gold Chain", hsn_code: "711319", gst_tax_rate: "0.03", quantity: qty, rate, unit: "gms", amount,
+    cgst: heads.cgst ?? "0", sgst: heads.sgst ?? "0", igst: heads.igst ?? "0",
+  });
+  const bill = (line_items: unknown[], total_amount: string, total_tax = "0") =>
+    mapDjangoInvoice({ id: 1, invoice_number: "7", invoice_date: "2026-07-15", customer_name: "A BUYER", line_items, total_amount, total_tax } as never);
+
+  it("reads a line's taxable as its amount less its tax, not weight × rate again", () => {
+    // A supplier's bill read with a 4-decimal weight keeps the bill's taxable (B-12): weight × rate is 62,298.03.
+    const inv = bill([line("64163.810", { igst: "1868.850" }, "10.124", "6153.500")], "64163.810");
+    expect(inv.subtotal).toBe(62294.96);
+    expect(inv.subtotal + inv.totalTax).toBe(inv.total);
+  });
+
+  it("sums to the paisa, with no float noise for a CSV to carry", () => {
+    const inv = bill([line("10500.27"), line("20999.54")], "31499.81");
+    expect(String(inv.subtotal)).toBe("31499.81");
+    const taxed = bill([line("64173.32", { cgst: "934.57", sgst: "934.56" }, "10.125", "6153.5"), line("103.10", { cgst: "1.55", sgst: "1.55" })], "64276.42");
+    expect([taxed.subtotal, taxed.totalCGST, taxed.totalSGST, taxed.totalTax].map(String)).toEqual(["62404.19", "936.12", "936.11", "1872.23"]);
+  });
+
+  it("leaves no float noise in a sum: 10.10 + 20.20 is 30.299999999999997 as JavaScript adds it", () => {
+    const inv = bill([line("10.50", { cgst: "0.10", sgst: "0.30" }), line("20.70", { cgst: "0.20", sgst: "0.30" })], "31.20");
+    expect([inv.subtotal, inv.totalCGST, inv.totalSGST, inv.totalTax].map(String)).toEqual(["30.3", "0.3", "0.6", "0.9"]);
+  });
+
+  it("splits a tax known only in total into paise halves that add up", () => {
+    const inv = bill([], "1016.49", "16.49");
+    expect([inv.totalCGST, inv.totalSGST, inv.subtotal]).toEqual([8.25, 8.24, 1000]);
+  });
+});

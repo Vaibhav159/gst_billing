@@ -7,6 +7,7 @@ import { formatApiError } from "@/utils/apiError";
 import { Invoice, Product } from "@/utils/mockData";
 import { rateToPercent, lineItemToStoredRate } from "@/utils/gstRate";
 import { fyBounds, fyMonthBounds } from "@/utils/localDate";
+import { halveTax, lineTaxable, round2 } from "@/utils/money";
 // Re-exported: several pages import { Invoice } from this module because it
 // is where the invoice hooks live.
 export type { Invoice, Product };
@@ -184,13 +185,15 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     igst: parseFloat(item.igst) || 0,
   }));
 
-  let subtotal = hasItems ? items.reduce((sum: number, it: any) => sum + (it.qty * it.rate), 0) : 0;
-  let totalCGST = items.reduce((sum: number, it: any) => sum + it.cgst, 0);
-  let totalSGST = items.reduce((sum: number, it: any) => sum + it.sgst, 0);
-  let totalIGST = items.reduce((sum: number, it: any) => sum + it.igst, 0);
+  // Each line's taxable as stored, not weight × rate again, and every sum to the paisa (B-28): bills missed their
+  // total by a paisa, and a CSV carried 31499.809999999998.
+  let subtotal = hasItems ? round2(items.reduce((sum: number, it) => sum + lineTaxable(it), 0)) : 0;
+  let totalCGST = round2(items.reduce((sum: number, it) => sum + it.cgst, 0));
+  let totalSGST = round2(items.reduce((sum: number, it) => sum + it.sgst, 0));
+  let totalIGST = round2(items.reduce((sum: number, it) => sum + it.igst, 0));
   
   // Use annotated total_tax if line_items is empty/missing
-  const itemBasedTax = totalCGST + totalSGST + totalIGST;
+  const itemBasedTax = round2(totalCGST + totalSGST + totalIGST);
   const totalTax = itemBasedTax > 0 ? itemBasedTax : (parseFloat(inv.total_tax || "0") || 0);
   
   // If line items didn't have cgst/sgst/igst breakdown, infer from totalTax + isIGST flag
@@ -199,8 +202,7 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     if (isIGST) {
       totalIGST = totalTax;
     } else {
-      totalCGST = totalTax / 2;
-      totalSGST = totalTax / 2;
+      ({ cgst: totalCGST, sgst: totalSGST } = halveTax(totalTax));
     }
   }
 
@@ -216,7 +218,7 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
 
   // Also fix subtotal: if line items are missing, derive from total - tax
   if (subtotal === 0 && apiTotal > 0) {
-    subtotal = apiTotal - totalTax;
+    subtotal = round2(apiTotal - totalTax);
   }
 
   return {

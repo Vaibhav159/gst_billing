@@ -41,7 +41,8 @@ vi.mock("qrcode", () => ({ default: { toDataURL: () => new Promise<string>(() =>
 vi.mock("@/hooks/useDataStore", () => ({
   useInvoice: () => data.invoice,
   useBusinesses: () => data.businesses,
-  useCustomers: () => data.customers,
+  // By the bill's own customer, not from a list of the first 1,000 (B-08).
+  useCustomer: (id?: string) => ({ item: data.customers.items.find((c) => c.id === id) ?? null, isLoading: false }),
 }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 
@@ -61,6 +62,12 @@ function renderPrint() {
 }
 
 describe("InvoicePrintTally's buyer (B-27)", () => {
+  it("finds the buyer by the bill's own customer, past the customers a list holds (B-08)", async () => {
+    renderPrint();
+    await waitFor(() => expect(docs.length).toBeGreaterThan(0));
+    expect(docs[0].customer).toMatchObject({ name: "LOCAL BUYER", mobile_number: "9829012345" });
+  });
+
   it("prints the buyer as on the bill, with the record's mobile to send to", async () => {
     renderPrint();
     await waitFor(() => expect(docs.length).toBeGreaterThan(0));

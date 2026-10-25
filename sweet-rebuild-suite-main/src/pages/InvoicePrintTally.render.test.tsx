@@ -39,7 +39,8 @@ vi.mock("@react-pdf/renderer", () => import("../../node_modules/@react-pdf/rende
 vi.mock("@/hooks/useDataStore", () => ({
   useInvoice: () => data.invoice,
   useBusinesses: () => data.businesses,
-  useCustomers: () => data.customers,
+  // The page finds the bill's customer by id (B-08).
+  useCustomer: (id?: string) => ({ item: data.customers.items.find((c) => c.id === id) ?? null, isLoading: false }),
 }));
 // jsdom has no canvas for the QR code; a bill without one prints the same.
 vi.mock("qrcode", () => ({ default: { toDataURL: () => new Promise<string>(() => {}) } }));

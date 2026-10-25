@@ -14,6 +14,7 @@ import {
 import type { Invoice } from "@/utils/mockData";
 import type { Business, Customer } from "@/hooks/useDataStore";
 import { amountToWords } from "@/utils/mockData";
+import { lineTaxable, round2 } from "@/utils/money";
 import { storedShowsIGST } from "@/utils/taxRules";
 import { STATE_CODES, stateInfo } from "@/utils/taxRules";
 import { bankDetailRows, COPY_MARK, documentTitle, partyLabels, declarationText, isInwardDocument, type InvoiceCopy } from "@/utils/printDocument";
@@ -177,7 +178,7 @@ function buildHSNSummary(invoice: Invoice): HSNSummary[] {
     const key = `${item.hsn}-${item.gstRate}`;
     const existing = map.get(key);
     if (existing) {
-      existing.taxableValue += item.qty * item.rate;
+      existing.taxableValue = round2(existing.taxableValue + lineTaxable(item));
       existing.cgst += item.cgst;
       existing.sgst += item.sgst;
       existing.igst += item.igst;
@@ -185,7 +186,7 @@ function buildHSNSummary(invoice: Invoice): HSNSummary[] {
     } else {
       map.set(key, {
         hsn: item.hsn,
-        taxableValue: item.qty * item.rate,
+        taxableValue: lineTaxable(item),
         gstRate: item.gstRate,
         cgst: item.cgst,
         sgst: item.sgst,
@@ -418,7 +419,7 @@ export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl
               </Text>
               <Text style={s.colRate}>{formatINR(item.rate)}</Text>
               <Text style={s.colPer}>{item.unit || "pcs"}</Text>
-              <Text style={[s.colAmt, s.bold]}>{formatINR(item.qty * item.rate)}</Text>
+              <Text style={[s.colAmt, s.bold]}>{formatINR(lineTaxable(item))}</Text>
             </View>
           ))}
 
