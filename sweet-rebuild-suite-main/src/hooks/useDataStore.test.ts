@@ -99,3 +99,10 @@ describe("mapDjangoInvoice — a sale's place of supply (B-05)", () => {
     expect(mapDjangoInvoice(base).placeOfSupply).toBe("");
   });
 });
+
+describe("buildInvoiceParams' data-quality drill-downs", () => {
+  it("asks for the bills with an HSN that isn't 4, 6 or 8 digits (C-19)", () => {
+    expect(buildInvoiceParams({ badHsn: true }).get("bad_hsn")).toBe("1");
+    expect(buildInvoiceParams({}).has("bad_hsn")).toBe(false);
+  });
+});

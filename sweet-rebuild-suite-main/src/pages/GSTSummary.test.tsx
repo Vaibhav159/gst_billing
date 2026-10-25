@@ -9,10 +9,11 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import GSTSummary from "./GSTSummary";
-import { formatCompactCurrency } from "@/utils/mockData";
+import { formatCompactCurrency, formatDate } from "@/utils/mockData";
 import { formatMoney } from "@/utils/money";
 
-const { get, update, firms, perm, filed } = vi.hoisted(() => ({
+const { get, update, firms, perm, filed, toast } = vi.hoisted(() => ({
+  toast: vi.fn(),
   perm: { admin: true },
   filed: { periods: [] as { id: number; year: number; month: number }[], pages: null as null | unknown[] },
   get: vi.fn(),
@@ -25,6 +26,7 @@ const { get, update, firms, perm, filed } = vi.hoisted(() => ({
 
 vi.mock("@/hooks/useDataStore", () => ({
   useBusinesses: () => ({ items: firms, update }),
+  businessSlug: (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
   // Every page, as the real one walks `next`.
   fetchAllPages: async (url: string) => {
     const rows: unknown[] = [];
@@ -38,6 +40,7 @@ vi.mock("@/hooks/useDataStore", () => ({
 }));
 vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
 
 const heads = (cgst: number, sgst: number, igst = 0) => ({ cgst, sgst, igst, total: cgst + sgst + igst });
 const zero = heads(0, 0);
@@ -74,9 +77,12 @@ const RECON = {
   payment_split: [{ mode: "bank", invoice_count: 1, gross: "10300.00", taxable: "10000.00", cgst: "0.00", sgst: "0.00", igst: "300.00", share_pct: "100.0000" }],
 };
 
-// The export for one firm and part of a month: no 6.1 cash of its own.
-const EXPORT = { gstr1: { b2b: [], b2cs: [], b2cl: [], hsn: [] }, gstr3b: { sup_details: {}, itc_elg: {}, tax_pmt: null },
-  gstr2b: { inward_invoices: [] }, warnings: [] };
+// The export (mutable for the GSTR-1 tab's tests) and the portal file's meta.
+const BLANK_GSTR1 = { b2b: [], b2cs: [], b2cl: [], hsn: [] };
+const EXPORT: { gstr1: Record<string, unknown>; gstr3b: Record<string, unknown>; gstr2b: unknown; warnings: unknown[] } = {
+  gstr1: { ...BLANK_GSTR1 }, gstr3b: { sup_details: {}, itc_elg: {}, tax_pmt: null }, gstr2b: { inward_invoices: [] }, warnings: [] };
+const PORTAL: { file: unknown; meta: Record<string, unknown> } = {
+  file: {}, meta: { gstin: "08AAGPL3375F1ZO", fp: "092026", invoice_counts: { b2b: 0, b2cl: 0, b2cs: 0 }, skipped: [], warnings: [], issues: [] } };
 
 function answer(perFirm: ReturnType<typeof summary>) {
   get.mockImplementation((url: string) => Promise.resolve({
@@ -85,7 +91,8 @@ function answer(perFirm: ReturnType<typeof summary>) {
       : url.startsWith("itc-ledger")
         ? { opening_cgst: "0.00", opening_sgst: "0.00", opening_igst: "0.00", opening_as_of: null }
         : url.startsWith("filed-periods") ? (filed.pages ? filed.pages[url.includes("page=2") ? 1 : 0] : filed.periods)
-        : url.startsWith("invoices/gstr_export") ? EXPORT : {},
+        : url.startsWith("invoices/gstr_export") ? EXPORT
+        : url.startsWith("invoices/gstr1-portal-json") ? PORTAL : {},
   }));
 }
 
@@ -98,12 +105,15 @@ beforeAll(() => {
 beforeEach(() => localStorage.setItem("gst_access_token", "token"));
 
 afterEach(() => {
+  EXPORT.gstr1 = { ...BLANK_GSTR1 };
+  PORTAL.meta.issues = [];
   localStorage.clear();
   perm.admin = true;
   filed.periods = [];
   filed.pages = null;
   get.mockReset();
   update.mockClear();
+  toast.mockClear();
   Object.assign(firms[0], { opening_credit_cgst: "0.00", opening_credit_sgst: "0.00", opening_credit_igst: "0.00", opening_credit_month: null });
 });
 
@@ -435,5 +445,204 @@ describe("re-review of C-01 and C-06", () => {
     pickFirm();
     const row = (await screen.findByText("± Portal balance, start of October 2026")).closest("tr") as HTMLElement;
     expect(within(row).getByText(formatMoney(-1000))).toHaveClass("text-destructive");
+  });
+});
+
+describe("the GSTR-1 tab (C-03, C-04, C-18)", () => {
+  // September 2026 at AARAV: one dealer, one big sale sent to West Bengal, one consolidated row.
+  const september = () => {
+    EXPORT.gstr1 = {
+      b2b: [{ ctin: "24TYDPZ8035S1ZX", inv: [{ inum: "48", idt: "09-09-2026", val: 319320, itms: [{ num: 1, itm_det: { txval: 310019.42, rt: 3, camt: 0, samt: 0, iamt: 9300.58 } }] }] }],
+      b2cl: [{ pos: "19", inv: [{ inum: "51", idt: "14-09-2026", val: 163165.15, itms: [{ num: 1, itm_det: { txval: 158412.77, rt: 3, iamt: 4752.38 } }] }] }],
+      b2cs: [{ sply_ty: "INTRA", pos: "08", rt: 3, txval: 52701, camt: 790.52, samt: 790.51, iamt: 0 }],
+      hsn: {},
+    };
+  };
+  const openTab = async (outwardTaxable: number) => {
+    const perFirm = summary(zero, zero, zero);
+    perFirm.rate_slabs.outward = [{ rate: 3, taxable: outwardTaxable, cgst: 0, sgst: 0, igst: 0, total: outwardTaxable, invoice_count: 3 }] as never;
+    answer(perFirm);
+    renderPage("/billing/gst-summary?tab=gstr1");
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    return screen.findByRole("heading", { name: "GSTR-1 — Outward Supplies" });
+  };
+
+  it("lists every B2CL sale, with its place of supply and figures", async () => {
+    september();
+    await openTab(521133.19);
+    const table = (await screen.findByText(/^B2CL — unregistered, other State, over ₹1 lakh/)).parentElement?.parentElement as HTMLElement;
+    const row = within(table).getByRole("link", { name: "51" }).closest("tr") as HTMLElement;
+    expect(within(table).getByRole("link", { name: "51" })).toHaveAttribute("href", "/billing/invoice/aarav-jewellers/2026-27/51");
+    for (const text of [formatDate("2026-09-14"), "19 · West Bengal", "3%", "₹1,58,412.77", "₹4,752.38", "₹1,63,165.15"]) {
+      expect(within(row).getByText(text)).toBeInTheDocument();
+    }
+  });
+
+  it("adds the tables up to the month's outward taxable value", async () => {
+    september();
+    await openTab(521133.19);
+    const totals = (await screen.findByText("Taxable value by table")).closest("section") as HTMLElement;
+    expect(within(totals).getByText("₹3,10,019.42")).toBeInTheDocument();
+    expect(within(totals).getByText("₹1,58,412.77")).toBeInTheDocument();
+    expect(within(totals).getByText("₹52,701.00")).toBeInTheDocument();
+    expect(within(totals).getByText("₹5,21,133.19")).toBeInTheDocument();
+    expect(within(totals).getByText("Matches September's outward taxable value, ₹5,21,133.19")).toBeInTheDocument();
+  });
+
+  it("says by how much the tables fall short of the month", async () => {
+    september();
+    await openTab(531133.19);
+    const totals = (await screen.findByText("Taxable value by table")).closest("section") as HTMLElement;
+    expect(within(totals).getByText(/₹10,000.00 short of September's outward taxable value, ₹5,31,133.19/)).toBeInTheDocument();
+  });
+
+  it("names what the portal file leaves out, and what to check, with where to fix each", async () => {
+    PORTAL.meta.issues = [
+      { level: "skipped", title: "AUDIT-C-OUT-002", detail: "has no items, so it can't be filed", invoice_id: 12, date: "2026-09-03", customer_id: null, link: "bill" },
+      { level: "check", title: "61", detail: "SHREE TRADERS's GSTIN 08AABCS1429B1Z isn't a GSTIN", invoice_id: 61, date: "2026-09-20", customer_id: 5, link: "customer" },
+      { level: "check", title: "Table 13", detail: "numbers 40 to 95 leave 54 unused", invoice_id: null, date: null, customer_id: null, link: "bills" },
+    ];
+    september();
+    await openTab(521133.19);
+    const left = (await screen.findByText("Left out of the portal file (1)")).closest("section") as HTMLElement;
+    expect(within(left).getByText("AUDIT-C-OUT-002")).toBeInTheDocument();
+    expect(within(left).getByText((_, el) => el?.tagName === "SPAN"
+      && el.textContent === `AUDIT-C-OUT-002 · ${formatDate("2026-09-03")} — has no items, so it can't be filed`)).toBeInTheDocument();
+    expect(within(left).getByRole("link", { name: "Open bill" })).toHaveAttribute("href", "/billing/invoice/12");
+    const check = screen.getByText("In the file, but check before uploading (2)").closest("section") as HTMLElement;
+    expect(within(check).getByRole("link", { name: "Open customer" })).toHaveAttribute("href", "/billing/customer/5");
+    expect(within(check).getByRole("link", { name: "See bills" })).toHaveAttribute(
+      "href", "/billing/invoice/list?business_id=1&start_date=2026-09-01&end_date=2026-09-30&type=outward");
+  });
+
+  it("makes the portal file the main button, and says the raw JSON isn't for upload", async () => {
+    september();
+    await openTab(521133.19);
+    expect(screen.getByRole("button", { name: /Portal JSON/ })).toHaveClass("premium-btn-primary");
+    expect(screen.getByRole("button", { name: /Raw data \(not for upload\)/ })).not.toHaveClass("premium-btn-primary");
+    expect(screen.queryByRole("button", { name: /^Download JSON$/ })).toBeNull();
+    for (const tab of ["GSTR-3B (Tax)", "GSTR-2B (Inward)"]) {
+      fireEvent.click(screen.getByRole("button", { name: tab }));
+      expect(await screen.findByRole("button", { name: /Raw data \(not for upload\)/ }), tab).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Download JSON/ }), tab).toBeNull();
+    }
+  });
+
+  const portalAsks = () => get.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("invoices/gstr1-portal-json"));
+
+  it("asks for the portal file's issues for the firm and month, on this tab only", async () => {
+    answer(summary(zero, zero, zero));
+    renderPage();
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Jan" }));
+    await waitFor(() => expect(get.mock.calls.some(([url]) => String(url).startsWith("invoices/gst_summary"))).toBe(true));
+    expect(portalAsks()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "GSTR-1 (Outward)" }));
+    // January of FY 2026-27 is in 2027.
+    await waitFor(() => expect(portalAsks()).toEqual([expect.stringContaining("business_id=1&month=1&year=2027")]));
+  });
+
+  it("drops a month's issues once the period is no longer one month", async () => {
+    PORTAL.meta.issues = [
+      { level: "skipped", title: "AUDIT-C-OUT-002", detail: "has no items, so it can't be filed", invoice_id: 12, date: "2026-09-03", customer_id: null, link: "bill" },
+    ];
+    september();
+    await openTab(521133.19);
+    await screen.findByText("Left out of the portal file (1)");
+    fireEvent.click(screen.getAllByRole("button", { name: "All" })[0]);
+    // Once the year's figures are in: the tab shows a loader while they come.
+    await screen.findByText(/FY 2026-27's outward taxable value/);
+    expect(screen.queryByText("Left out of the portal file (1)")).toBeNull();
+  });
+
+  it("lists what the download found, and says where", async () => {
+    URL.createObjectURL = vi.fn(() => "blob:portal") as never;
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    september();
+    await openTab(521133.19);
+    // A bill was emptied since the tab asked: the download finds it.
+    PORTAL.meta.issues = [
+      { level: "skipped", title: "P-9", detail: "has no items, so it can't be filed", invoice_id: 9, date: "2026-09-21", customer_id: null, link: "bill" },
+    ];
+    PORTAL.meta.skipped = ["P-9: has no items, so it can't be filed"];
+    try {
+      fireEvent.click(screen.getByRole("button", { name: /Portal JSON/ }));
+      const left = (await screen.findByText("Left out of the portal file (1)")).closest("section") as HTMLElement;
+      expect(within(left).getByText("P-9")).toBeInTheDocument();
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+        title: "Portal JSON ready", description: expect.stringMatching(/1 item to look at: listed on the GSTR-1 tab\.$/) }));
+    } finally {
+      PORTAL.meta.skipped = [];
+    }
+  });
+
+  it("links a January B2CL sale under its own financial year", async () => {
+    EXPORT.gstr1 = { ...BLANK_GSTR1,
+      b2cl: [{ pos: "19", inv: [{ inum: "77", idt: "15-01-2027", val: 154500, itms: [{ num: 1, itm_det: { txval: 150000, rt: 3, iamt: 4500 } }] }] }] };
+    await openTab(150000);
+    expect(await screen.findByRole("link", { name: "77" })).toHaveAttribute("href", "/billing/invoice/aarav-jewellers/2026-27/77");
+  });
+
+  it("names the year the tables add up to, for a year", async () => {
+    september();
+    const perFirm = summary(zero, zero, zero);
+    perFirm.rate_slabs.outward = [{ rate: 3, taxable: 521133.19, cgst: 0, sgst: 0, igst: 0, total: 521133.19, invoice_count: 3 }] as never;
+    answer(perFirm);
+    renderPage("/billing/gst-summary?tab=gstr1");
+    pickFirm();
+    expect(await screen.findByText("Matches FY 2026-27's outward taxable value, ₹5,21,133.19")).toBeInTheDocument();
+  });
+});
+
+describe("filing readiness and ITC aging (C-20)", () => {
+  const aging = { buckets: { fresh: { label: "≤ 60 days to cutoff", count: 36, tax: 1147755 }, warning: { count: 0, tax: 0 },
+    stale: { count: 0, tax: 0 }, expired: { count: 0, tax: 0 } },
+    urgent_invoices: [{ id: 91, invoice_number: "SUP-9", invoice_date: "2025-10-01", total_amount: 50000, tax: 1500, cutoff: "2026-11-30", days_left: 36, bucket: "fresh" }] };
+
+  it("counts purchases within 60 days of the cutoff, unless claimed", async () => {
+    answer({ ...summary(zero, zero, zero), itc_aging: aging } as never);
+    renderPage();
+    pickFirm();
+    expect(await screen.findByText(/36 purchases within 60 days of the cutoff, unless claimed already/)).toBeInTheDocument();
+    expect(screen.queryByText("ITC inside cutoff")).toBeNull();
+  });
+
+  it("fixes a purchase on its own page", async () => {
+    answer({ ...summary(zero, zero, zero), itc_aging: aging } as never);
+    renderPage("/billing/gst-summary?tab=aging");
+    pickFirm();
+    expect(await screen.findByRole("link", { name: /Fix/ })).toHaveAttribute("href", "/billing/inward-bills/91");
+    expect(screen.getByText(/so a purchase counted here may be claimed already/)).toBeInTheDocument();
+  });
+
+  it("shows the check in amber, and opens the aging tab from it", async () => {
+    answer({ ...summary(zero, zero, zero), itc_aging: aging } as never);
+    renderPage();
+    pickFirm();
+    const label = await screen.findByText("ITC cutoff close");
+    expect(label).toHaveClass("text-warning");
+    fireEvent.click(label.closest("button") as HTMLElement);
+    expect(await screen.findByText("ITC Aging — Sec 16(4) Cutoff")).toBeInTheDocument();
+  });
+
+  it("counts purchases within 180 days of the cutoff, and those past it, unless claimed", async () => {
+    const buckets = (warning: number, expired: number) => ({ ...summary(zero, zero, zero),
+      itc_aging: { urgent_invoices: [], buckets: { fresh: { count: 0, tax: 0 }, warning: { count: warning, tax: 0 }, stale: { count: 0, tax: 0 }, expired: { count: expired, tax: 0 } } } });
+    answer(buckets(3, 0) as never);
+    renderPage();
+    pickFirm();
+    expect(await screen.findByText("3 purchases within 180 days of the cutoff, unless claimed already")).toBeInTheDocument();
+    expect(screen.getByText("ITC nearing cutoff")).toHaveClass("text-warning");
+  });
+
+  it("calls purchases past the cutoff forfeit, unless claimed, in red", async () => {
+    answer({ ...summary(zero, zero, zero),
+      itc_aging: { urgent_invoices: [], buckets: { fresh: { count: 0, tax: 0 }, warning: { count: 0, tax: 0 }, stale: { count: 0, tax: 0 }, expired: { count: 1, tax: 0 } } } } as never);
+    renderPage();
+    pickFirm();
+    expect(await screen.findByText("1 purchase past the cutoff: forfeit, unless claimed already")).toBeInTheDocument();
+    expect(screen.getByText("ITC past cutoff")).toHaveClass("text-destructive");
   });
 });

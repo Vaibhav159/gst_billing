@@ -14,6 +14,7 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/utils/utils";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { GST_SLABS } from "@/utils/gstRate";
+import { hsnProblem } from "@/utils/taxRules";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
@@ -112,7 +113,8 @@ export default function ProductForm() {
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = "Product name is required";
     if (!form.hsn.trim()) errs.hsn = "HSN code is required";
-    else if (!/^\d{4,8}$/.test(form.hsn)) errs.hsn = "HSN must be 4-8 digits";
+    // GSTR-1 takes 4, 6 or 8 digits; 5 and 7 went in (C-19).
+    else if (hsnProblem(form.hsn)) errs.hsn = "HSN must be 4, 6 or 8 digits";
     return errs;
   };
 

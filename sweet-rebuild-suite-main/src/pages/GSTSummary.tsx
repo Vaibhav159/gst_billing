@@ -2,15 +2,16 @@ import { logger } from "@/utils/logger";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 import { format } from "date-fns";
-import { formatCompactCurrency, formatChartK } from "@/utils/mockData";
-import { fetchAllPages, useBusinesses } from "@/hooks/useDataStore";
+import { formatCompactCurrency, formatChartK, formatDate } from "@/utils/mockData";
+import { businessSlug, fetchAllPages, useBusinesses } from "@/hooks/useDataStore";
+import { STATE_CODES } from "@/utils/taxRules";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
 import { formatApiError } from "@/utils/apiError";
 import { formatMoney } from "@/utils/money";
 import api from "@/utils/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
-import { Download, FileJson, BarChart3, Loader2, AlertTriangle, Save, Clock, CheckCircle2, XCircle, Pencil, Lock } from "lucide-react";
+import { Download, FileJson, BarChart3, Loader2, AlertTriangle, AlertCircle, Save, Clock, CheckCircle2, XCircle, Pencil, Lock } from "lucide-react";
 import { Link as RouterLink } from "react-router-dom";
 import DateRangePicker from "@/components/DateRangePicker";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from "recharts";
@@ -105,6 +106,31 @@ function useGSTSummary(bizFilter: string, startDate: string, endDate: string, ve
 
   useEffect(() => { fetchSummary(); }, [fetchSummary]);
   return { data, isLoading, failed };
+}
+
+/** One thing the portal file leaves out ("skipped") or wants checked ("check"), and where to fix it (C-04). */
+type PortalIssue = {
+  level: "skipped" | "check"; title: string; detail: string; date: string | null;
+  invoice_id: number | null; customer_id: number | null; link: "bill" | "customer" | "bills";
+};
+
+/** The parts of the portal file's invoices the GSTR-1 tab reads (C-03). */
+type PortalInvoice = { inum: string; idt: string; val: number; itms: { itm_det: { txval: number; rt: number; iamt: number } }[] };
+
+/** The portal file's issues for one firm and month, asked when the GSTR-1 tab shows (C-04). */
+function usePortalIssues(enabled: boolean, bizFilter: string, year: number, month: number) {
+  const [issues, setIssues] = useState<PortalIssue[] | null>(null);
+  useEffect(() => {
+    setIssues(null);
+    if (!enabled || !localStorage.getItem("gst_access_token")) return;
+    let alive = true;
+    api.get<{ meta?: { issues?: PortalIssue[] } }>(`invoices/gstr1-portal-json/?business_id=${bizFilter}&month=${month}&year=${year}`)
+      .then((r) => { if (alive) setIssues(r.data?.meta?.issues ?? []); })
+      // No panel then; the download says what failed. Clearing here could wipe what a download just listed.
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [enabled, bizFilter, year, month]);
+  return { issues, setIssues };
 }
 
 /** Fetch dashboard stats for the monthly tax-trend chart */
@@ -364,6 +390,10 @@ export default function GSTSummary() {
   // can't produce a valid return period, so the button gates on both.
   const portalReady = bizFilter !== "all" && selectedMonth !== "All" && !useCustomRange;
   const [portalBusy, setPortalBusy] = useState(false);
+  const portalYear = monthIdx < 9 ? fyStart : fyStart + 1;
+  const portalMonth = monthIdx < 9 ? monthIdx + 4 : monthIdx - 8;
+  const { issues: portalIssues, setIssues: setPortalIssues } = usePortalIssues(
+    activeTab === "gstr1" && portalReady, bizFilter, portalYear, portalMonth);
   const handleDownloadPortalJSON = async () => {
     if (!portalReady || portalBusy) return;
     const y = monthIdx < 9 ? fyStart : fyStart + 1;
@@ -379,12 +409,12 @@ export default function GSTSummary() {
       URL.revokeObjectURL(url);
       const c = meta.invoice_counts;
       const issues = (meta.skipped?.length || 0) + (meta.warnings?.length || 0);
+      // Named on the GSTR-1 tab, each with where to fix it (C-04).
+      setPortalIssues(meta.issues ?? []);
       toast({
         title: "Portal JSON ready",
-        description: `${c.b2b} B2B, ${c.b2cl} B2CL, ${c.b2cs} B2C invoices — upload on the portal via Returns → GSTR-1 → Prepare Offline${issues ? `. ${issues} item(s) need attention — check the data-quality banner.` : ""}`,
+        description: `${c.b2b} B2B, ${c.b2cl} B2CL, ${c.b2cs} B2C invoices — upload on the portal via Returns → GSTR-1 → Prepare Offline${issues ? `. ${pluralize(issues, "item")} to look at: listed on the GSTR-1 tab.` : ""}`,
       });
-      if (meta.skipped?.length) logger.warn("GSTR-1 portal export skipped invoices", meta.skipped);
-      if (meta.warnings?.length) logger.warn("GSTR-1 portal export warnings", meta.warnings);
     } catch (e: any) {
       toast({ title: "Export failed", description: e?.response?.data?.error || "Could not build the portal file", variant: "destructive" });
     } finally {
@@ -604,10 +634,14 @@ export default function GSTSummary() {
   // is just slow). The card stays the same shape so layout doesn't jump.
   const readiness = useMemo(() => {
     const hasData = gstr1Rows.length > 0 || (gstr3b.output_tax.total || 0) > 0 || (gstr3b.input_tax_credit.total || 0) > 0;
+    // Within 60 days of the cutoff counts too: the check skipped that bucket and
+    // called the 60-180-day one "due within 90 days" (C-20). Aging assumes no
+    // credit has been claimed yet, so each count says "unless claimed".
     const expiredCount = aging?.buckets?.expired?.count || 0;
+    const freshCount = aging?.buckets?.fresh?.count || 0;
     const warningCount = aging?.buckets?.warning?.count || 0;
-    const itcSafe = expiredCount === 0 && warningCount === 0;
-    const itcWarn = expiredCount === 0 && warningCount > 0;
+    const itcSafe = expiredCount === 0 && freshCount === 0 && warningCount === 0;
+    const itcWarn = expiredCount === 0 && !itcSafe;
 
     if (isHydrating) {
       const placeholder = (key: string, label: string) => ({
@@ -632,13 +666,15 @@ export default function GSTSummary() {
         key: "itc",
         ok: itcSafe,
         warn: itcWarn,
-        label: expiredCount > 0 ? "ITC past cutoff" : warningCount > 0 ? "ITC nearing cutoff" : "ITC inside cutoff",
+        label: expiredCount > 0 ? "ITC past cutoff" : freshCount > 0 ? "ITC cutoff close" : warningCount > 0 ? "ITC nearing cutoff" : "ITC inside cutoff",
         detail: expiredCount > 0
-          ? `${expiredCount} invoice${expiredCount === 1 ? "" : "s"} forfeit`
-          : warningCount > 0
-            ? `${warningCount} due within 90 days`
-            : "No urgent ITC",
-        href: (expiredCount > 0 || warningCount > 0) ? "?tab=aging" : undefined,
+          ? `${pluralize(expiredCount, "purchase")} past the cutoff: forfeit, unless claimed already`
+          : freshCount > 0
+            ? `${pluralize(freshCount, "purchase")} within 60 days of the cutoff, unless claimed already`
+            : warningCount > 0
+              ? `${pluralize(warningCount, "purchase")} within 180 days of the cutoff, unless claimed already`
+              : "No urgent ITC",
+        href: itcSafe ? undefined : "?tab=aging",
       },
       {
         key: "balance",
@@ -1057,20 +1093,48 @@ export default function GSTSummary() {
               <div className="p-8 text-center text-muted-foreground text-sm flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading GSTR-1…</div>
             ) : (
               <div className="space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
                   <h3 className="text-[14px] font-semibold">GSTR-1 — Outward Supplies</h3>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {/* The portal file is the one to upload: it leads (C-18). */}
                     <button
                       onClick={handleDownloadPortalJSON}
                       disabled={!portalReady || portalBusy}
                       title={portalReady ? "GSTN offline-tool import file for the selected business and month" : "Select one business and one month (not All / custom range) to build a portal file"}
-                      className="premium-btn-ghost text-[12px] h-9 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="premium-btn-primary text-[12px] h-9 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {portalBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileJson className="w-3.5 h-3.5" />} Portal JSON
                     </button>
-                    <button onClick={() => handleDownloadJSON("gstr1")} className="premium-btn-primary text-[12px] h-9"><FileJson className="w-3.5 h-3.5" /> Download JSON</button>
+                    <button onClick={() => handleDownloadJSON("gstr1")} className="premium-btn-ghost text-[12px] h-9"><FileJson className="w-3.5 h-3.5" /> Raw data (not for upload)</button>
                   </div>
                 </div>
+                {/* What the portal file leaves out, and what to check before uploading it, with where to fix each (C-04). */}
+                {(["skipped", "check"] as const).map((level) => {
+                  const list = (portalIssues || []).filter((i) => i.level === level);
+                  if (!list.length) return null;
+                  const tone = level === "skipped" ? "border-destructive/45 bg-destructive/[0.08] text-destructive" : "border-warning/45 bg-warning/[0.08] text-warning";
+                  return (
+                    <section key={level} className={cn("rounded-xl border px-4 py-3.5 space-y-2.5", tone)}>
+                      <h4 className="flex items-center gap-2 text-[14px] font-semibold">
+                        {level === "skipped" ? <AlertCircle className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
+                        {level === "skipped" ? `Left out of the portal file (${list.length})` : `In the file, but check before uploading (${list.length})`}
+                      </h4>
+                      {list.map((i, n) => (
+                        <div key={n} className="flex justify-between gap-4 text-[13px] leading-relaxed text-foreground">
+                          <span><b>{i.title}</b>{i.date ? ` · ${formatDate(i.date)}` : ""} — {i.detail}</span>
+                          <RouterLink
+                            to={i.link === "customer" ? `/billing/customer/${i.customer_id}`
+                              : i.link === "bills" ? `/billing/invoice/list?business_id=${bizFilter}&start_date=${startDate}&end_date=${endDate}&type=outward`
+                              : `/billing/invoice/${i.invoice_id}`}
+                            className="text-primary hover:underline whitespace-nowrap shrink-0"
+                          >
+                            {i.link === "customer" ? "Open customer" : i.link === "bills" ? "See bills" : "Open bill"}
+                          </RouterLink>
+                        </div>
+                      ))}
+                    </section>
+                  );
+                })}
                 <div className="space-y-2">
                   <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">B2B — Registered Dealers ({pluralize(exGstr1.b2b?.length || 0, "party", "parties")})</h4>
                   {(exGstr1.b2b || []).length > 0 ? (
@@ -1088,6 +1152,39 @@ export default function GSTSummary() {
                     </table></div>
                   ) : <p className="text-[12px] text-muted-foreground">No B2B invoices</p>}
                 </div>
+                {/* B2CL: every invoice was in the export but none on the tab, so the sections didn't add up (C-03). */}
+                {(exGstr1.b2cl || []).length > 0 && (
+                  <section className="rounded-xl border border-primary/45 p-3.5 space-y-2">
+                    <div className="flex items-center gap-2.5">
+                      <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">B2CL — unregistered, other State, over ₹1 lakh ({pluralize(exGstr1.b2cl.length, "invoice")})</h4>
+                      <span className="premium-badge text-[10px] font-bold bg-primary/15 text-primary">New</span>
+                    </div>
+                    <div className="overflow-x-auto"><table className="table-premium text-[12px] min-w-[640px] whitespace-nowrap">
+                      <thead><tr><th>Invoice</th><th>Date</th><th>Place of supply</th><th className="text-right">Rate</th><th className="text-right">Taxable</th><th className="text-right">IGST</th><th className="text-right">Invoice value</th></tr></thead>
+                      <tbody>
+                        {exGstr1.b2cl.flatMap((entry: { pos: string; inv: PortalInvoice[] }) => entry.inv.map((inv) => {
+                          const [dd, mm, yyyy] = String(inv.idt).split("-");
+                          const day = `${yyyy}-${mm}-${dd}`;
+                          const fy = Number(mm) >= 4 ? `${yyyy}-${String(Number(yyyy) + 1).slice(-2)}` : `${Number(yyyy) - 1}-${yyyy.slice(-2)}`;
+                          const items = inv.itms;
+                          return (
+                            <tr key={`${entry.pos}-${inv.inum}`}>
+                              <td>{firm
+                                ? <RouterLink to={`/billing/invoice/${businessSlug(firm.name)}/${fy}/${encodeURIComponent(inv.inum)}`} className="text-primary hover:underline">{inv.inum}</RouterLink>
+                                : inv.inum}</td>
+                              <td>{formatDate(day)}</td>
+                              <td>{entry.pos} · {STATE_CODES[entry.pos] || ""}</td>
+                              <td className="text-right">{[...new Set(items.map((i) => i.itm_det.rt))].map((rt) => `${rt}%`).join(", ")}</td>
+                              <td className="text-right">{formatMoney(items.reduce((t, i) => t + i.itm_det.txval, 0))}</td>
+                              <td className="text-right">{formatMoney(items.reduce((t, i) => t + i.itm_det.iamt, 0))}</td>
+                              <td className="text-right">{formatMoney(inv.val)}</td>
+                            </tr>
+                          );
+                        }))}
+                      </tbody>
+                    </table></div>
+                  </section>
+                )}
                 <div className="space-y-2">
                   <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">B2CS — Unregistered, consolidated ({pluralize(exGstr1.b2cs?.length || 0, "entry", "entries")})</h4>
                   {(exGstr1.b2cs || []).length > 0 ? (
@@ -1121,6 +1218,38 @@ export default function GSTSummary() {
                     </>);
                   })()}
                 </div>
+                {/* The tables add up to the period's outward taxable value, or say by how much they don't (C-03). */}
+                {(() => {
+                  const taxable = (invoices: PortalInvoice[]) => invoices.reduce((t, inv) => t + inv.itms.reduce((u, i) => u + i.itm_det.txval, 0), 0);
+                  const b2b = ((exGstr1.b2b || []) as { inv: PortalInvoice[] }[]).reduce((t, party) => t + taxable(party.inv), 0);
+                  const b2cl = ((exGstr1.b2cl || []) as { inv: PortalInvoice[] }[]).reduce((t, entry) => t + taxable(entry.inv), 0);
+                  const b2cs = ((exGstr1.b2cs || []) as { txval?: number | string }[]).reduce((t, row) => t + Number(row.txval || 0), 0);
+                  const total = b2b + b2cl + b2cs;
+                  const outward = (gstr1Rows as { taxable?: number | string }[]).reduce((t, r) => t + Number(r.taxable || 0), 0);
+                  const gap = Math.round((outward - total) * 100) / 100;
+                  const period = useCustomRange ? "the range" : selectedMonth === "All" ? `FY ${selectedFY}` : selectedMonth;
+                  return (
+                    <section className="rounded-xl border border-primary/45 p-3.5 space-y-2.5">
+                      <div className="flex items-center gap-2.5">
+                        <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">Taxable value by table</h4>
+                        <span className="premium-badge text-[10px] font-bold bg-primary/15 text-primary">New</span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[13px] tabular-nums">
+                        {([["B2B", b2b], ["B2CL", b2cl], ["B2CS", b2cs], ["Total", total]] as const).map(([label, value]) => (
+                          <div key={label} className="flex flex-col gap-1">
+                            <span className="text-[12px] text-muted-foreground">{label}</span>
+                            <span className={cn(label === "Total" && "font-bold")}>{formatMoney(value)}</span>
+                          </div>
+                        ))}
+                      </div>
+                      {gap === 0 ? (
+                        <p className="flex items-center gap-2 text-[13px] text-success"><CheckCircle2 className="w-4 h-4 shrink-0" />{`Matches ${period}'s outward taxable value, ${formatMoney(outward)}`}</p>
+                      ) : (
+                        <p className="flex items-center gap-2 text-[13px] text-warning"><AlertTriangle className="w-4 h-4 shrink-0" />{`${formatMoney(Math.abs(gap))} ${gap > 0 ? "short of" : "over"} ${period}'s outward taxable value, ${formatMoney(outward)}: see what the portal file leaves out, above.`}</p>
+                      )}
+                    </section>
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -1135,7 +1264,7 @@ export default function GSTSummary() {
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="text-[14px] font-semibold">GSTR-3B — Tax Summary</h3>
-                  <button onClick={() => handleDownloadJSON("gstr3b")} className="premium-btn-primary text-[12px] h-9"><FileJson className="w-3.5 h-3.5" /> Download JSON</button>
+                  <button onClick={() => handleDownloadJSON("gstr3b")} className="premium-btn-ghost text-[12px] h-9"><FileJson className="w-3.5 h-3.5" /> Raw data (not for upload)</button>
                 </div>
                 <div className="overflow-x-auto"><table className="table-premium text-[13px] min-w-[420px]">
                   <thead><tr><th></th><th className="text-right">CGST</th><th className="text-right">SGST</th><th className="text-right">IGST</th></tr></thead>
@@ -1213,7 +1342,7 @@ export default function GSTSummary() {
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="text-[14px] font-semibold">GSTR-2B — Inward Supply Matching</h3>
-                  <button onClick={() => handleDownloadJSON("gstr2b")} className="premium-btn-primary text-[12px] h-9"><FileJson className="w-3.5 h-3.5" /> Download JSON</button>
+                  <button onClick={() => handleDownloadJSON("gstr2b")} className="premium-btn-ghost text-[12px] h-9"><FileJson className="w-3.5 h-3.5" /> Raw data (not for upload)</button>
                 </div>
                 <p className="text-[12px] text-muted-foreground">{exGstr2b.inward_invoices?.length || 0} inward invoices for matching</p>
                 {(exGstr2b.inward_invoices || []).length > 0 ? (
@@ -1547,7 +1676,7 @@ export default function GSTSummary() {
             <div>
               <h3 className="text-[14px] font-semibold mb-1">ITC Aging — Sec 16(4) Cutoff</h3>
               <p className="text-[12px] text-muted-foreground">
-                Under Sec 16(4) of CGST Act, ITC on an invoice can only be claimed up to <span className="font-semibold text-foreground">Nov 30 of the financial year following the invoice date</span>. After that the credit is forfeit. Buckets below count <em>inward</em> invoices in the selected period; click "Past cutoff" rows to find anything already lost.
+                Under Sec 16(4) of CGST Act, ITC on an invoice can only be claimed up to <span className="font-semibold text-foreground">Nov 30 of the financial year following the invoice date</span>. After that the credit is forfeit. Buckets below count <em>inward</em> invoices in the selected period; click "Past cutoff" rows to find anything already lost. The app can't tell which credit you've already claimed on the portal, so a purchase counted here may be claimed already.
               </p>
             </div>
 
@@ -1594,10 +1723,11 @@ export default function GSTSummary() {
                                     might need to look at the document for
                                     audit purposes, even if you can't reclaim
                                     the ITC. */}
+                                {/* A purchase, on its own page: Fix opened the sales form (C-20). */}
                                 <RouterLink
-                                  to={inv.bucket === "expired" ? `/billing/invoice/${inv.id}` : `/billing/invoice/edit/${inv.id}`}
+                                  to={`/billing/inward-bills/${inv.id}`}
                                   className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
-                                  title={inv.bucket === "expired" ? "Open invoice (ITC already forfeit)" : "Edit invoice to fix and reclaim ITC"}
+                                  title={inv.bucket === "expired" ? "Open the purchase (its credit is forfeit)" : "Open the purchase to claim its credit"}
                                 >
                                   <Pencil className="w-3 h-3" />
                                   {inv.bucket === "expired" ? "View" : "Fix"}
