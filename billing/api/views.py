@@ -1106,6 +1106,11 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                     {"error": f"Invoice number: {' '.join(map(str, e.detail))}"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # Unchanged but for spaces: the stored number stays. "108 " stored
+            # beside a "108" from before numbers were trimmed collided on every
+            # edit of that bill otherwise, its payment mode included.
+            if number == (invoice.invoice_number or "").strip():
+                number = None
         line_items_data = request.data.get("line_items", [])
         invoice_data = request.data.get("invoice", {})
 
@@ -1611,6 +1616,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         invoice_number = request.query_params.get("invoice_number", "").strip()
         business_id = request.query_params.get("business_id", "")
         exclude_id = request.query_params.get("exclude_id", "")
+        customer_id = request.query_params.get("customer_id", "")
         type_of_invoice = (request.query_params.get("type_of_invoice") or "").lower()
         invoice_date_str = request.query_params.get("invoice_date", "")
 
@@ -1641,6 +1647,10 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         )
         if type_of_invoice in ("outward", "inward"):
             qs = qs.filter(type_of_invoice=type_of_invoice)
+        # Two suppliers may both number a bill "1": a purchase repeats only
+        # from the same supplier, when the caller names one.
+        if type_of_invoice == "inward" and customer_id:
+            qs = qs.filter(customer_id=customer_id)
         if exclude_id:
             qs = qs.exclude(id=exclude_id)
 

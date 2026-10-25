@@ -92,3 +92,11 @@ class PrefixValidationTest(BaseAPITestCase):
             self.assertEqual(r.status_code, 400, bad)
             self.assertIn("invoice_prefix", r.data)
         self.assertEqual(Business.objects.get(pk=self.business.pk).invoice_prefix, "")
+
+    def test_an_unchanged_odd_prefix_from_before_still_saves(self):
+        # Stored before the check: the firm form must stay saveable while the prefix isn't changed.
+        Business.objects.filter(pk=self.business.pk).update(invoice_prefix="SG J")
+        r = self._patch("SG J")
+        self.assertEqual(r.status_code, 200, r.data)
+        r = self._patch("SG/J")
+        self.assertEqual(r.status_code, 400)

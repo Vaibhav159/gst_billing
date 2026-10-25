@@ -144,3 +144,67 @@ class FourthDecimalTest(BaseAPITestCase):
         self.assertEqual(r.status_code, 400, r.data)
         self.assertEqual(
             list(self.invoice.lineitem_set.values_list("product_name", flat=True)), ["Test Product"])
+
+
+class LegacyNumberTest(BaseAPITestCase):
+    """A bill stored before numbers were trimmed stays editable (review of B-35).
+
+    "108 " and "108" can both exist from before. Trimmed on every edit, "108 "
+    became "108" and collided: a 409 on any change to that bill, even its payment.
+    """
+
+    LINES = EditedNumberTest.LINES
+
+    def setUp(self):
+        super().setUp()
+        self.legacy = Invoice.objects.create(
+            workspace_id=1, business=self.business, customer=self.customer,
+            invoice_number="108 ", invoice_date="2026-08-01",
+            type_of_invoice=INVOICE_TYPE_OUTWARD, total_amount=0)
+        Invoice.objects.create(
+            workspace_id=1, business=self.business, customer=self.customer,
+            invoice_number="108", invoice_date="2026-08-02",
+            type_of_invoice=INVOICE_TYPE_OUTWARD, total_amount=0)
+
+    def _edit(self, number):
+        return self.client.post(
+            reverse("invoice-update-line-items", args=[self.legacy.id]),
+            {"invoice": {"invoice_number": number, "payment_mode": "cash"}, "line_items": self.LINES}, format="json")
+
+    def test_an_edit_that_keeps_the_number_saves(self):
+        for sent in ("108", "108 "):
+            r = self._edit(sent)
+            self.assertEqual(r.status_code, 200, (sent, r.data))
+            legacy = Invoice.objects.get(pk=self.legacy.pk)
+            self.assertEqual((legacy.invoice_number, legacy.payment_mode), ("108 ", "cash"))
+
+    def test_a_changed_number_is_still_checked(self):
+        r = self._edit("109")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(Invoice.objects.get(pk=self.legacy.pk).invoice_number, "109")
+
+
+class InwardDuplicateTest(BaseAPITestCase):
+    """Two suppliers may both number a bill "1": a purchase is a duplicate only from the same supplier (review of B-35)."""
+
+    def setUp(self):
+        super().setUp()
+        self.other = Customer.objects.create(workspace_id=1, name="SECOND SUPPLIER",
+                                             gst_number="27AABCR1718E1ZP", state_name="MAHARASHTRA")
+        Invoice.objects.create(workspace_id=1, business=self.business, customer=self.customer,
+                               invoice_number="1", invoice_date="2026-08-01",
+                               type_of_invoice=INVOICE_TYPE_INWARD, total_amount=0)
+
+    def _check(self, **extra):
+        return self.client.get(reverse("invoice-check-duplicate"), {
+            "invoice_number": "1", "business_id": self.business.id,
+            "type_of_invoice": "inward", "invoice_date": "2026-08-05", **extra}).data["exists"]
+
+    def test_another_suppliers_bill_1_is_no_duplicate(self):
+        self.assertFalse(self._check(customer_id=self.other.id))
+
+    def test_the_same_suppliers_bill_1_is(self):
+        self.assertTrue(self._check(customer_id=self.customer.id))
+
+    def test_without_a_supplier_any_bill_1_counts_as_before(self):
+        self.assertTrue(self._check())

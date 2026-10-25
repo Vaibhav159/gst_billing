@@ -36,6 +36,8 @@ const { get, create, update, server, firms, customers, products, phone } = vi.ho
       return new Promise((resolve) => setTimeout(() => resolve({ data: { next_invoice_number: number } }), server.delayMs[firm] ?? 0));
     }
     if (path === "invoices/9/") return Promise.resolve({ data: bill9 });
+    // A purchase from LOCAL BUYER's firm-mate supplier, bill "1".
+    if (path === "invoices/11/") return Promise.resolve({ data: { ...bill9, id: 11, invoice_number: "1", type_of_invoice: "inward" } });
     if (path === "invoices/check_duplicate/") {
       const number = q.get("invoice_number") ?? "";
       const exists = number in saved && String(saved[number]) !== q.get("exclude_id");
@@ -291,6 +293,18 @@ describe("editing a saved bill's number (B-35)", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
     await waitFor(() => expect(update).toHaveBeenCalled());
     expect(update.mock.calls[0][1]).toEqual(expect.objectContaining({ invoiceNumber: "110" }));
+  });
+});
+
+describe("editing a purchase's number (review of B-35)", () => {
+  it("checks for a repeat from the same supplier only, as two suppliers may both number a bill 1", async () => {
+    renderAt("/billing/invoice/edit/:id", <InvoiceForm mode="edit" />, "/billing/invoice/edit/11");
+    await waitFor(() => expect(numberBox()).toHaveValue("1"));
+    fireEvent.change(numberBox(), { target: { value: "2" } });
+    await waitFor(() => expect(get.mock.calls.some(([url]) => url.startsWith("invoices/check_duplicate/") && url.includes("invoice_number=2"))).toBe(true));
+    const check = get.mock.calls.map(([url]) => url as string).filter((url) => url.startsWith("invoices/check_duplicate/") && url.includes("invoice_number=2")).at(-1)!;
+    expect(check).toContain("type_of_invoice=inward");
+    expect(check).toContain("customer_id=5");
   });
 });
 

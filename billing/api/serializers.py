@@ -73,7 +73,10 @@ class BusinessSerializer(serializers.ModelSerializer):
 
     def validate_invoice_prefix(self, value):
         # It goes before "/2026-27/1" (D-15). The next-number count can't read
-        # a number whose prefix holds a slash or a space, so it stayed at 1.
+        # a number whose prefix holds a slash or a space, so it stayed at 1. A
+        # prefix stored before this check stays saveable while it's unchanged.
+        if self.instance is not None and value == (self.instance.invoice_prefix or ""):
+            return value
         if not re.fullmatch(r"[A-Za-z0-9-]*", value or ""):
             raise serializers.ValidationError(
                 "Use letters, digits and dashes only. The app adds the year and number after it, as in SGJ/2026-27/1."
