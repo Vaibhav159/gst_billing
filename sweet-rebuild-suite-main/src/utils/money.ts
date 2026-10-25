@@ -45,3 +45,10 @@ export function formatMoney(n: number, opts: { paise?: boolean } = {}): string {
     minimumFractionDigits: paise ? 2 : 0, maximumFractionDigits: paise ? 2 : 0,
   }).format(Number(n) || 0);
 }
+
+/** A rate per unit, which keeps 3 decimals: its paise always, a third decimal when it has one. */
+export function formatRate(n: number): string {
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 3,
+  }).format(Number(n) || 0);
+}
