@@ -763,6 +763,22 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
         )
 
 
+def _bad_hsn_lines():
+    """Lines whose HSN code isn't 4, 6 or 8 digits (C-19); a blank code is "no
+    HSN", counted apart."""
+    return (LineItem.objects.exclude(hsn_code__isnull=True).exclude(hsn_code="")
+            .exclude(hsn_code__regex=r"^ *([0-9]{4}|[0-9]{6}|[0-9]{8}) *$"))
+
+
+def _supplier_key():
+    """A purchase's supplier, for telling duplicates: two suppliers may both
+    number a bill "1" (C-33). None for a sale, whose number is the firm's."""
+    from django.db.models import Case, When
+
+    return Case(When(type_of_invoice=INVOICE_TYPE_INWARD, then=F("customer_id")), default=None,
+                output_field=IntegerField())
+
+
 def _number_place(invoice):
     """(firm, FY start year, type): where an invoice number has to be unique."""
     day = invoice.invoice_date
@@ -924,18 +940,25 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 Q(lineitem__hsn_code__isnull=True) | Q(lineitem__hsn_code="")
             ).distinct()
 
+        if self.request.query_params.get("bad_hsn") == "1":
+            # An HSN code that isn't 4, 6 or 8 digits (C-19).
+            queryset = queryset.filter(id__in=_bad_hsn_lines().values("invoice_id"))
+
         if self.request.query_params.get("dups") == "1":
             # Bucket by (business, number, FY, type) and keep only invoices in
             # buckets of size > 1. Done in Python because the FY needs Apr-Mar
             # math we can't easily express in SQL without a CASE expression.
+            # A purchase repeats only from its own supplier (C-33).
             from collections import defaultdict
             buckets = defaultdict(list)
-            for inv in queryset.values("id", "business_id", "invoice_number", "invoice_date", "type_of_invoice"):
+            for inv in queryset.values("id", "business_id", "invoice_number", "invoice_date", "type_of_invoice",
+                                       "customer_id"):
                 d = inv["invoice_date"]
                 if not d or not inv["invoice_number"]:
                     continue
                 fy = d.year if d.month >= 4 else d.year - 1
-                key = (inv["business_id"], inv["invoice_number"], fy, inv["type_of_invoice"])
+                supplier = inv["customer_id"] if inv["type_of_invoice"] == INVOICE_TYPE_INWARD else None
+                key = (inv["business_id"], inv["invoice_number"], fy, inv["type_of_invoice"], supplier)
                 buckets[key].append(inv["id"])
             dup_ids = [i for ids in buckets.values() if len(ids) > 1 for i in ids]
             queryset = queryset.filter(id__in=dup_ids)
@@ -1728,9 +1751,12 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                                        appear on GSTR-1 rate-slab tables)
           - line_items_missing_hsn   : line items with empty hsn_code
                                        (unfilable in GSTR-1 HSN summary)
+          - line_items_bad_hsn       : HSN codes that aren't 4, 6 or 8
+                                       digits (C-19)
           - duplicate_invoice_groups : same (business, number, FY, type)
                                        collisions — GST portal rejects these
-                                       on filing.
+                                       on filing. A purchase repeats only
+                                       from its own supplier (C-33).
 
         Counts only — drill-downs come from existing list APIs (filterable).
         """
@@ -1740,6 +1766,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         no_hsn = LineItem.objects.filter(
             Q(hsn_code__isnull=True) | Q(hsn_code="")
         ).count()
+        bad_hsn = _bad_hsn_lines().count()
 
         # Same-(business, number, FY, type) collisions.
         # FY math (Apr-Mar) used to be done in a Python loop streaming
@@ -1755,8 +1782,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             .exclude(invoice_date__isnull=True)
             .exclude(invoice_number__isnull=True)
             .exclude(invoice_number="")
-            .annotate(_fy=fy_year)
-            .values("business_id", "invoice_number", "_fy", "type_of_invoice")
+            .annotate(_fy=fy_year, _supplier=_supplier_key())
+            .values("business_id", "invoice_number", "_fy", "type_of_invoice", "_supplier")
             .annotate(c=Count("id"))
             .filter(c__gt=1)
             .count()
@@ -1765,8 +1792,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         return Response({
             "invoices_no_line_items": empty_inv,
             "line_items_missing_hsn": no_hsn,
+            "line_items_bad_hsn": bad_hsn,
             "duplicate_invoice_groups": dup_groups,
-            "has_issues": (empty_inv + no_hsn + dup_groups) > 0,
+            "has_issues": (empty_inv + no_hsn + bad_hsn + dup_groups) > 0,
         })
 
     @action(detail=False, methods=["get"])

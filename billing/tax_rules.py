@@ -208,6 +208,18 @@ def place_from_heads(business, customer, cgst, sgst, igst):
     return ""
 
 
+def hsn_problem(code):
+    """Why an HSN or SAC code won't file in GSTR-1's Table 12 (C-19), or "".
+
+    Codes are 4, 6 or 8 digits; "71131" or "71" went into the portal file
+    unremarked. A blank code is said apart, as no HSN.
+    """
+    code = (code or "").strip()
+    if code and not (code.isdigit() and len(code) in (4, 6, 8)):
+        return f"HSN {code} isn't 4, 6 or 8 digits"
+    return ""
+
+
 def supply_direction_known(invoice):
     """Whether anything says where an invoice's supply goes.
 
@@ -248,9 +260,10 @@ def classify_b2c(business, invoice):
 
     inter = is_interstate(business, customer)
     cust_pos = state_code(customer)
-    downgraded = inter and not cust_pos
-    if downgraded:
-        inter = False
+    # A State name that maps to no code ("ORISSA" from an import) is read as
+    # local, the safe default, and said rather than filed in silence (C-41).
+    # It tested inter-state first, which needs the code, so it never fired.
+    downgraded = bool((getattr(customer, "state_name", "") or "").strip()) and not cust_pos
     if inter and (invoice.total_amount or 0) > B2CL_THRESHOLD:
         return "b2cl", True, cust_pos, False
     return "b2cs", inter, (cust_pos if inter else state_code(business)), downgraded
