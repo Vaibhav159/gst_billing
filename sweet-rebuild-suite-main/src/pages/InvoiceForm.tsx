@@ -3,7 +3,7 @@ import { rateToPercent } from "@/utils/gstRate";
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useNavigate, Link, useLocation } from "react-router-dom";
-import { formatCurrency, itemUnits, currentFY } from "@/utils/mockData";
+import { formatDate, itemUnits, currentFY } from "@/utils/mockData";
 import DraftRestoreBanner from "@/components/DraftRestoreBanner";
 import type { ItemUnit } from "@/utils/mockData";
 import { useInvoices, useBusinesses, useCustomers, useProducts, generateId } from "@/hooks/useDataStore";
@@ -26,10 +26,13 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
 import { todayLocal, invoiceDateWarning } from "@/utils/localDate";
-import { round2, halveTax } from "@/utils/money";
+import { round2, halveTax, formatMoney, formatRate } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
 
 interface InvoiceFormProps { mode: "create" | "edit" }
+
+// The Payment box's choices; blank is "Not recorded". The review names the payment the same way (B-09).
+const PAYMENT_MODES: [string, string][] = [["bank", "Bank"], ["cash", "Cash"], ["credit", "Credit (udhaar)"], ["mixed", "Mixed"]];
 
 export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const { id } = useParams<{ id: string }>();
@@ -498,13 +501,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       try {
         const created = await createInvoice(newInvoice);
         clearDraft();
-        toast({ title: "Invoice Created", description: `${invoiceNumber} — ${formatCurrency(total)}` });
+        toast({ title: "Invoice Created", description: `${invoiceNumber} — ${formatMoney(total)}` });
         // Persist a notification so it's discoverable from the bell after the
         // toast dismisses — handy for audit ("did I save invoice 108 today?").
         pushNotification({
           type: "success",
           title: "Invoice created",
-          message: `${invoiceNumber} · ${selectedCust?.name || "Customer"} · ${formatCurrency(total)}`,
+          message: `${invoiceNumber} · ${selectedCust?.name || "Customer"} · ${formatMoney(total)}`,
         });
         const navId = created?.id ? String(created.id) : newId;
         if (isMobile) {
@@ -540,7 +543,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           total,
           updatedAt: new Date().toISOString(),
         });
-        toast({ title: "Invoice Updated", description: `${invoiceNumber} — ${formatCurrency(total)}` });
+        toast({ title: "Invoice Updated", description: `${invoiceNumber} — ${formatMoney(total)}` });
         navigate("/billing/invoice/list");
       } catch (err: any) {
         toast({ title: `Update Failed ${errorTag(err)}`, description: formatApiError(err, "Update failed."), variant: "destructive", duration: 12000 });
@@ -659,10 +662,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Payment</label>
                   <select value={form.paymentMode} onChange={(e) => set("paymentMode", e.target.value)} className="premium-select w-full">
                     <option value="">— Not recorded</option>
-                    <option value="bank">Bank</option>
-                    <option value="cash">Cash</option>
-                    <option value="credit">Credit (udhaar)</option>
-                    <option value="mixed">Mixed</option>
+                    {PAYMENT_MODES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                   </select>
                 </div>
                 <div className="space-y-1.5">
@@ -728,13 +728,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                         {/* The calculator, absorbed: the exact math, live, before saving. */}
                         {lineQty(item) > 0 && lineRate(item) > 0 && (
                           <p className="text-[11px] text-muted-foreground tabular-nums">
-                            {lineQty(item)} {item.unit} × ₹{lineRate(item)} = <span className="text-foreground font-medium">{formatCurrency(amount)}</span>
-                            {gstRate > 0 && <> · +{gstRate}% GST = <span className="text-foreground font-semibold">{formatCurrency(amount + tax)}</span></>}
+                            {lineQty(item)} {item.unit} × {formatRate(lineRate(item))} = <span className="text-foreground font-medium">{formatMoney(amount)}</span>
+                            {gstRate > 0 && <> · +{gstRate}% GST = <span className="text-foreground font-semibold">{formatMoney(amount + tax)}</span></>}
                           </p>
                         )}
                         <div className="flex items-center justify-between text-[12px]">
-                          <span className="text-muted-foreground">GST: {gstRate}% · Tax: {formatCurrency(tax)}</span>
-                          <span className="font-bold text-foreground">{formatCurrency(amount)}</span>
+                          <span className="text-muted-foreground">GST: {gstRate}% · Tax: {formatMoney(tax)}</span>
+                          <span className="font-bold text-foreground">{formatMoney(amount)}</span>
                         </div>
                       </div>
                     );
@@ -766,8 +766,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                             <td><input type="text" inputMode="decimal" aria-label={`Quantity, line ${i + 1}`} aria-invalid={!!figureProblem(item.qty)} placeholder="1" value={item.qty} onChange={(e) => typeFigure(i, "qty", e.target.value)} className={cn("premium-input h-9 w-full text-center tabular-nums", figureProblem(item.qty) && "border-destructive/60")} /></td>
                             <td><select value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-9 w-full text-[12px] !px-2">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></td>
                             <td><input type="text" inputMode="decimal" aria-label={`Rate, line ${i + 1}`} aria-invalid={!!figureProblem(item.rate)} placeholder="0.00" value={item.rate} onChange={(e) => typeFigure(i, "rate", e.target.value)} className={cn("premium-input h-9 w-full tabular-nums", figureProblem(item.rate) && "border-destructive/60")} /></td>
-                            <td className="font-bold text-foreground whitespace-nowrap">{formatCurrency(amount)}</td>
-                            <td className="text-muted-foreground whitespace-nowrap text-[12px]">{formatCurrency(tax)}</td>
+                            <td className="font-bold text-foreground whitespace-nowrap">{formatMoney(amount)}</td>
+                            <td className="text-muted-foreground whitespace-nowrap text-[12px]">{formatMoney(tax)}</td>
                             <td><button type="button" onClick={() => removeItem(i)} disabled={items.length === 1} className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive disabled:opacity-30"><Trash2 className="w-4 h-4" /></button></td>
                           </motion.tr>
                         );
@@ -810,19 +810,19 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                     <div key={item._key} className="space-y-1.5 pb-2 border-b border-border/30">
                       {item.productName && <div className="text-[12px] font-medium text-foreground truncate" title={item.productName}>{item.productName}</div>}
                       <div className="flex justify-between"><span className="text-muted-foreground">Qty</span><span className="text-foreground">{lineQty(item)} {item.unit}</span></div>
-                      <div className="flex justify-between"><span className="text-muted-foreground">Rate</span><span className="text-foreground">{formatCurrency(lineRate(item))}/{item.unit}</span></div>
+                      <div className="flex justify-between"><span className="text-muted-foreground">Rate</span><span className="text-foreground">{formatRate(lineRate(item))}/{item.unit}</span></div>
                     </div>
                   );
                 })}
-                <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span className="text-foreground">{formatCurrency(subtotal)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span className="text-foreground">{formatMoney(subtotal)}</span></div>
                 {form.isIGST ? (
-                  <div className="flex justify-between"><span className="text-muted-foreground">IGST</span><span>{formatCurrency(totalTax)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">IGST</span><span>{formatMoney(totalTax)}</span></div>
                 ) : (
-                  <><div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{formatCurrency(viewCGST)}</span></div><div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{formatCurrency(viewSGST)}</span></div></>
+                  <><div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{formatMoney(viewCGST)}</span></div><div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{formatMoney(viewSGST)}</span></div></>
                 )}
                 <div className="border-t border-border/50 pt-3 flex justify-between font-bold">
                   <span className="text-foreground">Grand Total</span>
-                  <span className="text-primary text-lg font-display">{formatCurrency(total)}</span>
+                  <span className="text-primary text-lg font-display">{formatMoney(total)}</span>
                 </div>
               </div>
             </div>
@@ -950,10 +950,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   <div key={i} className="py-2 border-b border-border/20 last:border-b-0">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[13px] font-medium truncate" title={it.productName}>{it.productName || "Item"}</span>
-                      <span className="text-[13px] font-semibold tabular-nums whitespace-nowrap">{formatCurrency(amount + tax)}</span>
+                      <span className="text-[13px] font-semibold tabular-nums whitespace-nowrap">{formatMoney(amount + tax)}</span>
                     </div>
                     <p className="text-[11px] text-muted-foreground tabular-nums">
-                      {lineQty(it)} {it.unit} × ₹{lineRate(it)} = {formatCurrency(amount)} · +{gstRate}% GST {formatCurrency(tax)}
+                      {lineQty(it)} {it.unit} × {formatRate(lineRate(it))} = {formatMoney(amount)} · +{gstRate}% GST {formatMoney(tax)}
                     </p>
                   </div>
                 );
@@ -961,19 +961,20 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
             </div>
 
             <div className="px-5 py-3 bg-secondary/20 space-y-1.5 text-[13px] tabular-nums">
-              <div className="flex justify-between"><span className="text-muted-foreground">Taxable value</span><span>{formatCurrency(subtotal)}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Date</span><span>{form.date ? formatDate(form.date) : "—"}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Payment</span><span>{PAYMENT_MODES.find(([value]) => value === form.paymentMode)?.[1] ?? "Not recorded"}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Taxable value</span><span>{formatMoney(subtotal)}</span></div>
               {form.isIGST ? (
-                <div className="flex justify-between"><span className="text-muted-foreground">IGST</span><span>{formatCurrency(totalTax)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">IGST</span><span>{formatMoney(totalTax)}</span></div>
               ) : (
                 <>
-                  <div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{formatCurrency(viewCGST)}</span></div>
-                  <div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{formatCurrency(viewSGST)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{formatMoney(viewCGST)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{formatMoney(viewSGST)}</span></div>
                 </>
               )}
-              {form.paymentMode && <div className="flex justify-between"><span className="text-muted-foreground">Payment</span><span className="capitalize">{form.paymentMode}</span></div>}
               <div className="flex justify-between items-baseline pt-2 border-t border-border/40">
                 <span className="font-semibold">Grand Total</span>
-                <span className="text-xl font-display font-bold text-primary">{formatCurrency(total)}</span>
+                <span className="text-xl font-display font-bold text-primary">{formatMoney(total)}</span>
               </div>
             </div>
 

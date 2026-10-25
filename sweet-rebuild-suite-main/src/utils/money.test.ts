@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { round2, halveTax, formatMoney } from "./money";
+import { round2, halveTax, formatMoney, formatRate } from "./money";
 
 describe("round2", () => {
   it("quantizes a raw float sum to paise", () => {
@@ -84,5 +84,14 @@ describe("formatMoney — paise by default (E6)", () => {
   it("treats junk as zero", () => {
     expect(formatMoney(NaN)).toBe("₹0.00");
     expect(formatMoney(undefined as unknown as number)).toBe("₹0.00");
+  });
+});
+
+describe("formatRate (B-09)", () => {
+  // A rate keeps 3 decimals: whole rupees showed Rs 6,153.50 a gram as "Rs 6,154".
+  it("shows a rate with its paise, and a third decimal when it has one", () => {
+    expect(formatRate(6153.5)).toBe("₹6,153.50");
+    expect(formatRate(6153.505)).toBe("₹6,153.505");
+    expect(formatRate(1000)).toBe("₹1,000.00");
   });
 });
