@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 import { cn, pluralize } from "@/utils/utils";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
+import { useAuth } from "@/contexts/AuthContext";
 import api from "@/utils/api";
 import { formatApiError, errorTag } from "@/utils/apiError";
 
@@ -17,6 +18,7 @@ interface UserData {
   full_name: string;
   role: string;
   is_active: boolean;
+  is_owner?: boolean;
   date_joined: string;
   last_login: string | null;
 }
@@ -30,6 +32,7 @@ const ROLE_CONFIG = {
 export default function UserManagement() {
   const { toast } = useToast();
   const { canManageUsers } = usePermission();
+  const { user: me } = useAuth();
   const [users, setUsers] = useState<UserData[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -226,6 +229,8 @@ export default function UserManagement() {
                 // username fallback — matches the convention used on
                 // CustomerList / BusinessList for consistency.
                 const initial = (u.full_name || u.username || "?").trim().charAt(0).toUpperCase();
+                // No change the server refuses (D-03): your own role and status, and the owner's account but for the owner.
+                const lockedAs = String(u.id) === String(me?.id) ? "You" : u.is_owner && !me?.isOwner ? "Owner" : "";
                 return (
                   <tr key={u.id}>
                     <td>
@@ -264,6 +269,12 @@ export default function UserManagement() {
                       {u.last_login ? new Date(u.last_login).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "Never"}
                     </td>
                     <td>
+                      {lockedAs ? (
+                        <span className="text-[11px] text-muted-foreground"
+                          title={lockedAs === "You" ? "Another admin changes your role or status" : "Only the owner can change the owner's account"}>
+                          {lockedAs}
+                        </span>
+                      ) : (
                       <div className="flex items-center gap-1">
                         <button onClick={() => setEditingId(u.id)} className="p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Change role">
                           <Pencil className="w-3.5 h-3.5" />
@@ -272,6 +283,7 @@ export default function UserManagement() {
                           {u.is_active ? <UserX className="w-3.5 h-3.5 hover:text-destructive" /> : <UserCheck className="w-3.5 h-3.5 hover:text-success" />}
                         </button>
                       </div>
+                      )}
                     </td>
                   </tr>
                 );

@@ -7,7 +7,7 @@ import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import {
   Save, X, AlertTriangle, Building2, Pencil, Phone, Mail, MapPin,
-  Hash, CreditCard, Landmark, CheckCircle2, Info, FileText, Upload, Trash2, Image,
+  Hash, CreditCard, Landmark, CheckCircle2, Info, FileText, Upload, Trash2, Image, Lock,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
@@ -16,6 +16,7 @@ import { validateGstin } from "@/utils/gstin";
 import GstinStatus from "@/components/GstinStatus";
 import { cn } from "@/utils/utils";
 import { formatApiError, errorTag } from "@/utils/apiError";
+import { usePermission } from "@/hooks/usePermission";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
@@ -41,6 +42,9 @@ export default function BusinessForm() {
   const { create: createBusiness, update: updateBusiness } = useBusinesses();
   const isEdit = !!id;
   const { item: existing } = useBusiness(isEdit ? id : undefined);
+  // The GSTIN every bill files under and the bank account sales bills ask payment into are the admin's (D-16).
+  const { isAdmin } = usePermission();
+  const locked = !isAdmin;
 
   const [form, setForm] = useState({
     name: "",
@@ -273,10 +277,10 @@ export default function BusinessForm() {
                 <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Tax Information</h2>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <FormField label="GST Number" icon={Hash} error={errors.gst_number} hint={gstHint}>
-                  <input type="text" value={form.gst_number} onChange={(e) => handleGSTChange(e.target.value)}
+                <FormField label="GST Number" icon={Hash} error={errors.gst_number} hint={gstHint} locked={locked}>
+                  <input type="text" value={form.gst_number} onChange={(e) => handleGSTChange(e.target.value)} readOnly={locked}
                     placeholder="e.g. 27AABCS1429B1Z1" maxLength={15}
-                    className={cn("premium-input font-mono uppercase tracking-wider", errors.gst_number && "border-destructive/50 focus:ring-destructive/30")} />
+                    className={cn("premium-input font-mono uppercase tracking-wider read-only:opacity-70", errors.gst_number && "border-destructive/50 focus:ring-destructive/30")} />
                   <GstinStatus state={gstinState} />
                 </FormField>
 
@@ -297,25 +301,25 @@ export default function BusinessForm() {
                 <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Bank Details</h2>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <FormField label="Bank Name" icon={Landmark}>
-                  <input type="text" value={form.bank_name} onChange={(e) => handleChange("bank_name", e.target.value)}
-                    placeholder="e.g. State Bank of India" className="premium-input" />
+                <FormField label="Bank Name" icon={Landmark} locked={locked}>
+                  <input type="text" value={form.bank_name} onChange={(e) => handleChange("bank_name", e.target.value)} readOnly={locked}
+                    placeholder="e.g. State Bank of India" className="premium-input read-only:opacity-70" />
                 </FormField>
 
-                <FormField label="Account Number" icon={CreditCard}>
-                  <input type="text" inputMode="numeric" autoComplete="off" value={form.bank_account_number} onChange={(e) => handleChange("bank_account_number", e.target.value)}
-                    placeholder="Account number" className="premium-input font-mono tabular-nums" />
+                <FormField label="Account Number" icon={CreditCard} locked={locked}>
+                  <input type="text" inputMode="numeric" autoComplete="off" value={form.bank_account_number} onChange={(e) => handleChange("bank_account_number", e.target.value)} readOnly={locked}
+                    placeholder="Account number" className="premium-input font-mono tabular-nums read-only:opacity-70" />
                 </FormField>
 
-                <FormField label="IFSC Code" icon={Hash} error={errors.bank_ifsc_code}>
-                  <input type="text" value={form.bank_ifsc_code} onChange={(e) => handleChange("bank_ifsc_code", e.target.value)}
+                <FormField label="IFSC Code" icon={Hash} error={errors.bank_ifsc_code} locked={locked}>
+                  <input type="text" value={form.bank_ifsc_code} onChange={(e) => handleChange("bank_ifsc_code", e.target.value)} readOnly={locked}
                     placeholder="e.g. SBIN0001234" maxLength={11}
-                    className={cn("premium-input font-mono uppercase tracking-wider", errors.bank_ifsc_code && "border-destructive/50 focus:ring-destructive/30")} />
+                    className={cn("premium-input font-mono uppercase tracking-wider read-only:opacity-70", errors.bank_ifsc_code && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
-                <FormField label="Branch" icon={MapPin}>
-                  <input type="text" value={form.bank_branch_name} onChange={(e) => handleChange("bank_branch_name", e.target.value)}
-                    placeholder="e.g. Zaveri Bazaar" className="premium-input" />
+                <FormField label="Branch" icon={MapPin} locked={locked}>
+                  <input type="text" value={form.bank_branch_name} onChange={(e) => handleChange("bank_branch_name", e.target.value)} readOnly={locked}
+                    placeholder="e.g. Zaveri Bazaar" className="premium-input read-only:opacity-70" />
                 </FormField>
               </div>
             </div>
@@ -439,8 +443,8 @@ export default function BusinessForm() {
 }
 
 /* Reusable form field wrapper */
-function FormField({ label, icon: Icon, required, error, hint, children }: {
-  label: string; icon: React.ElementType; required?: boolean; error?: string; hint?: string; children: React.ReactNode;
+function FormField({ label, icon: Icon, required, error, hint, locked, children }: {
+  label: string; icon: React.ElementType; required?: boolean; error?: string; hint?: string; locked?: boolean; children: React.ReactNode;
 }) {
   return (
     <div className="space-y-2">
@@ -458,6 +462,11 @@ function FormField({ label, icon: Icon, required, error, hint, children }: {
       {hint && !error && (
         <p className="text-[11px] text-chart-3 flex items-center gap-1">
           <CheckCircle2 className="w-3 h-3" /> {hint}
+        </p>
+      )}
+      {locked && (
+        <p className="text-[11px] text-muted-foreground flex items-center gap-1">
+          <Lock className="w-3 h-3" /> Only an admin can change this.
         </p>
       )}
     </div>

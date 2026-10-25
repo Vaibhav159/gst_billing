@@ -27,6 +27,8 @@ vi.mock("@/hooks/useDataStore", () => ({
   generateId: (prefix: string) => `${prefix}1`,
 }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: [] })), post: vi.fn() } }));
+// The firm form reads who may change its GSTIN and bank (D-16).
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ isAdmin: true, canDelete: true }) }));
 
 const FORMS = [
   { name: "customer", path: "/billing/customer/new", list: "/billing/customer/list", element: <CustomerForm />,

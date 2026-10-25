@@ -12,6 +12,7 @@ vi.mock("@/hooks/useDataStore", () => ({
   useBusiness: () => ({ item: undefined }),
 }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: {} })) } }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ isAdmin: true, canDelete: true }) }));
 
 function renderNew() {
   renderAt("/billing/business/new", <BusinessForm />, "/billing/business/new");

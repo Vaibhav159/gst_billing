@@ -3332,6 +3332,9 @@ class ProfileView(APIView):
             "last_name": user.last_name,
             "full_name": user.get_full_name() or user.username,
             "date_joined": user.date_joined.isoformat(),
+            # The role as it is now, not as the login token has it (D-32).
+            "role": get_user_role(user),
+            "is_owner": user.is_superuser,
         })
 
     def patch(self, request):
