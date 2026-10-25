@@ -892,6 +892,8 @@ class AuditLog(models.Model):
         ("customer", "Customer"),
         ("product", "Product"),
         ("business", "Business"),
+        ("itc_ledger", "ECRRS ledger"),
+        ("inward_capture", "Phone capture"),
     ]
 
     action = models.CharField(max_length=10, choices=ACTION_CHOICES)

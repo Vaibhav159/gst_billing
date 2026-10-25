@@ -85,7 +85,8 @@ class AuditLogTestCase(TestCase):
         res = self.client.post("/api/audit-logs/log/", {
             "action": "printed",
             "entity": "invoice",
-            "entity_id": 1,
+            # As the web sends it: about no one record (D-31 refuses one that doesn't exist).
+            "entity_id": 0,
             "entity_name": "Test Invoice",
             "details": "Printed from bulk PDF",
         })
