@@ -399,16 +399,24 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   );
 
   // Keep isIGST synced to the detected direction BOTH ways (the old effect
-  // only ever switched it on, never back). Manual override via "Adjust" wins,
-  // and edit mode never auto-rewrites what a stored invoice already says —
-  // InvoiceDetail's mismatch banner owns that conversation.
+  // only ever switched it on, never back). Manual override via "Adjust" wins.
+  // Edit mode too (B-18): the server works the heads out again on every save,
+  // from the buyer's and firm's States, so the form shows what will be stored.
+  // Not from a stand-in record, though: past the customers this page loads,
+  // the bill's buyer is a name with no State, which would read as local. A
+  // buyer added with New carries its real State (blank included).
   const igstManual = useRef(false);
+  const buyerKnown = allCustomers.some((c) => String(c.id) === String(form.customerId))
+    || (fallbackEntities.customer?.id === String(form.customerId) && fallbackEntities.customer.state_name !== undefined);
+  const partiesKnown = buyerKnown && businesses.some((b) => String(b.id) === String(form.businessId));
   useEffect(() => {
-    if (mode === "edit" || igstManual.current) return;
+    if (igstManual.current) return;
     if (!selectedBusiness || !selectedCustomer) return;
-    if (form.isIGST !== isInterstate) set("isIGST", isInterstate);
+    if (mode === "edit" && !partiesKnown) return;
+    // Not set(): a direction worked out on opening a bill is no unsaved change.
+    if (form.isIGST !== isInterstate) setForm((p) => ({ ...p, isIGST: isInterstate }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form.businessId, form.customerId, isInterstate]);
+  }, [form.businessId, form.customerId, isInterstate, partiesKnown]);
 
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
