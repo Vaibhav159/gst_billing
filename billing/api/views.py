@@ -1544,19 +1544,17 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             "outward_count": totals["outward_count"],
             "inward_count": totals["inward_count"],
         }
-        # Per-month output tax, aggregated on LineItem directly — joining the
-        # tax into monthly_raw's invoice-level query would re-introduce the
-        # row-multiplication bug fixed in `totals` above. The Easy-mode GST
-        # tile needs this to show a real month instead of FY totals.
+        # Per-month output tax and input credit, aggregated on LineItem
+        # directly — joining the tax into monthly_raw's invoice-level query
+        # would re-introduce the row-multiplication bug fixed in `totals`
+        # above. The Easy-mode GST tile needs the output tax to show a real
+        # month; the GST page's tax trend plots both (C-13).
         monthly_tax = {
-            (t["y"], t["m"]): float(t["tax"] or 0)
-            for t in LineItem.objects.filter(
-                invoice_id__in=queryset.values("id"),
-                invoice__type_of_invoice="outward",
-            )
+            (t["y"], t["m"], t["invoice__type_of_invoice"]): float(t["tax"] or 0)
+            for t in LineItem.objects.filter(invoice_id__in=queryset.values("id"))
             .annotate(m=ExtractMonth("invoice__invoice_date"),
                       y=ExtractYear("invoice__invoice_date"))
-            .values("y", "m")
+            .values("y", "m", "invoice__type_of_invoice")
             .annotate(tax=Sum(F("cgst") + F("sgst") + F("igst")))
         }
         results["monthly"] = [
@@ -1567,7 +1565,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 "inward_total": float(m["inward_total"]),
                 "outward_count": m["outward_count"],
                 "inward_count": m["inward_count"],
-                "outward_tax": monthly_tax.get((m["year"], m["month"]), 0.0),
+                "outward_tax": monthly_tax.get((m["year"], m["month"], "outward"), 0.0),
+                "inward_tax": monthly_tax.get((m["year"], m["month"], "inward"), 0.0),
             }
             for m in monthly_raw
         ]
@@ -1628,8 +1627,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         ).data
         results["recent_invoices"] = recent_invoices
 
-        # 6. Tax Distribution (CGST/SGST/IGST breakdown)
-        tax_agg = LineItem.objects.filter(invoice__in=queryset).aggregate(
+        # 6. Tax Distribution (CGST/SGST/IGST breakdown) of the tax on sales:
+        # the purchases' input credit was added to it (C-14).
+        tax_agg = LineItem.objects.filter(invoice__in=queryset, invoice__type_of_invoice="outward").aggregate(
             cgst=Coalesce(Sum("cgst"), Decimal("0.00")),
             sgst=Coalesce(Sum("sgst"), Decimal("0.00")),
             igst=Coalesce(Sum("igst"), Decimal("0.00")),

@@ -176,6 +176,36 @@ class SegmentFilterTest(BaseAPITestCase):
         self.assertEqual(listed("b2c") & {"SEG-NA", "SEG-PAD", "SEG-URP"}, {"SEG-NA", "SEG-URP"})
 
 
+class PeriodSplitTest(BaseAPITestCase):
+    """C-22: the GST page's monthly CSV carried the whole year's cash/bank
+    split. With dates, the split is of those dates only; the year's figures
+    and checks stay the year's."""
+
+    def test_the_split_covers_the_dates_asked_for(self):
+        cust = Customer.objects.create(workspace_id=1, name="SPLIT BUYER", state_name="KERALA")
+        # The period's last day counts; October's sale doesn't.
+        for num, dt, mode, igst in [("S-1", "2025-09-10", "bank", True), ("S-3", "2025-09-30", "bank", False),
+                                    ("S-2", "2025-10-10", "cash", False)]:
+            inv = Invoice.objects.create(
+                workspace_id=1, business=self.business, customer=cust, invoice_number=num, invoice_date=dt,
+                type_of_invoice="outward", total_amount=D("10300"), payment_mode=mode)
+            heads = {"cgst": 0, "sgst": 0, "igst": D("300")} if igst else {"cgst": D("150"), "sgst": D("150"), "igst": 0}
+            LineItem.objects.create(
+                workspace_id=1, customer=cust, invoice=inv, product_name="S", hsn_code="711311",
+                gst_tax_rate=D("0.03"), quantity=D("10000"), rate=D("1"), unit="gms", amount=D("10300"), **heads)
+        r = self.client.get(reverse("reconciliation"),
+                            {"fy": "2025-26", "start_date": "2025-09-01", "end_date": "2025-09-30"})
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual([(m["mode"], m["igst"], m["invoice_count"]) for m in r.data["payment_split"]],
+                         [("bank", "300.00", 2)])
+        self.assertEqual(r.data["total"]["gstr3b"]["taxable"], "30000.00")
+        self.assertTrue(all(c["status"] in ("pass", "rounding") for c in r.data["checks"]))
+
+    def test_a_date_that_is_no_date_is_400(self):
+        r = self.client.get(reverse("reconciliation"), {"fy": "2025-26", "start_date": "Sep", "end_date": "2025-09-30"})
+        self.assertEqual(r.status_code, 400)
+
+
 class InterstateReconTest(BaseAPITestCase):
     def test_igst_rows_flow_and_checks_pass(self):
         rows = [

@@ -1,12 +1,13 @@
 """Sales reconciliation endpoint — thin ORM adapter over billing.reconciliation."""
 
 import re
+from datetime import date
 
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from billing.models import Invoice
-from billing.reconciliation import QUARTER_LABELS, fy_bounds, reconcile
+from billing.reconciliation import QUARTER_LABELS, fy_bounds, payment_split, reconcile
 
 from .permissions import RoleBasedPermission
 
@@ -54,6 +55,17 @@ class ReconciliationView(APIView):
         ]
 
         result = reconcile(fy, rows)
+        # The cash/bank split of the dates asked for, when they are: the GST
+        # page's monthly CSV carried the whole year's (C-22). The year's
+        # figures and checks stay the year's.
+        modes = result.modes
+        split_start, split_end = request.query_params.get("start_date"), request.query_params.get("end_date")
+        if split_start and split_end:
+            try:
+                first, last = date.fromisoformat(split_start), date.fromisoformat(split_end)
+            except ValueError:
+                return Response({"error": "start_date and end_date must look like 2025-09-01."}, status=400)
+            modes = payment_split([r for r in rows if first <= r["invoice_date"] <= last])
 
         def cell(c):
             d = c.as_dict()
@@ -90,7 +102,7 @@ class ReconciliationView(APIView):
                     "invoice_count": b.invoice_count,
                     "share_pct": str(b.share_pct),
                 }
-                for b in result.modes
+                for b in modes
             ],
             "checks": [
                 {

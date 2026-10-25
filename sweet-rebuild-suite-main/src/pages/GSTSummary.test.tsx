@@ -1,13 +1,15 @@
 /**
- * The GST page's credit (C-01, C-06). A period begins with the credit earlier months left, which the server works out
- * month by month; the page took the ECRRS balance (credit reversed and not yet reclaimed, which can't pay tax) for it
- * and counted it in every period. The credit a firm had on the portal when it started is now entered once, for the
- * month it was the balance at the start of.
+ * The GST page's figures. A period begins with the credit earlier months left, which the server works out month by
+ * month (C-01); the page took the ECRRS balance (credit reversed and not yet reclaimed, which can't pay tax) for it and
+ * counted it in every period. The credit a firm had on the portal when it started is now entered once, for the month
+ * it was the balance at the start of (C-06). The trend plots tax (C-13), the tables show paise (C-21), and the CSV's
+ * cash/bank split is the period's (C-22).
  */
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import GSTSummary from "./GSTSummary";
+import { formatCompactCurrency } from "@/utils/mockData";
 
 const { get, update, firms } = vi.hoisted(() => ({
   get: vi.fn(),
@@ -40,9 +42,18 @@ function summary(brought: ReturnType<typeof heads> | null, cash: ReturnType<type
   };
 }
 
+// September: Rs 1.32 crore of sales and Rs 2.75 crore of purchases, carrying Rs 3.6 lakh of tax and Rs 6.9 lakh of credit.
+const STATS = {
+  totals: { outward: 13200000, inward: 27500000 },
+  monthly: [{ month: 9, year: 2026, outward_total: 13200000, inward_total: 27500000, outward_tax: 361537.4, inward_tax: 685070.17 }],
+};
+
+// The period's cash/bank split, as the reconciliation endpoint gives it for the dates asked.
+const RECON = { payment_split: [{ mode: "bank", invoice_count: 1, gross: "10300.00", taxable: "10000.00", cgst: "0.00", sgst: "0.00", igst: "300.00", share_pct: "100.0000" }] };
+
 function answer(perFirm: ReturnType<typeof summary>) {
   get.mockImplementation((url: string) => Promise.resolve({
-    data: url.startsWith("invoices/gst_summary")
+    data: url.startsWith("invoices/stats") ? STATS : url.startsWith("reconciliation") ? RECON : url.startsWith("invoices/gst_summary")
       ? (url.includes("business_id=") ? perFirm : summary(null, null, null))
       : url.startsWith("itc-ledger")
         ? { opening_cgst: "0.00", opening_sgst: "0.00", opening_igst: "0.00", opening_as_of: null }
@@ -87,10 +98,10 @@ describe("the GST page's credit brought forward (C-01)", () => {
     pickFirm();
     fireEvent.click(screen.getByRole("button", { name: "Sep" }));
     await waitFor(() => expect(within(card("Credit brought forward")).getByText("Unused credit from earlier months")).toBeInTheDocument());
-    expect(card("Credit brought forward")).toHaveAttribute("title", "₹12,110");
+    expect(card("Credit brought forward")).toHaveAttribute("title", "₹12,109.89");
     expect(within(card("Net Tax")).getByText("Payable · ₹8,182.40 carried on to October")).toBeInTheDocument();
     const row = screen.getByText("+ Credit brought forward").closest("tr") as HTMLElement;
-    expect(within(row).getByText("₹12,110")).toBeInTheDocument();
+    expect(within(row).getByText("₹12,109.89")).toBeInTheDocument();
     expect(screen.queryByText(/Carry-fwd/)).toBeNull();
   });
 
@@ -152,5 +163,53 @@ describe("the credit on the GST portal when the firm started (C-06)", () => {
     await openLedger();
     expect(screen.getByRole("heading", { name: "ITC reversed, not yet reclaimed (ECRRS)" })).toBeInTheDocument();
     expect(screen.getByText(/Never counted as credit you can use/)).toBeInTheDocument();
+  });
+});
+
+describe("the monthly tax trend (C-13)", () => {
+  it("plots tax and credit, not sales and purchases", async () => {
+    answer(summary(null, null, null));
+    renderPage();
+    const trend = screen.getByRole("heading", { name: "Monthly tax trend" }).closest(".elevated-card") as HTMLElement;
+    await waitFor(() => expect(within(trend).getByText(formatCompactCurrency(361537.4))).toBeInTheDocument());
+    expect(within(trend).getByText(formatCompactCurrency(685070.17))).toBeInTheDocument();
+  });
+});
+
+describe("the GST page's figures (C-21)", () => {
+  it("shows paise, so a row adds up", async () => {
+    const perFirm = summary(zero, zero, zero);
+    perFirm.rate_slabs.outward = [{ rate: 3, taxable: 268834.45, cgst: 336.22, sgst: 336.21, igst: 0, total: 269506.88, invoice_count: 2 }] as never;
+    answer(perFirm);
+    renderPage();
+    pickFirm();
+    await waitFor(() => expect(screen.getByText("₹2,68,834.45")).toBeInTheDocument());
+    expect(screen.getByText("₹672.43")).toBeInTheDocument();
+    expect(screen.getByText("₹2,69,506.88")).toBeInTheDocument();
+  });
+});
+
+describe("the summary CSV's cash/bank split (C-22)", () => {
+  it("is the period's, IGST included", async () => {
+    localStorage.setItem("gst_export_split_pref", "1");
+    const saved: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob) => { saved.push(blob); return "blob:csv"; }) as never;
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    answer(summary(zero, zero, zero));
+    renderPage();
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    fireEvent.click(screen.getByRole("button", { name: /Download CSV/ }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    const asked = get.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("reconciliation"));
+    expect(asked).toEqual([expect.stringContaining("start_date=2026-09-01&end_date=2026-09-30")]);
+    const csv = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(saved[0]);
+    });
+    expect(csv).toContain("Mode,Invoices,Gross,Taxable,CGST,SGST,IGST,Share %");
+    expect(csv).toContain("bank,1,10300.00,10000.00,0.00,0.00,300.00,100.0000");
   });
 });
