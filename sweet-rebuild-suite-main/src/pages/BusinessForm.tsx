@@ -208,7 +208,7 @@ export default function BusinessForm() {
         )}
       </motion.div>
 
-      <form onSubmit={handleSubmit}>
+      <form onSubmit={handleSubmit} data-unsaved={dirty || undefined}>
         <motion.div variants={stagger} initial="hidden" animate="visible"
           className="grid grid-cols-1 lg:grid-cols-12 gap-6">
 

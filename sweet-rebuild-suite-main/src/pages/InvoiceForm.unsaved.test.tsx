@@ -113,6 +113,16 @@ describe("a bill with unsaved changes", () => {
   });
 });
 
+describe("the shortcut keys", () => {
+  it("know the bill has unsaved changes, so a letter leaves it alone (D-20)", async () => {
+    const { container } = await openBill();
+    const form = container.querySelector("form#invoice-form")!;
+    expect(form).not.toHaveAttribute("data-unsaved");
+    typeChange();
+    expect(form).toHaveAttribute("data-unsaved");
+  });
+});
+
 describe("a bill with no changes", () => {
   it("leaves at once", async () => {
     await openBill();

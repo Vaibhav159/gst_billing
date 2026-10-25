@@ -605,7 +605,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           <p className="text-sm font-medium text-muted-foreground animate-pulse">Loading invoice details...</p>
         </div>
       ) : (
-      <form id="invoice-form" onSubmit={handleSubmit}>
+      <form id="invoice-form" onSubmit={handleSubmit} data-unsaved={dirty || undefined}>
         <div className={cn("grid gap-5", isMobile ? "grid-cols-1" : "grid-cols-1 lg:grid-cols-3")}>
           <div className={cn(isMobile ? "" : "lg:col-span-2", "space-y-5")}>
             {/* Invoice Details */}

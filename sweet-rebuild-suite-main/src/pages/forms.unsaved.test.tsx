@@ -62,6 +62,13 @@ describe.each(FORMS)("the $name form", (form) => {
     expect(screen.queryByText("The list")).toBeNull();
   });
 
+  it("tells the shortcut keys it has unsaved changes (D-20)", () => {
+    open(form);
+    expect(document.querySelector("form[data-unsaved]")).toBeNull();
+    form.fill();
+    expect(document.querySelector("form[data-unsaved]")).not.toBeNull();
+  });
+
   it("leaves without asking once saved", async () => {
     open(form);
     form.fill();

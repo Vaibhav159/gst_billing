@@ -7,20 +7,21 @@ import { cn } from "@/utils/utils";
 import { useInvoices, useCustomers, useProducts, useBusinesses } from "@/hooks/useDataStore";
 import api from "@/utils/api";
 
+// A shortcut letter here must be one KeyboardShortcuts answers to (D-20): B, W, R, G and S were shown and did nothing.
 const pages = [
   { label: "Dashboard", href: "/", icon: LayoutDashboard, shortcut: "D" },
   { label: "Customers", href: "/billing/customer/list", icon: Users, shortcut: "C" },
-  { label: "Businesses", href: "/billing/business/list", icon: Building2, shortcut: "B" },
+  { label: "Businesses", href: "/billing/business/list", icon: Building2, shortcut: "" },
   { label: "Products", href: "/billing/product/list", icon: Package, shortcut: "P" },
   { label: "Invoices", href: "/billing/invoice/list", icon: FileText, shortcut: "I" },
-  { label: "Inward Bills", href: "/billing/inward-bills", icon: ReceiptText, shortcut: "W" },
-  { label: "Reports", href: "/billing/reports", icon: BarChart3, shortcut: "R" },
-  { label: "GST", href: "/billing/gst-summary", icon: Calculator, shortcut: "G" },
+  { label: "Inward Bills", href: "/billing/inward-bills", icon: ReceiptText, shortcut: "" },
+  { label: "Reports", href: "/billing/reports", icon: BarChart3, shortcut: "" },
+  { label: "GST", href: "/billing/gst-summary", icon: Calculator, shortcut: "" },
   { label: "GSTR-1 Filing", href: "/billing/gst-summary?tab=gstr1", icon: FileText, shortcut: "" },
   { label: "GSTR-3B Filing", href: "/billing/gst-summary?tab=gstr3b", icon: FileText, shortcut: "" },
   { label: "Backup", href: "/billing/backup", icon: HardDrive, shortcut: "" },
   { label: "Audit Log", href: "/billing/audit-log", icon: History, shortcut: "" },
-  { label: "Settings", href: "/billing/settings", icon: Settings, shortcut: "S" },
+  { label: "Settings", href: "/billing/settings", icon: Settings, shortcut: "" },
   { label: "User Management", href: "/billing/users", icon: Users, shortcut: "" },
   { label: "New Invoice", href: "/billing/invoice/add", icon: FileText, shortcut: "N" },
   { label: "New Customer", href: "/billing/customer/new", icon: Users, shortcut: "" },
