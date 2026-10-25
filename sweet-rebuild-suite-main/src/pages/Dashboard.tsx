@@ -8,7 +8,7 @@ import {
   TrendingUp, TrendingDown, Receipt, FileText,
   Users, Building2, Package, BarChart3, ArrowRight, ArrowUpRight,
   Sparkles, Activity, Eye, Pencil, Printer, Clock,
-  CalendarDays,
+  CalendarDays, ReceiptText,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { formatCurrency, formatCompactCurrency, formatDate } from "@/utils/mockData";
@@ -23,6 +23,7 @@ import AnimatedCounter from "@/components/AnimatedCounter";
 import OnboardingWizard, { shouldShowOnboarding } from "@/components/OnboardingWizard";
 import DataQualityBanner from "@/components/DataQualityBanner";
 import { todayLocal, toLocalDateString } from "@/utils/localDate";
+import { usePermission } from "@/hooks/usePermission";
 
 const MONTHS = ["Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec","Jan","Feb","Mar"];
 
@@ -73,6 +74,7 @@ function getMiniTrend(
 }
 
 export default function Dashboard() {
+  const { isAdmin, canCreate } = usePermission();
   const { selectedFY } = useOutletContext<OutletCtx>();
   const [chartMode, setChartMode] = useState<"amount" | "count">("amount");
   const [selectedBusiness, setSelectedBusiness] = useState("all");
@@ -184,11 +186,20 @@ export default function Dashboard() {
   const pieData = [{ name: "Outward", value: totals.outward }, { name: "Inward", value: totals.inward }];
   const PIE_COLORS = ["hsl(var(--success))", "hsl(var(--warning))"];
 
+  // Forms the server takes from this person (D-16, review of G7): a firm is an admin's to add, and an editor gets a
+  // purchase in its place; a viewer adds nothing, and gets the lists.
   const quickActions = [
-    { label: "Add Customer", href: "/billing/customer/new", icon: Users, desc: "New customer record" },
-    { label: "Add Business", href: "/billing/business/new", icon: Building2, desc: "Register business" },
-    { label: "Create Invoice", href: "/billing/invoice/add", icon: FileText, desc: "Generate new invoice" },
-    { label: "Add Product", href: "/billing/product/new", icon: Package, desc: "New product entry" },
+    ...(canCreate ? [
+      { label: "Add Customer", href: "/billing/customer/new", icon: Users, desc: "New customer record" },
+      isAdmin
+        ? { label: "Add Business", href: "/billing/business/new", icon: Building2, desc: "Register business" }
+        : { label: "Add Purchase", href: "/billing/inward-bills/add", icon: ReceiptText, desc: "Record a supplier's bill" },
+      { label: "Create Invoice", href: "/billing/invoice/add", icon: FileText, desc: "Generate new invoice" },
+      { label: "Add Product", href: "/billing/product/new", icon: Package, desc: "New product entry" },
+    ] : [
+      { label: "Invoices", href: "/billing/invoice/list", icon: FileText, desc: "Every bill on file" },
+      { label: "Customers", href: "/billing/customer/list", icon: Users, desc: "Who you bill" },
+    ]),
     { label: "View Reports", href: "/billing/reports", icon: BarChart3, desc: "Analytics & insights" },
     { label: "GST Summary", href: "/billing/gst-summary", icon: Receipt, desc: "Tax overview" },
   ];
@@ -276,7 +287,8 @@ export default function Dashboard() {
         {/* Quick Actions Grid — 2x3 */}
         <div>
           <h2 className="text-sm font-display font-semibold text-foreground mb-3">Quick Actions</h2>
-          <div className="grid grid-cols-3 gap-2.5">
+          {/* Rows kept full: a viewer's four tiles left one alone in three columns (review of G7). */}
+          <div className={cn("grid gap-2.5", quickActions.length % 3 ? "grid-cols-2" : "grid-cols-3")}>
             {quickActions.map((a) => {
               const Icon = a.icon;
               return (

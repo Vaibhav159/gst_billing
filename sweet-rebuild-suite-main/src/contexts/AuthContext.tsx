@@ -34,12 +34,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loadProfile = async () => {
     try {
       const { data } = await api.get("profile/");
-      setUser((current) => current && {
+      // Only for the person still signed in: an answer that arrives after someone else signed in is theirs, not this
+      // one's (review of G7).
+      setUser((current) => current && String(data.id) === String(current.id) ? {
         ...current,
         username: data.username || current.username,
         role: (data.role as UserRole) || current.role,
         isOwner: !!data.is_owner,
-      });
+      } : current);
     } catch {
       // Offline or signed out: the token's role stands.
     }
@@ -62,6 +64,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     setIsLoading(false);
   }, []);
+
+  // Another tab signed someone else in, or signed this person out: this tab's screen is the last person's, and its
+  // bill form would keep writing their draft (review of G7). A token refreshed for the same person is no change.
+  useEffect(() => {
+    if (!user) return;
+    const onStorage = (e: StorageEvent) => {
+      const signedOut = e.key === null || (e.key === ACCESS_KEY && !e.newValue);
+      const someoneElse = e.key === LAST_USER_KEY && e.newValue !== String(user.id);
+      if (signedOut || someoneElse) {
+        setUser(null);
+        window.location.href = "/login";
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [user]);
 
   const login = async (username: string, password: string) => {
     try {

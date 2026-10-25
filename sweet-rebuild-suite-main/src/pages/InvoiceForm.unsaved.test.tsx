@@ -173,6 +173,21 @@ describe("the draft of a new bill and a phone (re-review of B-03)", () => {
   });
 });
 
+describe("the draft after someone else signs in from another tab (review of G7)", () => {
+  it("isn't written over theirs", async () => {
+    localStorage.setItem("gst_last_user", "7");
+    renderRoutes([{ path: "/billing/invoice/add", element: <InvoiceForm mode="create" /> }], ["/billing/invoice/add"]);
+    const number = await screen.findByText("Invoice Number");
+    fireEvent.change(number.parentElement!.querySelector("input")!, { target: { value: "P-49" } });
+    localStorage.setItem("gst_last_user", "9");
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    expect(localStorage.getItem("gst_invoice_draft")).toBeNull();
+    localStorage.clear();
+  });
+});
+
 describe("the shortcut keys", () => {
   it("know the bill has unsaved changes, so a letter leaves it alone (D-20)", async () => {
     const { container } = await openBill();

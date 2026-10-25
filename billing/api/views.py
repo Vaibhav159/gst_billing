@@ -1,6 +1,7 @@
 import contextlib
 import csv
 import logging
+import re
 from calendar import monthrange
 from datetime import datetime
 from decimal import Decimal
@@ -15,6 +16,7 @@ from django.db.models import (
     F,
     IntegerField,
     OuterRef,
+    ProtectedError,
     Q,
     Subquery,
     Sum,
@@ -27,7 +29,7 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from num2words import num2words
 from openpyxl import Workbook
-from rest_framework import filters, permissions, status, viewsets
+from rest_framework import filters, permissions, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
@@ -44,6 +46,7 @@ from billing.constants import (
     INVOICE_TYPE_OUTWARD,
     PAYMENT_MODE_VALUES,
 )
+from billing.csv_cells import spreadsheet_safe
 from billing.models import AuditLog, Business, Customer, FiledPeriod, Invoice, LineItem, Product
 from billing.period_lock import assert_period_unlocked
 from billing.services import gstr1
@@ -127,8 +130,14 @@ class BusinessViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
         if get_user_role(self.request.user) != "admin":
             data, firm = serializer.validated_data, serializer.instance
             # The firm form sends every field: one sent back as it was is no change.
-            changed = [field for field in self.ADMIN_FIELDS
-                       if field in data and (data[field] or None) != (getattr(firm, field) or None)]
+            def same(field):
+                sent, stored = data[field], getattr(firm, field)
+                # A GSTIN stored before the form cleaned it ("22aaa…", "NA") comes back cleaned (review of G7).
+                if field == "gst_number":
+                    return clean_gstin(sent or "") == clean_gstin(stored or "")
+                return (sent or None) == (stored or None)
+
+            changed = [field for field in self.ADMIN_FIELDS if field in data and not same(field)]
             if changed:
                 raise PermissionDenied("Only an admin can change the firm's GSTIN, bank account or starting credit.")
         super().perform_update(serializer)
@@ -484,6 +493,8 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
         response = HttpResponse(content_type="text/csv")
         response["Content-Disposition"] = 'attachment; filename="customers_export.csv"'
 
+        # Marked UTF-8, so a spreadsheet reads ₹ and Hindi names (B-43, review of G7).
+        response.write("\ufeff")
         # Create CSV writer
         writer = csv.writer(response)
 
@@ -509,7 +520,7 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
                 [business.name for business in customer.businesses.all()]
             )
 
-            writer.writerow(
+            writer.writerow([spreadsheet_safe(cell) for cell in
                 [
                     customer.name,
                     customer.address or "",
@@ -521,7 +532,7 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
                     customer.created_at.strftime("%Y-%m-%d %H:%M:%S"),
                     customer.updated_at.strftime("%Y-%m-%d %H:%M:%S"),
                 ]
-            )
+            ])
 
         # Log export
         with contextlib.suppress(Exception):
@@ -2256,7 +2267,8 @@ class ReportView(APIView):
 
         # Helper function to create rows with proper spacing
         def create_row_with_spacing(data):
-            return ([""]) * 5 + [data]
+            # The firm's name is anyone's to type: text, never a formula (B-43, review of G7, round 3).
+            return ([""]) * 5 + [spreadsheet_safe(data)]
 
         # Return zeros if no data
         if not line_items:
@@ -2284,7 +2296,8 @@ class ReportView(APIView):
         # Add data rows and calculate totals
         for idx, item in enumerate(line_items, start=1):
             # Exclude the metadata fields (invoice_type and invoice_id_for_filter)
-            sheet.append([idx] + list(item[:14]))
+            # Text a spreadsheet would run as a formula goes in as text (B-43, review of G7, round 2).
+            sheet.append([idx] + [spreadsheet_safe(cell) for cell in item[:14]])
 
             # Extract values for totals calculation
             taxable_value = item[9]  # amount_before_tax
@@ -2480,7 +2493,9 @@ class ReportView(APIView):
         """Generate a report sheet for a specific business."""
         # Create a sheet for this business
         business_name = business.name
-        sheet_name = business_name[:31]  # Excel limits sheet names to 31 chars
+        # Excel limits sheet names to 31 chars, none of : \ / ? * [ ]: a firm named with one was a 500 (review of G7).
+        # 28 leaves openpyxl room to number a second firm whose name begins the same.
+        sheet_name = re.sub(r"[\[\]:*?/\\]", "-", business_name)[:28].strip("' ") or "Firm"
         sheet = workbook.create_sheet(title=sheet_name)
 
         # Initialize summary totals
@@ -3217,7 +3232,13 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                         if model is Invoice:
                             assert_period_unlocked(obj.business_id, obj.invoice_date, "delete")
                         name = str(obj)
-                        obj.delete()
+                        try:
+                            with transaction.atomic():
+                                obj.delete()
+                        except ProtectedError:
+                            # A supplier added with a purchase is still on that bill (review of G7).
+                            transaction.set_rollback(True)
+                            return Response({"error": "It's still on a bill. Undo the bill first."}, status=409)
                         log = AuditLog.objects.create(
                             action="deleted",
                             entity=entry.entity,
@@ -3238,6 +3259,18 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         except Exception as e:
             logger.exception(f"Undo failed for audit entry {pk}")
             return Response({"error": str(e)}, status=500)
+
+
+# An account's @, or a lookalike, in a typed name read as that account on the audit page, "OWNER (@owner)" (review of
+# G7, rounds 2 and 3). The account's own username, an email say, impersonates no one.
+_AT_SIGNS = ("@", "\uff20", "\ufe6b")
+
+
+def _name_problem(value, username):
+    name = str(value or "")
+    if any(sign in name for sign in _AT_SIGNS) and name != username:
+        return "A name can't hold @: the audit log uses it for the account."
+    return ""
 
 
 @method_decorator(csrf_exempt, name="dispatch")
@@ -3339,6 +3372,9 @@ class ProfileView(APIView):
 
     def patch(self, request):
         user = request.user
+        problem = next(filter(None, (_name_problem(request.data.get(f), user.username) for f in ("first_name", "last_name"))), "")
+        if problem:
+            return Response({"error": problem}, status=400)
         if "first_name" in request.data:
             user.first_name = request.data["first_name"]
         if "last_name" in request.data:
@@ -3410,6 +3446,8 @@ class UserManagementView(APIView):
 
         if not username or not password:
             return Response({"error": "Username and password required"}, status=400)
+        if problem := next(filter(None, (_name_problem(n, username) for n in (first_name, last_name))), ""):
+            return Response({"error": problem}, status=400)
 
         if User.objects.filter(username=username).exists():
             return Response({"error": f"User '{username}' already exists"}, status=400)
@@ -3456,9 +3494,16 @@ class UserManagementView(APIView):
         # Deactivating yourself, or demoting yourself as the last admin, left
         # the shop with no one to manage it (D-03). Your password stays yours.
         new_role = request.data.get("role")
+        # Read as it will be saved: bool("False") is True, so the guard took a string for no change (review of G7).
+        active = None
+        if "is_active" in request.data:
+            try:
+                active = serializers.BooleanField().to_internal_value(request.data["is_active"])
+            except ValidationError:
+                return Response({"error": "Status must be active or inactive."}, status=400)
         if user.pk == request.user.pk and (
             (new_role and new_role != get_user_role(user))
-            or ("is_active" in request.data and bool(request.data["is_active"]) != user.is_active)
+            or (active is not None and active != user.is_active)
         ):
             return Response({"error": "Another admin has to change your own role or status."}, status=400)
 
@@ -3473,8 +3518,8 @@ class UserManagementView(APIView):
             user.groups.add(Group.objects.get(name=new_role))
 
         # Update active status
-        if "is_active" in request.data:
-            user.is_active = request.data["is_active"]
+        if active is not None:
+            user.is_active = active
             user.save(update_fields=["is_active"])
 
         # Update password

@@ -34,6 +34,8 @@ describe("the users page (D-03)", () => {
     expect(within(mine).queryByTitle("Change role")).toBeNull();
     expect(within(mine).queryByTitle("Deactivate")).toBeNull();
     expect(within(mine).getByText("You")).toBeInTheDocument();
+    // Said, not only in a tooltip a keyboard or a touch never reaches (review of G7).
+    expect(within(mine).getByText(/Another admin changes your role or status/)).toBeVisible();
   });
 
   it("offers no change to the owner's account, unless you are the owner", async () => {
@@ -42,6 +44,7 @@ describe("the users page (D-03)", () => {
     expect(within(owner).queryByTitle("Change role")).toBeNull();
     expect(within(owner).queryByTitle("Deactivate")).toBeNull();
     expect(within(owner).getByText("Owner")).toBeInTheDocument();
+    expect(within(owner).getByText(/Only the owner can change the owner's account/)).toBeVisible();
     expect(within(await row("Staff Editor")).getByTitle("Change role")).toBeInTheDocument();
   });
 

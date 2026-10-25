@@ -4,6 +4,7 @@ import api from "@/utils/api";
 import { pushNotification } from "@/hooks/useNotifications";
 import { currentFY } from "@/utils/mockData";
 import { todayLocal } from "@/utils/localDate";
+import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
 
 /**
  * On-demand GST compliance scanner.
@@ -38,7 +39,9 @@ export function useComplianceScanner() {
     if (!localStorage.getItem("gst_access_token")) return;
 
     const today = todayLocal();
-    const lastScan = localStorage.getItem("gst_compliance_scan_date");
+    // Done for the person it ran for, not someone who signed in meanwhile (review of G7, round 2).
+    const owner = signedInHere();
+    const lastScan = localStorage.getItem(USER_KEYS.complianceScan);
     if (lastScan === today) return;
 
     const fyStart = parseInt(currentFY.split("-")[0], 10);
@@ -74,7 +77,7 @@ export function useComplianceScanner() {
           });
         }
 
-        localStorage.setItem("gst_compliance_scan_date", today);
+        writeUserKey(USER_KEYS.complianceScan, today, owner);
       })
       .catch((e) => logger.warn("Compliance scan failed", e));
   }, []);

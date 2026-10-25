@@ -9,6 +9,7 @@ import type { BackupCounts } from "@/utils/fullBackup";
 import type { DjangoInvoice } from "@/types/api";
 
 import { todayLocal } from "@/utils/localDate";
+import { downloadCSV, toCSV } from "@/utils/csv";
 
 type ExportFormat = "csv" | "json";
 type ExportEntity = "invoices" | "customers" | "products" | "businesses" | "all";
@@ -56,14 +57,6 @@ export default function DataExportPanel({ defaultEntity = "all", onFile, invoice
     { id: "businesses", label: "Businesses", count: onFile?.businesses ?? null },
   ];
 
-  const escapeCsvValue = (val: unknown): string => {
-    const str = String(val ?? "");
-    if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
-  };
-
   const downloadFile = (content: string, filename: string, type: string) => {
     const blob = new Blob([content], { type });
     const url = URL.createObjectURL(blob);
@@ -78,8 +71,8 @@ export default function DataExportPanel({ defaultEntity = "all", onFile, invoice
     if (format === "json") return downloadFile(JSON.stringify(rows, null, 2), `${filename}.json`, "application/json");
     if (rows.length === 0) return;
     const headers = Object.keys(rows[0]);
-    const csv = [headers.map(escapeCsvValue).join(","), ...rows.map((row) => headers.map((h) => escapeCsvValue(row[h])).join(","))].join("\n");
-    downloadFile(csv, `${filename}.csv`, "text/csv");
+    // The guarded writer, marked UTF-8 (B-43, review of G7): a name starting with = ran in Excel.
+    downloadCSV(toCSV([headers, ...rows.map((row) => headers.map((h) => row[h]))]), `${filename}.csv`);
   };
 
   const flashDone = () => {

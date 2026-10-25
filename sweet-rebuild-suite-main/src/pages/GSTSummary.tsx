@@ -21,6 +21,7 @@ import { cn, pluralize } from "@/utils/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { motion } from "framer-motion";
 import { stagger, fadeUp } from "@/utils/animations";
+import { downloadCSV, toCSV } from "@/utils/csv";
 
 interface OutletCtx { selectedFY: string }
 const MONTHS = ["April","May","June","July","August","September","October","November","December","January","February","March"];
@@ -430,10 +431,9 @@ export default function GSTSummary() {
         });
       } catch { /* split unavailable — export the plain report */ }
     }
-    const csv = rows.map((r: any) => r.join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv" }); const url = URL.createObjectURL(blob);
-    // The firm, the period and what it holds (C-17): it said only the year picked.
-    const a = document.createElement("a"); a.href = url; a.download = exportFileName(firmName, startDate, endDate, "GST-summary", "csv"); a.click(); URL.revokeObjectURL(url);
+    // The firm, the period and what it holds (C-17): it said only the year picked. The guarded writer, marked UTF-8 and
+    // quoted (B-43, review of G7): its cells were joined with bare commas.
+    downloadCSV(toCSV(rows), exportFileName(firmName, startDate, endDate, "GST-summary", "csv"));
   };
 
   const handleDownloadJSON = (section: "gstr1" | "gstr3b" | "gstr2b") => {

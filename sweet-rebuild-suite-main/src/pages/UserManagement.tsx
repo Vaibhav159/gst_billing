@@ -272,7 +272,11 @@ export default function UserManagement() {
                       {lockedAs ? (
                         <span className="text-[11px] text-muted-foreground"
                           title={lockedAs === "You" ? "Another admin changes your role or status" : "Only the owner can change the owner's account"}>
-                          {lockedAs}
+                          <span>{lockedAs}</span>
+                          {/* Said to a screen reader too: a tooltip never reaches a keyboard or a touch (review of G7). */}
+                          <span className="sr-only">
+                            : {lockedAs === "You" ? "Another admin changes your role or status" : "Only the owner can change the owner's account"}
+                          </span>
                         </span>
                       ) : (
                       <div className="flex items-center gap-1">

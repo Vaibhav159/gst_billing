@@ -18,6 +18,12 @@ describe("csvCell", () => {
     expect(csvCell("line1\nline2")).toBe('"line1\nline2"');
   });
 
+  it("wraps a bare carriage return too, which ends a spreadsheet's row (review of G7, round 2)", () => {
+    // Bare, the row ended at the return and the next began with a live formula.
+    expect(csvCell("Bulk Print\r=HYPERLINK(F3)")).toBe('"Bulk Print\r=HYPERLINK(F3)"');
+    expect(csvCell("\r=1+2")).toBe(`"'\r=1+2"`);
+  });
+
   it("handles numbers", () => {
     expect(csvCell(42)).toBe("42");
   });

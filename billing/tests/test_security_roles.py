@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+from decimal import Decimal as D
 from pathlib import Path
 
 from django.contrib.auth.models import Group, User
@@ -82,6 +83,53 @@ class UserManagementGuardTest(TestCase):
         self.assertEqual((rows["owner"]["is_owner"], rows["staff_admin"]["is_owner"]), (True, False))
 
 
+    def test_your_own_status_is_read_as_the_server_saves_it(self):
+        # bool("False") is True: the guard took the string for no change, and Django saved it as False (review of G7).
+        for sent in ("False", "0", "false"):
+            self.assertEqual(self._patch(self.admin, user_id=self.admin.id, is_active=sent).status_code, 400, sent)
+        form = _client(self.admin).patch(self.url, {"user_id": self.admin.id, "is_active": "false"})
+        self.assertEqual(form.status_code, 400, form.data)
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.is_active)
+
+    def test_a_status_that_isnt_one_is_refused(self):
+        other = _user("staff_editor", "editor")
+        self.assertEqual(self._patch(self.admin, user_id=other.id, is_active="maybe").status_code, 400)
+        self.assertEqual(self._patch(self.admin, user_id=other.id, is_active="false").status_code, 200)
+        other.refresh_from_db()
+        self.assertFalse(other.is_active)
+
+
+class ProfileNameTest(BaseAPITestCase):
+    """A name can't hold an account's @ (review of G7, round 2): "OWNER (@owner)" read as the owner on the audit page."""
+
+    def test_a_name_with_an_at_sign_is_refused(self):
+        for field in ("first_name", "last_name"):
+            r = self.client.patch(reverse("profile"), {field: "OWNER (@owner)"}, format="json")
+            self.assertEqual(r.status_code, 400, (field, r.data))
+        self.user.refresh_from_db()
+        self.assertNotIn("@", self.user.first_name + self.user.last_name)
+        self.assertEqual(self.client.patch(reverse("profile"), {"first_name": "Lakshya"}, format="json").status_code, 200)
+
+    def test_its_lookalikes_are_refused_too(self):
+        for name in ("OWNER (\uff20owner)", "OWNER (\ufe6bowner)"):
+            self.assertEqual(self.client.patch(reverse("profile"), {"first_name": name}, format="json").status_code, 400, name)
+
+    def test_an_account_named_by_its_email_saves_its_own_username(self):
+        # The page sends the username as the name when there is none: an email impersonates no one (round 3).
+        self.user.username = "asha@example.com"
+        self.user.save()
+        r = self.client.patch(reverse("profile"), {"first_name": "asha@example.com", "last_name": "", "email": ""}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+
+    def test_an_admin_cant_name_a_new_account_after_another(self):
+        admin = _client(_user("staff_admin", "admin"))
+        r = admin.post(reverse("user-management"), {"username": "newbie", "password": PASSWORD, "role": "viewer",
+                                                    "first_name": "OWNER (@owner)"}, format="json")
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertFalse(User.objects.filter(username="newbie").exists())
+
+
 class ProfileRoleTest(TestCase):
     """D-32: the role as it is now; the login token's is the one at login."""
 
@@ -120,6 +168,13 @@ class FirmAdminFieldsTest(TestCase):
         self.assertEqual(r.status_code, 200, r.data)
         self.firm.refresh_from_db()
         self.assertEqual(self.firm.address, "12 Bazaar")
+
+    def test_an_editor_sends_back_a_gstin_stored_another_way_unchanged(self):
+        # Stored before the form cleaned it: sent back as the form shows it, it is no change (review of G7).
+        for stored, shown in (("22aaaaa0000a1z5", "22AAAAA0000A1Z5"), ("NA", "NA")):
+            Business.objects.filter(pk=self.firm.pk).update(gst_number=stored)
+            r = self.editor.patch(self.url, {"address": "12 Bazaar", "gst_number": shown}, format="json")
+            self.assertEqual(r.status_code, 200, (stored, r.data))
 
     def test_an_editor_cant_add_a_firm(self):
         r = self.editor.post(reverse("business-list"), {"name": "NEW FIRM", "gst_number": "22DDDDD0000D1Z5"}, format="json")
@@ -163,16 +218,63 @@ class AuditLogPostTest(TestCase):
         self.assertEqual(AuditLog.objects.get().entity_name, "31")
 
 
+    def test_an_entry_says_whose_account_wrote_it(self):
+        # A viewer named themselves after the owner, and the page showed only the name (review of G7).
+        viewer = User.objects.get(username="staff_viewer")
+        viewer.first_name = "OWNER"
+        viewer.save()
+        self._log(action="printed", entity_name="Bulk Print (3 invoices)")
+        listed = _client(_user("owner", owner=True)).get(reverse("auditlog-list")).data["results"][0]
+        self.assertEqual((listed["user_name"], listed["user_username"]), ("OWNER", "staff_viewer"))
+
+
+class CustomerCsvTest(BaseAPITestCase):
+    """B-43 at the server's own CSV (review of G7)."""
+
+    def test_it_runs_no_formula_in_a_spreadsheet_and_says_utf_8(self):
+        Customer.objects.create(name='=HYPERLINK("http://x.example","CHK")', state_name="RAJASTHAN")
+        body = self.client.get(reverse("customer-export-csv")).content.decode("utf-8")
+        self.assertTrue(body.startswith("\ufeff"))
+        self.assertIn('"\'=HYPERLINK(""http://x.example"",""CHK"")"', body)
+
+
 class InwardBillTotalTest(BaseAPITestCase):
     """C-34: a script could store any total; a supplier's own rounding is all a total may add."""
 
-    def _post(self, bill_total, number="SJ-1", supplier="SJ GOLD"):
+    def _post(self, bill_total, number="SJ-1", supplier="SJ GOLD", **line):
         return self.client.post(reverse("inward-bill-list"), {
             "business_id": self.business.id, "supplier_name": supplier, "supplier_gstin": "22CCCCC0000C1Z5",
             "invoice_number": number, "invoice_date": "2026-05-05", "bill_total": bill_total,
             "lines": json.dumps([{"product_name": "Gold bar", "hsn_code": "710813", "quantity": "1", "rate": "10000",
-                                  "gst_tax_rate": "0.03", "unit": "gms"}]),
+                                  "gst_tax_rate": "0.03", "unit": "gms", **line}]),
         })
+
+    def test_a_refused_bill_adds_no_supplier_and_writes_no_gstin(self):
+        # Refused, it committed the supplier it had added and the GSTIN it had written (review of G7, round 2).
+        self.assertEqual(self._post("99999", supplier="BRAND NEW SUPPLIER").status_code, 400)
+        self.assertFalse(Customer.objects.filter(name="BRAND NEW SUPPLIER").exists())
+        known = Customer.objects.create(name="OLD SUPPLIER", gst_number="")
+        self.assertEqual(self._post("99999", number="SJ-4", supplier="OLD SUPPLIER").status_code, 400)
+        known.refresh_from_db()
+        self.assertFalse(known.gst_number)
+        self.assertFalse(AuditLog.objects.filter(entity="customer", entity_id=known.pk).exists())
+
+    def test_a_duplicate_writes_no_gstin_either(self):
+        known = Customer.objects.create(name="OLD SUPPLIER", gst_number="")
+        Invoice.objects.create(business=self.business, customer=known, invoice_number="SJ-5", invoice_date="2026-05-05",
+                               type_of_invoice="inward", total_amount=D("10300"))
+        self.assertEqual(self._post("10300", number="SJ-5", supplier="OLD SUPPLIER").status_code, 409)
+        known.refresh_from_db()
+        self.assertFalse(known.gst_number)
+
+    def test_a_lines_taxable_is_its_quantity_times_its_rate(self):
+        # A script sent 1 x Rs 10,000 with a taxable of Rs 97,086.41, and Rs 2,912.60 of credit was stored (review of G7).
+        self.assertEqual(self._post("99999", taxable="97086.41").status_code, 400)
+        r = self._post("10300.00", number="SJ-3", taxable="97086.41")
+        self.assertEqual(r.status_code, 201, r.data)
+        line = Invoice.objects.get(invoice_number="SJ-3").lineitem_set.get()
+        self.assertEqual((line.amount - line.cgst - line.sgst - line.igst, line.cgst + line.sgst + line.igst),
+                         (D("10000"), D("300")))
 
     def test_a_total_far_from_the_lines_is_refused(self):
         r = self._post("99999")
@@ -211,6 +313,51 @@ class InwardAuditTrailTest(BaseAPITestCase):
         entry = AuditLog.objects.get(entity="invoice", entity_id=r.data["id"], action="created")
         self.assertEqual(self.client.post(reverse("auditlog-undo", args=[entry.pk])).status_code, 200)
         self.assertFalse(Invoice.objects.filter(pk=r.data["id"]).exists())
+
+    def test_undoing_the_supplier_it_added_says_the_purchase_goes_first(self):
+        self._post("NEW SUPPLIER")
+        supplier = Customer.objects.get(name="NEW SUPPLIER")
+        entry = AuditLog.objects.get(entity="customer", entity_id=supplier.pk, action="created")
+        r = self.client.post(reverse("auditlog-undo", args=[entry.pk]))
+        self.assertEqual(r.status_code, 409, r.data)
+        self.assertEqual(r.data["error"], "It's still on a bill. Undo the bill first.")
+        self.assertTrue(Customer.objects.filter(pk=supplier.pk).exists())
+
+    def _from_capture(self):
+        capture = InwardCapture.objects.create(business=self.business, supplier_hint="SJ GOLD",
+                                               image=SimpleUploadedFile("bill.jpg", b"\xff\xd8\xff", content_type="image/jpeg"))
+        r = self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": "SJ GOLD", "supplier_gstin": "22CCCCC0000C1Z5",
+            "invoice_number": "SJ-9", "invoice_date": "2026-05-05", "capture_id": capture.pk,
+            "lines": json.dumps([{"product_name": "Gold bar", "hsn_code": "710813", "quantity": "1", "rate": "10000",
+                                  "gst_tax_rate": "0.03", "unit": "gms"}]),
+        })
+        self.assertEqual(r.status_code, 201, r.data)
+        capture.refresh_from_db()
+        self.assertEqual(capture.status, "converted")
+        return capture, r.data["id"]
+
+    def test_deleting_a_purchase_from_a_capture_puts_the_photo_back_in_the_inbox(self):
+        capture, bill = self._from_capture()
+        self.assertEqual(self.client.delete(reverse("invoice-detail", args=[bill])).status_code, 204)
+        capture.refresh_from_db()
+        self.assertEqual((capture.status, capture.invoice_id), ("new", None))
+
+    def test_undoing_a_purchase_from_a_capture_puts_the_photo_back_in_the_inbox(self):
+        capture, bill = self._from_capture()
+        entry = AuditLog.objects.get(entity="invoice", entity_id=bill, action="created")
+        self.assertEqual(self.client.post(reverse("auditlog-undo", args=[entry.pk])).status_code, 200)
+        capture.refresh_from_db()
+        self.assertEqual((capture.status, capture.invoice_id), ("new", None))
+
+    def test_a_gstin_a_purchase_writes_on_its_supplier_is_logged(self):
+        known = Customer.objects.create(name="SJ GOLD", gst_number="")
+        self.assertEqual(self._post("SJ GOLD").status_code, 201)
+        entry = AuditLog.objects.get(entity="customer", entity_id=known.pk, action="updated")
+        self.assertEqual(entry.changes["gst_number"], {"old": "", "new": "22CCCCC0000C1Z5"})
+        self.assertEqual(self.client.post(reverse("auditlog-undo", args=[entry.pk])).status_code, 200)
+        known.refresh_from_db()
+        self.assertFalse(known.gst_number)
 
     def test_a_capture_deleted_is_logged(self):
         capture = InwardCapture.objects.create(business=self.business, supplier_hint="SJ GOLD", note="2 bars",

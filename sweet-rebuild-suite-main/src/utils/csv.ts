@@ -5,7 +5,9 @@
 export function csvCell(val: any): string {
   let s = String(val ?? "");
   if (typeof val === "string" && /^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = `'${s}`;
-  if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+  // A bare carriage return ends a spreadsheet's row too: unquoted, the next row began with a live formula (review of
+  // G7, round 2).
+  if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
   return s;

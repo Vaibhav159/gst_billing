@@ -110,3 +110,21 @@ describe("a backup's sale and its place of supply (review of B-05)", () => {
     expect(backupInvoiceToImportRow(sale, new Map(backup.businesses.map((b) => [b.id, b]))).placeOfSupply).toBe("32");
   });
 });
+
+
+describe("a restore by someone who may not add firms (D-16, review of G7)", () => {
+  it("skips the firm the server refuses, says why, and restores the rest", async () => {
+    const { api, posts } = fakeApi({}, { created: 1, skipped: 0, errors: [] });
+    api.post.mockImplementation(async (url: string, body: any) => {
+      posts.push({ url, body });
+      if (url === "businesses/") throw Object.assign(new Error("Request failed with status code 403"), {
+        response: { status: 403, data: { detail: "Only an admin can add a firm: its GSTIN and bank account go on every bill." } } });
+      return { data: url.includes("bulk-import") ? { created: 1, skipped: 0, errors: [] } : { id: posts.length } };
+    });
+    const report = await restoreBackup(backup, api);
+    expect(report.businesses).toBe(0);
+    expect(report.skipped).toEqual(["LODHA JEWELLERS", "Existing Biz"].map((firm) =>
+      `${firm}: Only an admin can add a firm: its GSTIN and bank account go on every bill.`));
+    expect([report.products, report.customers, report.invoices.created]).toEqual([2, 2, 1]);
+  });
+});
