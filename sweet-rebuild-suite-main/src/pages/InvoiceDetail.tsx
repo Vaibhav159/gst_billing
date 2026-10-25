@@ -110,7 +110,10 @@ export default function InvoiceDetail() {
 
     const current = window.location.pathname + window.location.search;
     if (current !== target) {
-      window.history.replaceState(null, "", target);
+      // Keep the router's state on the entry. An empty one wiped its record of
+      // where this entry sits, so Back could no longer be held for a form with
+      // unsaved changes opened from here (review of B-03).
+      window.history.replaceState(window.history.state, "", target);
     }
   }, [inv?.invoiceNumber, inv?.id, inv?.businessId, inv?.invoice_date, candidates, biz?.name]);
 
