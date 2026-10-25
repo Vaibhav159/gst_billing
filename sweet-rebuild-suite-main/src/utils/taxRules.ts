@@ -73,6 +73,22 @@ export function storedShowsIGST(inv: {
 }
 
 
+/**
+ * A bill's GST type from the tax its lines store (B-39), not is_igst_applicable's prediction from party data, which
+ * stayed stale for an hour after a party changed. A bill storing no tax goes by the prediction.
+ */
+export function gstTypeOf(inv: {
+  isIGST?: boolean;
+  items?: Array<{ cgst?: number; sgst?: number; igst?: number }>;
+}): "IGST" | "CGST/SGST" | "IGST and CGST/SGST" {
+  const items = inv.items ?? [];
+  const igst = items.some((it) => Number(it.igst) > 0);
+  const split = items.some((it) => Number(it.cgst) > 0 || Number(it.sgst) > 0);
+  if (igst && split) return "IGST and CGST/SGST";
+  if (igst || split) return igst ? "IGST" : "CGST/SGST";
+  return inv.isIGST ? "IGST" : "CGST/SGST";
+}
+
 /** GST state codes -> names. Single copy; the templates all read this one. */
 export const STATE_CODES: Record<string, string> = {
   "01": "Jammu & Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",

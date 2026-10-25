@@ -5,6 +5,7 @@ import { formatApiError } from "@/utils/apiError";
 import type { Invoice } from "@/hooks/useDataStore";
 import { fetchAllInvoices } from "@/hooks/useDataStore";
 import { toCSV, downloadCSV } from "@/utils/csv";
+import { gstTypeOf } from "@/utils/taxRules";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { Link, useOutletContext, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -175,12 +176,13 @@ export default function InvoiceList() {
   const handleExportCSV = async () => {
     // Every page that matches the filters, not the 50 currently loaded (A16).
     let all: Invoice[];
-    try { all = await fetchAllInvoices(apiFilters); } catch (e) {
+    // With its lines: the GST type is the tax they store, not the party's prediction (B-39).
+    try { all = await fetchAllInvoices(apiFilters, { withItems: true }); } catch (e) {
       toast({ title: "Export failed", description: formatApiError(e, "Could not load invoices."), variant: "destructive" });
       return;
     }
     const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Payment", "Subtotal", "Tax", "Total", "GST Type"];
-    const rows = all.map((inv) => [inv.invoiceNumber, inv.invoice_date, inv.customerName, inv.businessName, inv.type, inv.paymentMode || "", inv.subtotal, inv.totalTax, inv.total, inv.isIGST ? "IGST" : "CGST/SGST"]);
+    const rows = all.map((inv) => [inv.invoiceNumber, inv.invoice_date, inv.customerName, inv.businessName, inv.type, inv.paymentMode || "", inv.subtotal, inv.totalTax, inv.total, gstTypeOf(inv)]);
     downloadCSV(toCSV([headers, ...rows]), "invoices-export.csv");
     toast({ title: "Exported", description: `${all.length} invoices exported to CSV` });
   };

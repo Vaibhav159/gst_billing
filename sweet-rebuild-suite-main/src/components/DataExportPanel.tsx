@@ -4,6 +4,7 @@ import { cn } from "@/utils/utils";
 import { useToast } from "@/hooks/use-toast";
 import { fetchAllPages, mapDjangoInvoice, mapDjangoProduct } from "@/hooks/useDataStore";
 import { formatApiError } from "@/utils/apiError";
+import { gstTypeOf } from "@/utils/taxRules";
 import type { BackupCounts } from "@/utils/fullBackup";
 
 import { todayLocal } from "@/utils/localDate";
@@ -101,7 +102,8 @@ export default function DataExportPanel({ defaultEntity = "all", onFile, invoice
       const want = (e: ExportEntity) => entity === "all" || entity === e;
       const none = Promise.resolve([] as any[]);
       const [invoiceRows, customers, productRows, businesses] = await Promise.all([
-        want("invoices") ? fetchAllPages<any>(entity === "all" ? "invoices/?page_size=200" : `invoices/?${invoiceScope.query}`) : none,
+        // With their lines: the GST type is the tax they store, not the party's prediction (B-39).
+        want("invoices") ? fetchAllPages<any>(entity === "all" ? "invoices/?page_size=200&include_items=true" : `invoices/?${invoiceScope.query}&include_items=true`) : none,
         want("customers") ? fetchAllPages<any>("customers/?page_size=1000") : none,
         want("products") ? fetchAllPages<any>("products/?page_size=1000") : none,
         want("businesses") ? fetchAllPages<any>("businesses/?page_size=200") : none,
@@ -120,7 +122,7 @@ export default function DataExportPanel({ defaultEntity = "all", onFile, invoice
         Subtotal: i.subtotal,
         "Total Tax": i.totalTax,
         Total: i.total,
-        "GST Type": i.isIGST ? "IGST" : "CGST/SGST",
+        "GST Type": gstTypeOf(i),
         "Financial Year": i.financialYear,
       })), `${prefix}invoices-${dateStr}`);
       if (want("customers")) write(customers.map((c: any) => ({

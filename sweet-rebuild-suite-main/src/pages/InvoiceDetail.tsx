@@ -1,7 +1,7 @@
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { formatDate } from "@/utils/mockData";
 import { formatMoney } from "@/utils/money";
-import { placeLabel } from "@/utils/taxRules";
+import { gstTypeOf, placeLabel } from "@/utils/taxRules";
 import { useInvoice, useInvoices, useBusiness, useCustomer, businessSlug } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 // Tally format is the only invoice print format
@@ -25,6 +25,7 @@ import { motion } from "framer-motion";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { shareViaWhatsApp } from "@/utils/shareInvoice";
+import { billedTo } from "@/utils/billedTo";
 
 export default function InvoiceDetail() {
   // Route can be either /billing/invoice/:id  OR  /billing/invoice/:bizSlug/:fy/:slug
@@ -354,10 +355,10 @@ export default function InvoiceDetail() {
         <div className="flex items-center gap-3 px-5 py-3 rounded-xl border border-amber-500/30 bg-amber-500/5">
           <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
           <span className="text-[13px] text-foreground flex-1">
-            Tax is filed under {storedIsIGST ? "IGST" : "CGST + SGST"} but this is
-            {inv?.isIGST ? " an inter-state" : " a local"} supply. Run
-            <span className="font-mono text-[12px]"> manage.py fix_tax_heads </span>
-            to correct it.
+            {/* For the shop, not a developer (B-39). */}
+            This bill charges {storedIsIGST ? "IGST" : "CGST + SGST"}, but it's
+            {inv?.isIGST ? " an inter-state supply, which takes IGST." : " a local supply, which takes CGST + SGST."} Ask
+            for the tax-head repair (fix_tax_heads) to be run on the server: it corrects bills like this.
           </span>
         </div>
       )}
@@ -396,11 +397,13 @@ export default function InvoiceDetail() {
               address: biz?.address,
               link: null,  // we don't link to business detail from invoice — same business throughout
             };
+            // The buyer as on the bill (B-27); the record may have changed since.
+            const billed = billedTo(inv, customer);
             const customerCard = {
               entity: "customer" as const,
-              name: inv.customerName,
-              gstin: customer?.gst_number,
-              address: customer?.address,
+              name: inv.party?.name || inv.customerName,
+              gstin: billed?.gst_number,
+              address: billed?.address,
               link: `/billing/customer/${inv.customerId}`,
             };
             const fromParty = isInward ? customerCard : businessCard;
@@ -591,7 +594,8 @@ export default function InvoiceDetail() {
                 {[
                   { label: "Financial Year", value: inv.financialYear },
                   { label: "Type", value: inv.type },
-                  { label: "GST Type", value: inv.isIGST ? "IGST (Interstate)" : "CGST/SGST (Intrastate)" },
+                  // The tax the bill stores, not the prediction from its party (B-39).
+                  { label: "GST Type", value: { IGST: "IGST (Interstate)", "CGST/SGST": "CGST/SGST (Intrastate)", "IGST and CGST/SGST": "IGST and CGST/SGST" }[gstTypeOf(inv)] },
                   // The place the sale records (B-05); none on a bill from before it was.
                   ...(inv.type === "OUTWARD" && inv.placeOfSupply ? [{ label: "Place of supply", value: placeLabel(inv.placeOfSupply) }] : []),
                   { label: "Items", value: pluralize(inv.items.length, "line item") },

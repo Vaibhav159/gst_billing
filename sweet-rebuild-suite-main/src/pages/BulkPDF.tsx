@@ -21,6 +21,7 @@ import { PDFDocument } from "pdf-lib";
 import QRCode from "qrcode";
 import { withSignatureForPdf } from "@/utils/printDocument";
 import { invoicePdfName, zipPdfs, zipResultToast } from "@/utils/pdfFileName";
+import { billedTo } from "@/utils/billedTo";
 
 export default function BulkPDF() {
   const { toast } = useToast();
@@ -425,7 +426,7 @@ export default function BulkPDF() {
                 key={inv.id}
                 invoice={inv}
                 business={withSignatureForPdf(biz)}
-                customer={cust}
+                customer={billedTo(inv, cust)}
                 onBlob={handleBlobReady}
               />
             );

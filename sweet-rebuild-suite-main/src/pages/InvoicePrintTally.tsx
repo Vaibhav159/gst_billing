@@ -6,6 +6,7 @@ import { cn } from "@/utils/utils";
 import { pdf, type DocumentProps } from "@react-pdf/renderer";
 import TallyInvoicePDF from "@/components/TallyInvoicePDF";
 import InvoiceHTMLPreview from "@/components/InvoiceHTMLPreview";
+import { billedTo } from "@/utils/billedTo";
 import { useState, useEffect, useMemo, useRef, type ReactElement } from "react";
 import QRCode from "qrcode";
 import { useToast } from "@/hooks/use-toast";
@@ -41,7 +42,10 @@ export default function InvoicePrintTally() {
   const { toast } = useToast();
 
   const biz = inv ? businesses.find((b) => String(b.id) === String(inv.businessId)) : undefined;
-  const customer = inv ? customers.find((c) => String(c.id) === String(inv.customerId)) : undefined;
+  const record = inv ? customers.find((c) => String(c.id) === String(inv.customerId)) : undefined;
+  // The buyer as on the bill (B-27), with the record's mobile to send to. Memoised: a new object every render made
+  // the PDF again, and the preview never came.
+  const customer = useMemo(() => (inv ? billedTo(inv, record) : undefined), [inv, record]);
 
   useEffect(() => {
     if (!inv || !biz) return;

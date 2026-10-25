@@ -5,6 +5,18 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+const { pages } = vi.hoisted(() => ({ pages: [] as string[] }));
+vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useDataStore")>()),
+  fetchAllPages: (url: string) => {
+    pages.push(url);
+    // IGST stored on a bill the party now calls local.
+    return Promise.resolve(url.startsWith("invoices/") ? [{
+      id: 9, invoice_number: "31", invoice_date: "2026-07-15", type_of_invoice: "outward", total_amount: "10300.00",
+      is_igst_applicable: false, line_items: [{ id: 1, product_name: "Silver", quantity: "100", rate: "100", amount: "10300", cgst: "0", sgst: "0", igst: "300", gst_tax_rate: "0.03" }],
+    }] : []);
+  },
+}));
 
 import DataExportPanel from "./DataExportPanel";
 
@@ -50,5 +62,39 @@ describe("DataExportPanel (UX1)", () => {
     expect(onFullBackup).toHaveBeenCalledTimes(1);
     finish(true);
     expect(await screen.findByText("Exported!")).toBeInTheDocument();
+  });
+});
+
+describe("DataExportPanel's invoices (B-39)", () => {
+  it("say the GST type each bill stores", async () => {
+    const saved: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob) => { saved.push(blob); return "blob:1"; }) as never;
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<DataExportPanel {...props} onFullBackup={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Invoices ·/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Export Invoices/ }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(pages[0]).toContain("include_items=true");
+    const csv = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(saved[0]);
+    });
+    expect(csv.split("\n")[1]).toContain("IGST");
+    expect(csv.split("\n")[1]).not.toContain("CGST/SGST");
+  });
+});
+
+describe("DataExportPanel's all-data export (B-39)", () => {
+  it("asks for the bills with their lines", async () => {
+    URL.createObjectURL = vi.fn(() => "blob:1") as never;
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    pages.length = 0;
+    render(<DataExportPanel {...props} onFullBackup={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /Export All Data/ }));
+    await waitFor(() => expect(pages.some((url) => url.startsWith("invoices/"))).toBe(true));
+    expect(pages.find((url) => url.startsWith("invoices/"))).toContain("include_items=true");
   });
 });

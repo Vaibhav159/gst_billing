@@ -231,6 +231,11 @@ class InvoiceListSerializer(serializers.ModelSerializer):
             "payment_mode",
             # A duplicate made from the list keeps the sale's place (review of B-05).
             "place_of_supply",
+            # The party as on the bill: exports and prints read the list (B-27).
+            "party_name",
+            "party_address",
+            "party_gstin",
+            "party_state",
             "customer",
             "customer_name",
             "business",
