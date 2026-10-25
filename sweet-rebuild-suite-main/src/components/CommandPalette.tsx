@@ -47,7 +47,7 @@ export default function CommandPalette() {
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         // Not over another pop-up, such as the review sheet: it opened underneath (re-review of D-20).
-        setOpen((o) => (o ? false : !document.querySelector('[role="dialog"][aria-modal="true"]')));
+        setOpen((o) => (o ? false : !document.querySelector('[role="dialog"]')));
       }
     };
     document.addEventListener("keydown", down);

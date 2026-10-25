@@ -156,3 +156,25 @@ describe("a stored line keeps its money while its figures are as loaded (review 
     expect(lineMoney({ ...line, gstRate: 5 }).tax).toBe(3114.9);
   });
 });
+
+describe("which stored money a line keeps (re-review of B-12)", () => {
+  const base = { id: 8, product_name: "Gold", hsn_code: "711319", gst_tax_rate: "0.0300", unit: "gms", igst: "0.000" };
+
+  it("only the gap a weight's 4th decimal leaves: Rs 100 over quantity x rate is worked out again", () => {
+    // Its tax is its own taxable's (3% of 60,100): only the gap from quantity x rate gives it away.
+    const line = draftFromStored({ ...base, quantity: "10.000", rate: "6000.000", amount: "61903.000", cgst: "901.500", sgst: "901.500" }, "k4");
+    expect(lineMoney(line)).toEqual({ amount: 60000, tax: 1800 });
+    expect(lineToSave(line, false)).not.toHaveProperty("storedLineId");
+  });
+
+  it("not a stored tax off the line's rate", () => {
+    const line = draftFromStored({ ...base, quantity: "10.000", rate: "6000.000", amount: "61810.000", cgst: "905.000", sgst: "905.000" }, "k5");
+    expect(lineMoney(line)).toEqual({ amount: 60000, tax: 1800 });
+  });
+
+  it("keeps a stored split to the paisa while the direction stays", () => {
+    const line = draftFromStored({ ...base, quantity: "10.124", rate: "6153.500", amount: "64163.810", cgst: "934.420", sgst: "934.430" }, "k6");
+    expect(lineToSave(line, false)).toMatchObject({ cgst: 934.42, sgst: 934.43, igst: 0, amount: 64163.81 });
+    expect(lineToSave(line, true)).toMatchObject({ cgst: 0, sgst: 0, igst: 1868.85, amount: 64163.81 });
+  });
+});

@@ -30,7 +30,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
 import { todayLocal, invoiceDateWarning } from "@/utils/localDate";
-import { round2, halveTax, formatMoney, formatRate } from "@/utils/money";
+import { round2, formatMoney, formatRate } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
 
 interface InvoiceFormProps { mode: "create" | "edit" }
@@ -390,8 +390,11 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const total = round2(subtotal + totalTax);
   // The confirm sheet must show the halves that will be written — summed per
   // line, paise-exact — not totalTax / 2, which rounded both halves up.
-  const viewCGST = round2(items.reduce((s, it) => s + halveTax(calcItem(it).tax).cgst, 0));
-  const viewSGST = round2(items.reduce((s, it) => s + halveTax(calcItem(it).tax).sgst, 0));
+  // The heads each line will be saved with (lineToSave), so a kept line's own
+  // split shows to the paisa.
+  const savedHeads = items.map((it) => lineToSave(it, form.isIGST));
+  const viewCGST = round2(savedHeads.reduce((s, l) => s + l.cgst, 0));
+  const viewSGST = round2(savedHeads.reduce((s, l) => s + l.sgst, 0));
 
   // String(): the API hands back numeric ids while SearchableSelect stores its
   // value as a string, so `c.id === form.customerId` was never true. That made

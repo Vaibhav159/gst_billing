@@ -346,6 +346,21 @@ def check_line_money(item_data, qty, rate, amount):
         })
 
 
+def within_weight_rounding(line):
+    """Whether a stored line may keep its money through an edit (re-review of B-12).
+
+    Only the gap a weight's 4th decimal leaves: a document's taxable stored
+    while the weight column rounds to 3 decimals, at most half a thousandth of
+    the rate away from quantity x rate, with the tax at the line's own rate.
+    Any other gap is worked out again and checked, as before.
+    """
+    heads = line.cgst + line.sgst + line.igst
+    taxable = line.amount - heads
+    if abs(taxable - line.quantity * line.rate) > line.rate * Decimal("0.0005") + PAISA:
+        return False
+    return abs(heads - to_paise(taxable * line.gst_tax_rate)) <= LINE_MONEY_TOLERANCE
+
+
 def check_line_figures(item_data, qty, rate):
     """Refuse a quantity or rate with more decimals than a line keeps (B-12).
 

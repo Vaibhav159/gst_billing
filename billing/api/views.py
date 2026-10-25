@@ -1809,27 +1809,34 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
         recognized = r"^(?:\d+|[A-Za-z0-9-]+/\d{4}-\d{2}/\d+)\s*$"
 
-        # The series: the firm's own prefix; with none set, the series of the
-        # firm's newest bill of this type, plain numbers included (a supplier's
-        # "SRT/2026-27/0099" typed in as a purchase made the next sale
-        # "SRT/2026-27/22" when every type was read; an older stray series made
-        # a plain-number firm's next sale "B2/2026-27/901").
+        # Scope to the chosen FY (start_date .. start_date + 1 year - 1 day),
+        # so a back-dated entry in FY 2024-25 doesn't get its next-number
+        # inferred from FY 2025-26 invoices.
+        fy_end = datetime(start_date.year + 1, 3, 31).date()
+
+        # The series: the firm's own prefix. With none set, the series of the
+        # firm's newest bill of this type in that year, by date, plain numbers
+        # included; a year with none yet starts in the series of the newest bill
+        # before it. A supplier's "SRT/2026-27/0099" typed in as a purchase made
+        # the next sale "SRT/2026-27/22" when every type was read; a stray older
+        # series, or a paper bill entered late, switched a firm's series.
         try:
             biz = Business.objects.get(id=business_id)
             prefix = biz.invoice_prefix.strip() if biz.invoice_prefix else ""
         except Business.DoesNotExist:
             prefix = ""
         if not prefix:
-            newest = Invoice.objects.filter(
+            mine = Invoice.objects.filter(
                 business_id=business_id, type_of_invoice=invoice_type, invoice_number__regex=recognized,
-            ).order_by("-id").first()
+            ).order_by("-invoice_date", "-id")
+            newest = (
+                mine.filter(invoice_date__gte=start_date, invoice_date__lte=fy_end).first()
+                or mine.filter(invoice_date__lt=start_date).first()
+                or mine.first()
+            )
             if newest and "/" in newest.invoice_number:
                 prefix = newest.invoice_number.split("/", 1)[0]
 
-        # Scope to the chosen FY (start_date .. start_date + 1 year - 1 day),
-        # so a back-dated entry in FY 2024-25 doesn't get its next-number
-        # inferred from FY 2025-26 invoices.
-        fy_end = datetime(start_date.year + 1, 3, 31).date()
         fy_numbers = Invoice.objects.filter(
             business_id=business_id,
             invoice_date__gte=start_date,
