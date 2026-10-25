@@ -29,6 +29,12 @@ export default function Reports() {
   const fyStartYear = parseInt(selectedFY.split("-")[0]);
   const [startDate, setStartDate] = useState(new Date(fyStartYear, 3, 1));
   const [endDate, setEndDate] = useState(new Date(fyStartYear + 1, 2, 31));
+  // The year picked at the top: the heading followed it while the dates, the
+  // figures and the Excel stayed on the year the page opened with (C-07).
+  useEffect(() => {
+    setStartDate(new Date(fyStartYear, 3, 1));
+    setEndDate(new Date(fyStartYear + 1, 2, 31));
+  }, [fyStartYear]);
   const [bizFilter, setBizFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const { items: businesses } = useBusinesses();

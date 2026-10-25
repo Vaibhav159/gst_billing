@@ -5,6 +5,7 @@
  * it was the balance at the start of (C-06). The trend plots tax (C-13), the tables show paise (C-21), and the CSV's
  * cash/bank split is the period's (C-22).
  */
+import { useState } from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -905,5 +906,24 @@ describe("filing readiness and ITC aging (C-20)", () => {
     pickFirm();
     expect(await screen.findByText("1 purchase past the cutoff: forfeit, unless claimed already")).toBeInTheDocument();
     expect(screen.getByText("ITC past cutoff")).toHaveClass("text-destructive");
+  });
+});
+
+describe("the custom range and the year at the top (C-07)", () => {
+  it("starts again on the year picked", async () => {
+    answer(summary(zero, zero, zero));
+    function Layout() {
+      const [fy, setFy] = useState("2026-27");
+      return <><button onClick={() => setFy("2025-26")}>FY 2025-26</button><Outlet context={{ selectedFY: fy }} /></>;
+    }
+    render(
+      <MemoryRouter initialEntries={["/billing/gst-summary"]}>
+        <Routes><Route element={<Layout />}><Route path="/billing/gst-summary" element={<GSTSummary />} /></Route></Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Custom Range" }));
+    fireEvent.click(screen.getByRole("button", { name: "FY 2025-26" }));
+    await waitFor(() => expect(get.mock.calls.map(([url]) => String(url)).some((url) =>
+      url.startsWith("invoices/gst_summary") && url.includes("start_date=2025-04-01") && url.includes("end_date=2026-03-31"))).toBe(true));
   });
 });

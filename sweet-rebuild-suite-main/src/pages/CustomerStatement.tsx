@@ -1,17 +1,20 @@
 import { useState, useEffect } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link, useOutletContext } from "react-router-dom";
 import { formatCurrency, formatCompactCurrency, formatDate, currentFY } from "@/utils/mockData";
 import Breadcrumbs from "@/components/Breadcrumbs";
-import { ArrowLeft, Printer, Receipt, Download, Users } from "lucide-react";
+import { ArrowLeft, Printer, Receipt, Download, Users, Loader2 } from "lucide-react";
 import { downloadStatementPDF } from "@/utils/generateStatementPDF";
 
 import { cn } from "@/utils/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useCustomers, useBusinesses, fetchAllInvoices } from "@/hooks/useDataStore";
+import { useCustomer, useBusinesses, fetchAllInvoices } from "@/hooks/useDataStore";
 import type { Invoice } from "@/hooks/useDataStore";
 import { useToast } from "@/hooks/use-toast";
 import { formatApiError } from "@/utils/apiError";
 
+
+// Sales add, purchases take away: a running total of what was billed, not a balance owed (C-08).
+const signedCurrency = (n: number) => `${n < 0 ? "−" : ""}${formatCurrency(Math.abs(n))}`;
 
 export default function CustomerStatement() {
   const { id } = useParams<{ id: string }>();
@@ -25,14 +28,24 @@ export default function CustomerStatement() {
       .then(setInvoices)
       .catch((e) => toast({ title: "Could not load invoices", description: formatApiError(e, "The statement may be incomplete."), variant: "destructive" }));
   }, [id, toast]);
-  const { items: customers } = useCustomers();
   const { items: businesses } = useBusinesses();
   const isMobile = useIsMobile();
-  const customer = customers.find((c) => String(c.id) === String(id));
-  const _fyStartYear = parseInt(currentFY.split("-")[0], 10);
-  const [startDate, setStartDate] = useState(`${_fyStartYear}-04-01`);
-  const [endDate, setEndDate] = useState(`${_fyStartYear + 1}-03-31`);
+  // By id: looked up among the first 1,000 customers loaded, one past them was "not found" (C-28).
+  const { item: customer, isLoading: customerLoading } = useCustomer(id);
+  // The year picked at the top, and its dates again when it changes: it took today's year (C-07).
+  const selectedFY = useOutletContext<{ selectedFY?: string } | undefined>()?.selectedFY || currentFY;
+  const fyStartYear = parseInt(selectedFY.split("-")[0], 10);
+  const [startDate, setStartDate] = useState(`${fyStartYear}-04-01`);
+  const [endDate, setEndDate] = useState(`${fyStartYear + 1}-03-31`);
+  useEffect(() => {
+    setStartDate(`${fyStartYear}-04-01`);
+    setEndDate(`${fyStartYear + 1}-03-31`);
+  }, [fyStartYear]);
   const [bizFilter, setBizFilter] = useState("all");
+
+  if (!customer && customerLoading) return (
+    <div className="p-10 flex justify-center text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin" /></div>
+  );
 
   // Consistent not-found treatment — mirrors other detail pages.
   if (!customer) return (
@@ -126,20 +139,19 @@ export default function CustomerStatement() {
         </div>
       </div>
 
-      {/* Stats — compact currency to match the rest of the app; the Net
-          tile gets a Dr/Cr suffix to mirror the per-row running balance
-          below (was always rendered as a signed number, which contradicted
-          the abs+Dr/Cr convention on each line). */}
+      {/* Stats — compact currency to match the rest of the app. What was
+          billed, not what is owed: the app keeps no payments, and "Dr
+          (receivable)" counted bills paid by bank as owed (C-08). */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
           { label: "Invoices", value: filtered.length.toLocaleString("en-IN"), full: `${filtered.length} invoices`, color: "text-chart-1" },
           { label: "Outward", value: formatCompactCurrency(totalOutward), full: formatCurrency(totalOutward), color: "text-success" },
           { label: "Inward", value: formatCompactCurrency(totalInward), full: formatCurrency(totalInward), color: "text-warning" },
           {
-            label: "Net",
-            value: `${formatCompactCurrency(Math.abs(netAmount))} ${netAmount >= 0 ? "Dr" : "Cr"}`,
-            full: `${formatCurrency(Math.abs(netAmount))} ${netAmount >= 0 ? "(receivable)" : "(payable)"}`,
-            color: netAmount >= 0 ? "text-success" : "text-destructive",
+            label: "Net billed",
+            value: `${netAmount < 0 ? "−" : ""}${formatCompactCurrency(Math.abs(netAmount))}`,
+            full: `Sales less purchases: ${netAmount < 0 ? "−" : ""}${formatCurrency(Math.abs(netAmount))}`,
+            color: "text-foreground",
           },
         ].map((s) => (
           <div key={s.label} className="elevated-card rounded-2xl p-4" title={s.full}>
@@ -148,6 +160,8 @@ export default function CustomerStatement() {
           </div>
         ))}
       </div>
+
+      <p className="text-[11px] text-muted-foreground -mt-2">Amounts billed. The app keeps no payments, so a bill paid by bank or cash still counts here.</p>
 
       {/* Transactions */}
       <div className="elevated-card rounded-2xl overflow-hidden">
@@ -173,9 +187,9 @@ export default function CustomerStatement() {
                   {/* Running balance — the entire point of a statement.
                       Was hidden on mobile before. */}
                   <div className="mt-1.5 flex items-center justify-between text-[11px]">
-                    <span className="text-muted-foreground">Balance after</span>
-                    <span className={cn("font-semibold tabular-nums", runningBalance >= 0 ? "text-success" : "text-destructive")}>
-                      {formatCurrency(Math.abs(runningBalance))} <span className="text-[10px] font-normal text-muted-foreground">{runningBalance >= 0 ? "Dr" : "Cr"}</span>
+                    <span className="text-muted-foreground">Running total</span>
+                    <span className="font-semibold tabular-nums text-foreground">
+                      {signedCurrency(runningBalance)}
                     </span>
                   </div>
                 </Link>
@@ -185,14 +199,14 @@ export default function CustomerStatement() {
               <div className="p-8 text-center text-sm text-muted-foreground">
                 <Receipt className="w-8 h-8 mx-auto mb-2 opacity-30" />
                 <p className="font-medium text-foreground/70">No invoices in this period</p>
-                <button onClick={() => { setStartDate(`${_fyStartYear}-04-01`); setEndDate(`${_fyStartYear + 1}-03-31`); setBizFilter("all"); }} className="mt-2 text-[12px] text-primary hover:underline font-medium">Reset filters</button>
+                <button onClick={() => { setStartDate(`${fyStartYear}-04-01`); setEndDate(`${fyStartYear + 1}-03-31`); setBizFilter("all"); }} className="mt-2 text-[12px] text-primary hover:underline font-medium">Reset filters</button>
               </div>
             )}
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="table-premium w-full">
-              <thead><tr>{["#", "Invoice", "Date", "Business", "Type", "Total", "Balance"].map((h) => <th key={h} className="text-[11px]">{h}</th>)}</tr></thead>
+              <thead><tr>{["#", "Invoice", "Date", "Business", "Type", "Total", "Running total"].map((h) => <th key={h} className="text-[11px]">{h}</th>)}</tr></thead>
               <tbody>
                 {(() => { let rb = 0; return sortedFiltered.map((inv, idx) => {
                   rb += inv.type === "OUTWARD" ? inv.total : -inv.total;
@@ -204,7 +218,7 @@ export default function CustomerStatement() {
                       <td className="text-[13px]">{inv.businessName}</td>
                       <td><span className={cn("premium-badge text-[10px]", inv.type === "OUTWARD" ? "bg-success/10 text-success" : "bg-warning/10 text-warning")}>{inv.type}</span></td>
                       <td className="tabular-nums text-[13px] font-semibold">{formatCurrency(inv.total)}</td>
-                      <td className={cn("tabular-nums text-[13px] font-bold", rb >= 0 ? "text-success" : "text-destructive")}>{formatCurrency(Math.abs(rb))} <span className="text-[10px] font-normal text-muted-foreground">{rb >= 0 ? "Dr" : "Cr"}</span></td>
+                      <td className="tabular-nums text-[13px] font-bold text-foreground">{signedCurrency(rb)}</td>
                     </tr>
                   );
                 }); })()}
@@ -212,7 +226,7 @@ export default function CustomerStatement() {
                   <tr><td colSpan={7} className="text-center py-12 text-muted-foreground">
                     <Receipt className="w-8 h-8 mx-auto mb-2 opacity-30" />
                     <p className="text-sm font-medium text-foreground/70">No invoices in this period</p>
-                    <button onClick={() => { setStartDate(`${_fyStartYear}-04-01`); setEndDate(`${_fyStartYear + 1}-03-31`); setBizFilter("all"); }} className="mt-2 text-[12px] text-primary hover:underline font-medium">Reset filters</button>
+                    <button onClick={() => { setStartDate(`${fyStartYear}-04-01`); setEndDate(`${fyStartYear + 1}-03-31`); setBizFilter("all"); }} className="mt-2 text-[12px] text-primary hover:underline font-medium">Reset filters</button>
                   </td></tr>
                 )}
               </tbody>
