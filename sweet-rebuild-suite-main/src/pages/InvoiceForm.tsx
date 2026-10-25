@@ -206,6 +206,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         });
         if (form.date) params.set("invoice_date", form.date);
         if (mode === "edit" && id) params.set("exclude_id", id);
+        // Two suppliers may both number a bill "1": a purchase repeats only from its own supplier.
+        if (form.type === "INWARD" && form.customerId) params.set("customer_id", form.customerId);
         const res = await api.get<any>(`invoices/check_duplicate/?${params.toString()}`);
         if (res.data?.exists) {
           setWarnings(w => ({ ...w, invoiceNumber: res.data.message }));
@@ -215,7 +217,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       } catch {}
     }, 500);
     return () => clearTimeout(t);
-  }, [form.invoiceNumber, form.businessId, form.type, form.date, mode, id]);
+  }, [form.invoiceNumber, form.businessId, form.type, form.date, form.customerId, mode, id]);
 
   // Date validation, on calendar dates (M20): as Date objects 31 March read as
   // outside the FY in IST, and today before 05:30 as in the future.
