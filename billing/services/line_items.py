@@ -9,7 +9,8 @@ mechanism behind A3, A7 and A11.
 
 There is now one contract:
 
-* direction comes from ``is_interstate(invoice.business, invoice.customer)``;
+* direction comes from ``supply_interstate(invoice)``: the sale's own place of
+  supply when it records one, else the buyer's State against the firm's;
 * the rate goes through the slab allowlist (``normalize_rate``), so a stray
   percent or a pre-fix ``0.25`` cannot bill 25%;
 * ``source="form"`` trusts the client's tax-inclusive ``amount`` (checked
@@ -34,10 +35,10 @@ from billing.tax_rules import (
     check_line_figures,
     check_line_money,
     check_tax_rate,
-    is_interstate,
     normalize_rate,
     normalize_tax_heads,
     split_tax,
+    supply_interstate,
     to_paise,
     within_weight_rounding,
 )
@@ -78,7 +79,7 @@ def build_line_items(
     """
     from billing.models import LineItem  # models imports this module's helper
 
-    interstate = is_interstate(invoice.business, invoice.customer)
+    interstate = supply_interstate(invoice)
     workspace_id = getattr(invoice, "workspace_id", None) or 1
     lines: list = []
     total = ZERO

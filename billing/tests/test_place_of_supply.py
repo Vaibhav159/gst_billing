@@ -1,0 +1,182 @@
+"""Place of supply on a sale (B-05, C-11).
+
+Goods handed over at the counter are supplied in the shop's State (IGST Act
+s.10(1)), so a walk-in from another State pays CGST + SGST; IGST is for goods
+sent to another State. Each sale records its place of supply as a 2-digit State
+code. Bills from before it was recorded, and paths that don't send it, follow
+the buyer's State as before.
+"""
+
+from decimal import Decimal as D
+from io import StringIO
+from types import SimpleNamespace
+
+from django.core.management import call_command
+from django.urls import reverse
+
+from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD
+from billing.models import Customer, Invoice, LineItem
+from billing.tax_rules import classify_b2c, supply_direction_known
+from billing.tests.test_base import BaseAPITestCase
+
+
+class PlaceOfSupplyTest(BaseAPITestCase):
+    def setUp(self):
+        super().setUp()
+        # The firm's GSTIN says Chhattisgarh (22); align its State name with it.
+        self.business.state_name = "CHHATTISGARH"
+        self.business.save(update_fields=["state_name"])
+        self.walk_in = Customer.objects.create(workspace_id=1, name="KERALA WALK-IN", state_name="KERALA")
+        self.dealer = Customer.objects.create(
+            workspace_id=1, name="RAJASTHAN DEALER", gst_number="08DDDDD0000D1Z5", state_name="RAJASTHAN")
+        for c in (self.walk_in, self.dealer):
+            c.businesses.add(self.business)
+
+    def _line(self, inter, grams=100):
+        # Silver at Rs 100 a gram and 3%, as the form sends it: Rs 10,000 for 100 g.
+        tax = grams * 3
+        heads = ({"cgst": "0", "sgst": "0", "igst": str(tax)} if inter
+                 else {"cgst": str(tax / 2), "sgst": str(tax / 2), "igst": "0"})
+        return {"product_name": "Silver", "hsn_code": "711311", "gst_tax_rate": "0.03", "quantity": str(grams),
+                "rate": "100", "unit": "gms", "amount": str(grams * 100 + tax), **heads}
+
+    def _sell(self, customer, number, pos=None, inter=False, date="2026-07-15", grams=100):
+        payload = {"business": self.business.id, "customer": customer.id, "invoice_number": number,
+                   "invoice_date": date, "type_of_invoice": INVOICE_TYPE_OUTWARD,
+                   "line_items": [self._line(inter, grams)]}
+        if pos is not None:
+            payload["place_of_supply"] = pos
+        return self.client.post(reverse("invoice-list"), payload, format="json")
+
+    def _heads(self, number):
+        li = LineItem.objects.get(invoice__invoice_number=number)
+        return li.cgst, li.sgst, li.igst
+
+    def test_a_walk_in_from_another_state_bought_at_the_counter_pays_cgst_and_sgst(self):
+        r = self._sell(self.walk_in, "P-1", pos="22")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(self._heads("P-1"), (D("150"), D("150"), D("0")))
+        inv = Invoice.objects.get(invoice_number="P-1")
+        self.assertEqual(inv.place_of_supply, "22")
+        self.assertFalse(inv.is_igst_applicable)
+
+    def test_goods_sent_to_a_dealer_in_another_state_pay_igst(self):
+        r = self._sell(self.dealer, "P-2", pos="08", inter=True)
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(self._heads("P-2"), (D("0"), D("0"), D("300")))
+        self.assertTrue(Invoice.objects.get(invoice_number="P-2").is_igst_applicable)
+
+    def test_a_bill_without_one_follows_the_buyers_state_as_before(self):
+        r = self._sell(self.walk_in, "P-3", inter=True)
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(self._heads("P-3"), (D("0"), D("0"), D("300")))
+        self.assertEqual(Invoice.objects.get(invoice_number="P-3").place_of_supply, "")
+
+    def test_a_code_that_is_no_state_is_refused(self):
+        for bad in ("99", "XX", "8", "028"):
+            r = self._sell(self.walk_in, f"P-BAD-{bad}", pos=bad)
+            self.assertEqual(r.status_code, 400, bad)
+            self.assertIn("place_of_supply", r.data)
+
+    def test_an_edit_can_move_a_sale_to_the_counter(self):
+        self._sell(self.walk_in, "P-4", inter=True)
+        inv = Invoice.objects.get(invoice_number="P-4")
+        r = self.client.post(reverse("invoice-update-line-items", args=[inv.id]),
+                             {"invoice": {"place_of_supply": "22"}, "line_items": [self._line(False)]}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self._heads("P-4"), (D("150"), D("150"), D("0")))
+        self.assertEqual(Invoice.objects.get(pk=inv.pk).place_of_supply, "22")
+
+    def test_an_edit_refuses_a_code_that_is_no_state(self):
+        self._sell(self.walk_in, "P-5", pos="22")
+        inv = Invoice.objects.get(invoice_number="P-5")
+        r = self.client.post(reverse("invoice-update-line-items", args=[inv.id]),
+                             {"invoice": {"place_of_supply": "99"}, "line_items": [self._line(False)]}, format="json")
+        self.assertEqual(r.status_code, 400, r.data)
+
+    def _gstr1(self):
+        r = self.client.get(reverse("invoice-gstr1-portal-json"), {"business_id": self.business.id, "month": 7, "year": 2026})
+        self.assertEqual(r.status_code, 200, r.data)
+        return r.data["file"]
+
+    def test_gstr1_files_a_counter_sale_as_a_local_b2cs_row(self):
+        self._sell(self.walk_in, "P-6", pos="22")
+        rows = self._gstr1()["b2cs"]
+        self.assertEqual([(row["sply_ty"], row["pos"]) for row in rows], [("INTRA", "22")])
+
+    def test_gstr1_files_a_big_sale_sent_to_another_state_in_b2cl(self):
+        # Rs 2 lakh of silver sent to the walk-in's home State.
+        self.assertEqual(self._sell(self.walk_in, "P-13", pos="32", inter=True, grams=2000).status_code, 201)
+        file = self._gstr1()
+        self.assertEqual([(row["pos"], [i["inum"] for i in row["inv"]]) for row in file["b2cl"]], [("32", ["P-13"])])
+        self.assertEqual(file.get("b2cs", []), [])
+
+    def test_gstr1_files_a_dealer_served_at_the_counter_with_the_shops_state(self):
+        self._sell(self.dealer, "P-7", pos="22")
+        self.assertEqual(self._heads("P-7"), (D("150"), D("150"), D("0")))
+        inv = self._gstr1()["b2b"][0]["inv"][0]
+        self.assertEqual(inv["pos"], "22")
+
+    def test_the_shared_rule_names_the_dealers_place_as_the_sales(self):
+        self._sell(self.dealer, "P-14", pos="22")
+        inv = Invoice.objects.get(invoice_number="P-14")
+        self.assertEqual(classify_b2c(self.business, inv), ("b2b", None, "22", False))
+
+    def test_the_gstr_export_files_the_dealers_counter_sale_with_the_shops_state(self):
+        self._sell(self.dealer, "P-12", pos="22")
+        r = self.client.get(reverse("invoice-gstr-export"))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([i["pos"] for row in r.data["gstr1"]["b2b"] for i in row["inv"] if i["inum"] == "P-12"], ["22"])
+
+    def test_a_purchase_keeps_the_suppliers_state_against_the_firms(self):
+        # The control is a sale's: for a purchase the supplier's State decides, as before.
+        r = self.client.post(reverse("invoice-list"), {
+            "business": self.business.id, "customer": self.dealer.id, "invoice_number": "BUY-1",
+            "invoice_date": "2026-07-15", "type_of_invoice": INVOICE_TYPE_INWARD, "place_of_supply": "22",
+            "line_items": [self._line(True)]}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(self._heads("BUY-1"), (D("0"), D("0"), D("300")))
+
+    def test_a_place_changed_alone_refiles_the_heads(self):
+        # A header PATCH, the admin or undo can change the place by itself; the lines follow it, as they
+        # follow a new buyer.
+        self._sell(self.walk_in, "P-8", inter=True)
+        inv = Invoice.objects.get(invoice_number="P-8")
+        r = self.client.patch(reverse("invoice-detail", args=[inv.id]), {"place_of_supply": "22"}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self._heads("P-8"), (D("150"), D("150"), D("0")))
+        self.assertEqual(Invoice.objects.get(pk=inv.pk).total_amount, D("10300"))
+
+    def test_a_recorded_place_says_where_the_supply_goes_when_the_buyer_cannot(self):
+        # Moved to a buyer of no known State, a sale that records its place is still re-filed by it.
+        nowhere = Customer.objects.create(workspace_id=1, name="NO STATE")
+        nowhere.businesses.add(self.business)
+        self._sell(self.walk_in, "P-9", pos="08", inter=True)
+        inv = Invoice.objects.get(invoice_number="P-9")
+        LineItem.objects.filter(invoice=inv).update(cgst=D("150"), sgst=D("150"), igst=D("0"))
+        r = self.client.patch(reverse("invoice-detail", args=[inv.id]), {"customer": nowhere.id}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self._heads("P-9"), (D("0"), D("0"), D("300")))
+
+    def test_a_place_against_a_firm_of_no_known_state_says_nothing(self):
+        firm = SimpleNamespace(gst_number="", state_name="")
+        sale = SimpleNamespace(type_of_invoice=INVOICE_TYPE_OUTWARD, place_of_supply="08", business=firm,
+                               customer=self.dealer)
+        self.assertFalse(supply_direction_known(sale))
+
+    def _command(self, name):
+        out = StringIO()
+        call_command(name, stdout=out)
+        return out.getvalue()
+
+    def test_the_head_repair_leaves_a_counter_sale_as_it_is(self):
+        self._sell(self.walk_in, "P-10", pos="22")
+        self.assertIn("No mis-filed tax heads found.", self._command("fix_tax_heads"))
+
+    def test_the_placeholder_report_goes_by_the_place(self):
+        na = Customer.objects.create(workspace_id=1, name="KERALA NA", gst_number="NA", state_name="KERALA")
+        na.businesses.add(self.business)
+        self.assertEqual(self._sell(na, "P-11", pos="22").status_code, 201)
+        out = self._command("fix_placeholder_gstins")
+        self.assertIn("KERALA NA", out)
+        self.assertNotIn("under the other head", out)

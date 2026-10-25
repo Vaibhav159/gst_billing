@@ -16,7 +16,15 @@ from django.utils import timezone
 from rest_framework.response import Response
 
 from billing.models import Business, Invoice, LineItem
-from billing.tax_rules import HEADS, classify_b2c, clean_gstin, gstin_problem, rate_as_percent, utilise_by_month
+from billing.tax_rules import (
+    HEADS,
+    classify_b2c,
+    clean_gstin,
+    gstin_problem,
+    rate_as_percent,
+    recorded_place_of_supply,
+    utilise_by_month,
+)
 
 TWO_PLACES = Decimal("0.01")
 
@@ -480,7 +488,7 @@ def gstr_export(view, request):
             "inum": inv.invoice_number,
             "idt": inv.invoice_date.strftime("%d-%m-%Y") if inv.invoice_date else "",
             "val": float(inv.total_amount),
-            "pos": cust_gst[:2],
+            "pos": recorded_place_of_supply(inv) or cust_gst[:2],
             "rchrg": "N",
             "inv_typ": "R",
             "itms": inv_items,
@@ -751,7 +759,7 @@ def gstr1_portal_json(view, request):
             ]
             b2b_data.setdefault(cust_gstin, {"ctin": cust_gstin, "inv": []})["inv"].append({
                 "inum": inv.invoice_number, "idt": idt, "val": val,
-                "pos": cust_gstin[:2], "rchrg": "N", "inv_typ": "R", "itms": itms,
+                "pos": recorded_place_of_supply(inv) or cust_gstin[:2], "rchrg": "N", "inv_typ": "R", "itms": itms,
             })
             counts["b2b"] += 1
             continue

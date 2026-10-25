@@ -24,7 +24,7 @@ from django.db import transaction
 
 from billing.management.commands._repair import fresh_lines, invalidate, log_repair
 from billing.models import Invoice, LineItem
-from billing.tax_rules import is_interstate, normalize_tax_heads
+from billing.tax_rules import normalize_tax_heads, supply_interstate
 
 
 class Command(BaseCommand):
@@ -49,7 +49,8 @@ class Command(BaseCommand):
 
         wrong = []
         for inv in qs:
-            interstate = is_interstate(inv.business, inv.customer)
+            # The sale's own place of supply when it records one (B-05).
+            interstate = supply_interstate(inv)
             for li in inv.lineitem_set.all():
                 total = (li.cgst or 0) + (li.sgst or 0) + (li.igst or 0)
                 if total == 0:

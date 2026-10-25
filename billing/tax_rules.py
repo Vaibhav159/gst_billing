@@ -149,6 +149,45 @@ def direction_known(business, customer):
     return bool(state_code(business) and state_code(customer))
 
 
+def recorded_place_of_supply(invoice):
+    """A sale's own place of supply (B-05), or "" when it records none.
+
+    Only a sale's: for a purchase, the supplier's State against the firm's
+    decides, as before.
+    """
+    from billing.constants import INVOICE_TYPE_OUTWARD
+
+    if getattr(invoice, "type_of_invoice", "") != INVOICE_TYPE_OUTWARD:
+        return ""
+    return (getattr(invoice, "place_of_supply", "") or "").strip()
+
+
+def supply_interstate(invoice):
+    """Whether an invoice's supply crosses State lines (IGST), else CGST + SGST.
+
+    A sale that records its place of supply (B-05) goes by it: goods handed
+    over at the counter are supplied in the shop's State whatever the buyer's
+    home State (IGST Act s.10(1)), so a walk-in from Kerala pays CGST + SGST.
+    Otherwise, as before, the buyer's State against the firm's.
+    """
+    pos = recorded_place_of_supply(invoice)
+    if pos:
+        firm = state_code(invoice.business)
+        return bool(firm) and pos != firm
+    return is_interstate(invoice.business, invoice.customer)
+
+
+def supply_direction_known(invoice):
+    """Whether anything says where an invoice's supply goes.
+
+    A sale's recorded place of supply does, against a firm of known State;
+    otherwise, as direction_known, the firm's State and the buyer's.
+    """
+    if recorded_place_of_supply(invoice):
+        return bool(state_code(invoice.business))
+    return direction_known(invoice.business, invoice.customer)
+
+
 def classify_b2c(business, invoice):
     """Which GSTR-1 table a sale files in, and against which place of supply.
 
@@ -164,8 +203,17 @@ def classify_b2c(business, invoice):
 
     customer = invoice.customer
     cust_gstin = clean_gstin(getattr(customer, "gst_number", ""))
+    pos = recorded_place_of_supply(invoice)
     if cust_gstin:
-        return "b2b", None, cust_gstin[:2], False
+        return "b2b", None, pos or cust_gstin[:2], False
+    if pos:
+        # The sale's own place of supply (B-05): a counter sale to a walk-in
+        # from another State files as a local B2CS row.
+        firm = state_code(business)
+        inter = bool(firm) and pos != firm
+        if inter and (invoice.total_amount or 0) > B2CL_THRESHOLD:
+            return "b2cl", True, pos, False
+        return "b2cs", inter, pos, False
 
     inter = is_interstate(business, customer)
     cust_pos = state_code(customer)

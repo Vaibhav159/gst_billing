@@ -28,11 +28,11 @@ from billing.constants import (
     UNIT_GMS,
 )
 from billing.tax_rules import (
-    direction_known,
-    is_interstate,
     normalize_state_name,
     normalize_tax_heads,
     rate_as_percent,
+    supply_direction_known,
+    supply_interstate,
 )
 
 
@@ -296,6 +296,17 @@ class Invoice(AbstractBaseModel):
         verbose_name="Payment Mode",
         help_text="How the invoice was settled; blank = not recorded.",
     )
+    # A sale's place of supply as a 2-digit State code (B-05): the shop's State
+    # for goods handed over at the counter, the buyer's when they are sent.
+    # Blank on bills from before it was recorded, which follow the buyer's
+    # State as they always did.
+    place_of_supply = models.CharField(
+        max_length=2,
+        blank=True,
+        default="",
+        verbose_name="Place of Supply",
+        help_text="2-digit State code where a sale is supplied; blank = the buyer's State.",
+    )
 
     # Source image — primarily populated by AI Import (the original
     # invoice photo the user uploaded for extraction) so we have an
@@ -372,13 +383,15 @@ class Invoice(AbstractBaseModel):
         loaded = instance.__dict__
         if "business_id" in loaded and "customer_id" in loaded:
             instance._loaded_parties = (loaded["business_id"], loaded["customer_id"])
+        if "place_of_supply" in loaded:
+            instance._loaded_place = loaded["place_of_supply"]
         return instance
 
     def _follow_parties(self):
-        """The lines follow a new firm or customer.
+        """The lines follow a new firm, customer or place of supply.
 
         A header PATCH, the Django admin and undo all change the parties
-        without touching the lines. Each line now names the invoice's customer
+        without touching the lines, and the place of supply (B-05) with them. Each line now names the invoice's customer
         (H6: a line left on the old one was deleted with it). Its heads are
         re-filed for the new direction (M14: a sale moved to an out-of-state
         buyer stayed CGST+SGST), totals unchanged; when nothing says where the
@@ -386,8 +399,8 @@ class Invoice(AbstractBaseModel):
         heads for an unknown direction. save(), not update(), so cacheops
         drops the cached lines.
         """
-        known = direction_known(self.business, self.customer)
-        interstate = is_interstate(self.business, self.customer)
+        known = supply_direction_known(self)
+        interstate = supply_interstate(self)
         for li in self.lineitem_set.all():
             changed = []
             if li.customer_id != self.customer_id:
@@ -418,8 +431,11 @@ class Invoice(AbstractBaseModel):
         loaded = getattr(self, "_loaded_parties", None)
         # As text: an id assigned from a request ("5") is the 5 loaded, not a move.
         moved = bool(self.pk) and loaded is not None and tuple(map(str, loaded)) != tuple(map(str, parties))
+        loaded_place = getattr(self, "_loaded_place", None)
+        moved = moved or (bool(self.pk) and loaded_place is not None and loaded_place != self.place_of_supply)
         super().save(*args, **kwargs)
         self._loaded_parties = parties
+        self._loaded_place = self.place_of_supply
         if moved:
             self._follow_parties()
 
@@ -434,9 +450,10 @@ class Invoice(AbstractBaseModel):
 
         Delegates to the shared rule, which falls back to state_name for
         unregistered parties. The invoice form and the inward-bill service
-        already used it; this makes the property agree with them.
+        already used it; this makes the property agree with them. A sale that
+        records its place of supply goes by it (B-05).
         """
-        return is_interstate(self.business, self.customer)
+        return supply_interstate(self)
 
     @classmethod
     def get_next_invoice_number(cls, business_id):
