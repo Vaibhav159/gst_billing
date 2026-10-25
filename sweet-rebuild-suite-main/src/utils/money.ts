@@ -23,10 +23,27 @@ export function round2(value: number): number {
 
 /**
  * A line's taxable value as stored: its amount less its tax, to the paisa (B-28). Weight × rate worked out again
- * misses it: a document's line keeps the document's taxable (B-12), and 62,304.1875 isn't the stored 62,304.19.
+ * misses it: a document's line keeps the document's taxable (B-12), and 62,304.1875 isn't the stored 62,304.19. Two
+ * lines hold it elsewhere: a GSTR-2A purchase, one lot whose amount carries the supplier's rounding, is its rate; a
+ * line kept with no amount, from before amounts were, is weight × rate. Mirrors billing/tax_rules.line_taxable.
+ *
+ * The arithmetic is in whole thousandths, the columns' three places, as the server's Decimals are exact: in floats
+ * 29.005 less 0.84 is 28.16499…, which rounds to 28.16 where the return files 28.17.
  */
-export function lineTaxable(line: { amount?: number; cgst?: number; sgst?: number; igst?: number }): number {
-  return round2((line.amount || 0) - (line.cgst || 0) - (line.sgst || 0) - (line.igst || 0));
+export function lineTaxable(line: { amount?: number; cgst?: number; sgst?: number; igst?: number; qty?: number; rate?: number; unit?: string }): number {
+  if (line.unit === "lot" && line.qty === 1) return round2(line.rate || 0);
+  if (!line.amount) {
+    // Thousandths times thousandths are millionths; BigInt keeps the product whole at any size.
+    const millionths = BigInt(thousandths(line.qty)) * BigInt(thousandths(line.rate));
+    const paise = ((millionths < 0n ? -millionths : millionths) + 5000n) / 10000n;
+    return Number(millionths < 0n ? -paise : paise) / 100;
+  }
+  return round2((thousandths(line.amount) - thousandths(line.cgst) - thousandths(line.sgst) - thousandths(line.igst)) / 1000);
+}
+
+/** A stored figure in whole thousandths: 29.005 is 29005, though 29.005 × 1000 is 29004.99… as floats. */
+function thousandths(n?: number): number {
+  return Math.round((n || 0) * 1000);
 }
 
 /**

@@ -31,7 +31,8 @@ describe("generateStatementPDF", () => {
     generateStatementPDF(opts);
     expect(drawn.filter((d) => /\b(Dr|Cr)\b/.test(d.text))).toEqual([]);
     expect(drawn.map((d) => d.text)).toContain("Net billed (sales less purchases)");
-    expect(drawn.map((d) => d.text)).toContain("Amounts billed; payments aren't recorded here.");
+    // It goes to the customer (review of G6): not "your payment wasn't recorded".
+    expect(drawn.map((d) => d.text)).toContain("Bills issued; payments aren't shown, so this isn't a statement of dues.");
   });
 
   it("keeps each figure in a column of its own", () => {

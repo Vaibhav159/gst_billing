@@ -3,6 +3,7 @@ import { useState, useMemo, useEffect } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import { formatCurrency, formatCompactCurrency, formatChartK } from "@/utils/mockData";
 import { useBusinesses, useCustomers, useDashboardStats, mapDjangoInvoice, fetchAllPages } from "@/hooks/useDataStore";
+import { everyCustomer } from "@/utils/everyCustomer";
 import type { InvoiceFilters } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { Download, FileSpreadsheet, ExternalLink, TrendingUp, Receipt, ArrowUpRight, ArrowDownLeft, BarChart3, PieChart, FileText, Database, FileDown, Loader2, Package, Clock, Users } from "lucide-react";
@@ -41,11 +42,13 @@ export default function Reports() {
   const [bizFilter, setBizFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const { items: businesses } = useBusinesses();
-  const { items: customers } = useCustomers();
-  // Each download names the firm, the period and what it holds (C-17).
+  const { items: customers, hasMore: moreCustomers } = useCustomers();
+  // Each download names the firm, the period and what it holds (C-17), sales or purchases only included: the two
+  // had one name (review of G6).
   const fileName = (kind: string, ext: string) => exportFileName(
     bizFilter === "all" ? null : businesses.find((b) => String(b.id) === bizFilter)?.name,
-    format(startDate, "yyyy-MM-dd"), format(endDate, "yyyy-MM-dd"), kind, ext);
+    format(startDate, "yyyy-MM-dd"), format(endDate, "yyyy-MM-dd"),
+    ({ OUTWARD: `${kind}-sales`, INWARD: `${kind}-purchases` } as Record<string, string>)[typeFilter] ?? kind, ext);
 
   // ─── Server-side stats for accurate totals ───
   const statsFilters: InvoiceFilters = useMemo(() => ({
@@ -221,16 +224,21 @@ export default function Reports() {
     try { localStorage.setItem("gst_export_split_pref", v ? "1" : "0"); } catch { /* private mode */ }
   };
 
-  const handleConfirmDownload = () => {
-    if (!previewInvoices) return;
+  const [preparingExcel, setPreparingExcel] = useState(false);
+  const handleConfirmDownload = async () => {
+    if (!previewInvoices || preparingExcel) return;
     const filename = fileName("GST-report", "xlsx");
+    setPreparingExcel(true);
     try {
-      downloadReportExcel({ invoices: previewInvoices, businesses, customers }, filename, { includePayment: includeSplit });
+      const all = await everyCustomer(customers, !!moreCustomers);
+      downloadReportExcel({ invoices: previewInvoices, businesses, customers: all }, filename, { includePayment: includeSplit });
     } catch (e) {
       // It made no file and no message (C-10).
       logger.error("Excel export failed", e);
       toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
       return;
+    } finally {
+      setPreparingExcel(false);
     }
     setShowPreview(false);
     // Log to audit: the file, which names the firm and the period, not the year picked (C-17).
@@ -517,8 +525,9 @@ export default function Reports() {
         businesses={businesses}
         customers={customers}
         onDownload={handleConfirmDownload}
+        preparing={preparingExcel}
         onClose={() => setShowPreview(false)}
-        filename={`GST Report ${selectedFY}.xlsx`}
+        filename={fileName("GST-report", "xlsx")}
         splitChecked={includeSplit}
         onSplitChange={toggleSplit}
       />

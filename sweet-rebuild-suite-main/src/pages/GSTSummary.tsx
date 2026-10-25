@@ -5,6 +5,7 @@ import { format } from "date-fns";
 import { formatCompactCurrency, formatChartK, formatDate } from "@/utils/mockData";
 import { fetchAllPages, useBusinesses } from "@/hooks/useDataStore";
 import { exportFileName } from "@/utils/pdfFileName";
+import { fyMonthBounds } from "@/utils/localDate";
 import { STATE_CODES } from "@/utils/taxRules";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
@@ -276,6 +277,10 @@ export default function GSTSummary() {
   const monthIdx = MONTHS.indexOf(selectedMonth);
 
   const firmName = bizFilter === "all" ? null : businesses.find((b) => String(b.id) === bizFilter)?.name;
+  // One name for the portal file, from its button or the CA bundle, the GSTIN kept: a CA tells clients apart by it
+  // (review of G6).
+  const portalFileName = (from: string, to: string, gstin?: string) =>
+    exportFileName(firmName, from, to, gstin ? `GSTR1-portal-${gstin}` : "GSTR1-portal", "json");
   const { startDate, endDate } = useMemo(() => {
     if (useCustomRange) {
       return { startDate: format(customStart, "yyyy-MM-dd"), endDate: format(customEnd, "yyyy-MM-dd") };
@@ -463,7 +468,8 @@ export default function GSTSummary() {
       const blob = new Blob([JSON.stringify(file)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
-      a.href = url; a.download = `GSTR1_${meta.gstin}_${meta.fp}.json`; a.click();
+      const { start, end } = fyMonthBounds(fyStart, m);
+      a.href = url; a.download = portalFileName(start, end, meta.gstin); a.click();
       URL.revokeObjectURL(url);
       const c = meta.invoice_counts;
       const issues = (meta.skipped?.length || 0) + (meta.warnings?.length || 0);
@@ -537,7 +543,7 @@ export default function GSTSummary() {
       };
       const portal = await api.get<any>(`invoices/gstr1-portal-json/?business_id=${bizFilter}&month=${lockM}&year=${lockY}`);
       // Named alike, as the summary CSV (C-17).
-      dl(portal.data.file, exportFileName(firmName, startDate, endDate, "GSTR1-portal", "json"));
+      dl(portal.data.file, portalFileName(startDate, endDate, portal.data.meta?.gstin));
       const params = new URLSearchParams({ start_date: startDate, end_date: endDate, business_id: String(bizFilter) });
       const ex = await api.get<any>(`invoices/gstr_export/?${params.toString()}`);
       dl(ex.data.gstr3b, exportFileName(firmName, startDate, endDate, "GSTR3B", "json"));

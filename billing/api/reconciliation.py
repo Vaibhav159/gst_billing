@@ -8,6 +8,7 @@ from rest_framework.views import APIView
 
 from billing.models import Invoice
 from billing.reconciliation import QUARTER_LABELS, fy_bounds, payment_split, reconcile
+from billing.tax_rules import line_taxable
 
 from .permissions import RoleBasedPermission
 
@@ -27,7 +28,8 @@ def _rows(qs):
             "total_amount": inv.total_amount or 0,
             "lines": [
                 {
-                    "taxable": (li.quantity or 0) * (li.rate or 0),
+                    # As stored, as every return reads it (review of G6).
+                    "taxable": line_taxable(li),
                     "cgst": li.cgst or 0,
                     "sgst": li.sgst or 0,
                     "igst": li.igst or 0,

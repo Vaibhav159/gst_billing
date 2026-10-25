@@ -98,5 +98,8 @@ describe("CustomerStatement's PDF (C-17)", () => {
     const row = screen.getAllByRole("row").find((r) => within(r).queryByText("49"))!;
     expect(within(row).getByText("₹4,47,606.71")).toBeInTheDocument();
     expect(within(row).getByText("₹7,47,606.71")).toBeInTheDocument();
+    // Sale or Purchase, as the PDF says (review of G6), not OUTWARD.
+    expect(within(row).getByText("Sale")).toBeInTheDocument();
+    expect(within(row).queryByText("OUTWARD")).toBeNull();
   });
 });

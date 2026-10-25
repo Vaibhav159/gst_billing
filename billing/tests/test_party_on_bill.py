@@ -532,7 +532,7 @@ class MergeTest(PartyBase):
 
     def test_a_target_takes_a_gstin_its_pan_has(self):
         source = Customer.objects.create(name="SHREE GEMS", gst_number="27EEEEE0000E1Z5", state_name="MAHARASHTRA")
-        target = Customer.objects.create(name="Shree Gems", pan_number=" eeeee0000e", state_name="MAHARASHTRA")
+        target = Customer.objects.create(name="Shree Gems", pan_number="eeeee0000e", state_name="MAHARASHTRA")  # a PAN is 10 characters on Postgres
         self._merge(source, target, confirm=True)
         target.refresh_from_db()
         self.assertEqual(target.gst_number, "27EEEEE0000E1Z5")

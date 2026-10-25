@@ -16,6 +16,8 @@ interface SearchableSelectProps {
   className?: string;
   // Told what is typed, for a page whose options are only some of them to ask its server for more (B-08).
   onSearch?: (text: string) => void;
+  // What an empty list says, while that page asks or when it couldn't (review of G6).
+  emptyText?: string;
 }
 
 export default function SearchableSelect({
@@ -25,6 +27,7 @@ export default function SearchableSelect({
   placeholder = "Search...",
   className,
   onSearch,
+  emptyText = "No results found",
 }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -159,7 +162,7 @@ export default function SearchableSelect({
           {/* Options list */}
           <div ref={listRef} className="max-h-48 overflow-y-auto py-1" style={{ scrollbarWidth: "thin" }}>
             {filtered.length === 0 ? (
-              <div className="px-3 py-4 text-center text-[12px] text-muted-foreground">No results found</div>
+              <div className="px-3 py-4 text-center text-[12px] text-muted-foreground">{emptyText}</div>
             ) : (
               filtered.map((opt, idx) => (
                 <div

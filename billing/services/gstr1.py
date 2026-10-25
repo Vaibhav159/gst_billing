@@ -24,6 +24,8 @@ from billing.tax_rules import (
     credit_chain,
     gstin_problem,
     hsn_problem,
+    line_taxable,
+    line_taxable_expr,
     rate_as_percent,
     recorded_place_of_supply,
     state_code,
@@ -194,7 +196,7 @@ def gst_summary(view, request):
         items
         .values("invoice__type_of_invoice", "gst_tax_rate")
         .annotate(
-            taxable=Coalesce(Sum(F("quantity") * F("rate")), Decimal("0")),
+            taxable=Coalesce(Sum(line_taxable_expr()), Decimal("0")),
             cgst=Coalesce(Sum("cgst"), Decimal("0")),
             sgst=Coalesce(Sum("sgst"), Decimal("0")),
             igst=Coalesce(Sum("igst"), Decimal("0")),
@@ -229,7 +231,7 @@ def gst_summary(view, request):
         .filter(invoice__type_of_invoice="outward")
         .values("hsn_code")
         .annotate(
-            taxable=Coalesce(Sum(F("quantity") * F("rate")), Decimal("0")),
+            taxable=Coalesce(Sum(line_taxable_expr()), Decimal("0")),
             cgst=Coalesce(Sum("cgst"), Decimal("0")),
             sgst=Coalesce(Sum("sgst"), Decimal("0")),
             igst=Coalesce(Sum("igst"), Decimal("0")),
@@ -529,7 +531,7 @@ def gstr_export(view, request):
             inv_items.append({
                 "num": int(li.id),
                 "itm_det": {
-                    "txval": float(li.quantity * li.rate),
+                    "txval": float(line_taxable(li)),
                     "rt": float(rate_as_percent(li.gst_tax_rate)),
                     "camt": float(li.cgst),
                     "samt": float(li.sgst),
@@ -592,7 +594,7 @@ def gstr_export(view, request):
                     "itms": [{
                         "num": int(li.id),
                         "itm_det": {
-                            "txval": float(li.quantity * li.rate),
+                            "txval": float(line_taxable(li)),
                             "rt": float(rate_as_percent(li.gst_tax_rate)),
                             "iamt": float(li.igst),
                         },
@@ -610,7 +612,7 @@ def gstr_export(view, request):
                 "txval": Decimal("0"), "camt": Decimal("0"),
                 "samt": Decimal("0"), "iamt": Decimal("0"),
             })
-            agg["txval"] += (li.quantity or 0) * (li.rate or 0)
+            agg["txval"] += line_taxable(li)
             agg["camt"] += li.cgst or Decimal("0")
             agg["samt"] += li.sgst or Decimal("0")
             agg["iamt"] += li.igst or Decimal("0")
@@ -640,7 +642,7 @@ def gstr_export(view, request):
             code = li.hsn_code or "0"
             h = tab.setdefault(code, {"hsn_sc": code, "qty": 0, "txval": 0, "camt": 0, "samt": 0, "iamt": 0})
             h["qty"] += float(li.quantity)
-            h["txval"] += float(li.quantity * li.rate)
+            h["txval"] += float(line_taxable(li))
             h["camt"] += float(li.cgst)
             h["samt"] += float(li.sgst)
             h["iamt"] += float(li.igst)
@@ -653,13 +655,13 @@ def gstr_export(view, request):
     inward_items = items_all.filter(invoice__type_of_invoice="inward")
 
     ot = outward_items.aggregate(
-        txval=Coalesce(Sum(F("quantity") * F("rate")), Decimal("0")),
+        txval=Coalesce(Sum(line_taxable_expr()), Decimal("0")),
         cgst=Coalesce(Sum("cgst"), Decimal("0")),
         sgst=Coalesce(Sum("sgst"), Decimal("0")),
         igst=Coalesce(Sum("igst"), Decimal("0")),
     )
     it = inward_items.aggregate(
-        txval=Coalesce(Sum(F("quantity") * F("rate")), Decimal("0")),
+        txval=Coalesce(Sum(line_taxable_expr()), Decimal("0")),
         cgst=Coalesce(Sum("cgst"), Decimal("0")),
         sgst=Coalesce(Sum("sgst"), Decimal("0")),
         igst=Coalesce(Sum("igst"), Decimal("0")),
@@ -692,7 +694,7 @@ def gstr_export(view, request):
     for inv in inward_invoices:
         items = inv.lineitem_set.all()
         total_tax = sum(float(li.cgst + li.sgst + li.igst) for li in items)
-        total_taxable = sum(float(li.quantity * li.rate) for li in items)
+        total_taxable = sum(float(line_taxable(li)) for li in items)
         inward_list.append({
             "invoice_number": inv.invoice_number,
             "invoice_date": inv.invoice_date.strftime("%d-%m-%Y") if inv.invoice_date else "",
@@ -803,7 +805,7 @@ def gstr1_portal_json(view, request):
             rt = rate_pct(li)
             s = agg.setdefault(rt, {"txval": Decimal(0), "camt": Decimal(0),
                                     "samt": Decimal(0), "iamt": Decimal(0)})
-            s["txval"] += (li.quantity or 0) * (li.rate or 0)
+            s["txval"] += line_taxable(li)
             s["camt"] += li.cgst or 0
             s["samt"] += li.sgst or 0
             s["iamt"] += li.igst or 0
@@ -925,7 +927,7 @@ def gstr1_portal_json(view, request):
                 "camt": Decimal(0), "samt": Decimal(0), "iamt": Decimal(0),
             })
             h["qty"] += 0 if service else (li.quantity or 0)
-            h["txval"] += (li.quantity or 0) * (li.rate or 0)
+            h["txval"] += line_taxable(li)
             h["camt"] += li.cgst or 0
             h["samt"] += li.sgst or 0
             h["iamt"] += li.igst or 0

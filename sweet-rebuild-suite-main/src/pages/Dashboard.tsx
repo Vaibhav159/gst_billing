@@ -136,8 +136,9 @@ export default function Dashboard() {
   // The 30 days as the server counts them, asked only once the month proves dry: they were summed from the 5 newest
   // bills by entry time, so 3 Nov showed 2 bills and ₹0 of sales against 10 bills and ₹6.16L held (B-07).
   const last30Range = useMemo(() => {
+    // 30 days, today counted: today less 30 was 31 (review of G6).
     const start = new Date();
-    start.setDate(start.getDate() - 30);
+    start.setDate(start.getDate() - 29);
     return { startDate: toLocalDateString(start), endDate: todayLocal() };
   }, []);
   const { data: last30 } = useDashboardStats({ ...last30Range, businessId: selectedBusiness }, !!statsData && monthCount === 0);
@@ -149,6 +150,8 @@ export default function Dashboard() {
         inward: Number(last30?.totals.inward) || 0,
         monthName: "Last 30 days",
         isTrailing: true,
+        // Nothing shown yet, not zeros, until the 30 days' answer comes (review of G6).
+        pending: !last30,
       };
     }
     return {
@@ -157,6 +160,7 @@ export default function Dashboard() {
       inward: Number(monthMatch.inward_total) || 0,
       monthName: new Date().toLocaleString("en", { month: "long", year: "numeric" }),
       isTrailing: false,
+      pending: false,
     };
   }, [monthMatch, monthCount, last30]);
 
@@ -470,15 +474,15 @@ export default function Dashboard() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <div className="text-center p-3 rounded-xl bg-secondary/20">
             <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground mb-1">Invoices</p>
-            <p className="text-xl font-display font-bold text-foreground"><AnimatedCounter value={thisMonthData.count.toString()} /></p>
+            <p className="text-xl font-display font-bold text-foreground"><AnimatedCounter value={thisMonthData.pending ? "…" : thisMonthData.count.toString()} /></p>
           </div>
           <div className="text-center p-3 rounded-xl bg-success/5 border border-success/10" title={formatCurrency(thisMonthData.outward)}>
             <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground mb-1">Sales</p>
-            <p className="text-xl font-display font-bold text-success tabular-nums"><AnimatedCounter value={formatCompactCurrency(thisMonthData.outward)} /></p>
+            <p className="text-xl font-display font-bold text-success tabular-nums"><AnimatedCounter value={thisMonthData.pending ? "…" : formatCompactCurrency(thisMonthData.outward)} /></p>
           </div>
           <div className="text-center p-3 rounded-xl bg-warning/5 border border-warning/10" title={formatCurrency(thisMonthData.inward)}>
             <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground mb-1">Purchases</p>
-            <p className="text-xl font-display font-bold text-warning tabular-nums"><AnimatedCounter value={formatCompactCurrency(thisMonthData.inward)} /></p>
+            <p className="text-xl font-display font-bold text-warning tabular-nums"><AnimatedCounter value={thisMonthData.pending ? "…" : formatCompactCurrency(thisMonthData.inward)} /></p>
           </div>
           {(() => {
             const due = nextGstDue();

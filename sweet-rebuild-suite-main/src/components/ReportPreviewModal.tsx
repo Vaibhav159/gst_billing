@@ -9,6 +9,8 @@ interface Props {
   businesses: Business[];
   customers: Customer[];
   onDownload: () => void;
+  // While the download gathers what it needs: one click makes one file (review of G6).
+  preparing?: boolean;
   onClose: () => void;
   filename: string;
   /** Optional cash/bank toggle rendered beside Download — the choice is
@@ -37,7 +39,7 @@ interface SectionSums {
    ledger scannable, so every numeric cell goes through this one class. */
 const NUM = "px-3 py-2 text-right tabular-nums whitespace-nowrap";
 
-export default function ReportPreviewModal({ isOpen, invoices, businesses, customers, onDownload, onClose, filename, splitChecked, onSplitChange }: Props) {
+export default function ReportPreviewModal({ isOpen, invoices, businesses, customers, onDownload, onClose, filename, splitChecked, onSplitChange, preparing = false }: Props) {
   const bizMap = useMemo(() => {
     const m: Record<string, Business> = {};
     businesses.forEach(b => (m[b.id] = b));
@@ -124,8 +126,8 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                   Cash/bank split
                 </label>
               )}
-              <button onClick={onDownload} className="premium-btn-primary text-[13px] h-9">
-                <Download className="w-3.5 h-3.5" /> Download Excel
+              <button onClick={onDownload} disabled={preparing} className="premium-btn-primary text-[13px] h-9 disabled:opacity-60">
+                <Download className="w-3.5 h-3.5" /> {preparing ? "Preparing…" : "Download Excel"}
               </button>
               <button
                 onClick={onClose}

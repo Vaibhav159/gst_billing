@@ -36,6 +36,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import MobileFilterSheet from "@/components/mobile/MobileFilterSheet";
 import { shareInvoice } from "@/utils/shareInvoice";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
+import { everyCustomer } from "@/utils/everyCustomer";
 import { narrowPeriod } from "@/utils/periodName";
 
 interface OutletCtx { selectedFY: string }
@@ -48,7 +49,7 @@ export default function InvoiceList() {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const { items: businesses } = useBusinesses();
-  const { items: customers } = useCustomers();
+  const { items: customers, hasMore: moreCustomers } = useCustomers();
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 400);
   const [bizFilter, setBizFilter] = useState("all");
@@ -462,7 +463,9 @@ export default function InvoiceList() {
                   return;
                 }
                 try {
-                  downloadReportExcel({ invoices: all, businesses, customers }, `GST Invoices ${narrowPeriod(apiFilters) ?? apiFilters.fyFilter}.xlsx`, { includePayment: includeSplit });
+                  // Every buyer named, past the first 1,000 too (review of G6).
+                  const everyone = await everyCustomer(customers, !!moreCustomers);
+                  downloadReportExcel({ invoices: all, businesses, customers: everyone }, `GST Invoices ${narrowPeriod(apiFilters) ?? apiFilters.fyFilter}.xlsx`, { includePayment: includeSplit });
                 } catch (e) {
                   // It made no file, said nothing, and toasted "Excel Exported" (C-10).
                   toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });

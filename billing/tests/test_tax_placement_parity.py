@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from django.test import SimpleTestCase
 
 from billing.constants import GST_CODE
-from billing.tax_rules import is_interstate, state_code
+from billing.tax_rules import classify_b2c, is_interstate, state_code
 
 FIXTURE = Path(__file__).resolve().parents[2] / "sweet-rebuild-suite-main" / "src" / "test" / "fixtures" / "tax-placement.json"
 CASES = json.loads(FIXTURE.read_text())
@@ -41,3 +41,13 @@ class TaxPlacementParityTest(SimpleTestCase):
         for code, name in GST_CODE.items():
             with self.subTest(name=name):
                 self.assertIn((name, code), listed)
+
+    def test_every_gstr1_table(self):
+        # Which table a sale files in, and where (review of G6): the CA Excel's columns say the same.
+        for case in CASES["gstr1_tables"]:
+            with self.subTest(case=case["case"]):
+                sale = SimpleNamespace(party=_party(case["party"]), place_of_supply=case["place"], total_amount=case["total"],
+                                       type_of_invoice="outward")
+                table, _inter, pos, _downgraded = classify_b2c(_party(case["firm"]), sale)
+                self.assertEqual((table, pos), (case["table"], case["pos"]))
+

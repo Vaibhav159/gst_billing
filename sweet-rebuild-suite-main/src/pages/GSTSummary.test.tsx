@@ -963,7 +963,19 @@ describe("the GST page's file names (C-17)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sep" }));
     fireEvent.click(await screen.findByRole("button", { name: /CA bundle/ }));
     await waitFor(() => expect(names).toEqual(expect.arrayContaining([
-      "AARAV-JEWELLERS_Sep-2026_GSTR1-portal.json", "AARAV-JEWELLERS_Sep-2026_GSTR3B.json", "AARAV-JEWELLERS_Sep-2026_GST-summary.csv"])));
+      "AARAV-JEWELLERS_Sep-2026_GSTR1-portal-08AAGPL3375F1ZO.json", "AARAV-JEWELLERS_Sep-2026_GSTR3B.json",
+      "AARAV-JEWELLERS_Sep-2026_GST-summary.csv"])));
+  });
+
+  // Review of G6: the portal file had two names, and one dropped the GSTIN a CA tells clients apart by.
+  it("name the portal file as the bundle does, the GSTIN kept", async () => {
+    const names = saved();
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=gstr1");
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Portal JSON/ }));
+    await waitFor(() => expect(names).toContain("AARAV-JEWELLERS_Sep-2026_GSTR1-portal-08AAGPL3375F1ZO.json"));
   });
 });
 

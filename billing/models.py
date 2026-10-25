@@ -30,6 +30,8 @@ from billing.constants import (
 )
 from billing.party import PARTY_FIELDS
 from billing.tax_rules import (
+    line_taxable,
+    line_taxable_expr,
     normalize_state_name,
     normalize_tax_heads,
     rate_as_percent,
@@ -684,7 +686,7 @@ class LineItem(AbstractBaseModel):
 
     @property
     def amount_without_tax(self):
-        return self.rate * self.quantity
+        return line_taxable(self)
 
     @classmethod
     def create_line_item_for_invoice(cls, product_name, quantity, rate, invoice_id):
@@ -732,7 +734,7 @@ class LineItem(AbstractBaseModel):
             total_igst_tax=Sum("igst"),
             total_items=Count("id"),
             total_tax=Sum(F("cgst") + F("sgst") + F("igst")),
-            amount_without_tax=Sum(F("quantity") * F("rate")),
+            amount_without_tax=Sum(line_taxable_expr()),
         )
 
         invoice_summary_data["round_off"] = cls.custom_round_off(
@@ -782,7 +784,7 @@ class LineItem(AbstractBaseModel):
                     F("unit"),
                     output_field=CharField(),
                 ),
-                amount_before_tax=F("quantity") * F("rate"),
+                amount_before_tax=line_taxable_expr(),
                 # Include invoice type and ID to avoid additional queries
                 invoice_type=F("invoice__type_of_invoice"),
                 invoice_id_for_filter=F("invoice__id"),

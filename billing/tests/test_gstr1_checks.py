@@ -184,14 +184,17 @@ class PortalIssuesTest(BaseAPITestCase):
     def test_the_files_b2cs_value_is_its_rows_as_filed(self):
         # Each row to the paisa: 74,153.834 and 74,244.984 file as 74,153.83 and 74,244.98.
         far = self._party("JAIPUR WALK-IN", state_name="RAJASTHAN")
-        for number, customer, grams, rate, heads in (("R-1", self.walk_in, "10.238", "7243", ("1112.31", "1112.30", "0")),
-                                                     ("R-2", far, "10.252", "7242", ("0", "0", "2227.35"))):
+        # Each line's amount as the app stores it: the taxable to the paisa, and its tax.
+        for number, customer, grams, rate, heads, amount in (
+            ("R-1", self.walk_in, "10.238", "7243", ("1112.31", "1112.30", "0"), "76378.44"),
+            ("R-2", far, "10.252", "7242", ("0", "0", "2227.35"), "76472.33"),
+        ):
             inv = Invoice.objects.create(
                 workspace_id=1, business=self.business, customer=customer, invoice_number=number,
-                invoice_date="2026-07-15", type_of_invoice="outward", total_amount=D("76378.45"))
+                invoice_date="2026-07-15", type_of_invoice="outward", total_amount=D(amount))
             LineItem.objects.create(
                 workspace_id=1, customer=customer, invoice=inv, product_name="Gold Chain", hsn_code="711311",
-                gst_tax_rate=D("0.03"), quantity=D(grams), rate=D(rate), unit="gms", amount=D("76378.45"),
+                gst_tax_rate=D("0.03"), quantity=D(grams), rate=D(rate), unit="gms", amount=D(amount),
                 cgst=D(heads[0]), sgst=D(heads[1]), igst=D(heads[2]))
         meta = self.client.get(reverse("invoice-gstr1-portal-json"),
                                {"business_id": self.business.id, "month": 7, "year": 2026}).data["meta"]

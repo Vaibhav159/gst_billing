@@ -35,6 +35,37 @@ def unit_split(quantity, rate, taxable):
     return Decimal("1"), taxable
 
 
+def line_taxable(line):
+    """A line's taxable value as stored, to the paisa (half up): its amount
+    less its tax (B-28, review of G6). Quantity x rate summed across lines
+    filed a paisa off the invoice, and rupees off a document's line kept at
+    its own taxable (B-12). Two lines hold their taxable elsewhere: a GSTR-2A
+    purchase, one lot whose amount is the invoice value with the supplier's
+    rounding in it, is its rate; a line kept with no amount, from before
+    amounts were, is quantity x rate. Mirrored by lineTaxable in
+    src/utils/money.ts."""
+    if getattr(line, "unit", "") == "lot" and line.quantity == 1:
+        value = line.rate or 0
+    elif not line.amount:
+        value = (line.quantity or 0) * (line.rate or 0)
+    else:
+        value = line.amount - (line.cgst or 0) - (line.sgst or 0) - (line.igst or 0)
+    return to_paise(value)
+
+
+def line_taxable_expr(prefix=""):
+    """line_taxable for a query; `prefix` reaches the line from another model."""
+    from django.db.models import Case, DecimalField, F, When
+    from django.db.models.functions import Round
+
+    return Round(Case(
+        When(**{f"{prefix}unit": "lot", f"{prefix}quantity": 1}, then=F(f"{prefix}rate")),
+        When(**{f"{prefix}amount": 0}, then=F(f"{prefix}quantity") * F(f"{prefix}rate")),
+        default=F(f"{prefix}amount") - F(f"{prefix}cgst") - F(f"{prefix}sgst") - F(f"{prefix}igst"),
+        output_field=DecimalField(max_digits=24, decimal_places=6),
+    ), 2)
+
+
 def to_paise(value):
     """Round to the paisa, half-up (the GST convention)."""
     return Decimal(str(value or 0)).quantize(PAISA, rounding=ROUND_HALF_UP)

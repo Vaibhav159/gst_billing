@@ -15,6 +15,7 @@ import DataExportPanel from "@/components/DataExportPanel";
 import DataImportWizard from "@/components/DataImportWizard";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
+import { everyCustomer } from "@/utils/everyCustomer";
 import api from "@/utils/api";
 import { todayLocal } from "@/utils/localDate";
 
@@ -24,7 +25,7 @@ export default function Backup() {
   const { toast } = useToast();
   const isMobile = useIsMobile();
   const { items: businesses } = useBusinesses();
-  const { items: customers } = useCustomers();
+  const { items: customers, hasMore: moreCustomers } = useCustomers();
   const [dragOver, setDragOver] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -141,7 +142,9 @@ export default function Backup() {
       const fullInvoices = results.map(mapDjangoInvoice);
 
       const includeSplit = (() => { try { return localStorage.getItem("gst_export_split_pref") === "1"; } catch { return false; } })();
-      downloadReportExcel({ invoices: fullInvoices, businesses, customers }, `gst-backup-${todayLocal()}.xlsx`, { includePayment: includeSplit });
+      // Every buyer named, past the first 1,000 too (review of G6).
+      const everyone = await everyCustomer(customers, !!moreCustomers);
+      downloadReportExcel({ invoices: fullInvoices, businesses, customers: everyone }, `gst-backup-${todayLocal()}.xlsx`, { includePayment: includeSplit });
       toast({ title: "Excel Downloaded", description: `${scopeLabel} · ${fullInvoices.length.toLocaleString("en-IN")} invoices exported.` });
     } catch (err) {
       logger.error("Excel export failed", err);

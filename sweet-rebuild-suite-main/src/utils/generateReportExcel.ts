@@ -2,7 +2,7 @@ import * as XLSX from "xlsx-js-style";
 import type { Invoice, Business } from "./mockData";
 import type { Customer } from "@/hooks/useDataStore";
 import { billedTo } from "./billedTo";
-import { gstr1TableOf, STATE_CODES, stateInfo } from "./taxRules";
+import { gstr1Of, STATE_CODES, stateInfo } from "./taxRules";
 import { format } from "date-fns";
 
 interface ReportOptions {
@@ -25,7 +25,8 @@ function ml(k: string) { const [y, m] = k.split("-"); return `${MN[parseInt(m, 1
  * no two alike in any case ("Summary" is taken). "M/S …" stopped the whole workbook with no message.
  */
 function sheetName(name: string, used: Set<string>): string {
-  const base = name.replace(/[\\/?*[\]:]/g, "-").replace(/^'+|'+$/g, "").trim().slice(0, 31) || "Firm";
+  // Cut first, then trim the ends: a name cut at "SON'" ended with a quote (review of G6).
+  const base = name.replace(/[\\/?*[\]:]/g, "-").trim().slice(0, 31).replace(/^['\s]+|['\s]+$/g, "") || "Firm";
   let candidate = base;
   for (let n = 2; used.has(candidate.toLowerCase()); n++) candidate = `${base.slice(0, 31 - ` (${n})`.length)} (${n})`;
   used.add(candidate.toLowerCase());
@@ -142,9 +143,9 @@ function writeColHeaders(ws: any, r: number): number {
   return r + 1;
 }
 
-/** "Gujarat (24)": where a sale was supplied, its own place or the party's State; a purchase's supplier's State. */
-function placeOf(inv: Invoice, party: { gst_number?: string | null; state_name?: string | null } | undefined) {
-  const code = (inv.type === "OUTWARD" && inv.placeOfSupply) || stateInfo(party?.gst_number, party?.state_name).code;
+/** "Gujarat (24)": where a sale was supplied, as GSTR-1 files it; a purchase's supplier's State. */
+function placeOf(inv: Invoice, party: { gst_number?: string | null; state_name?: string | null } | undefined, firm: Business | undefined) {
+  const code = inv.type === "OUTWARD" ? gstr1Of(inv, party, firm).place : stateInfo(party?.gst_number, party?.state_name).code;
   return code ? `${STATE_CODES[code] || code} (${code})` : "-";
 }
 
@@ -181,8 +182,8 @@ function writeInvoices(ws: XLSX.WorkSheet, r: number, invs: Invoice[], custMap: 
       sc(ws, r, 14, r2(ro(inv)), dS(ev, "right"), NF);
       sc(ws, r, 15, r2(inv.total), dS(ev, "right"), NF);
       if (PAY) sc(ws, r, 16, pm(inv), dS(ev, "center"));
-      sc(ws, r, posCol(), placeOf(inv, cust), dS(ev, "left"));
-      sc(ws, r, posCol() + 1, inv.type === "OUTWARD" ? gstr1TableOf(inv, cust, firm) : "", dS(ev, "center"));
+      sc(ws, r, posCol(), placeOf(inv, cust, firm), dS(ev, "left"));
+      sc(ws, r, posCol() + 1, inv.type === "OUTWARD" ? gstr1Of(inv, cust, firm).table : "", dS(ev, "center"));
       r++; sno++;
     } else {
       inv.items.forEach((item, idx) => {
@@ -211,8 +212,8 @@ function writeInvoices(ws: XLSX.WorkSheet, r: number, invs: Invoice[], custMap: 
         sc(ws, r, 14, idx === 0 ? r2(ro(inv)) : "", dS(re, "right"), idx === 0 ? NF : undefined);
         sc(ws, r, 15, idx === 0 ? r2(inv.total) : "", dS(re, "right"), idx === 0 ? NF : undefined);
         if (PAY) sc(ws, r, 16, idx === 0 ? pm(inv) : "", dS(re, "center"));
-        sc(ws, r, posCol(), idx === 0 ? placeOf(inv, cust) : "", dS(re, "left"));
-        sc(ws, r, posCol() + 1, idx === 0 && inv.type === "OUTWARD" ? gstr1TableOf(inv, cust, firm) : "", dS(re, "center"));
+        sc(ws, r, posCol(), idx === 0 ? placeOf(inv, cust, firm) : "", dS(re, "left"));
+        sc(ws, r, posCol() + 1, idx === 0 && inv.type === "OUTWARD" ? gstr1Of(inv, cust, firm).table : "", dS(re, "center"));
         r++;
       });
       sno++;
