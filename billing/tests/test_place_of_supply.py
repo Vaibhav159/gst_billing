@@ -16,7 +16,7 @@ from django.urls import reverse
 
 from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD
 from billing.models import Customer, Invoice, LineItem
-from billing.tax_rules import classify_b2c, supply_direction_known
+from billing.tax_rules import classify_b2c, place_from_heads, supply_direction_known
 from billing.tests.test_base import BaseAPITestCase
 
 
@@ -136,6 +136,7 @@ class PlaceOfSupplyTest(BaseAPITestCase):
             "line_items": [self._line(True)]}, format="json")
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual(self._heads("BUY-1"), (D("0"), D("0"), D("300")))
+        self.assertEqual(Invoice.objects.get(invoice_number="BUY-1").place_of_supply, "")
 
     def test_a_place_changed_alone_refiles_the_heads(self):
         # A header PATCH, the admin or undo can change the place by itself; the lines follow it, as they
@@ -180,3 +181,159 @@ class PlaceOfSupplyTest(BaseAPITestCase):
         out = self._command("fix_placeholder_gstins")
         self.assertIn("KERALA NA", out)
         self.assertNotIn("under the other head", out)
+
+    def test_a_patch_refuses_a_code_that_is_no_state(self):
+        self._sell(self.walk_in, "P-15", pos="22")
+        inv = Invoice.objects.get(invoice_number="P-15")
+        r = self.client.patch(reverse("invoice-detail", args=[inv.id]), {"place_of_supply": "99"}, format="json")
+        self.assertEqual(r.status_code, 400, r.data)
+
+    def test_the_list_carries_the_place_so_a_duplicate_keeps_it(self):
+        self._sell(self.walk_in, "P-16", pos="32", inter=True)
+        r = self.client.get(reverse("invoice-list"), {"invoice_number": "P-16"})
+        self.assertEqual([row["place_of_supply"] for row in r.data["results"]], ["32"])
+
+    def test_a_type_changed_alone_refiles_the_heads_and_a_purchase_keeps_no_place(self):
+        # A counter sale to a Rajasthan dealer, made a purchase from them: the dealer's State against the firm's.
+        self._sell(self.dealer, "P-17", pos="22")
+        inv = Invoice.objects.get(invoice_number="P-17")
+        r = self.client.patch(reverse("invoice-detail", args=[inv.id]), {"type_of_invoice": INVOICE_TYPE_INWARD},
+                              format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self._heads("P-17"), (D("0"), D("0"), D("300")))
+        self.assertEqual(Invoice.objects.get(pk=inv.pk).place_of_supply, "")
+
+    def test_reverting_to_an_earlier_version_refiles_the_heads(self):
+        # The admin's history Revert saves a version built without a load.
+        self._sell(self.walk_in, "P-18", pos="22")
+        inv = Invoice.objects.get(invoice_number="P-18")
+        self.client.patch(reverse("invoice-detail", args=[inv.id]), {"place_of_supply": "32"}, format="json")
+        self.assertEqual(self._heads("P-18"), (D("0"), D("0"), D("300")))
+        first = inv.history.order_by("history_date").first().instance
+        self.assertEqual(first.place_of_supply, "22")
+        first.save()
+        self.assertEqual(self._heads("P-18"), (D("150"), D("150"), D("0")))
+
+    def test_the_gstr_export_files_a_counter_sale_as_a_local_b2cs_row(self):
+        self._sell(self.walk_in, "P-19", pos="22")
+        rows = self.client.get(reverse("invoice-gstr-export")).data["gstr1"]["b2cs"]
+        self.assertIn(("INTRA", "22"), [(row["sply_ty"], row["pos"]) for row in rows])
+        self.assertNotIn("32", [row["pos"] for row in rows])
+
+    def test_b2cl_starts_above_one_lakh_for_a_sale_sent_out_of_state(self):
+        def sale(total):
+            return SimpleNamespace(customer=self.walk_in, total_amount=D(total), type_of_invoice=INVOICE_TYPE_OUTWARD,
+                                   place_of_supply="32", business=self.business)
+        self.assertEqual(classify_b2c(self.business, sale("100000")), ("b2cs", True, "32", False))
+        self.assertEqual(classify_b2c(self.business, sale("100000.01")), ("b2cl", True, "32", False))
+
+
+class ImportedSalePlaceTest(BaseAPITestCase):
+    """A sale imported without a place takes the one its own heads give (review of B-05).
+
+    The bill as issued is what the returns must match: CGST + SGST was charged
+    in the shop's State, IGST in the buyer's. The imports booked every sale to
+    an out-of-state walk-in IGST, whatever the bill said.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.business.state_name = "CHHATTISGARH"
+        self.business.save(update_fields=["state_name"])
+        self.walk_in = Customer.objects.create(workspace_id=1, name="KERALA WALK-IN", state_name="KERALA")
+        self.walk_in.businesses.add(self.business)
+
+    def _ai(self, number, cgst, sgst, igst):
+        r = self.client.post(reverse("ai-invoice-create"), {
+            "business_id": self.business.id, "type_of_invoice": "outward",
+            "invoice_data": {
+                "customer_name": "KERALA WALK-IN", "invoice_number": number, "invoice_date": "2026-07-15",
+                "cgst_total": cgst, "sgst_total": sgst, "igst_total": igst,
+                "line_items": [{"product_name": "Silver", "hsn_code": "711311", "quantity": 100, "rate": 100,
+                                "gst_tax_rate": 0.03}]}}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        return Invoice.objects.get(id=r.data["invoice_id"])
+
+    def _heads(self, inv):
+        li = inv.lineitem_set.get()
+        return li.cgst, li.sgst, li.igst
+
+    def test_ai_import_keeps_a_counter_sales_cgst_and_sgst(self):
+        inv = self._ai("AI-P-1", 150, 150, 0)
+        self.assertEqual(self._heads(inv), (D("150"), D("150"), D("0")))
+        self.assertEqual(inv.place_of_supply, "22")
+
+    def test_ai_import_keeps_igst_for_goods_sent_to_the_buyers_state(self):
+        inv = self._ai("AI-P-2", 0, 0, 300)
+        self.assertEqual(self._heads(inv), (D("0"), D("0"), D("300")))
+        self.assertEqual(inv.place_of_supply, "32")
+
+    def test_ai_import_of_a_bill_with_no_heads_goes_by_the_buyers_state_as_before(self):
+        inv = self._ai("AI-P-3", None, None, None)
+        self.assertEqual(self._heads(inv), (D("0"), D("0"), D("300")))
+        self.assertEqual(inv.place_of_supply, "")
+
+    def _bulk(self, number, heads, **row):
+        item = {"productName": "Silver", "hsn": "711311", "qty": 100, "rate": 100, "gstRate": 3, "amount": 10300, **heads}
+        r = self.client.post(reverse("bulk-invoice-import"), {"business_id": self.business.id, "invoices": [{
+            "invoiceNumber": number, "invoice_date": "2026-07-15", "customerName": "KERALA WALK-IN",
+            "customerGST": "", "type": "OUTWARD", "total": 10300, "items": [item], **row}]}, format="json")
+        return r
+
+    def test_bulk_import_keeps_a_counter_sales_cgst_and_sgst(self):
+        r = self._bulk("BK-1", {"cgst": 150, "sgst": 150, "igst": 0})
+        self.assertEqual(r.status_code, 201, r.data)
+        inv = Invoice.objects.get(invoice_number="BK-1")
+        self.assertEqual(self._heads(inv), (D("150"), D("150"), D("0")))
+        self.assertEqual(inv.place_of_supply, "22")
+
+    def test_a_restored_bill_keeps_its_place(self):
+        r = self._bulk("BK-2", {"cgst": 0, "sgst": 0, "igst": 300}, placeOfSupply="32")
+        self.assertEqual(r.status_code, 201, r.data)
+        inv = Invoice.objects.get(invoice_number="BK-2")
+        self.assertEqual(self._heads(inv), (D("0"), D("0"), D("300")))
+        self.assertEqual(inv.place_of_supply, "32")
+
+    def test_a_row_whose_place_is_no_state_is_refused(self):
+        r = self._bulk("BK-3", {"cgst": 150, "sgst": 150, "igst": 0}, placeOfSupply="99")
+        self.assertFalse(Invoice.objects.filter(invoice_number="BK-3").exists())
+        self.assertIn("BK-3", str(r.data))
+
+    def test_ai_import_reads_a_total_that_is_no_number_as_none(self):
+        inv = self._ai("AI-P-4", "n/a", "n/a", 300)
+        self.assertEqual(inv.place_of_supply, "32")
+
+    def test_a_restored_bill_keeps_its_place_with_no_tax_to_show_it(self):
+        r = self._bulk("BK-4", {"gstRate": 0, "amount": 10000}, placeOfSupply="32", total=10000)
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(Invoice.objects.get(invoice_number="BK-4").place_of_supply, "32")
+
+    def test_a_restored_place_decides_the_heads_for_a_buyer_of_no_known_state(self):
+        nowhere = Customer.objects.create(workspace_id=1, name="NO STATE WALK-IN")
+        nowhere.businesses.add(self.business)
+        r = self._bulk("BK-5", {"cgst": 0, "sgst": 0, "igst": 300}, placeOfSupply="22", customerName="NO STATE WALK-IN")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(self._heads(Invoice.objects.get(invoice_number="BK-5")), (D("150"), D("150"), D("0")))
+
+    def test_a_bulk_imported_purchase_keeps_no_place(self):
+        supplier = Customer.objects.create(workspace_id=1, name="LOCAL SUPPLIER", gst_number="22CCCCC0000C1Z5",
+                                           state_name="CHHATTISGARH")
+        supplier.businesses.add(self.business)
+        r = self._bulk("BK-6", {"cgst": 150, "sgst": 150, "igst": 0}, type="INWARD", customerName="LOCAL SUPPLIER",
+                       customerGST="22CCCCC0000C1Z5")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(Invoice.objects.get(invoice_number="BK-6").place_of_supply, "")
+
+
+class PlaceFromHeadsTest(BaseAPITestCase):
+    def setUp(self):
+        super().setUp()
+        self.kerala = SimpleNamespace(gst_number="", state_name="KERALA")
+
+    def test_a_bill_with_both_kinds_of_tax_or_none_gives_no_place(self):
+        self.assertEqual(place_from_heads(self.business, self.kerala, D("150"), D("150"), D("300")), "")
+        self.assertEqual(place_from_heads(self.business, self.kerala, D("0"), D("0"), D("0")), "")
+
+    def test_igst_for_a_buyer_of_no_known_state_gives_no_place(self):
+        nowhere = SimpleNamespace(gst_number="", state_name="")
+        self.assertEqual(place_from_heads(self.business, nowhere, D("0"), D("0"), D("300")), "")

@@ -177,6 +177,37 @@ def supply_interstate(invoice):
     return is_interstate(invoice.business, invoice.customer)
 
 
+def place_of_supply_problem(code):
+    """Why `code` can't be a sale's place of supply (B-05), or "" when it can.
+
+    A State's 2-digit GST code, or blank. 99 is the Centre's jurisdiction, no
+    place goods are supplied in.
+    """
+    from billing.constants import GST_CODE
+
+    if code and (code not in GST_CODE or code == "99"):
+        return "Use a State's 2-digit GST code, as 08 for Rajasthan, or leave it blank."
+    return ""
+
+
+def place_from_heads(business, customer, cgst, sgst, igst):
+    """The place of supply a sale's own heads give (review of B-05), or "".
+
+    A bill that charged CGST + SGST was supplied in the firm's State; one that
+    charged IGST, in the buyer's, when it is known and another. A bill with
+    both, or neither, or a State unknown gives none, and the buyer's State
+    decides, as it did. Imports take their place from it: the bill as issued
+    is what the returns must match.
+    """
+    local = bool(cgst or sgst)
+    if local and not igst:
+        return state_code(business)
+    if igst and not local:
+        buyer = state_code(customer)
+        return buyer if buyer and buyer != state_code(business) else ""
+    return ""
+
+
 def supply_direction_known(invoice):
     """Whether anything says where an invoice's supply goes.
 

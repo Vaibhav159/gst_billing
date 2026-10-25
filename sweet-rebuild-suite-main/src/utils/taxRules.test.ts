@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { defaultPlaceOfSupply, isIntraState, placeLabel, stateCode, stateInfo } from "./taxRules";
+import { defaultPlaceOfSupply, isIntraState, placeFromHeads, placeLabel, stateCode, stateInfo } from "./taxRules";
 
 describe("stateCode", () => {
   it("takes the first two digits of a GSTIN", () => {
@@ -98,5 +98,22 @@ describe("placeLabel", () => {
 
   it("shows a code the table doesn't know as it is", () => {
     expect(placeLabel("96")).toBe("96");
+  });
+});
+
+describe("placeFromHeads (review of B-05)", () => {
+  it("is the firm's State for a bill that charged CGST + SGST", () => {
+    expect(placeFromHeads([{ cgst: "150", sgst: "150", igst: "0" }], "08", "32")).toBe("08");
+  });
+
+  it("is the buyer's State for a bill that charged IGST", () => {
+    expect(placeFromHeads([{ igst: 300 }], "08", "32")).toBe("32");
+  });
+
+  it("is none for both kinds, neither, or IGST to a buyer in the firm's State or of no known State", () => {
+    expect(placeFromHeads([{ cgst: 150, sgst: 150 }, { igst: 300 }], "08", "32")).toBe("");
+    expect(placeFromHeads([{ cgst: 0, sgst: 0, igst: 0 }], "08", "32")).toBe("");
+    expect(placeFromHeads([{ igst: 300 }], "08", "08")).toBe("");
+    expect(placeFromHeads([{ igst: 300 }], "08", "")).toBe("");
   });
 });

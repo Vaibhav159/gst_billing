@@ -217,11 +217,21 @@ class BulkImportKeepsExplicitHeadsTests(TestCase):
         li = self._import("GHOST INTERSTATE BUYER", cgst=0, sgst=0, igst=300)
         self.assertEqual((li.cgst, li.sgst, li.igst), (0, 0, Decimal("300")))
 
-    def test_a_known_interstate_customer_still_gets_refiled(self):
-        """When the direction IS known, a wrong split is still corrected (A3)."""
+    def test_igst_for_a_buyer_in_the_firms_own_state_is_refiled(self):
+        """When the direction IS known, a wrong split is still corrected (A3):
+        no IGST on a sale within the firm's own State."""
+        Customer.objects.create(name="JAIPUR WALK-IN", state_name="RAJASTHAN")
+        li = self._import("JAIPUR WALK-IN", cgst=0, sgst=0, igst=300)
+        self.assertEqual((li.cgst, li.sgst, li.igst), (Decimal("150"), Decimal("150"), 0))
+        self.assertEqual(li.invoice.place_of_supply, "")
+
+    def test_a_walk_in_from_another_state_keeps_a_counter_sales_split(self):
+        """B-05: CGST + SGST for a Kerala walk-in is a sale at the counter, in
+        the shop's State. A3 re-filed it as IGST."""
         Customer.objects.create(name="KOCHI WALK-IN", state_name="KERALA")
         li = self._import("KOCHI WALK-IN", cgst=150, sgst=150, igst=0)
-        self.assertEqual((li.cgst, li.sgst, li.igst), (0, 0, Decimal("300")))
+        self.assertEqual((li.cgst, li.sgst, li.igst), (Decimal("150"), Decimal("150"), 0))
+        self.assertEqual(li.invoice.place_of_supply, "08")
 
     def test_a_known_local_customer_keeps_a_local_split(self):
         Customer.objects.create(name="JAIPUR WALK-IN", state_name="RAJASTHAN")

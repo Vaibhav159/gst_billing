@@ -377,21 +377,24 @@ class Invoice(AbstractBaseModel):
     def __str__(self):
         return f"{self.invoice_number}_{self.customer.name}"
 
+    # What decides where a supply is taxed. Another firm, buyer or place of
+    # supply re-files the lines (H6, M14, B-05). A sale made a purchase loses
+    # its place (save), so the type needs no place here.
+    DIRECTION_FIELDS = ("business_id", "customer_id", "place_of_supply")
+
     @classmethod
     def from_db(cls, db, field_names, values):
         instance = super().from_db(db, field_names, values)
         loaded = instance.__dict__
-        if "business_id" in loaded and "customer_id" in loaded:
-            instance._loaded_parties = (loaded["business_id"], loaded["customer_id"])
-        if "place_of_supply" in loaded:
-            instance._loaded_place = loaded["place_of_supply"]
+        if all(field in loaded for field in cls.DIRECTION_FIELDS):
+            instance._loaded_direction = tuple(loaded[field] for field in cls.DIRECTION_FIELDS)
         return instance
 
     def _follow_parties(self):
         """The lines follow a new firm, customer or place of supply.
 
-        A header PATCH, the Django admin and undo all change the parties
-        without touching the lines, and the place of supply (B-05) with them. Each line now names the invoice's customer
+        A header PATCH, the Django admin and undo all change these without
+        touching the lines. Each line now names the invoice's customer
         (H6: a line left on the old one was deleted with it). Its heads are
         re-filed for the new direction (M14: a sale moved to an out-of-state
         buyer stayed CGST+SGST), totals unchanged; when nothing says where the
@@ -427,15 +430,19 @@ class Invoice(AbstractBaseModel):
             self.total_amount = sum(
                 LineItem.objects.filter(invoice=self).values_list("amount", flat=True)
             )
-        parties = (self.business_id, self.customer_id)
-        loaded = getattr(self, "_loaded_parties", None)
+        # A purchase has no place of supply: the supplier's State decides (B-05).
+        if self.type_of_invoice != INVOICE_TYPE_OUTWARD:
+            self.place_of_supply = ""
+        direction = tuple(getattr(self, field) for field in self.DIRECTION_FIELDS)
+        loaded = getattr(self, "_loaded_direction", None)
+        if loaded is None and self.pk:
+            # Built without a load, as the admin's history Revert builds a
+            # version: it moves from what is stored now.
+            loaded = Invoice.objects.filter(pk=self.pk).values_list(*self.DIRECTION_FIELDS).first()
         # As text: an id assigned from a request ("5") is the 5 loaded, not a move.
-        moved = bool(self.pk) and loaded is not None and tuple(map(str, loaded)) != tuple(map(str, parties))
-        loaded_place = getattr(self, "_loaded_place", None)
-        moved = moved or (bool(self.pk) and loaded_place is not None and loaded_place != self.place_of_supply)
+        moved = loaded is not None and tuple(map(str, loaded)) != tuple(map(str, direction))
         super().save(*args, **kwargs)
-        self._loaded_parties = parties
-        self._loaded_place = self.place_of_supply
+        self._loaded_direction = direction
         if moved:
             self._follow_parties()
 

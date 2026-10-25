@@ -106,6 +106,23 @@ export function defaultPlaceOfSupply(buyerGstin: string | null | undefined, buye
 }
 
 /**
+ * The place of supply a sale's own heads give (review of B-05), or "". A bill that charged CGST + SGST was supplied in
+ * the firm's State; one that charged IGST, in the buyer's, when it is known and another. Both, neither or an unknown
+ * State give none. Mirrors tax_rules.place_from_heads.
+ */
+export function placeFromHeads(
+  lines: { cgst?: number | string; sgst?: number | string; igst?: number | string }[],
+  firmCode: string,
+  buyerCode: string,
+): string {
+  const local = lines.some((line) => Number(line.cgst) > 0 || Number(line.sgst) > 0);
+  const inter = lines.some((line) => Number(line.igst) > 0);
+  if (local && !inter) return firmCode;
+  if (inter && !local) return buyerCode && buyerCode !== firmCode ? buyerCode : "";
+  return "";
+}
+
+/**
  * A party's state name and two-digit code. GSTIN prefix first; otherwise the
  * name is looked up in the table — the Tally template used to return an empty
  * code for every unregistered buyer, which is precisely the B2C case where a

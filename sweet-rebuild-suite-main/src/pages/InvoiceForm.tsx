@@ -18,7 +18,8 @@ import {
   FileText, Package, Calculator, CheckCircle2, UserPlus,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { defaultPlaceOfSupply, isIntraState, placeLabel, stateCodeOf } from "@/utils/taxRules";
+import { defaultPlaceOfSupply, isIntraState, placeFromHeads, placeLabel, stateCodeOf } from "@/utils/taxRules";
+import { hasGstin } from "@/utils/gstin";
 import { taxWarnings } from "@/utils/taxWarnings";
 import TaxWarningList from "@/components/TaxWarningList";
 import { cn } from "@/utils/utils";
@@ -65,6 +66,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   });
   // The firm and buyer the place of supply was set for: another firm or buyer starts again on its default.
   const placeFor = useRef("");
+  // The firm, buyer and place a bill, duplicate or draft came with, and the heads a saved bill's lines were stored
+  // with: picking that firm and buyer again brings the place back (review of B-05).
+  const loaded = useRef<{ parties: string; place: string; heads: { cgst?: number | string; sgst?: number | string; igst?: number | string }[] }>(
+    { parties: "", place: "", heads: [] });
 
   // Line items carry a `_key` for React's reconciler so removing /
   // reordering rows doesn't shuffle DOM nodes (which previously caused
@@ -96,6 +101,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       financialYear: "",
     });
     placeFor.current = `${duplicateFrom.businessId || ""}|${duplicateFrom.customerId || ""}`;
+    // Not the copied lines' heads: a counter sale saved before B-05 holds IGST, and its copy would bill it again.
+    loaded.current = { parties: placeFor.current, place: duplicateFrom.placeOfSupply || "", heads: [] };
     if (duplicateFrom.items?.length > 0) {
       const drafts: DraftLine[] = duplicateFrom.items.map((it: any) => draftFromDuplicate(it, newItemKey()));
       setItems(drafts);
@@ -138,6 +145,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           financialYear: inv.financial_year || currentFY,
         });
         placeFor.current = `${inv.business || ""}|${inv.customer || ""}`;
+        loaded.current = { parties: placeFor.current, place: inv.place_of_supply || "", heads: inv.line_items || [] };
 
         // Store fallback names for dropdown rendering
         setFallbackEntities({
@@ -306,6 +314,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           // A suggested number may since have gone to another bill: ask for a fresh one.
           setForm({ ...draft.form, invoiceNumber: typed ? draft.form.invoiceNumber : "" });
           placeFor.current = `${draft.form.businessId || ""}|${draft.form.customerId || ""}`;
+          loaded.current = { parties: placeFor.current, place: draft.form.placeOfSupply || "", heads: [] };
           if (!typed) setSuggestAgain((n) => n + 1);
         }
         if (draft.items?.length > 0) {
@@ -446,24 +455,28 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.businessId, form.customerId, isInterstate, partiesKnown]);
 
-  // The place of supply a sale starts on, once its firm and buyer are known (B-05). A bill saved before the place was
-  // recorded opens on the State its tax was worked out for, so an edit leaves the tax as it was; the place can still be
-  // changed.
+  // The place of supply a sale starts on, once its firm and buyer are known (B-05): the one it came with, for the firm
+  // and buyer it came with; else the one its stored heads give, so a bill saved before the place was recorded keeps the
+  // tax it was filed with; else the default. A firm of no known State gives none, and the server keeps the old rule.
   const parties = `${form.businessId}|${form.customerId}`;
   useEffect(() => {
-    if (!partiesKnown || !firmCode) return;
+    if (!partiesKnown) return;
     if (placeFor.current === parties && form.placeOfSupply) return;
-    const place = mode === "edit" && placeFor.current === parties
-      ? (byParties ? buyerCode : firmCode)
-      : defaultPlaceOfSupply(selectedCustomer?.gst_number, buyerCode, firmCode);
+    const own = parties === loaded.current.parties;
+    let place = "";
+    if (firmCode) {
+      place = (own && (loaded.current.place || placeFromHeads(loaded.current.heads, firmCode, buyerCode)))
+        || defaultPlaceOfSupply(selectedCustomer?.gst_number, buyerCode, firmCode);
+    }
     placeFor.current = parties;
     // Not set(): a place worked out for the firm and buyer is no change of the user's.
     setForm((p) => (p.placeOfSupply === place ? p : { ...p, placeOfSupply: place }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [parties, partiesKnown, firmCode, buyerCode, form.placeOfSupply]);
   // The two places a sale can have, when they differ: the shop's State, for the counter, and the State the goods are
-  // sent to, which is the buyer's or another the bill was saved with.
-  const sentCode = form.placeOfSupply && form.placeOfSupply !== firmCode ? form.placeOfSupply : buyerCode;
+  // sent to: the one the bill is on or came with, when that isn't the shop's, else the buyer's.
+  const keptPlace = parties === loaded.current.parties ? loaded.current.place : "";
+  const sentCode = [form.placeOfSupply, keptPlace].find((code) => code && code !== firmCode) || buyerCode;
   const placeChoice = isSale && partiesKnown && !!firmCode && !!sentCode && sentCode !== firmCode;
   const gstBadge = (
     <span className={cn("premium-badge text-[10px]", form.isIGST ? "bg-warning/12 text-warning" : "bg-success/12 text-success")}>
@@ -759,6 +772,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                         return (
                           <label key={label} className={cn(
                             "flex items-center gap-2 min-h-11 px-3.5 rounded-xl border text-[13px] cursor-pointer transition-colors",
+                            "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary/60",
                             chosen ? "border-primary bg-primary/10 font-semibold text-foreground" : "border-border text-muted-foreground hover:text-foreground",
                           )}>
                             <input type="radio" name="place-of-supply" checked={chosen} onChange={() => set("placeOfSupply", code)} className="accent-primary" />
@@ -767,15 +781,22 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                         );
                       })}
                     </div>
-                    <div className="flex items-center gap-2.5 flex-wrap">
+                    <div className="flex items-center gap-2.5 flex-wrap" aria-live="polite">
                       {gstBadge}
-                      {form.placeOfSupply === firmCode && <span className="text-[12px] text-muted-foreground">Goods handed over here are taxed in the shop's State.</span>}
+                      {form.placeOfSupply === firmCode && (
+                        <span className="text-[12px] text-muted-foreground">
+                          {hasGstin(selectedCustomer?.gst_number)
+                            // The dealer's credit would be refused: the place isn't their State.
+                            ? "A registered buyer from another State can't claim CGST + SGST charged here."
+                            : "Goods handed over here are taxed in the shop's State."}
+                        </span>
+                      )}
                     </div>
                   </fieldset>
                 ) : (
                   <div className="space-y-1.5">
-                    <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">{isSale && form.placeOfSupply ? "Place of supply" : "GST Type"}</label>
-                    <div className="flex items-center gap-2.5 h-10 flex-wrap">
+                    <span className="block text-[11px] font-semibold text-foreground uppercase tracking-wider">{isSale && form.placeOfSupply ? "Place of supply" : "GST Type"}</span>
+                    <div className="flex items-center gap-2.5 h-10 flex-wrap" aria-live="polite">
                       {gstBadge}
                       {isSale && form.placeOfSupply && <span className="text-[13px] text-foreground">{placeLabel(form.placeOfSupply)}</span>}
                     </div>

@@ -19,17 +19,20 @@ from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD, normali
 from billing.models import AuditLog, Business, Customer, Invoice, LineItem, Product
 from billing.period_lock import locked_period_or_none
 from billing.tax_rules import (
+    HEADS,
     LINE_MONEY_TOLERANCE,
     clean_gstin,
-    direction_known,
     gstin_problem,
     has_gstin,
     itc_refusal,
     normalize_rate,
     normalize_tax_heads,
+    place_from_heads,
+    place_of_supply_problem,
     rate_as_percent,
     split_tax,
     state_name_from_gstin,
+    supply_direction_known,
     to_paise,
     unit_split,
 )
@@ -58,6 +61,24 @@ def _rate_in(raw):
         return normalize_rate(text[:-1].strip() if text.endswith("%") else raw, assume="percent")
     except (InvalidOperation, TypeError, ValueError):
         raise ValueError(f"gstRate {raw!r} isn't a rate") from None
+
+
+def _row_place(inv_data, business, customer):
+    """A sale row's place of supply and why it can't be used (review of B-05).
+
+    A restored backup's own place, else the one the row's heads give: the bill
+    as issued is what the returns must match. A head that isn't a number is
+    left to the line checks, which name it.
+    """
+    place = str(inv_data.get("placeOfSupply") or "").strip()
+    if place:
+        return place, place_of_supply_problem(place)
+    heads = dict.fromkeys(HEADS, Decimal("0"))
+    for item in inv_data.get("items", []):
+        for head in HEADS:
+            with contextlib.suppress(ValueError):
+                heads[head] += _figure(item, head)
+    return place_from_heads(business, customer, heads["cgst"], heads["sgst"], heads["igst"]), ""
 
 
 def _inward_identity(business_id, supplier, number, day):
@@ -347,7 +368,8 @@ def run_bulk_import(request):
             # When the customer has neither GSTIN nor state (every
             # auto-created B2C party), the file's heads are the
             # only signal there is and must not lose to a default.
-            if direction_known(invoice.business, invoice.customer):
+            # A recorded place of supply says it too (B-05).
+            if supply_direction_known(invoice):
                 cgst, sgst, igst = normalize_tax_heads(
                     cgst, sgst, igst, is_igst
                 )
@@ -581,6 +603,13 @@ def run_bulk_import(request):
                     on_file = customer.gst_number
                     if backfill_gstin:
                         customer.gst_number = backfill_gstin
+                    if type_of_invoice == INVOICE_TYPE_OUTWARD:
+                        invoice.place_of_supply, problem = _row_place(inv_data, business, customer)
+                        if problem:
+                            customer.gst_number = on_file
+                            errors.append(f"Invoice {invoice_number}: {problem}")
+                            skipped_count += 1
+                            continue
                     lines, problems = build_lines(invoice, inv_data)
                     if problems:
                         customer.gst_number = on_file
