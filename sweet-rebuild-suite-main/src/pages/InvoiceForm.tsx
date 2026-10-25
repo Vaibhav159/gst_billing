@@ -785,7 +785,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                       {gstBadge}
                       {form.placeOfSupply === firmCode && (
                         <span className="text-[12px] text-muted-foreground">
-                          {hasGstin(selectedCustomer?.gst_number)
+                          {hasGstin(selectedCustomer?.gst_number) && buyerCode !== firmCode
                             // The dealer's credit would be refused: the place isn't their State.
                             ? "A registered buyer from another State can't claim CGST + SGST charged here."
                             : "Goods handed over here are taxed in the shop's State."}
