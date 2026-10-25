@@ -246,7 +246,7 @@ describe("generateReportExcel's party (C-23)", () => {
 
 describe("generateReportExcel's party on a bill of several lines (C-23)", () => {
   it("writes the party as on the bill on its first line", async () => {
-    const line = { productId: "1", productName: "Silver", hsn: "711311", gstRate: 3, qty: 10, rate: 100, unit: "gms", amount: 1030, cgst: 15, sgst: 15, igst: 0 };
+    const line = { productId: "1", productName: "Silver", hsn: "711311", gstRate: 3, qty: 10, rate: 100, unit: "gms" as const, amount: 1030, cgst: 15, sgst: 15, igst: 0 };
     const bill = tInv({ customerName: "TEST PARTY & SONS", items: [line, { ...line, productName: "Gold" }],
       party: { name: "TEST PARTY", address: "", gst_number: "08AAAAA0000A1Z5", state_name: "RAJASTHAN" } });
     const texts = await tSheetTexts(generateReportExcel({ invoices: [bill], businesses: tBusinesses,

@@ -255,3 +255,90 @@ class DuplicateByBillTest(PartyBase):
         b.save()
         self.assertEqual(self.client.get(reverse("invoice-data-quality")).data["duplicate_invoice_groups"], 1)
         self.assertEqual(len(self.client.get(reverse("invoice-list"), {"dups": "1"}).data["results"]), 2)
+
+
+class MergeTest(PartyBase):
+    """D-04: merging two customers re-filed their past bills: a dealer's sale turned B2C, an IGST sale CGST + SGST.
+    A merge now changes no bill; it asks first when the two differ in GSTIN or State."""
+
+    def _merge(self, source, target, **extra):
+        return self.client.post(reverse("customer-merge"), {"source_id": source.id, "target_id": target.id, **extra},
+                                format="json")
+
+    def _igst_sale(self, customer):
+        inv = Invoice.objects.create(
+            workspace_id=1, business=self.business, customer=customer, invoice_number="R-1", invoice_date="2026-07-15",
+            type_of_invoice="outward", total_amount=D("10300"))
+        LineItem.objects.create(
+            workspace_id=1, customer=customer, invoice=inv, product_name="Gold Chain", hsn_code="711319",
+            gst_tax_rate=D("0.03"), quantity=D("100"), rate=D("100"), unit="gms", amount=D("10300"),
+            cgst=D("0"), sgst=D("0"), igst=D("300"))
+        return inv
+
+    def test_a_merge_changes_no_bill(self):
+        # A Gujarat dealer's IGST sale, merged into a duplicate with no GSTIN, kept in the firm's State.
+        dealer = Customer.objects.create(name="RAMESH JEWELLERS", gst_number="24AAAAA0000A1Z5", state_name="GUJARAT", address="Surat")
+        twin = Customer.objects.create(name="Ramesh Jewellers", state_name="MAHARASHTRA")
+        inv = self._igst_sale(dealer)
+        r = self._merge(dealer, twin, confirm=True)
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(party(inv), ("RAMESH JEWELLERS", "Surat", "24AAAAA0000A1Z5", "GUJARAT"))
+        self.assertEqual(inv.customer_id, twin.id)
+        line = inv.lineitem_set.get()
+        self.assertEqual((line.customer_id, line.cgst, line.sgst, line.igst), (twin.id, D("0"), D("0"), D("300")))
+        portal = self.client.get(reverse("invoice-gstr1-portal-json"), {"business_id": self.business.id, "month": 7, "year": 2026})
+        self.assertEqual([p["ctin"] for p in portal.data["file"].get("b2b", [])], ["24AAAAA0000A1Z5"])
+
+    def test_a_merge_of_differing_gstins_or_states_asks_first(self):
+        dealer = Customer.objects.create(name="RAMESH JEWELLERS", gst_number="24AAAAA0000A1Z5", state_name="GUJARAT")
+        twin = Customer.objects.create(name="Ramesh Jewellers", gst_number="27BBBBB0000B1Z5", state_name="MAHARASHTRA")
+        inv = self._igst_sale(dealer)
+        r = self._merge(dealer, twin)
+        self.assertEqual(r.status_code, 409, r.data)
+        self.assertTrue(r.data["needs_confirm"])
+        self.assertEqual(r.data["differences"], {"gst_number": ["24AAAAA0000A1Z5", "27BBBBB0000B1Z5"], "state": ["GUJARAT", "MAHARASHTRA"]})
+        inv.refresh_from_db()
+        self.assertEqual(inv.customer_id, dealer.id)
+        self.assertTrue(Customer.objects.filter(pk=dealer.pk).exists())
+
+    def test_a_state_told_by_a_gstin_counts(self):
+        # No State name on the dealer, but its GSTIN says Gujarat.
+        dealer = Customer.objects.create(name="RAMESH JEWELLERS", gst_number="24AAAAA0000A1Z5")
+        twin = Customer.objects.create(name="Ramesh Jewellers", state_name="MAHARASHTRA")
+        r = self._merge(dealer, twin)
+        self.assertEqual(r.status_code, 409, r.data)
+        self.assertEqual(r.data["differences"], {"state": ["GUJARAT", "MAHARASHTRA"]})
+
+    def test_the_same_registration_written_two_ways_needs_no_asking(self):
+        a = Customer.objects.create(name="SHREE GEMS", gst_number="27eeeee0000e1z5 ", state_name="MAHARASHTRA")
+        b = Customer.objects.create(name="Shree Gems", gst_number="27EEEEE0000E1Z5", state_name="maharashtra")
+        self.assertEqual(self._merge(a, b).status_code, 200)
+
+    def test_the_target_takes_what_it_lacks_and_its_own_bills_stay(self):
+        source = Customer.objects.create(name="SHREE GEMS", gst_number="27EEEEE0000E1Z5", pan_number="EEEEE0000E",
+                                         address="Pune", state_name="MAHARASHTRA", mobile_number="9829012345")
+        target = Customer.objects.create(name="Shree Gems", state_name="MAHARASHTRA")
+        own = self._bill("T-1", customer=target)
+        r = self._merge(source, target)
+        self.assertEqual(r.status_code, 200, r.data)
+        target.refresh_from_db()
+        self.assertEqual((target.gst_number, target.pan_number, target.address, target.mobile_number),
+                         ("27EEEEE0000E1Z5", "EEEEE0000E", "Pune", "9829012345"))
+        self.assertEqual(sorted(r.data["filled"]), ["address", "gst_number", "mobile_number", "pan_number"])
+        # Its own bill was made out to it without them.
+        self.assertEqual(party(own), ("Shree Gems", "", "", "MAHARASHTRA"))
+
+    def test_a_target_keeps_its_own_details(self):
+        source = Customer.objects.create(name="SHREE GEMS", address="Pune", state_name="MAHARASHTRA")
+        target = Customer.objects.create(name="Shree Gems", address="Mumbai", state_name="MAHARASHTRA")
+        self._merge(source, target)
+        target.refresh_from_db()
+        self.assertEqual(target.address, "Mumbai")
+
+    def test_a_target_of_another_state_takes_no_gstin(self):
+        # Confirmed across States: a Gujarat GSTIN on a Maharashtra record would contradict it.
+        source = Customer.objects.create(name="RAMESH JEWELLERS", gst_number="24AAAAA0000A1Z5", state_name="GUJARAT")
+        target = Customer.objects.create(name="Ramesh Jewellers", state_name="MAHARASHTRA")
+        self._merge(source, target, confirm=True)
+        target.refresh_from_db()
+        self.assertEqual((target.gst_number or "", target.state_name), ("", "MAHARASHTRA"))

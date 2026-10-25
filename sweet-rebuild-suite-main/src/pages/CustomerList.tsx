@@ -20,6 +20,8 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import MobileFilterSheet from "@/components/mobile/MobileFilterSheet";
 import { stagger, fadeUp } from "@/utils/animations";
 import { formatApiError, errorTag } from "@/utils/apiError";
+import MergeReview from "@/components/MergeReview";
+import { mergeAsks } from "@/utils/mergeParties";
 
 export default function CustomerList() {
   const { toast } = useToast();
@@ -39,6 +41,8 @@ export default function CustomerList() {
   const [mergeSearch, setMergeSearch] = useState("");
   const [mergeSource, setMergeSource] = useState<string | null>(null);
   const [mergeTarget, setMergeTarget] = useState<string | null>(null);
+  // The server found the two differ, which the list didn't know (D-04).
+  const [mergeAsked, setMergeAsked] = useState(false);
   useEscapeKey(showMergeModal, () => setShowMergeModal(false));
   const [filterOpen, setFilterOpen] = useState(false);
   const [sortBy, setSortBy] = useState<"name" | "revenue" | "invoices">("name");
@@ -574,6 +578,7 @@ export default function CustomerList() {
           const targetCustomer = mergeTarget ? customers.find((c) => c.id === mergeTarget) : null;
 
           const handleMergeSelect = (id: string) => {
+            setMergeAsked(false);
             if (!mergeSource) { setMergeSource(id); }
             else if (mergeSource === id) { setMergeSource(null); }
             else if (!mergeTarget) { setMergeTarget(id); }
@@ -581,6 +586,8 @@ export default function CustomerList() {
             else { setMergeTarget(id); }
           };
 
+          // Two that differ in GSTIN or State are merged only when asked to anyway (D-04).
+          const asking = !!sourceCustomer && !!targetCustomer && (mergeAsks(sourceCustomer, targetCustomer) || mergeAsked);
           const handleMerge = async () => {
             if (!sourceCustomer || !targetCustomer) return;
             try {
@@ -588,6 +595,7 @@ export default function CustomerList() {
               const res = await api.post("customers/merge/", {
                 source_id: mergeSource,
                 target_id: mergeTarget,
+                ...(asking ? { confirm: true } : {}),
               });
               toast({
                 title: "Customers Merged",
@@ -596,6 +604,11 @@ export default function CustomerList() {
               setShowMergeModal(false);
               navigate(`/billing/customer/${mergeTarget}`);
             } catch (err: any) {
+              if (err?.response?.data?.needs_confirm) {
+                setMergeAsked(true);
+                toast({ title: "Check before merging", description: err.response.data.error });
+                return;
+              }
               toast({
                 title: `Merge Failed ${errorTag(err)}`,
                 description: formatApiError(err, "Could not merge customers."),
@@ -676,7 +689,7 @@ export default function CustomerList() {
                         <div className="flex-1 min-w-0">
                           <p className="text-[13px] font-semibold text-foreground truncate">{c.name}</p>
                           <div className="flex items-center gap-3 text-[11px] text-muted-foreground mt-0.5">
-                            <span>{c.mobile_number}</span><span>·</span><span>{c.state_name}</span><span>·</span><span>{invCount} inv</span>
+                            <span>{c.mobile_number}</span><span>·</span><span className="font-mono">{c.gst_number || "No GSTIN"}</span><span>·</span><span>{c.state_name}</span><span>·</span><span>{invCount} inv</span>
                           </div>
                           <div className="flex items-center gap-2 mt-1">
                             {((c as any).tags || []).map((t: string) => (
@@ -710,15 +723,10 @@ export default function CustomerList() {
 
                 {/* Merge Preview & Action */}
                 <div className="p-5 border-t border-border/30 space-y-3">
-                  {mergeSource && mergeTarget && (
-                    <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }}
-                      className="flex items-center gap-3 p-3 rounded-xl bg-chart-4/5 border border-chart-4/20 text-[12px]">
-                      <div className="flex items-center gap-2 flex-1">
-                        <span className="font-semibold text-destructive">{sourceCustomer?.name}</span>
-                        <ArrowRight className="w-3.5 h-3.5 text-chart-4" />
-                        <span className="font-semibold text-success">{targetCustomer?.name}</span>
-                      </div>
-                      <span className="text-muted-foreground">All invoices will be transferred</span>
+                  {sourceCustomer && targetCustomer && (
+                    // Clipped while it grows, or it spilled over the buttons.
+                    <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} className="overflow-hidden">
+                      <MergeReview source={sourceCustomer} target={targetCustomer} serverAsked={mergeAsked} />
                     </motion.div>
                   )}
                   <div className="flex gap-3">
@@ -731,7 +739,7 @@ export default function CustomerList() {
                           ? "bg-chart-4 text-primary-foreground hover:brightness-110"
                           : "bg-secondary/40 text-muted-foreground cursor-not-allowed"
                       )}>
-                      <GitMerge className="w-4 h-4" /> Merge Customers
+                      <GitMerge className="w-4 h-4" /> {asking ? "Merge anyway" : "Merge Customers"}
                     </button>
                   </div>
                 </div>
