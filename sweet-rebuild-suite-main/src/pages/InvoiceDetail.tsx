@@ -1,6 +1,7 @@
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { formatDate } from "@/utils/mockData";
 import { formatMoney } from "@/utils/money";
+import { placeLabel } from "@/utils/taxRules";
 import { useInvoice, useInvoices, useBusiness, useCustomer, businessSlug } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 // Tally format is the only invoice print format
@@ -591,6 +592,8 @@ export default function InvoiceDetail() {
                   { label: "Financial Year", value: inv.financialYear },
                   { label: "Type", value: inv.type },
                   { label: "GST Type", value: inv.isIGST ? "IGST (Interstate)" : "CGST/SGST (Intrastate)" },
+                  // The place the sale records (B-05); none on a bill from before it was.
+                  ...(inv.type === "OUTWARD" && inv.placeOfSupply ? [{ label: "Place of supply", value: placeLabel(inv.placeOfSupply) }] : []),
                   { label: "Items", value: pluralize(inv.items.length, "line item") },
                   { label: "Created", value: formatDate(inv.createdAt) },
                 ].map((d) => (

@@ -141,3 +141,20 @@ describe("TallyInvoicePDF's bank details", () => {
     expect(pageTexts(await render(asPurchase(withBank)))[0]).not.toContain("Bank Details");
   });
 });
+
+describe("TallyInvoicePDF's place of supply (B-05)", () => {
+  it("prints the place the sale records", async () => {
+    // Kulkarni Jewellers is registered in Maharashtra and was served at the counter in Udaipur.
+    const atTheCounter = { ...props, invoice: { ...props.invoice, placeOfSupply: "08" } } as Props;
+    expect(pageTexts(await render(atTheCounter))[0]).toContain("Place of Supply : Rajasthan (08)");
+  });
+
+  it("prints the buyer's State on a bill from before the place was recorded", async () => {
+    expect(pageTexts(await render(props))[0]).toContain("Place of Supply : Maharashtra (27)");
+  });
+
+  it("prints the supplier's State on a purchase record, whatever place it holds", async () => {
+    const purchase = asPurchase({ ...props, invoice: { ...props.invoice, placeOfSupply: "08" } } as Props);
+    expect(pageTexts(await render(purchase))[0]).toContain("Place of Supply : Maharashtra (27)");
+  });
+});

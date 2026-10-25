@@ -25,6 +25,7 @@ export interface DjangoInvoice {
   total_amount: string;
   is_igst_applicable?: boolean;
   payment_mode?: string | null;
+  place_of_supply?: string;
   // Signed /api/media/ links to the AI-import scan; the raw fields are write-only.
   source_file_url?: string | null;
   source_preview_url?: string | null;

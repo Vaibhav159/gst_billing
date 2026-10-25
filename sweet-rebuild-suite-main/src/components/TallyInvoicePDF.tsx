@@ -15,7 +15,7 @@ import type { Invoice } from "@/utils/mockData";
 import type { Business, Customer } from "@/hooks/useDataStore";
 import { amountToWords } from "@/utils/mockData";
 import { storedShowsIGST } from "@/utils/taxRules";
-import { stateInfo } from "@/utils/taxRules";
+import { STATE_CODES, stateInfo } from "@/utils/taxRules";
 import { bankDetailRows, COPY_MARK, documentTitle, partyLabels, declarationText, isInwardDocument, type InvoiceCopy } from "@/utils/printDocument";
 import rupeeSignFont from "@/assets/fonts/rupeeSignFont";
 
@@ -199,9 +199,10 @@ function buildHSNSummary(invoice: Invoice): HSNSummary[] {
 
 // ── Shared Sub-Components ──────────────────────────────
 
-function InfoBlock({ invoice, business, customer, bizState, custState, shipState }: {
+function InfoBlock({ invoice, business, customer, bizState, custState, shipState, place }: {
   invoice: Invoice; business: Business; customer: Customer;
   bizState: { name: string; code: string }; custState: { name: string; code: string }; shipState: { name: string; code: string };
+  place: { name: string; code: string };
 }) {
   return (
     <View style={s.infoSection}>
@@ -230,7 +231,7 @@ function InfoBlock({ invoice, business, customer, bizState, custState, shipState
           {custState.code ? <Text>State Name : {custState.name}, Code : {custState.code}</Text> : null}
           {/* CGST Rule 46: place of supply and the reverse-charge position are
               mandatory particulars; neither was printed anywhere before. */}
-          <Text>Place of Supply : {(shipState.code ? shipState : custState).name || "-"}{(shipState.code ? shipState : custState).code ? ` (${(shipState.code ? shipState : custState).code})` : ""}</Text>
+          <Text>Place of Supply : {place.name || "-"}{place.code ? ` (${place.code})` : ""}</Text>
           <Text>Reverse Charge : No</Text>
         </View>
       </View>
@@ -335,12 +336,16 @@ export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl
   const shipState = invoice.shippingGst
     ? stateInfo(invoice.shippingGst, invoice.shippingState || customer.state_name)
     : custState;
+  // The place the sale records (B-05); a bill from before it prints the ship-to or buyer's State, as it did.
+  const place = invoice.type === "OUTWARD" && invoice.placeOfSupply
+    ? { name: STATE_CODES[invoice.placeOfSupply] || "", code: invoice.placeOfSupply }
+    : (shipState.code ? shipState : custState);
 
   const units = [...new Set(invoice.items.map((i) => i.unit || "pcs"))];
   const singleUnit = units.length === 1 ? units[0] : null;
   const totalQty = invoice.items.reduce((a, i) => a + i.qty, 0);
 
-  const infoProps = { invoice, business, customer, bizState, custState, shipState };
+  const infoProps = { invoice, business, customer, bizState, custState, shipState, place };
   // A purchase record is the supplier's invoice: not ours to mark as a copy, or to print our bank on.
   const inward = isInwardDocument(invoice);
   const pages: Array<InvoiceCopy | null> = inward ? [null] : copies?.length ? copies : ["original"];

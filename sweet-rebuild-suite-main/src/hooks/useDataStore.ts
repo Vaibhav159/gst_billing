@@ -233,6 +233,7 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     total: rawTotal,
     roundedOff: undefined,
     paymentMode: inv.payment_mode || "",
+    placeOfSupply: inv.place_of_supply || "",
     financialYear: getFinancialYear(inv.invoice_date),
     createdAt: inv.created_at || "",
     updatedAt: inv.updated_at || "",
@@ -421,6 +422,7 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
     if (data.invoice_date) apiPayload.invoice_date = data.invoice_date;
     if (data.type) apiPayload.type_of_invoice = data.type.toLowerCase();
     if (data.paymentMode !== undefined) apiPayload.payment_mode = data.paymentMode;
+    if (data.placeOfSupply !== undefined) apiPayload.place_of_supply = data.placeOfSupply;
     if (data.total !== undefined) apiPayload.total_amount = data.total;
 
     if (data.items && data.items.length > 0) {
@@ -460,6 +462,7 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
     if (updates.invoice_date) invoiceFields.invoice_date = updates.invoice_date;
     if (updates.type) invoiceFields.type_of_invoice = updates.type.toLowerCase();
     if (updates.paymentMode !== undefined) invoiceFields.payment_mode = updates.paymentMode;
+    if (updates.placeOfSupply !== undefined) invoiceFields.place_of_supply = updates.placeOfSupply;
 
     // Single round-trip: invoice fields + line items in one call.
     // The combined endpoint replaces the old PATCH + update_line_items pair

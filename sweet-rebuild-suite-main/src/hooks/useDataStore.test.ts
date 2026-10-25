@@ -86,3 +86,16 @@ describe("buildInvoiceParams — one query builder for the list and the exports 
     expect(p.has("end_date")).toBe(false);
   });
 });
+
+describe("mapDjangoInvoice — a sale's place of supply (B-05)", () => {
+  const base = { id: 1, invoice_number: "7", invoice_date: "2026-04-01", total_amount: "100", line_items: [] } as unknown as
+    Parameters<typeof mapDjangoInvoice>[0];
+
+  it("reads the place the bill records", () => {
+    expect(mapDjangoInvoice({ ...base, place_of_supply: "08" }).placeOfSupply).toBe("08");
+  });
+
+  it("is blank for a bill from before it was recorded", () => {
+    expect(mapDjangoInvoice(base).placeOfSupply).toBe("");
+  });
+});
