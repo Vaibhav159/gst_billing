@@ -191,9 +191,10 @@ export default function CustomerForm() {
     }
   };
 
-  // Fill form from existing customer (for edit use-case from suggestion)
+  // Fill form from existing customer (for edit use-case from suggestion).
+  // Picking the customer that exists is the way out of this form: no asking.
   const fillFromCustomer = (c: typeof customers[0]) => {
-    navigate(`/billing/customer/edit/${c.id}`);
+    leave(`/billing/customer/edit/${c.id}`);
   };
 
   // Merge logic
@@ -218,7 +219,9 @@ export default function CustomerForm() {
         description: res.data?.message || `${form.name || existing?.name} merged into ${target.name}. All invoices transferred.`,
       });
       setShowMergeModal(false);
-      navigate(`/billing/customer/${mergeTarget}`);
+      // The customer being edited is gone: leave without asking (review of B-03).
+      setDirty(false);
+      leave(`/billing/customer/${mergeTarget}`);
     } catch (err: any) {
       toast({
         title: `Merge Failed ${errorTag(err)}`,
