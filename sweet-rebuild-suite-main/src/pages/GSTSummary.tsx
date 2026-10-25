@@ -7,6 +7,7 @@ import { useBusinesses } from "@/hooks/useDataStore";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
 import { formatApiError } from "@/utils/apiError";
+import { formatMoney } from "@/utils/money";
 import api from "@/utils/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { Download, FileJson, BarChart3, Loader2, AlertTriangle, Save, Clock, CheckCircle2, XCircle, Pencil, Lock } from "lucide-react";
@@ -73,8 +74,8 @@ function useITCLedger(businessId: string) {
   return { data, loading, saving, save, refetch: fetchLedger };
 }
 
-/** Fetch server-side GST summary (rate slabs, HSN breakdown, GSTR-3B totals) */
-function useGSTSummary(bizFilter: string, startDate: string, endDate: string) {
+/** Fetch server-side GST summary (rate slabs, HSN breakdown, GSTR-3B totals); `version` asks again. */
+function useGSTSummary(bizFilter: string, startDate: string, endDate: string, version = 0) {
   const [data, setData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -93,7 +94,8 @@ function useGSTSummary(bizFilter: string, startDate: string, endDate: string) {
     } finally {
       setIsLoading(false);
     }
-  }, [bizFilter, startDate, endDate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bizFilter, startDate, endDate, version]);
 
   useEffect(() => { fetchSummary(); }, [fetchSummary]);
   return { data, isLoading };
@@ -162,7 +164,7 @@ export default function GSTSummary() {
   const { toast } = useToast();
   // Unlocking is a DELETE on the filed period, which the API allows admins only.
   const { canDelete } = usePermission();
-  const { items: businesses } = useBusinesses();
+  const { items: businesses, update: updateBusiness } = useBusinesses();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [useCustomRange, setUseCustomRange] = useState(false);
@@ -198,7 +200,9 @@ export default function GSTSummary() {
     return { startDate: `${y}-${String(m).padStart(2, "0")}-01`, endDate: `${y}-${String(m).padStart(2, "0")}-${lastDay}` };
   }, [selectedMonth, useCustomRange, customStart, customEnd, fyStart, monthIdx]);
 
-  const { data: gstData, isLoading: gstLoading } = useGSTSummary(bizFilter, startDate, endDate);
+  // Bumped when the firm's starting credit is saved, so the summary is worked out again.
+  const [summaryVersion, setSummaryVersion] = useState(0);
+  const { data: gstData, isLoading: gstLoading } = useGSTSummary(bizFilter, startDate, endDate, summaryVersion);
   const { data: statsData, isLoading: statsLoading } = useGSTStats(selectedFY, bizFilter);
   const isFilingTab = activeTab !== "summary";
   const { data: exportData, isLoading: exportLoading } = useGSTRExport(isFilingTab, bizFilter, startDate, endDate);
@@ -234,14 +238,13 @@ export default function GSTSummary() {
     : statsData?.totals?.outward || 0;
   const totalOutwardTax = gstr3b.output_tax.total;
   const totalITC = gstr3b.input_tax_credit.total;
-  // Carry-forward (opening) ITC from previous FY, surfaced at top-level on
-  // the gst_summary response. When business is "All", the backend aggregates
-  // across all ledgers. `configured` distinguishes "no ledger exists" from
-  // "ledger exists but is zero" so we can show a helpful CTA in the first
-  // case rather than implying the user is up-to-date.
-  const carryFwd = gstData?.carry_forward_itc || { cgst: 0, sgst: 0, igst: 0, total: 0, as_of: null, configured: false };
+  // The credit the period begins with: what earlier months left, worked out
+  // by the server for one firm (C-01); null across firms, where it is per
+  // GSTIN. It used to be the ECRRS balance, credit reversed and not yet
+  // reclaimed, which pays no tax (C-06).
+  const brought = (gstData?.credit_brought_forward ?? null) as { cgst: number; sgst: number; igst: number; total: number } | null;
+  const broughtHeads = brought || { cgst: 0, sgst: 0, igst: 0, total: 0 };
   const effective = gstData?.effective || { carry_forward_itc: 0, current_itc: totalITC, effective_itc: totalITC, effective_net_tax: gstr3b.net_payable?.total ?? null, effective_cash: gstr3b.net_payable, effective_carry_forward: null };
-  const carryFwdTotal = Number(carryFwd.total || 0);
   // Cash due after using this period's ITC and the carry-forward in the legal
   // order (Rule 88A, worked out by the server). Null with "All firms": it is
   // per GSTIN, and subtracting head by head netted one firm against another
@@ -249,6 +252,11 @@ export default function GSTSummary() {
   const netTax: number | null = effective.effective_net_tax;
   const cash = effective.effective_cash as { cgst: number; sgst: number; igst: number; total: number } | null;
   const carriedOn = Number(effective.effective_carry_forward?.total || 0);
+  // The month the credit left over goes on to: the one after the period, with its year unless one month is shown.
+  const carriedTo = (() => {
+    const [y, m] = endDate.split("-").map(Number);
+    return new Date(y, m, 1).toLocaleString("en-IN", { month: "long", ...(selectedMonth === "All" || useCustomRange ? { year: "numeric" } : {}) });
+  })();
   // True while gstData is still in flight — used to gate stat cards and the
   // readiness card so they don't flash "₹0" / "No data" before the API
   // resolves.
@@ -470,6 +478,52 @@ export default function GSTSummary() {
     { key: "aging", label: "ITC Aging" },
   ];
 
+  // The credit the portal's credit ledger showed when the firm started with
+  // the app, as at the start of a month (C-06): counted once, there.
+  const firm = businesses.find((b) => String(b.id) === bizFilter);
+  const [openingDraft, setOpeningDraft] = useState({ month: "", cgst: "0.00", sgst: "0.00", igst: "0.00" });
+  const [savingOpening, setSavingOpening] = useState(false);
+  useEffect(() => {
+    setOpeningDraft({
+      month: (firm?.opening_credit_month || "").slice(0, 7),
+      cgst: firm?.opening_credit_cgst ?? "0.00",
+      sgst: firm?.opening_credit_sgst ?? "0.00",
+      igst: firm?.opening_credit_igst ?? "0.00",
+    });
+  }, [firm?.id, firm?.opening_credit_month, firm?.opening_credit_cgst, firm?.opening_credit_sgst, firm?.opening_credit_igst]);
+  // The four years of months to choose from, newest first, and the one saved if it is older.
+  const creditMonths = (() => {
+    const now = new Date();
+    const months = Array.from({ length: 48 }, (_, i) => new Date(now.getFullYear(), now.getMonth() - i, 1))
+      .map((d) => [format(d, "yyyy-MM"), format(d, "MMMM yyyy")] as const);
+    const saved = (firm?.opening_credit_month || "").slice(0, 7);
+    return saved && !months.some(([value]) => value === saved)
+      ? [...months, [saved, format(new Date(`${saved}-01T00:00:00`), "MMMM yyyy")] as const]
+      : months;
+  })();
+  const saveOpeningCredit = async () => {
+    const amounts = [openingDraft.cgst, openingDraft.sgst, openingDraft.igst];
+    if (!openingDraft.month && amounts.some((a) => Number(a) > 0)) {
+      toast({ title: "Choose the month", description: "Pick the month whose start the balance is for.", variant: "destructive" });
+      return;
+    }
+    setSavingOpening(true);
+    try {
+      await updateBusiness(bizFilter, {
+        opening_credit_month: openingDraft.month ? `${openingDraft.month}-01` : null,
+        opening_credit_cgst: openingDraft.cgst,
+        opening_credit_sgst: openingDraft.sgst,
+        opening_credit_igst: openingDraft.igst,
+      });
+      setSummaryVersion((v) => v + 1);
+      toast({ title: "Saved", description: "The credit counts from the start of that month." });
+    } catch (e) {
+      toast({ title: "Save failed", description: formatApiError(e, "Could not save the credit balance."), variant: "destructive" });
+    } finally {
+      setSavingOpening(false);
+    }
+  };
+
   // ITC reclaim ledger (per-business) — only meaningful when one business is
   // selected. The All-Businesses view shows a hint instead of a form.
   const itcLedger = useITCLedger(bizFilter);
@@ -650,10 +704,9 @@ export default function GSTSummary() {
           cram ₹1,39,363.59 into a stat card on a 1280px screen. The full
           amount is in the title attribute for accessibility.
 
-          5-card layout: Outward · Output Tax · Period ITC · Carry-fwd ·
-          Net Tax. The Carry-fwd tile surfaces the previous-year opening
-          ITC (from the ECRRS ledger) which used to be buried inside the
-          GSTR-3B tab's Table 4. Click-through into the ITC Ledger tab. */}
+          5-card layout: Outward · Output Tax · Period ITC · Credit brought
+          forward · Net Tax. The credit tile clicks through to the ITC
+          Ledger tab, where the firm's starting credit is entered (C-06). */}
       <motion.div variants={stagger} initial="hidden" animate="visible" className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         {[
           { key: "outward", label: "Outward Supply", raw: totalOutward, color: "text-chart-1", sub: "Sales + tax" },
@@ -661,18 +714,16 @@ export default function GSTSummary() {
           { key: "itc", label: "Period ITC", raw: totalITC, color: "text-success", sub: "Current period only" },
           {
             key: "carry",
-            label: "Carry-fwd ITC",
-            raw: carryFwdTotal,
-            color: carryFwdTotal > 0 ? "text-success" : "text-muted-foreground",
-            sub: carryFwd.configured
-              ? (carryFwd.as_of ? `As of ${new Date(carryFwd.as_of).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}` : "From previous FY")
-              : "Set in ITC Ledger →",
+            label: "Credit brought forward",
+            raw: brought ? brought.total : null,
+            color: brought && brought.total > 0 ? "text-success" : "text-muted-foreground",
+            sub: brought ? "Unused credit from earlier months" : "Pick one firm: it's per GSTIN",
             interactive: true,
           },
           netTax === null
             ? { key: "net", label: "Net Tax", raw: null, color: "text-muted-foreground", sub: "Pick one firm: it's per GSTIN" }
             : { key: "net", label: "Net Tax", raw: netTax, color: netTax > 0 ? "text-destructive" : "text-success",
-                sub: carriedOn > 0 ? `Payable · ${formatCurrency(carriedOn)} ITC carried on` : "Payable after ITC (Rule 88A)" },
+                sub: carriedOn > 0 ? `Payable · ${formatMoney(carriedOn)} carried on to ${carriedTo}` : "Payable after ITC (Rule 88A)" },
         ].map((s) => {
           const Cmp: any = s.interactive ? "button" : "div";
           return (
@@ -699,33 +750,6 @@ export default function GSTSummary() {
           );
         })}
       </motion.div>
-
-      {/* Carry-forward detail strip — visible when there's a non-zero
-          opening balance. Lets the user see exactly what comes from where
-          before clicking into the ledger. Hidden while loading and when
-          everything is zero (so the page isn't loud about a feature the
-          user hasn't set up yet). */}
-      {!isHydrating && carryFwdTotal > 0 && (
-        <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}
-          className="rounded-2xl p-3 bg-success/5 border border-success/20 flex items-center gap-3 flex-wrap">
-          <div className="w-8 h-8 rounded-lg bg-success/10 text-success flex items-center justify-center shrink-0">
-            <Clock className="w-4 h-4" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-[12px] font-semibold text-foreground">Previous-year carry-forward ITC</p>
-            <p className="text-[11px] text-muted-foreground tabular-nums">
-              CGST <span className="text-foreground font-medium">{formatCurrency(carryFwd.cgst)}</span> ·{" "}
-              SGST <span className="text-foreground font-medium">{formatCurrency(carryFwd.sgst)}</span> ·{" "}
-              IGST <span className="text-foreground font-medium">{formatCurrency(carryFwd.igst)}</span> ·{" "}
-              <span className="text-foreground font-semibold">Total {formatCurrency(carryFwdTotal)}</span>
-              {carryFwd.business_count > 1 && <span className="text-muted-foreground/70"> · across {carryFwd.business_count} businesses</span>}
-            </p>
-          </div>
-          <button onClick={() => setTab("itc-ledger")} className="text-[11px] font-semibold text-primary hover:underline shrink-0">
-            Edit ledger →
-          </button>
-        </motion.div>
-      )}
 
       {/* Filing-readiness scoreboard — at-a-glance "am I safe to file?".
           While loading, every check shows a neutral "Checking…" rather than
@@ -879,13 +903,11 @@ export default function GSTSummary() {
               </div>
             </div>
 
-            {/* GSTR-3B summary table — now five rows:
-                  Output Tax · Period ITC · Carry-fwd ITC · Effective ITC ·
-                  Net Tax Payable (after carry-fwd).
-                The Net Tax row uses the effective figure that the user
-                actually pays — silent carry-forward was making this number
-                look wrong on FY views where the period had ₹0 ITC but the
-                user had a real opening balance from the previous FY. */}
+            {/* GSTR-3B summary table — five rows:
+                  Output Tax · Period ITC · Credit brought forward ·
+                  Effective ITC · Net Tax Payable.
+                The Net Tax row is the cash due once each month's tax is paid
+                from the credit on hand then, earlier months' included (C-01). */}
             <div className="space-y-2">
               <h3 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">GSTR-3B Summary</h3>
               <div className="overflow-x-auto rounded-lg border border-border/40">
@@ -906,27 +928,18 @@ export default function GSTSummary() {
                       <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.igst)}</td>
                       <td className="text-right font-semibold text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.total)}</td>
                     </tr>
-                    <tr className={cn(!carryFwd.configured && "opacity-70")}>
-                      <td className="font-medium text-success">
-                        <div className="flex items-center gap-2">
-                          <span>+ Carry-fwd ITC</span>
-                          {!carryFwd.configured && (
-                            <button onClick={() => setTab("itc-ledger")} className="text-[10px] text-primary hover:underline" title="Set opening balance in ITC Ledger">
-                              set →
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(carryFwd.cgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(carryFwd.sgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(carryFwd.igst)}</td>
-                      <td className="text-right font-semibold text-success tabular-nums">{formatCurrency(carryFwdTotal)}</td>
+                    <tr>
+                      <td className="font-medium text-success">+ Credit brought forward</td>
+                      <td className="text-right text-success tabular-nums">{formatCurrency(broughtHeads.cgst)}</td>
+                      <td className="text-right text-success tabular-nums">{formatCurrency(broughtHeads.sgst)}</td>
+                      <td className="text-right text-success tabular-nums">{formatCurrency(broughtHeads.igst)}</td>
+                      <td className="text-right font-semibold text-success tabular-nums">{formatCurrency(broughtHeads.total)}</td>
                     </tr>
                     <tr className="border-t border-border/40 bg-foreground/[0.02]">
                       <td className="font-medium text-success">= Effective ITC</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.cgst + Number(carryFwd.cgst || 0))}</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.sgst + Number(carryFwd.sgst || 0))}</td>
-                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.igst + Number(carryFwd.igst || 0))}</td>
+                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.cgst + broughtHeads.cgst)}</td>
+                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.sgst + broughtHeads.sgst)}</td>
+                      <td className="text-right text-success tabular-nums">{formatCurrency(gstr3b.input_tax_credit.igst + broughtHeads.igst)}</td>
                       <td className="text-right font-semibold text-success tabular-nums">{formatCurrency(effective.effective_itc)}</td>
                     </tr>
                     <tr className="border-t-2 border-border">
@@ -1340,24 +1353,60 @@ export default function GSTSummary() {
 
         {activeTab === "itc-ledger" && (
           <div className="p-5 space-y-5">
-            <div>
-              <h3 className="text-[14px] font-semibold mb-1">ITC Reclaim Ledger</h3>
-              <p className="text-[12px] text-muted-foreground">
-                The Electronic Credit Reversal &amp; Reclaimed Statement (ECRRS) tracks cumulative ITC reversed under <span className="font-mono">4(B)(2)</span> in earlier periods that has not yet been reclaimed via <span className="font-mono">4(D)(1)</span>. Set your opening balance once — the closing balance is computed live from current-period reversals and reclaims.
-              </p>
-            </div>
-
             {bizFilter === "all" ? (
               <div className="rounded-2xl p-6 bg-warning/5 border border-warning/20">
                 <div className="flex items-start gap-3">
                   <AlertTriangle className="w-5 h-5 text-warning shrink-0 mt-0.5" />
                   <div>
                     <p className="text-[13px] font-semibold text-foreground">Select a single business</p>
-                    <p className="text-[12px] text-muted-foreground mt-0.5">The ECRRS opening balance is per-GSTIN. Pick one business in the filter above to view or edit its ledger.</p>
+                    <p className="text-[12px] text-muted-foreground mt-0.5">Credit balances are per GSTIN. Pick one business in the filter above to view or edit them.</p>
                   </div>
                 </div>
               </div>
-            ) : itcLedger.loading ? (
+            ) : (
+              <>
+                {/* The firm's starting credit (C-06): counted once, at the start of its month. */}
+                <section aria-labelledby="opening-credit-title" className="elevated-card rounded-2xl p-5 space-y-3 border border-primary/45">
+                  <div className="flex items-center gap-2.5">
+                    <h3 id="opening-credit-title" className="text-[15px] font-semibold">Credit on the GST portal when you started</h3>
+                    <span className="premium-badge text-[10px] font-bold bg-primary/15 text-primary">New</span>
+                  </div>
+                  <p className="text-[12px] text-muted-foreground leading-relaxed">
+                    The Electronic Credit Ledger balance, from the portal. Counted once, in the month you choose; after that the app carries unused credit forward by itself.
+                  </p>
+                  <div className="flex items-center gap-2.5 flex-wrap text-[13px]">
+                    <label htmlFor="opening-credit-month">As at the start of</label>
+                    <select id="opening-credit-month" value={openingDraft.month} onChange={(e) => setOpeningDraft((d) => ({ ...d, month: e.target.value }))}
+                      className="premium-select w-auto h-10 text-[13px]">
+                      <option value="">Not set</option>
+                      {creditMonths.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    {(["cgst", "sgst", "igst"] as const).map((k) => (
+                      <div key={k} className="space-y-1.5">
+                        <label htmlFor={`opening-credit-${k}`} className="text-[11px] text-muted-foreground">{k.toUpperCase()}</label>
+                        <input id={`opening-credit-${k}`} type="number" step="0.01" min="0" className="premium-input tabular-nums"
+                          value={openingDraft[k]} onChange={(e) => setOpeningDraft((d) => ({ ...d, [k]: e.target.value }))} />
+                      </div>
+                    ))}
+                  </div>
+                  <button type="button" onClick={saveOpeningCredit} disabled={savingOpening}
+                    className="premium-btn-primary h-11 px-[18px] text-[13px] disabled:opacity-50">
+                    {savingOpening ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save credit balance
+                  </button>
+                </section>
+
+                <div>
+                  <h3 className="text-[14px] font-semibold mb-1">ITC reversed, not yet reclaimed (ECRRS)</h3>
+                  <p className="text-[12px] text-muted-foreground">
+                    The Electronic Credit Reversal &amp; Reclaimed Statement (ECRRS) tracks ITC reversed under <span className="font-mono">4(B)(2)</span> in earlier periods that has not yet been reclaimed via <span className="font-mono">4(D)(1)</span>. Set its opening balance once; the closing balance is worked out from the period's reversals and reclaims. Never counted as credit you can use.
+                  </p>
+                </div>
+              </>
+            )}
+
+            {bizFilter === "all" ? null : itcLedger.loading ? (
               <div className="p-8 text-center text-muted-foreground text-sm flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading ledger…</div>
             ) : (
               <div className="grid gap-4 lg:grid-cols-2">

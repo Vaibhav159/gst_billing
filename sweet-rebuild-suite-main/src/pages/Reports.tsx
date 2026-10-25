@@ -13,6 +13,7 @@ import DateRangePicker from "@/components/DateRangePicker";
 import { format } from "date-fns";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart as RPieChart, Pie, Cell } from "recharts";
 import { cn } from "@/utils/utils";
+import { formatMoney } from "@/utils/money";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { motion } from "framer-motion";
 import { stagger, fadeUp } from "@/utils/animations";
@@ -44,26 +45,31 @@ export default function Reports() {
 
   const { data: statsData, isLoading: statsLoading } = useDashboardStats(statsFilters);
 
-  // Pull carry-forward ITC from gst_summary so the Reports page matches the
-  // GST page's effective-net calculation (we want a single source of truth
-  // for what the user actually pays). One extra GET; cached at the API
-  // layer so it doesn't add round-trips on repeat renders.
-  const [carryFwd, setCarryFwd] = useState<{ cgst: number; sgst: number; igst: number; total: number; configured: boolean; business_count: number; as_of: string | null }>({
-    cgst: 0, sgst: 0, igst: 0, total: 0, configured: false, business_count: 0, as_of: null,
-  });
+  // Net tax is per GSTIN (C-05): one firm's credit can't pay another firm's
+  // tax, so "All" has none. For one firm it is the GST page's own figure,
+  // each month paid from the credit on hand, earlier months' included (C-01).
+  const noCredit = { brought: null as { total: number } | null, netTax: null as number | null, carried: 0 };
+  const [credit, setCredit] = useState(noCredit);
   useEffect(() => {
-    if (!localStorage.getItem("gst_access_token")) return;
+    setCredit(noCredit);
+    if (bizFilter === "all" || !localStorage.getItem("gst_access_token")) return;
+    let alive = true;
     const params = new URLSearchParams();
     params.set("start_date", format(startDate, "yyyy-MM-dd"));
     params.set("end_date", format(endDate, "yyyy-MM-dd"));
-    if (bizFilter !== "all") params.set("business_id", bizFilter);
+    params.set("business_id", bizFilter);
     api.get<any>(`invoices/gst_summary/?${params.toString()}`)
       .then((r) => {
-        if (r.data?.carry_forward_itc) {
-          setCarryFwd(r.data.carry_forward_itc);
-        }
+        if (!alive) return;
+        setCredit({
+          brought: r.data?.credit_brought_forward ?? null,
+          netTax: r.data?.effective?.effective_net_tax ?? null,
+          carried: Number(r.data?.effective?.effective_carry_forward?.total || 0),
+        });
       })
       .catch(() => {});
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startDate, endDate, bizFilter]);
 
   const totals = statsData?.totals || { outward: 0, inward: 0, net: 0, tax: 0, inward_tax: 0, count: 0 };
@@ -71,11 +77,6 @@ export default function Reports() {
   const totalPurchases = totals.inward;
   const totalTaxCollected = totals.tax;
   const totalITC = totals.inward_tax || 0;
-  const carryFwdTotal = Number(carryFwd.total || 0);
-  // Effective net tax mirrors the GST page: Output - (Period ITC + Carry-fwd).
-  // Without including the carry-forward, a user with previous-FY credit saw
-  // a Net Tax overstated by exactly the ledger amount — confusing.
-  const netTax = totalTaxCollected - totalITC - carryFwdTotal;
   const totalCount = totals.count;
 
   // Monthly data from server stats
@@ -305,20 +306,23 @@ export default function Reports() {
               { key: "period_itc", label: "Period ITC", raw: totalITC, icon: TrendingUp, color: "text-success", sub: "Current period only" },
               {
                 key: "carry",
-                label: "Carry-fwd ITC",
-                raw: carryFwdTotal,
+                label: "Credit brought forward",
+                raw: credit.brought ? credit.brought.total : null,
                 icon: Clock,
-                color: carryFwdTotal > 0 ? "text-success" : "text-muted-foreground",
-                sub: carryFwd.configured
-                  ? (carryFwd.as_of ? `As of ${new Date(carryFwd.as_of).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : "From previous FY")
-                  : "Set in ITC Ledger →",
+                color: credit.brought && credit.brought.total > 0 ? "text-success" : "text-muted-foreground",
+                sub: credit.brought ? "Unused credit from earlier months" : "Pick one firm: it's per GSTIN",
                 href: "/billing/gst-summary?tab=itc-ledger",
               },
-              { key: "net", label: "Net Tax", raw: Math.abs(netTax), icon: BarChart3, color: netTax >= 0 ? "text-destructive" : "text-success", sub: netTax >= 0 ? "Payable (incl. carry-fwd)" : "Carry to next period" },
+              {
+                key: "net", label: "Net Tax", raw: credit.netTax, icon: BarChart3,
+                color: credit.netTax === null ? "text-muted-foreground" : credit.netTax > 0 ? "text-destructive" : "text-success",
+                sub: credit.netTax === null ? "Pick one firm: it's per GSTIN"
+                  : credit.carried > 0 ? `Payable · ${formatMoney(credit.carried)} carried on` : "Payable after ITC (Rule 88A)",
+              },
             ].map((s) => {
               const Icon = s.icon as any;
               const inner = (
-                <div className="stat-card rounded-2xl p-4 h-full" title={statsLoading ? "Loading" : formatCurrency(s.raw)}>
+                <div className="stat-card rounded-2xl p-4 h-full" title={statsLoading ? "Loading" : s.raw === null ? s.sub : formatCurrency(s.raw)}>
                   <div className="flex items-center justify-between">
                     <p className="text-[10px] text-muted-foreground font-medium">{s.label}</p>
                     <Icon className={cn("w-3.5 h-3.5", s.color)} />
@@ -326,7 +330,7 @@ export default function Reports() {
                   {statsLoading ? (
                     <div className="mt-1.5 h-6 w-16 rounded bg-muted/40 animate-pulse" />
                   ) : (
-                    <p className={cn("font-display font-bold mt-1 tabular-nums", s.color, isMobile ? "text-sm" : "text-lg")}>{formatCompactCurrency(s.raw)}</p>
+                    <p className={cn("font-display font-bold mt-1 tabular-nums", s.color, isMobile ? "text-sm" : "text-lg")}>{s.raw === null ? "—" : formatCompactCurrency(s.raw)}</p>
                   )}
                   <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{s.sub}</p>
                 </div>

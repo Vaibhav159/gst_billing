@@ -90,6 +90,11 @@ export interface Business {
   signature_image_url?: string | null;
   signature_image_base64?: string | null;
   email?: string | null;
+  // The credit on the portal's credit ledger when the firm started with the app, at the start of its month (C-06).
+  opening_credit_cgst?: string;
+  opening_credit_sgst?: string;
+  opening_credit_igst?: string;
+  opening_credit_month?: string | null;
   created_at?: string;
   updated_at?: string;
   total_revenue?: number;
