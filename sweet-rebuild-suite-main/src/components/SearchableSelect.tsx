@@ -68,7 +68,6 @@ export default function SearchableSelect({
     }
     setIsOpen(true);
     setHighlightIdx(-1);
-    setTimeout(() => inputRef.current?.focus(), 0);
   };
 
   // Focus goes back to the picker (B-23): it fell to the page, so Tab started
@@ -132,6 +131,9 @@ export default function SearchableSelect({
             <Search className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
             <input
               ref={inputRef}
+              // Focused as it appears (B-23): a focus deferred with setTimeout
+              // let the first letters typed after opening land on the button.
+              autoFocus
               type="text"
               value={search}
               onChange={(e) => { setSearch(e.target.value); setHighlightIdx(e.target.value.trim() ? 0 : -1); }}

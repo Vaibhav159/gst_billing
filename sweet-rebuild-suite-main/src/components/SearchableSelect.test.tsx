@@ -30,6 +30,12 @@ const openAndType = async (text: string) => {
 };
 
 describe("a SearchableSelect", () => {
+  it("takes typing at once when opened: the search box has the focus as it appears", () => {
+    render(<Picker />);
+    fireEvent.click(screen.getByRole("button", { name: "Search Product" }));
+    expect(screen.getByPlaceholderText("Search Product")).toHaveFocus();
+  });
+
   it("takes the top match on Enter when several match", async () => {
     const onChange = vi.fn();
     render(<Picker onChange={onChange} />);
