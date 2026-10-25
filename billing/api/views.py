@@ -914,10 +914,11 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 pass
 
         # Reconciliation drill-down: B2B (customer holds a GSTIN) vs B2C, by
-        # the rollup's own test (has_gstin): "NA" or "URP" isn't a GSTIN.
+        # the rollup's own test (has_gstin): "NA" or "URP" isn't a GSTIN. The
+        # GSTIN as on the bill, as reconciliation reads it (C-23).
         segment = self.request.query_params.get("segment")
         if segment in ("b2b", "b2c"):
-            queryset = queryset.annotate(segment_gstin=Coalesce(Trim("customer__gst_number"), Value("")))
+            queryset = queryset.annotate(segment_gstin=Coalesce(Trim("party_gstin"), Value("")))
             registered = Q(segment_gstin__regex=GSTIN_SHAPE)
             queryset = queryset.filter(registered) if segment == "b2b" else queryset.exclude(registered)
 

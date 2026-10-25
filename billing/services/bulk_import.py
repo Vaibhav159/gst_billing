@@ -603,6 +603,9 @@ def run_bulk_import(request):
                     on_file = customer.gst_number
                     if backfill_gstin:
                         customer.gst_number = backfill_gstin
+                    # bulk_create skips save(): the bill keeps its party's details
+                    # here (B-27), and its heads are worked out from them.
+                    invoice.copy_party()
                     if type_of_invoice == INVOICE_TYPE_OUTWARD:
                         invoice.place_of_supply, problem = _row_place(inv_data, business, customer)
                         if problem:
