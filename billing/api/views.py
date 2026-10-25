@@ -2953,8 +2953,12 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                     # changed since the snapshot: copying it back left a header
                     # of 1,030 over lines of 2,060 (M9). Re-summed below.
                     skip = {"id", "total_amount"} if model is Invoice else {"id"}
+                    # Only what this edit changed. The snapshot holds every
+                    # field: copied back whole, it undid later edits too, a
+                    # firm's starting credit among them (review of C-06).
+                    changed = set(entry.changes) if entry.changes else None
                     for k, v in snap.items():
-                        if k not in field_names or k in skip:
+                        if k not in field_names or k in skip or (changed is not None and k not in changed):
                             continue
                         field = model._meta.get_field(k)
                         if hasattr(field, "related_model") and field.related_model:

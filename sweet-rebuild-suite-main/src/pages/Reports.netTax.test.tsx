@@ -106,3 +106,19 @@ describe("Reports' net tax (C-05)", () => {
     expect(within(card("Net Tax")).getByText("—")).toBeInTheDocument();
   });
 });
+
+describe("Reports' net tax while it loads (review of C-05)", () => {
+  it("says it is loading, not to pick a firm", async () => {
+    get.mockImplementation(() => new Promise(() => {}));
+    renderReports();
+    pickFirm("1");
+    expect(await within(card("Net Tax")).findByText("Loading…")).toBeInTheDocument();
+  });
+
+  it("says when the firm's figures couldn't be had", async () => {
+    get.mockImplementation(() => Promise.reject(new Error("offline")));
+    renderReports();
+    pickFirm("1");
+    expect(await within(card("Net Tax")).findByText("Couldn't load: try again")).toBeInTheDocument();
+  });
+});

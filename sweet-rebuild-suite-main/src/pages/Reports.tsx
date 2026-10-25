@@ -48,11 +48,13 @@ export default function Reports() {
   // Net tax is per GSTIN (C-05): one firm's credit can't pay another firm's
   // tax, so "All" has none. For one firm it is the GST page's own figure,
   // each month paid from the credit on hand, earlier months' included (C-01).
-  const noCredit = { brought: null as { total: number } | null, netTax: null as number | null, carried: 0 };
+  // `status` says why there is no figure: All firms, still loading, or failed (review of C-05).
+  const noCredit = { status: "all" as "all" | "loading" | "failed" | "done", brought: null as { total: number } | null, netTax: null as number | null, carried: 0 };
   const [credit, setCredit] = useState(noCredit);
   useEffect(() => {
     setCredit(noCredit);
     if (bizFilter === "all" || !localStorage.getItem("gst_access_token")) return;
+    setCredit({ ...noCredit, status: "loading" });
     let alive = true;
     const params = new URLSearchParams();
     params.set("start_date", format(startDate, "yyyy-MM-dd"));
@@ -62,12 +64,13 @@ export default function Reports() {
       .then((r) => {
         if (!alive) return;
         setCredit({
+          status: "done",
           brought: r.data?.credit_brought_forward ?? null,
           netTax: r.data?.effective?.effective_net_tax ?? null,
           carried: Number(r.data?.effective?.effective_carry_forward?.total || 0),
         });
       })
-      .catch(() => {});
+      .catch(() => { if (alive) setCredit({ ...noCredit, status: "failed" }); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startDate, endDate, bizFilter]);
@@ -78,6 +81,9 @@ export default function Reports() {
   const totalTaxCollected = totals.tax;
   const totalITC = totals.inward_tax || 0;
   const totalCount = totals.count;
+  // What a credit card says when it has no figure.
+  const noFigure = { all: "Pick one firm: it's per GSTIN", loading: "Loading…", failed: "Couldn't load: try again",
+    done: "Worked out per return month: pick whole months" }[credit.status];
 
   // Monthly data from server stats
   // Round to 3 decimal places to avoid floating-point noise (e.g. 6107.1684000000005)
@@ -292,11 +298,9 @@ export default function Reports() {
         <>
           {/* Stat row — compact currency (₹2.86L) keeps the 6-card layout
               readable on 1280px screens. Naming matches the GST page:
-              "Output Tax" (was "Tax Collected"), separate "Period ITC" and
-              "Carry-fwd ITC" tiles so the user can see what's current vs
-              brought forward at a glance. Net Tax is the effective figure
-              (Output − Period ITC − Carry-fwd) — same math as the GSTR-3B
-              Summary table on /gst-summary. */}
+              "Output Tax", "Period ITC" and "Credit brought forward". Net Tax
+              is the GST page's own figure for one firm, each month paid from
+              the credit on hand (C-01, C-05); across firms there is none. */}
           <motion.div variants={stagger} initial="hidden" animate="visible"
             className={cn("grid gap-3", isMobile ? "grid-cols-2" : "grid-cols-2 lg:grid-cols-6")}>
             {[
@@ -310,13 +314,13 @@ export default function Reports() {
                 raw: credit.brought ? credit.brought.total : null,
                 icon: Clock,
                 color: credit.brought && credit.brought.total > 0 ? "text-success" : "text-muted-foreground",
-                sub: credit.brought ? "Unused credit from earlier months" : "Pick one firm: it's per GSTIN",
+                sub: credit.brought ? "Unused credit from earlier months" : noFigure,
                 href: "/billing/gst-summary?tab=itc-ledger",
               },
               {
                 key: "net", label: "Net Tax", raw: credit.netTax, icon: BarChart3,
                 color: credit.netTax === null ? "text-muted-foreground" : credit.netTax > 0 ? "text-destructive" : "text-success",
-                sub: credit.netTax === null ? "Pick one firm: it's per GSTIN"
+                sub: credit.netTax === null ? noFigure
                   : credit.carried > 0 ? `Payable · ${formatMoney(credit.carried)} carried on` : "Payable after ITC (Rule 88A)",
               },
             ].map((s) => {

@@ -134,10 +134,11 @@ function useGSTStats(selectedFY: string, bizFilter: string) {
  * true — saves a ~1.6s round-trip on initial load when the user is just
  * looking at the Summary tab. Cached per (bizFilter, startDate, endDate).
  */
-function useGSTRExport(enabled: boolean, bizFilter: string, startDate: string, endDate: string) {
+function useGSTRExport(enabled: boolean, bizFilter: string, startDate: string, endDate: string, version = 0) {
   const [data, setData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const cacheKey = `${bizFilter}|${startDate}|${endDate}`;
+  // `version` asks again: the starting credit changes 6.1's tax (review of C-06).
+  const cacheKey = `${bizFilter}|${startDate}|${endDate}|${version}`;
   const lastKey = useRef<string>("");
 
   useEffect(() => {
@@ -205,7 +206,7 @@ export default function GSTSummary() {
   const { data: gstData, isLoading: gstLoading } = useGSTSummary(bizFilter, startDate, endDate, summaryVersion);
   const { data: statsData, isLoading: statsLoading } = useGSTStats(selectedFY, bizFilter);
   const isFilingTab = activeTab !== "summary";
-  const { data: exportData, isLoading: exportLoading } = useGSTRExport(isFilingTab, bizFilter, startDate, endDate);
+  const { data: exportData, isLoading: exportLoading } = useGSTRExport(isFilingTab, bizFilter, startDate, endDate, summaryVersion);
 
   const summaryLoading = gstLoading || statsLoading;
 
@@ -244,7 +245,13 @@ export default function GSTSummary() {
   // reclaimed, which pays no tax (C-06).
   const brought = (gstData?.credit_brought_forward ?? null) as { cgst: number; sgst: number; igst: number; total: number } | null;
   const broughtHeads = brought || { cgst: 0, sgst: 0, igst: 0, total: 0 };
-  const effective = gstData?.effective || { carry_forward_itc: 0, current_itc: totalITC, effective_itc: totalITC, effective_net_tax: gstr3b.net_payable?.total ?? null, effective_cash: gstr3b.net_payable, effective_carry_forward: null };
+  const effective = gstData?.effective || { brought_forward: 0, current_itc: totalITC, effective_itc: totalITC, effective_net_tax: gstr3b.net_payable?.total ?? null, effective_cash: gstr3b.net_payable, effective_carry_forward: null };
+  // The portal balance when it falls inside the period, and the heads it replaced (review of C-06).
+  type Heads = { cgst: number; sgst: number; igst: number; total: number };
+  const applied = (gstData?.opening_applied ?? null) as { month: string; portal: Heads; replaced: Heads } | null;
+  const portalChange = (h: keyof Heads) => (applied ? applied.portal[h] - applied.replaced[h] : 0);
+  // Why there is no net tax: it is per GSTIN, and per return month (review of C-01).
+  const noNetTax = bizFilter === "all" ? "Pick one firm: it's per GSTIN" : "Worked out per return month: pick whole months";
   // Cash due after using this period's ITC and the carry-forward in the legal
   // order (Rule 88A, worked out by the server). Null with "All firms": it is
   // per GSTIN, and subtracting head by head netted one firm against another
@@ -501,6 +508,14 @@ export default function GSTSummary() {
       ? [...months, [saved, format(new Date(`${saved}-01T00:00:00`), "MMMM yyyy")] as const]
       : months;
   })();
+  // Filed months at or after the chosen one: their figures here change with it (review of C-06).
+  const filedAfter = openingDraft.month
+    ? filedPeriods
+      .map((p) => `${p.year}-${String(p.month).padStart(2, "0")}`)
+      .filter((month) => month >= openingDraft.month)
+      .sort()
+      .map((month) => format(new Date(`${month}-01T00:00:00`), "MMMM yyyy"))
+    : [];
   const saveOpeningCredit = async () => {
     const amounts = [openingDraft.cgst, openingDraft.sgst, openingDraft.igst];
     if (!openingDraft.month && amounts.some((a) => Number(a) > 0)) {
@@ -717,11 +732,11 @@ export default function GSTSummary() {
             label: "Credit brought forward",
             raw: brought ? brought.total : null,
             color: brought && brought.total > 0 ? "text-success" : "text-muted-foreground",
-            sub: brought ? "Unused credit from earlier months" : "Pick one firm: it's per GSTIN",
+            sub: brought ? "Unused credit from earlier months" : noNetTax,
             interactive: true,
           },
           netTax === null
-            ? { key: "net", label: "Net Tax", raw: null, color: "text-muted-foreground", sub: "Pick one firm: it's per GSTIN" }
+            ? { key: "net", label: "Net Tax", raw: null, color: "text-muted-foreground", sub: noNetTax }
             : { key: "net", label: "Net Tax", raw: netTax, color: netTax > 0 ? "text-destructive" : "text-success",
                 sub: carriedOn > 0 ? `Payable · ${formatMoney(carriedOn)} carried on to ${carriedTo}` : "Payable after ITC (Rule 88A)" },
         ].map((s) => {
@@ -744,7 +759,7 @@ export default function GSTSummary() {
                     {s.raw === null ? "—" : formatCompactCurrency(s.raw)}
                   </p>
                 )}
-                <p className="text-[10px] text-muted-foreground/80 mt-0.5 truncate">{s.sub}</p>
+                <p className="text-[10px] text-muted-foreground/80 mt-0.5 line-clamp-2">{s.sub}</p>
               </Cmp>
             </motion.div>
           );
@@ -935,11 +950,23 @@ export default function GSTSummary() {
                       <td className="text-right text-success tabular-nums">{formatMoney(broughtHeads.igst)}</td>
                       <td className="text-right font-semibold text-success tabular-nums">{formatMoney(broughtHeads.total)}</td>
                     </tr>
+                    {applied && (
+                      <tr>
+                        <td className="font-medium text-success">
+                          <span className="block">± Portal balance, start of {format(new Date(`${applied.month}T00:00:00`), "MMMM yyyy")}</span>
+                          <span className="block text-[10px] font-normal text-muted-foreground">in place of {formatMoney(applied.replaced.total)}</span>
+                        </td>
+                        <td className="text-right text-success tabular-nums">{formatMoney(portalChange("cgst"))}</td>
+                        <td className="text-right text-success tabular-nums">{formatMoney(portalChange("sgst"))}</td>
+                        <td className="text-right text-success tabular-nums">{formatMoney(portalChange("igst"))}</td>
+                        <td className="text-right font-semibold text-success tabular-nums">{formatMoney(portalChange("total"))}</td>
+                      </tr>
+                    )}
                     <tr className="border-t border-border/40 bg-foreground/[0.02]">
                       <td className="font-medium text-success">= Effective ITC</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.cgst + broughtHeads.cgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.sgst + broughtHeads.sgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.igst + broughtHeads.igst)}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.cgst + broughtHeads.cgst + portalChange("cgst"))}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.sgst + broughtHeads.sgst + portalChange("sgst"))}</td>
+                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.igst + broughtHeads.igst + portalChange("igst"))}</td>
                       <td className="text-right font-semibold text-success tabular-nums">{formatMoney(effective.effective_itc)}</td>
                     </tr>
                     <tr className="border-t-2 border-border">
@@ -1327,6 +1354,7 @@ export default function GSTSummary() {
                         <th className="px-3 py-2 text-right font-semibold">Taxable</th>
                         <th className="px-3 py-2 text-right font-semibold">CGST</th>
                         <th className="px-3 py-2 text-right font-semibold">SGST</th>
+                        <th className="px-3 py-2 text-right font-semibold">IGST</th>
                         <th className="px-3 py-2 text-right font-semibold">Share</th>
                       </tr></thead>
                       <tbody>
@@ -1334,7 +1362,7 @@ export default function GSTSummary() {
                           <tr key={m.mode} className="border-t border-border/20">
                             <td className="px-3 py-2 capitalize">{m.mode}</td>
                             <td className="text-right tabular-nums px-3 py-2 text-muted-foreground">{m.invoice_count}</td>
-                            <Cell v={m.gross} /><Cell v={m.taxable} /><Cell v={m.cgst} /><Cell v={m.sgst} />
+                            <Cell v={m.gross} /><Cell v={m.taxable} /><Cell v={m.cgst} /><Cell v={m.sgst} /><Cell v={m.igst} />
                             <td className="text-right tabular-nums px-3 py-2">{Number(m.share_pct).toFixed(4)}%</td>
                           </tr>
                         ))}
@@ -1367,13 +1395,16 @@ export default function GSTSummary() {
             ) : (
               <>
                 {/* The firm's starting credit (C-06): counted once, at the start of its month. */}
-                <section aria-labelledby="opening-credit-title" className="elevated-card rounded-2xl p-5 space-y-3 border border-primary/45">
+                <section aria-labelledby="opening-credit-title" className="elevated-card rounded-2xl p-5 space-y-3 !border-primary/45">
                   <div className="flex items-center gap-2.5">
                     <h3 id="opening-credit-title" className="text-[15px] font-semibold">Credit on the GST portal when you started</h3>
                     <span className="premium-badge text-[10px] font-bold bg-primary/15 text-primary">New</span>
                   </div>
                   <p className="text-[12px] text-muted-foreground leading-relaxed">
                     The Electronic Credit Ledger balance, from the portal. Counted once, in the month you choose; after that the app carries unused credit forward by itself.
+                  </p>
+                  <p className="text-[12px] text-muted-foreground leading-relaxed">
+                    Take it from the portal after the last return you filed: filed September? Choose October.
                   </p>
                   <div className="flex items-center gap-2.5 flex-wrap text-[13px]">
                     <label htmlFor="opening-credit-month">As at the start of</label>
@@ -1383,6 +1414,13 @@ export default function GSTSummary() {
                       {creditMonths.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                     </select>
                   </div>
+                  {filedAfter.length > 0 && (
+                    <p className="text-[12px] text-warning">
+                      {filedAfter.length === 1
+                        ? `${filedAfter[0]} is filed. Its figures here will change; the return you filed won't.`
+                        : `${filedAfter[0]} and ${filedAfter.length - 1} later month${filedAfter.length > 2 ? "s" : ""} are filed. Their figures here will change; the returns you filed won't.`}
+                    </p>
+                  )}
                   <div className="grid grid-cols-3 gap-3">
                     {(["cgst", "sgst", "igst"] as const).map((k) => (
                       <div key={k} className="space-y-1.5">
@@ -1392,10 +1430,14 @@ export default function GSTSummary() {
                       </div>
                     ))}
                   </div>
-                  <button type="button" onClick={saveOpeningCredit} disabled={savingOpening}
-                    className="premium-btn-primary h-11 px-[18px] text-[13px] disabled:opacity-50">
-                    {savingOpening ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save credit balance
-                  </button>
+                  <div className="flex items-center gap-3 flex-wrap">
+                    {/* It changes every month's tax: an admin's to change, as the firm's GSTIN is (D-16). */}
+                    <button type="button" onClick={saveOpeningCredit} disabled={savingOpening || !canDelete}
+                      className="premium-btn-primary h-11 px-[18px] text-[13px] disabled:opacity-50">
+                      {savingOpening ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save credit balance
+                    </button>
+                    {!canDelete && <span className="text-[12px] text-muted-foreground">Only an admin can change this.</span>}
+                  </div>
                 </section>
 
                 <div>

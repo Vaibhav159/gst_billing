@@ -523,28 +523,35 @@ def _with_total(heads):
     return {**heads, "total": sum(heads.values(), Decimal("0"))}
 
 
-def credit_chain(before, period, start=None, opening=None, opening_month=None):
+def credit_chain(before, period, start=None, end=None, opening=None, opening_month=None):
     """Rule 88A month by month over a firm's book, as GSTR-3B is filed (C-01, C-06).
 
     `before` and `period` are [(month, liability, credit), ...] in date order:
     the firm's months before `start` and the period's own, each `month` the
-    date of its first day. Each month's tax is paid from the credit on hand
-    then: what earlier months left plus its own (review of M29). The credit on
-    hand starts at nothing and, at the start of `opening_month`, becomes
-    `opening`: the balance the portal's credit ledger showed then, which holds
-    all that came before it. A period that started at nothing showed tax to
-    pay that earlier months' credit covered (C-01).
+    date of its first day; `end` is the period's last day. Each month's tax is
+    paid from the credit on hand then: what earlier months left plus its own
+    (review of M29). The credit on hand starts at nothing and, at the start of
+    `opening_month`, becomes `opening`: the balance the portal's credit ledger
+    showed then, which holds all that came before it. A period that started at
+    nothing showed tax to pay that earlier months' credit covered (C-01).
 
     Returns the credit brought forward to the period, the period's cash due
-    and the credit left after it, each per head with a total.
+    and the credit left after it, each per head with a total; and, when the
+    opening falls inside the period, `opening_applied`: its month, the portal's
+    heads and the heads they replaced. Else None.
     """
     carry = dict.fromkeys(HEADS, Decimal("0"))
     opened = opening_month is None
+    applied = None
+    in_period = False
 
     def reach(when):
-        nonlocal carry, opened
+        nonlocal carry, opened, applied
         if not opened and when >= opening_month:
-            carry = {h: Decimal(str((opening or {}).get(h) or 0)) for h in HEADS}
+            portal = {h: Decimal(str((opening or {}).get(h) or 0)) for h in HEADS}
+            if in_period:
+                applied = {"month": opening_month, "portal": _with_total(portal), "replaced": _with_total(dict(carry))}
+            carry = portal
             opened = True
 
     def pay(months):
@@ -561,5 +568,12 @@ def credit_chain(before, period, start=None, opening=None, opening_month=None):
     if start is not None:
         reach(start)
     brought = dict(carry)
+    in_period = True
     cash = pay(period)
-    return {"brought_forward": _with_total(brought), "cash": _with_total(cash), "carry_forward": _with_total(carry)}
+    # An opening dated after the period's last bill still counts by its end:
+    # entered for a month whose bills aren't keyed yet, it did nothing (review
+    # of C-06).
+    if end is not None:
+        reach(end)
+    return {"brought_forward": _with_total(brought), "cash": _with_total(cash), "carry_forward": _with_total(carry),
+            "opening_applied": applied}

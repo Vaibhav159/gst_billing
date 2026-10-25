@@ -201,6 +201,19 @@ class PeriodSplitTest(BaseAPITestCase):
         self.assertEqual(r.data["total"]["gstr3b"]["taxable"], "30000.00")
         self.assertTrue(all(c["status"] in ("pass", "rounding") for c in r.data["checks"]))
 
+    def test_the_split_reads_its_dates_whatever_the_year_asked(self):
+        # A custom "this month" under last year's FY: the split is of October 2026's sales.
+        cust = Customer.objects.create(workspace_id=1, name="OCT BUYER", state_name="RAJASTHAN")
+        inv = Invoice.objects.create(
+            workspace_id=1, business=self.business, customer=cust, invoice_number="OCT-1", invoice_date="2026-10-05",
+            type_of_invoice="outward", total_amount=D("10300"), payment_mode="cash")
+        LineItem.objects.create(
+            workspace_id=1, customer=cust, invoice=inv, product_name="S", hsn_code="711311", gst_tax_rate=D("0.03"),
+            quantity=D("10000"), rate=D("1"), unit="gms", amount=D("10300"), cgst=D("150"), sgst=D("150"), igst=0)
+        r = self.client.get(reverse("reconciliation"),
+                            {"fy": "2025-26", "start_date": "2026-10-01", "end_date": "2026-10-31"})
+        self.assertEqual([(m["mode"], m["invoice_count"]) for m in r.data["payment_split"]], [("cash", 1)])
+
     def test_a_date_that_is_no_date_is_400(self):
         r = self.client.get(reverse("reconciliation"), {"fy": "2025-26", "start_date": "Sep", "end_date": "2025-09-30"})
         self.assertEqual(r.status_code, 400)
