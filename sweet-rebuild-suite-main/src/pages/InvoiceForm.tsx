@@ -7,6 +7,7 @@ import { formatDate, itemUnits, currentFY } from "@/utils/mockData";
 import DraftRestoreBanner from "@/components/DraftRestoreBanner";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
 import type { ItemUnit } from "@/utils/mockData";
 import { useInvoices, useBusinesses, useCustomers, useProducts, generateId } from "@/hooks/useDataStore";
 import api from "@/utils/api";
@@ -447,6 +448,27 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Review-before-save: the calculator, absorbed. Submit opens the sheet;
   // the actual save runs only from its Confirm button.
   const [showReview, setShowReview] = useState(false);
+
+  // The review takes the keyboard while it's open (B-23): the focus goes to
+  // Confirm & Save, Tab stays inside, Escape goes back, and the focus returns
+  // to where it was. The focus used to stay on the form behind it.
+  const reviewRef = useRef<HTMLDivElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!showReview) return;
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    confirmRef.current?.focus();
+    return () => before?.focus();
+  }, [showReview]);
+  useEscapeKey(showReview && !isSaving, () => setShowReview(false));
+  const keepTabInReview = (e: React.KeyboardEvent) => {
+    if (e.key !== "Tab" || !reviewRef.current) return;
+    const stops = [...reviewRef.current.querySelectorAll<HTMLElement>("button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])")];
+    if (!stops.length) return;
+    const [first, last] = [stops[0], stops[stops.length - 1]];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -914,11 +936,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           aria-label="Review invoice before saving"
           className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => !isSaving && setShowReview(false)}
-          onKeyDown={(e) => { if (e.key === "Escape" && !isSaving) setShowReview(false); }}
         >
           <div
+            ref={reviewRef}
             className="bg-card border border-border/60 w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl shadow-xl"
             onClick={(e) => e.stopPropagation()}
+            onKeyDown={keepTabInReview}
           >
             <div className="px-5 py-4 border-b border-border/40 flex items-center justify-between">
               <div>
@@ -972,7 +995,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 Go back
               </button>
               <button
+                ref={confirmRef}
                 onClick={() => performSave()}
+                // A held Enter (from Rate, which opened the review) repeats: only a fresh press saves.
+                onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
                 disabled={isSaving}
                 className="premium-btn-primary flex-1 h-11 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed"
               >
