@@ -2,15 +2,29 @@
  * The bill number box (B-01). The form suggests the next number, and the suggestion follows the firm and date while
  * the box still shows it. A number typed from the paper book is never replaced: not when the date or firm is picked
  * after it, and not when a draft is restored.
+ *
+ * Editing a saved bill's number (B-35) warns about another bill's number as a new bill does, and no bill goes to
+ * the review without a number. Numbers are saved trimmed.
  */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 
-const { get, server, firms, customers, products } = vi.hoisted(() => {
+const { get, create, update, server, firms, customers, products } = vi.hoisted(() => {
   // The next number for KIRAN, and how long the server takes to answer for each firm.
   const server = { kiranNext: 22, delayMs: {} as Record<string, number> };
+  // KIRAN's saved sales this year, by number: bill 9 is the one being edited.
+  const saved: Record<string, number> = { "108": 8, "109": 9 };
+  const bill9 = {
+    id: 9, business: 1, customer: 5, invoice_number: "109", invoice_date: "2026-08-01", type_of_invoice: "outward",
+    payment_mode: "", is_igst_applicable: false, financial_year: "2026-27", customer_name: "LOCAL BUYER",
+    business_name: "KIRAN GOLD HOUSE",
+    line_items: [{
+      id: 7, product_name: "Gold Ornaments 22K", hsn_code: "711319", gst_tax_rate: "0.03", quantity: "10.000",
+      rate: "6000.000", amount: "61800.000", cgst: "900.000", sgst: "900.000", igst: "0.000", unit: "gms",
+    }],
+  };
   const answer = (url: string) => {
     const [path, query = ""] = url.split("?");
     const q = new URLSearchParams(query);
@@ -21,7 +35,12 @@ const { get, server, firms, customers, products } = vi.hoisted(() => {
         : q.get("invoice_date") === "2026-03-15" ? "KGH/2025-26/108" : `KGH/2026-27/${server.kiranNext}`;
       return new Promise((resolve) => setTimeout(() => resolve({ data: { next_invoice_number: number } }), server.delayMs[firm] ?? 0));
     }
-    if (path === "invoices/check_duplicate/") return Promise.resolve({ data: { exists: false } });
+    if (path === "invoices/9/") return Promise.resolve({ data: bill9 });
+    if (path === "invoices/check_duplicate/") {
+      const number = q.get("invoice_number") ?? "";
+      const exists = number in saved && String(saved[number]) !== q.get("exclude_id");
+      return Promise.resolve({ data: { exists, message: exists ? `Invoice #${number} already exists for this business in FY 2026-27 (outward)` : "" } });
+    }
     // Settings' Default Business is KIRAN, so a new bill starts on it.
     if (path === "preferences/") return Promise.resolve({ data: { data: { defaultBusinessId: "1" } } });
     return Promise.resolve({ data: [] });
@@ -29,6 +48,8 @@ const { get, server, firms, customers, products } = vi.hoisted(() => {
   return {
     server,
     get: vi.fn(answer),
+    create: vi.fn().mockResolvedValue({ id: 10 }),
+    update: vi.fn().mockResolvedValue({}),
     firms: [
       { id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" },
       { id: "2", name: "SHREE JEWELLERS", gst_number: "08ABCDE1234F1Z5", state_name: "RAJASTHAN" },
@@ -39,7 +60,7 @@ const { get, server, firms, customers, products } = vi.hoisted(() => {
 });
 
 vi.mock("@/hooks/useDataStore", () => ({
-  useInvoices: () => ({ create: vi.fn(), update: vi.fn() }),
+  useInvoices: () => ({ create, update }),
   useBusinesses: () => ({ items: firms }),
   useCustomers: () => ({ items: customers }),
   useProducts: () => ({ items: products }),
@@ -53,6 +74,8 @@ const DRAFT_KEY = "gst_invoice_draft";
 afterEach(() => {
   localStorage.clear();
   get.mockClear();
+  create.mockClear();
+  update.mockClear();
   server.kiranNext = 22;
   server.delayMs = {};
 });
@@ -203,5 +226,82 @@ describe("restoring a draft", () => {
     await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/23"));
     await act(() => new Promise((r) => setTimeout(r, 50)));
     expect(numberBox()).toHaveValue("KGH/2026-27/23");
+  });
+});
+
+describe("editing a saved bill's number (B-35)", () => {
+  function renderEdit() {
+    return render(
+      <MemoryRouter initialEntries={["/billing/invoice/edit/9"]}>
+        <Routes><Route path="/billing/invoice/edit/:id" element={<InvoiceForm mode="edit" />} /></Routes>
+      </MemoryRouter>,
+    );
+  }
+  const loaded = () => waitFor(() => expect(numberBox()).toHaveValue("109"));
+  const submit = () => fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);
+  const reviewOpen = () => screen.queryByRole("dialog", { name: "Review invoice before saving" }) !== null;
+
+  it("warns when the number is another bill's", async () => {
+    renderEdit();
+    await loaded();
+    fireEvent.change(numberBox(), { target: { value: "108" } });
+    expect(await screen.findByText(/Invoice #108 already exists/)).toBeInTheDocument();
+  });
+
+  it("doesn't warn about the bill's own number", async () => {
+    renderEdit();
+    await loaded();
+    fireEvent.change(numberBox(), { target: { value: "110" } });
+    fireEvent.change(numberBox(), { target: { value: "109" } });
+    await waitFor(() => expect(get.mock.calls.some(([url]) => url.startsWith("invoices/check_duplicate/") && url.includes("invoice_number=109"))).toBe(true));
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(screen.queryByText(/already exists/)).toBeNull();
+  });
+
+  it("checks a number with spaces around it as trimmed", async () => {
+    renderEdit();
+    await loaded();
+    fireEvent.change(numberBox(), { target: { value: " 108 " } });
+    expect(await screen.findByText(/Invoice #108 already exists/)).toBeInTheDocument();
+  });
+
+  it("won't open the review without a number", async () => {
+    renderEdit();
+    await loaded();
+    fireEvent.change(numberBox(), { target: { value: "  " } });
+    submit();
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(reviewOpen()).toBe(false);
+    fireEvent.change(numberBox(), { target: { value: "110" } });
+    submit();
+    await waitFor(() => expect(reviewOpen()).toBe(true));
+  });
+
+  it("saves the number trimmed", async () => {
+    renderEdit();
+    await loaded();
+    fireEvent.change(numberBox(), { target: { value: " 110 " } });
+    submit();
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update.mock.calls[0][1]).toEqual(expect.objectContaining({ invoiceNumber: "110" }));
+  });
+});
+
+describe("a new bill's number", () => {
+  it("is saved trimmed", async () => {
+    renderCreate();
+    await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    fireEvent.click(screen.getByRole("button", { name: "Search Customer" }));
+    fireEvent.click(screen.getByText("LOCAL BUYER"));
+    fireEvent.click(screen.getByRole("button", { name: "Search Product" }));
+    fireEvent.click(screen.getByText("Gold Ornaments 22K"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "10" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6000" } });
+    fireEvent.change(numberBox(), { target: { value: " P-45 " } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls[0][0]).toEqual(expect.objectContaining({ invoiceNumber: "P-45" }));
   });
 });

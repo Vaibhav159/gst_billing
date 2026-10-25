@@ -1094,6 +1094,18 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 {"error": "Unknown payment mode. Use bank, cash, credit or mixed, or leave it blank."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # The number is read as create reads it: trimmed, never blank (B-35).
+        # Kept as typed, "108 " was stored beside "108", which the per-FY
+        # number constraint counts as another number.
+        number = None
+        if "invoice_number" in _incoming:
+            try:
+                number = InvoiceSerializer().fields["invoice_number"].run_validation(_incoming["invoice_number"])
+            except ValidationError as e:
+                return Response(
+                    {"error": f"Invoice number: {' '.join(map(str, e.detail))}"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         line_items_data = request.data.get("line_items", [])
         invoice_data = request.data.get("invoice", {})
 
@@ -1112,8 +1124,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                     invoice.customer = parties["customer"]
                 if "business" in parties:
                     invoice.business = parties["business"]
-                if "invoice_number" in invoice_data:
-                    invoice.invoice_number = invoice_data["invoice_number"]
+                if number is not None:
+                    invoice.invoice_number = number
                 if "invoice_date" in invoice_data:
                     invoice.invoice_date = invoice_data["invoice_date"]
                 if "type_of_invoice" in invoice_data:
@@ -1595,7 +1607,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         Now the FY is derived from the supplied invoice_date when provided
         (falls back to today's FY), and type_of_invoice gates the lookup.
         """
-        invoice_number = request.query_params.get("invoice_number", "")
+        # Stored numbers are trimmed, so " 108 " is checked as "108".
+        invoice_number = request.query_params.get("invoice_number", "").strip()
         business_id = request.query_params.get("business_id", "")
         exclude_id = request.query_params.get("exclude_id", "")
         type_of_invoice = (request.query_params.get("type_of_invoice") or "").lower()
