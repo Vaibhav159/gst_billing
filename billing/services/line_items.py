@@ -39,7 +39,6 @@ from billing.tax_rules import (
     normalize_tax_heads,
     split_tax,
     to_paise,
-    to_thousandth,
 )
 
 Source = Literal["form", "ai", "csv", "api"]
@@ -81,12 +80,10 @@ def build_line_items(
         rate = _dec(item.get("rate"))
         if source == "form":
             # The form asks for at most 3 decimals; anything sent with more
-            # would be rounded on save while the amount kept it (B-12).
+            # would be rounded on save while the amount kept it (B-12). A
+            # document's lines keep the document's money: a supplier's bill
+            # must match its GSTR-1, a sale the paper the buyer holds.
             check_line_figures(item, qty, rate)
-        else:
-            # A document's figures, rounded as the columns keep them, so the
-            # amount below is worked out from what is stored.
-            qty, rate = to_thousandth(qty), to_thousandth(rate)
         raw_rate = item.get("gst_tax_rate")
         # Only a rate that is absent takes the default: an explicit 0 is an
         # exempt line, and defaulting it billed 3% (M19).
