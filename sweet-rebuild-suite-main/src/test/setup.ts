@@ -42,14 +42,14 @@ if (typeof window !== "undefined") {
 if (typeof window !== "undefined" && typeof globalThis.Request === "function") {
   const NativeRequest = globalThis.Request;
   globalThis.Request = new Proxy(NativeRequest, {
-    construct(target, args: [RequestInfo | URL, RequestInit?]) {
+    construct(target, args: [RequestInfo | URL, RequestInit?], newTarget) {
       const [input, init] = args;
       try {
-        return Reflect.construct(target, args);
+        return Reflect.construct(target, args, newTarget);
       } catch (error) {
         if (!init?.signal) throw error;
         const { signal: _ignored, ...rest } = init;
-        return Reflect.construct(target, [input, rest]);
+        return Reflect.construct(target, [input, rest], newTarget);
       }
     },
   });

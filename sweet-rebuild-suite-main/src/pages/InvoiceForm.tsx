@@ -263,15 +263,18 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     } catch { /* ignore */ }
   }, [mode, duplicateFrom]);
 
-  // Auto-save draft when dirty (debounced)
+  // Auto-save draft when dirty (debounced), and at once when the tab is
+  // closed or reloaded: the last 2 seconds of typing used to miss the draft.
   useEffect(() => {
     if (mode !== "create" || !dirty) return;
-    const t = setTimeout(() => {
+    const write = () => {
       try {
         localStorage.setItem(DRAFT_KEY, JSON.stringify({ form, items, numberTyped: numberTyped.current, savedAt: new Date().toISOString() }));
       } catch { /* storage full */ }
-    }, 2000);
-    return () => clearTimeout(t);
+    };
+    const t = setTimeout(write, 2000);
+    window.addEventListener("pagehide", write);
+    return () => { clearTimeout(t); window.removeEventListener("pagehide", write); };
   }, [form, items, dirty, mode]);
 
   const restoreDraft = () => {

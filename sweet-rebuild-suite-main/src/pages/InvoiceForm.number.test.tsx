@@ -11,7 +11,7 @@ import { renderAt } from "@/test/renderRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 
-const { get, create, update, server, firms, customers, products } = vi.hoisted(() => {
+const { get, create, update, server, firms, customers, products, phone } = vi.hoisted(() => {
   // The next number for KIRAN, and how long the server takes to answer for each firm.
   const server = { kiranNext: 22, delayMs: {} as Record<string, number> };
   // KIRAN's saved sales this year, by number: bill 9 is the one being edited.
@@ -47,6 +47,7 @@ const { get, create, update, server, firms, customers, products } = vi.hoisted((
   };
   return {
     server,
+    phone: { on: false },
     get: vi.fn(answer),
     create: vi.fn().mockResolvedValue({ id: 10 }),
     update: vi.fn().mockResolvedValue({}),
@@ -68,10 +69,12 @@ vi.mock("@/hooks/useDataStore", () => ({
 }));
 
 vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn() } }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 
 const DRAFT_KEY = "gst_invoice_draft";
 
 afterEach(() => {
+  phone.on = false;
   localStorage.clear();
   get.mockClear();
   create.mockClear();
@@ -180,8 +183,17 @@ describe("restoring a draft", () => {
   };
   const draftLine = { productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" };
   const restore = async () => fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
-  // The form writes a draft 2 seconds after the last change.
-  const draftWritten = () => waitFor(() => expect(localStorage.getItem(DRAFT_KEY)).not.toBeNull(), { timeout: 3000 });
+
+  it("is written at once when the tab is closed or reloaded, not 2 seconds later (review of B-03)", async () => {
+    renderCreate();
+    await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    fireEvent.change(numberBox(), { target: { value: "P-47" } });
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    window.dispatchEvent(new Event("pagehide"));
+    const draft = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "null");
+    expect(draft?.form?.invoiceNumber).toBe("P-47");
+    expect(draft?.numberTyped).toBe(true);
+  });
 
   it("keeps a typed number, in a draft saved before the form recorded where the number came from", async () => {
     localStorage.setItem(DRAFT_KEY, JSON.stringify({ form: draftForm, items: [draftLine], savedAt: "2026-10-20T10:00:00.000Z" }));
@@ -192,26 +204,28 @@ describe("restoring a draft", () => {
     expect(numberBox()).toHaveValue("P-45");
   });
 
-  it("keeps a typed number", async () => {
+  it("keeps a typed number, through the new suggestion its back date brings", async () => {
     const first = renderCreate();
     await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    fireEvent.change(dateBox(), { target: { value: "2026-09-14" } });
     fireEvent.change(numberBox(), { target: { value: "P-46" } });
-    await draftWritten();
+    window.dispatchEvent(new Event("pagehide"));
     first.unmount();
 
     renderCreate();
     await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    get.mockClear();
     await restore();
-    await act(() => new Promise((r) => setTimeout(r, 50)));
+    await answered("invoice_date=2026-09-14");
     expect(numberBox()).toHaveValue("P-46");
   });
 
-  it("gives a fresh suggestion in place of a suggested number another bill has since taken", { timeout: 8000 }, async () => {
+  it("gives a fresh suggestion in place of a suggested number another bill has since taken", async () => {
     const first = renderCreate();
     await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
     // A change that leaves the number alone, so the form writes a draft.
     fireEvent.change(screen.getByDisplayValue("— Not recorded"), { target: { value: "cash" } });
-    await draftWritten();
+    window.dispatchEvent(new Event("pagehide"));
     first.unmount();
 
     // Bill 22 was saved meanwhile. The new form starts on the same firm, date and type as the draft.
@@ -295,5 +309,22 @@ describe("a new bill's number", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
     await waitFor(() => expect(create).toHaveBeenCalled());
     expect(create.mock.calls[0][0]).toEqual(expect.objectContaining({ invoiceNumber: "P-45" }));
+    expect(await screen.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
+  });
+
+  it("on a phone, opens the saved bill's print page to share, without asking about unsaved changes", async () => {
+    phone.on = true;
+    renderCreate();
+    await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    fireEvent.click(screen.getByRole("button", { name: "Search Customer" }));
+    fireEvent.click(screen.getByText("LOCAL BUYER"));
+    fireEvent.click(screen.getByRole("button", { name: "Search Product" }));
+    fireEvent.click(screen.getByText("Gold Ornaments 22K"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "10" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6000" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Create$/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
+    expect(await screen.findByText("Landed on /billing/invoice/10/print?share=1")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).toBeNull();
   });
 });
