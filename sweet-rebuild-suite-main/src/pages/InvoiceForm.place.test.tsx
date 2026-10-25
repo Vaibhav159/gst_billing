@@ -17,6 +17,7 @@ const { create, update, stored, data, legacy } = vi.hoisted(() => {
   const local = { id: "5", name: "LOCAL BUYER", gst_number: "", state_name: "RAJASTHAN" };
   const walkIn = { id: "6", name: "KERALA WALK-IN", gst_number: "", state_name: "KERALA" };
   const dealer = { id: "7", name: "GUJARAT DEALER", gst_number: "24AAACG1234A1Z5", state_name: "GUJARAT" };
+  const homeDealer = { id: "8", name: "UDAIPUR DEALER", gst_number: "08AABCS1429B1Z5", state_name: "RAJASTHAN" };
   // 10 g at Rs 7,500 and 3%, to the Kerala walk-in, saved as IGST before the place was recorded.
   const legacy = {
     id: 9, business: 1, customer: 6, invoice_number: "P-1", invoice_date: "2026-09-14", type_of_invoice: "outward",
@@ -32,7 +33,7 @@ const { create, update, stored, data, legacy } = vi.hoisted(() => {
     update: vi.fn().mockResolvedValue({}),
     legacy,
     stored: { ...legacy } as Record<string, unknown>,
-    data: { firms, customers: [local, walkIn, dealer], local, walkIn, dealer },
+    data: { firms, customers: [local, walkIn, dealer, homeDealer], local, walkIn, dealer, homeDealer },
   };
 });
 
@@ -58,7 +59,7 @@ vi.mock("@/utils/api", () => ({
 afterEach(() => {
   create.mockClear();
   update.mockClear();
-  data.customers = [data.local, data.walkIn, data.dealer];
+  data.customers = [data.local, data.walkIn, data.dealer, data.homeDealer];
   for (const key of Object.keys(stored)) delete stored[key];
   Object.assign(stored, legacy);
   localStorage.clear();
@@ -311,6 +312,15 @@ describe("a saved sale's place of supply", () => {
     fireEvent.click(sent("Maharashtra (27)"));
     const sheet = await openReview(/Update Invoice/);
     expect(await confirm(sheet, update)).toEqual(expect.objectContaining({ placeOfSupply: "27" }));
+  });
+
+  it("gives a dealer from the shop's own State no warning about their credit", async () => {
+    // Sent to Maharashtra once; a dealer here can claim the CGST + SGST of a sale at the counter.
+    Object.assign(stored, { customer: 8, customer_name: "UDAIPUR DEALER", place_of_supply: "27" });
+    await renderEdit();
+    await waitFor(() => expect(sent("Maharashtra (27)")).toBeChecked());
+    fireEvent.click(counter());
+    expect(screen.queryByText(DEALER_HINT)).toBeNull();
   });
 
   it("can move a bill saved as IGST to the counter", async () => {
