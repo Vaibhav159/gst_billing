@@ -6,8 +6,8 @@
  * Editing a saved bill's number (B-35) warns about another bill's number as a new bill does, and no bill goes to
  * the review without a number. Numbers are saved trimmed.
  */
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { renderAt } from "@/test/renderRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 
@@ -81,11 +81,7 @@ afterEach(() => {
 });
 
 function renderCreate() {
-  return render(
-    <MemoryRouter initialEntries={["/billing/invoice/add"]}>
-      <Routes><Route path="/billing/invoice/add" element={<InvoiceForm mode="create" />} /></Routes>
-    </MemoryRouter>,
-  );
+  return renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, "/billing/invoice/add");
 }
 
 const numberBox = () => screen.getByText("Invoice Number").parentElement!.querySelector("input")!;
@@ -231,11 +227,7 @@ describe("restoring a draft", () => {
 
 describe("editing a saved bill's number (B-35)", () => {
   function renderEdit() {
-    return render(
-      <MemoryRouter initialEntries={["/billing/invoice/edit/9"]}>
-        <Routes><Route path="/billing/invoice/edit/:id" element={<InvoiceForm mode="edit" />} /></Routes>
-      </MemoryRouter>,
-    );
+    return renderAt("/billing/invoice/edit/:id", <InvoiceForm mode="edit" />, "/billing/invoice/edit/9");
   }
   const loaded = () => waitFor(() => expect(numberBox()).toHaveValue("109"));
   const submit = () => fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);

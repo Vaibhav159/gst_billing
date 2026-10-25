@@ -3,8 +3,8 @@
  * only an id, name, GSTIN and state, so the form held a stub with no address or PAN and treated them as unknown. A
  * new high-value buyer without an address then went unwarned until the saved bill was reopened.
  */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { renderAt } from "@/test/renderRoutes";
 import { describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 
@@ -36,11 +36,7 @@ const duplicateFrom = {
 
 describe("InvoiceForm, a customer added with New", () => {
   it("gets the address warning straight away", async () => {
-    render(
-      <MemoryRouter initialEntries={[{ pathname: "/billing/invoice/add", state: { duplicateFrom } }]}>
-        <Routes><Route path="/billing/invoice/add" element={<InvoiceForm mode="create" />} /></Routes>
-      </MemoryRouter>,
-    );
+    renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, { pathname: "/billing/invoice/add", state: { duplicateFrom } });
     await screen.findAllByText("Gold Ornaments 22K");
     expect(screen.queryByRole("note", { name: "Tax warnings" })).toBeNull();
 
@@ -56,11 +52,7 @@ describe("InvoiceForm, a customer added with New", () => {
 
   it("gets all three warnings at ₹2,50,000 in cash, PAN included", async () => {
     const big = { ...duplicateFrom, paymentMode: "cash", items: [{ ...duplicateFrom.items[0], qty: 25, rate: 9708.74, amount: 242718.5, cgst: 3640.78, sgst: 3640.78 }] };
-    render(
-      <MemoryRouter initialEntries={[{ pathname: "/billing/invoice/add", state: { duplicateFrom: big } }]}>
-        <Routes><Route path="/billing/invoice/add" element={<InvoiceForm mode="create" />} /></Routes>
-      </MemoryRouter>,
-    );
+    renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, { pathname: "/billing/invoice/add", state: { duplicateFrom: big } });
     await screen.findAllByText("Gold Ornaments 22K");
     fireEvent.click(screen.getByRole("button", { name: /^New$/ }));
     fireEvent.change(await screen.findByPlaceholderText("Customer name"), { target: { value: "Ramesh Kumar" } });

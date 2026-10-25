@@ -2,8 +2,8 @@
  * The firm form's Invoice Prefix (D-15). It goes before "/2026-27/1", so it takes letters, digits and dashes only:
  * the server refuses anything else, and the next-number count couldn't read numbers made with a slash or a space.
  */
-import { fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { fireEvent, screen } from "@testing-library/react";
+import { renderAt } from "@/test/renderRoutes";
 import { describe, expect, it, vi } from "vitest";
 import BusinessForm from "./BusinessForm";
 
@@ -14,11 +14,7 @@ vi.mock("@/hooks/useDataStore", () => ({
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: {} })) } }));
 
 function renderNew() {
-  render(
-    <MemoryRouter initialEntries={["/billing/business/new"]}>
-      <Routes><Route path="/billing/business/new" element={<BusinessForm />} /></Routes>
-    </MemoryRouter>,
-  );
+  renderAt("/billing/business/new", <BusinessForm />, "/billing/business/new");
   return screen.getByPlaceholderText("e.g. SGJ, LJ (optional)") as HTMLInputElement;
 }
 
