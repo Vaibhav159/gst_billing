@@ -39,6 +39,7 @@ from billing.constants import (
     DOWNLOAD_SHEET_FIELD_NAMES,
     INVOICE_TYPE_INWARD,
     INVOICE_TYPE_OUTWARD,
+    PAYMENT_MODE_VALUES,
 )
 from billing.models import AuditLog, Business, Customer, FiledPeriod, Invoice, LineItem, Product
 from billing.period_lock import assert_period_unlocked
@@ -1061,8 +1062,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         """
         Replace all line items for an invoice in ONE round trip.
         Optionally also patches invoice-level fields (customer, business,
-        invoice_number, invoice_date, type_of_invoice) — pass them under the
-        "invoice" key — so the front-end can skip the separate PATCH call.
+        invoice_number, invoice_date, type_of_invoice, payment_mode) — pass
+        them under the "invoice" key — so the front-end can skip the separate
+        PATCH call.
 
         Optimized: bulk_create line items, compute total from incoming data
         (skip the sum() query in Invoice.save()), single transaction, single
@@ -1084,12 +1086,21 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             _incoming.get("invoice_date") or invoice.invoice_date,
             "edit",
         )
+        # Blank is "not recorded"; anything else must be one of the modes, as
+        # on create and PATCH. Edits were saved here without the mode at all.
+        mode = _incoming.get("payment_mode", "")
+        if not isinstance(mode, str) or mode not in PAYMENT_MODE_VALUES | {""}:
+            return Response(
+                {"error": "Unknown payment mode. Use bank, cash, credit or mixed, or leave it blank."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         line_items_data = request.data.get("line_items", [])
         invoice_data = request.data.get("invoice", {})
 
         old_total = invoice.total_amount
         old_inv_number = invoice.invoice_number
         old_inv_date = invoice.invoice_date
+        old_payment_mode = invoice.payment_mode
 
         with transaction.atomic():
             # Two concurrent replaces persisted BOTH line sets under one total;
@@ -1107,6 +1118,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                     invoice.invoice_date = invoice_data["invoice_date"]
                 if "type_of_invoice" in invoice_data:
                     invoice.type_of_invoice = invoice_data["type_of_invoice"]
+                if "payment_mode" in invoice_data:
+                    invoice.payment_mode = invoice_data["payment_mode"]
 
             # C1b, as on create, against the supplier as patched. Nothing has
             # been written yet, so returning here leaves the invoice as it was.
@@ -1174,6 +1187,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                     changes["invoice_number"] = {"old": str(old_inv_number), "new": str(invoice.invoice_number)}
                 if str(old_inv_date) != str(invoice.invoice_date):
                     changes["invoice_date"] = {"old": str(old_inv_date), "new": str(invoice.invoice_date)}
+                if old_payment_mode != invoice.payment_mode:
+                    changes["payment_mode"] = {"old": old_payment_mode, "new": invoice.payment_mode}
                 details = f"Updated line items ({len(line_items_data)} items)"
                 if changes:
                     details += f" + {', '.join(changes.keys())}"

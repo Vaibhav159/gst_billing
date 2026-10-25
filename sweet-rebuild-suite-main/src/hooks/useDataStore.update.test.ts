@@ -1,0 +1,33 @@
+/**
+ * Saving an edited bill sends its own fields with the lines, in one call (B-02). The server used to drop the payment
+ * mode there; these check the app sends it, a mode set back to "not recorded" included.
+ */
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useInvoices } from "./useDataStore";
+
+const { post } = vi.hoisted(() => ({ post: vi.fn() }));
+vi.mock("@/utils/api", () => ({ default: { get: vi.fn(), post, patch: vi.fn(), delete: vi.fn() } }));
+
+const line = { productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: 10, rate: 6000, unit: "gms", cgst: 900, sgst: 900, igst: 0, amount: 61800 };
+const saved = { data: { id: 9, invoice_number: "21", invoice_date: "2026-10-01", total_amount: "61800", line_items: [] } };
+
+afterEach(() => post.mockReset());
+
+describe("useInvoices().update", () => {
+  it("sends the payment mode with the lines", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { paymentMode: "bank", items: [line] as never }));
+    expect(post).toHaveBeenCalledWith("invoices/9/update_line_items/", expect.objectContaining({
+      invoice: expect.objectContaining({ payment_mode: "bank" }),
+    }));
+  });
+
+  it("sends a mode set back to not recorded as blank", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { paymentMode: "", items: [line] as never }));
+    expect(post.mock.calls[0][1].invoice).toHaveProperty("payment_mode", "");
+  });
+});

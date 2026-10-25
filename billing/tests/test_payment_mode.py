@@ -9,7 +9,7 @@ import json
 from django.urls import reverse
 
 from billing.constants import normalize_payment_mode
-from billing.models import Customer, Invoice
+from billing.models import AuditLog, Customer, Invoice, LineItem
 from billing.tests.test_base import BaseAPITestCase
 
 
@@ -75,6 +75,58 @@ class InvoiceApiTest(BaseAPITestCase):
         numbers = [i["invoice_number"] for i in unset.data["results"]]
         self.assertIn("PM-N", numbers)
         self.assertNotIn("PM-C", numbers)
+
+
+class EditPathTest(BaseAPITestCase):
+    """The bill form saves every edit through update_line_items, which dropped a changed mode (B-02)."""
+
+    LINES = [{
+        "product_name": "Gold", "hsn_code": "711319", "gst_tax_rate": "0.03",
+        "quantity": "10", "rate": "1000", "unit": "gms",
+        "cgst": "150", "sgst": "150", "igst": "0", "amount": "10300",
+    }]
+
+    def _edit(self, invoice_fields):
+        return self.client.post(
+            reverse("invoice-update-line-items", args=[self.invoice.id]),
+            {"invoice": invoice_fields, "line_items": self.LINES}, format="json")
+
+    def _stored_mode(self):
+        return Invoice.objects.get(pk=self.invoice.pk).payment_mode
+
+    def test_a_changed_mode_is_saved(self):
+        r = self._edit({"payment_mode": "bank"})
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(r.data["payment_mode"], "bank")
+        self.assertEqual(self._stored_mode(), "bank")
+
+    def test_a_mode_can_go_back_to_not_recorded(self):
+        Invoice.objects.filter(pk=self.invoice.pk).update(payment_mode="cash")
+        r = self._edit({"payment_mode": ""})
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self._stored_mode(), "")
+
+    def test_an_edit_without_the_mode_keeps_it(self):
+        Invoice.objects.filter(pk=self.invoice.pk).update(payment_mode="cash")
+        r = self._edit({"invoice_number": "INV-001"})
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self._stored_mode(), "cash")
+
+    def test_an_unknown_mode_is_refused_and_nothing_changes(self):
+        for junk in ("barter", "Bank", None, ["cash"]):
+            r = self._edit({"payment_mode": junk})
+            self.assertEqual(r.status_code, 400, junk)
+            self.assertIn("payment mode", r.data["error"])
+        self.assertEqual(self._stored_mode(), "")
+        self.assertEqual(
+            list(LineItem.objects.filter(invoice=self.invoice).values_list("product_name", flat=True)),
+            ["Test Product"])
+
+    def test_the_audit_log_records_the_change(self):
+        self._edit({"payment_mode": "bank"})
+        entry = AuditLog.objects.filter(entity="invoice", entity_id=self.invoice.pk).latest("id")
+        self.assertEqual(entry.changes["payment_mode"], {"old": "", "new": "bank"})
+        self.assertIn("payment_mode", entry.details)
 
 
 class InwardCaptureTest(BaseAPITestCase):
