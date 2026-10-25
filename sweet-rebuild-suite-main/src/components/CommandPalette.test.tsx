@@ -27,8 +27,9 @@ describe("the command palette", () => {
 });
 
 describe("the command palette and an open pop-up (re-review of D-20)", () => {
-  it("doesn't open under a pop-up such as the review sheet", async () => {
-    render(<MemoryRouter><CommandPalette /><div role="dialog" aria-modal="true" aria-label="Review invoice before saving" /></MemoryRouter>);
+  it("doesn't open under a pop-up such as Quick Add", async () => {
+    // Radix pop-ups such as Quick Add don't set aria-modal.
+    render(<MemoryRouter><CommandPalette /><div role="dialog" aria-label="Quick Add Customer" /></MemoryRouter>);
     act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })); });
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByText("Dashboard")).toBeNull();

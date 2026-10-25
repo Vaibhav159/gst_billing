@@ -39,6 +39,7 @@ from billing.tax_rules import (
     normalize_tax_heads,
     split_tax,
     to_paise,
+    within_weight_rounding,
 )
 
 Source = Literal["form", "ai", "csv", "api"]
@@ -92,8 +93,24 @@ def build_line_items(
         gst_rate = normalize_rate(raw_rate or 0, assume="fraction")
         net = qty * rate
 
-        old = (kept or {}).get(str(item.get("stored_line_id") or "")) if source == "form" else None
-        if old is not None and (qty, rate, gst_rate) == (old.quantity, old.rate, old.gst_tax_rate):
+        old = None
+        stored_id = str(item.get("stored_line_id") or "") if source == "form" else ""
+        if stored_id:
+            # Each stored line once, and only this bill's: one that isn't here
+            # means the bill was saved since it was opened, on another device.
+            old = (kept or {}).pop(stored_id, None)
+            if old is None:
+                from rest_framework.exceptions import ValidationError
+
+                raise ValidationError({"line_items": (
+                    "This bill changed since you opened it, perhaps on another device. "
+                    "Reload it and make your change again."
+                )})
+        if (
+            old is not None
+            and (qty, rate, gst_rate) == (old.quantity, old.rate, old.gst_tax_rate)
+            and within_weight_rounding(old)
+        ):
             # An edit that left this stored line as it was keeps its money. A
             # supplier's bill read with a 4-decimal weight is stored at the
             # bill's taxable while its weight rounds to 3 decimals: worked out

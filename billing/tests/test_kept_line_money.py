@@ -42,10 +42,10 @@ class KeptLineMoneyTest(BaseAPITestCase):
         line.update(change)
         return line
 
-    def _edit(self, line):
+    def _edit(self, *lines):
         return self.client.post(
             reverse("invoice-update-line-items", args=[self.bill.id]),
-            {"invoice": {"payment_mode": "bank"}, "line_items": [line]}, format="json")
+            {"invoice": {"payment_mode": "bank"}, "line_items": list(lines)}, format="json")
 
     def test_an_edit_keeps_an_unchanged_lines_money(self):
         r = self._edit(self._as_sent())
@@ -69,3 +69,29 @@ class KeptLineMoneyTest(BaseAPITestCase):
         r = self._edit(self._as_sent(stored_line_id=str(other_line.id)))
         self.assertEqual(r.status_code, 400, r.data)
         self.assertEqual(Invoice.objects.get(pk=self.bill.pk).lineitem_set.get().pk, self.line.pk)
+
+    def test_a_stored_line_named_twice_is_kept_once(self):
+        # Kept twice, the bill would hold the line's money twice with no figure checked.
+        r = self._edit(self._as_sent(), self._as_sent())
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertEqual(Invoice.objects.get(pk=self.bill.pk).lineitem_set.get().pk, self.line.pk)
+
+    def test_a_line_gone_since_the_bill_was_opened_asks_for_a_reload(self):
+        # Saved meanwhile on another device, the bill's lines have new ids.
+        r = self._edit(self._as_sent(stored_line_id="999999"))
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn("changed since", str(r.data))
+
+    def test_only_a_weights_rounding_is_kept_other_gaps_are_worked_out_again(self):
+        # Rs 100 above quantity x rate is no weight's 4th decimal: the line is checked, as before. Its tax is
+        # its own taxable's (3% of 60,100), so only the gap gives it away.
+        LineItem.objects.filter(pk=self.line.pk).update(
+            quantity=D("10"), rate=D("6000"), cgst=D("901.50"), sgst=D("901.50"), amount=D("61903"))
+        r = self._edit(self._as_sent(quantity="10", rate="6000", cgst="901.50", sgst="901.50", amount="61903"))
+        self.assertEqual(r.status_code, 400, r.data)
+
+    def test_a_stored_tax_off_its_rate_is_worked_out_again(self):
+        LineItem.objects.filter(pk=self.line.pk).update(
+            quantity=D("10"), rate=D("6000"), cgst=D("905"), sgst=D("905"), amount=D("61810"))
+        r = self._edit(self._as_sent(quantity="10", rate="6000", cgst="905", sgst="905", amount="61810"))
+        self.assertEqual(r.status_code, 400, r.data)

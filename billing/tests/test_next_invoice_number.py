@@ -67,6 +67,25 @@ class NextNumberTest(BaseAPITestCase):
         self._bill(firm, "21")
         self.assertEqual(self._next(firm), "22")
 
+    def test_a_back_dated_entry_from_last_year_doesnt_switch_this_years_series(self):
+        # The series is the year's, newest by date: a paper bill entered late doesn't decide it.
+        firm = self._firm()
+        for n in range(1, 6):
+            self._bill(firm, f"B2/2026-27/{n}", day=f"2026-10-0{n}")
+        self._bill(firm, "250", day="2026-03-10")
+        self.assertEqual(self._next(firm), "B2/2026-27/6")
+
+    def test_an_older_bill_entered_late_doesnt_switch_the_series(self):
+        firm = self._firm()
+        self._bill(firm, "B2/2026-27/50", day="2026-10-10")
+        self._bill(firm, "21", day="2026-05-01")
+        self.assertEqual(self._next(firm), "B2/2026-27/51")
+
+    def test_a_new_year_starts_in_last_years_series(self):
+        firm = self._firm()
+        self._bill(firm, "B2/2025-26/400", day="2026-03-20")
+        self.assertEqual(self._next(firm, day="2026-04-02"), "B2/2026-27/1")
+
     def test_a_new_prefix_carries_on_from_the_years_count(self):
         firm = self._firm("KGH")
         self._bill(firm, "45")

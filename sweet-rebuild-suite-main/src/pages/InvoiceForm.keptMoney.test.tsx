@@ -17,6 +17,10 @@ const { update, stored } = vi.hoisted(() => ({
     line_items: [{
       id: 7, product_name: "Gold", hsn_code: "711319", gst_tax_rate: "0.0300", quantity: "10.124",
       rate: "6153.500", amount: "64163.800", cgst: "934.420", sgst: "934.420", igst: "0.000", unit: "gms",
+    }, {
+      // Read from a file whose heads were kept: an odd paisa split.
+      id: 8, product_name: "Silver", hsn_code: "711311", gst_tax_rate: "0.0300", quantity: "100.000",
+      rate: "80.000", amount: "8240.000", cgst: "119.990", sgst: "120.010", igst: "0.000", unit: "gms",
     }],
   },
 }));
@@ -48,7 +52,10 @@ describe("editing a bill whose stored line came from a document", () => {
     fireEvent.change(screen.getByDisplayValue("— Not recorded"), { target: { value: "bank" } });
     fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);
     const sheet = await screen.findByRole("dialog", { name: "Review invoice before saving" });
-    expect(within(sheet).getByText("Grand Total").nextSibling).toHaveTextContent("₹64,163.80");
+    expect(within(sheet).getByText("Grand Total").nextSibling).toHaveTextContent("₹72,403.80");
+    // The review's heads are the ones saved: the odd split, to the paisa.
+    expect(within(sheet).getByText("CGST").nextSibling).toHaveTextContent("₹1,054.41");
+    expect(within(sheet).getByText("SGST").nextSibling).toHaveTextContent("₹1,054.43");
     fireEvent.click(within(sheet).getByRole("button", { name: /Confirm & Save/ }));
     await waitFor(() => expect(update).toHaveBeenCalled());
     expect(update.mock.calls[0][1].items[0]).toEqual(expect.objectContaining({
