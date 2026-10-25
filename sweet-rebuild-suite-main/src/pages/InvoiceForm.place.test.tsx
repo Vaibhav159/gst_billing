@@ -1,0 +1,286 @@
+/**
+ * Where a sale is supplied decides its tax (B-05, C-11). Goods handed over at the counter are supplied in the shop's
+ * State (IGST Act s.10(1)), so a walk-in from Kerala pays CGST + SGST; IGST is for goods sent to another State. The
+ * form took the buyer's home State for the place of supply: a counter sale to a walk-in from Kerala was billed IGST,
+ * and "Adjust" changed the review but not what the server saved.
+ */
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { renderAt } from "@/test/renderRoutes";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import InvoiceForm from "./InvoiceForm";
+
+const { create, update, stored, data, legacy } = vi.hoisted(() => {
+  const firms = [
+    { id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" },
+    { id: "2", name: "NO STATE FIRM", gst_number: "", state_name: "" },
+  ];
+  const local = { id: "5", name: "LOCAL BUYER", gst_number: "", state_name: "RAJASTHAN" };
+  const walkIn = { id: "6", name: "KERALA WALK-IN", gst_number: "", state_name: "KERALA" };
+  const dealer = { id: "7", name: "GUJARAT DEALER", gst_number: "24AAACG1234A1Z5", state_name: "GUJARAT" };
+  // 10 g at Rs 7,500 and 3%, to the Kerala walk-in, saved as IGST before the place was recorded.
+  const legacy = {
+    id: 9, business: 1, customer: 6, invoice_number: "P-1", invoice_date: "2026-09-14", type_of_invoice: "outward",
+    payment_mode: "", place_of_supply: "", is_igst_applicable: true, financial_year: "2026-27",
+    customer_name: "KERALA WALK-IN", business_name: "KIRAN GOLD HOUSE",
+    line_items: [{
+      id: 3, product_name: "Gold Ornaments 22K", hsn_code: "711319", gst_tax_rate: "0.03", quantity: "10.000",
+      rate: "7500.000", amount: "77250.000", cgst: "0.000", sgst: "0.000", igst: "2250.000", unit: "gms",
+    }],
+  };
+  return {
+    create: vi.fn().mockResolvedValue({ id: 50 }),
+    update: vi.fn().mockResolvedValue({}),
+    legacy,
+    stored: { ...legacy } as Record<string, unknown>,
+    data: { firms, customers: [local, walkIn, dealer], local, walkIn, dealer },
+  };
+});
+
+vi.mock("@/hooks/useDataStore", () => ({
+  useInvoices: () => ({ create, update }),
+  useBusinesses: () => ({ items: data.firms }),
+  useCustomers: () => ({ items: data.customers, create: vi.fn() }),
+  useProducts: () => ({ items: [] }),
+  generateId: (prefix: string) => `${prefix}1`,
+}));
+
+vi.mock("@/utils/api", () => ({
+  default: {
+    get: vi.fn((url: string) => Promise.resolve({
+      data: url.startsWith("invoices/next_invoice_number") ? { next_invoice_number: "21" }
+        : url.startsWith("invoices/check_duplicate") ? { exists: false }
+        : url.startsWith("invoices/9/") ? stored : [],
+    })),
+    post: vi.fn(),
+  },
+}));
+
+afterEach(() => {
+  create.mockClear();
+  update.mockClear();
+  data.customers = [data.local, data.walkIn, data.dealer];
+  for (const key of Object.keys(stored)) delete stored[key];
+  Object.assign(stored, legacy);
+  localStorage.clear();
+});
+
+// The same 10 g of gold, copied from an earlier bill.
+const sale = (customerId: string, extra: Record<string, unknown> = {}) => ({
+  businessId: "1", customerId, type: "OUTWARD", paymentMode: "",
+  items: [{ productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: 10, rate: 7500, amount: 77250, cgst: 1125, sgst: 1125, unit: "gms" }],
+  ...extra,
+});
+
+async function renderNew(duplicateFrom: Record<string, unknown>) {
+  renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, { pathname: "/billing/invoice/add", state: { duplicateFrom } });
+  await waitFor(() => expect(screen.getByDisplayValue("21")).toBeInTheDocument());
+}
+
+async function renderEdit() {
+  renderAt("/billing/invoice/edit/:id", <InvoiceForm mode="edit" />, "/billing/invoice/edit/9");
+  await waitFor(() => expect(screen.getByDisplayValue("P-1")).toBeInTheDocument());
+}
+
+const counter = () => screen.getByRole("radio", { name: "At the counter · Rajasthan (08)" });
+const sent = (place: string) => screen.getByRole("radio", { name: `Sent to the buyer · ${place}` });
+const HINT = "Goods handed over here are taxed in the shop's State.";
+
+async function openReview(button: RegExp) {
+  fireEvent.click(screen.getAllByRole("button", { name: button })[0]);
+  return screen.findByRole("dialog", { name: "Review invoice before saving" });
+}
+const heads = (sheet: HTMLElement) => ["IGST", "CGST", "SGST"].filter((h) => within(sheet).queryByText(h) !== null);
+const reviewed = (sheet: HTMLElement, label: string) => within(sheet).getByText(label).nextSibling;
+
+async function confirm(sheet: HTMLElement, saved: typeof create) {
+  fireEvent.click(within(sheet).getByRole("button", { name: /Confirm & Save/ }));
+  await waitFor(() => expect(saved).toHaveBeenCalled());
+  return saved === create ? create.mock.calls[0][0] : update.mock.calls[0][1];
+}
+
+describe("a new sale's place of supply", () => {
+  it("starts a walk-in from another State at the counter, with CGST + SGST in the shop's State", async () => {
+    await renderNew(sale("6"));
+    expect(counter()).toBeChecked();
+    expect(sent("Kerala (32)")).not.toBeChecked();
+    expect(screen.getByText("Local · CGST + SGST")).toBeInTheDocument();
+    expect(screen.getByText(HINT)).toBeInTheDocument();
+    const sheet = await openReview(/Create Invoice/);
+    expect(reviewed(sheet, "Place of supply")).toHaveTextContent("Rajasthan (08) · at the counter");
+    expect(heads(sheet)).toEqual(["CGST", "SGST"]);
+    expect(await confirm(sheet, create)).toEqual(expect.objectContaining({
+      placeOfSupply: "08", isIGST: false, items: [expect.objectContaining({ cgst: 1125, sgst: 1125, igst: 0 })],
+    }));
+  });
+
+  it("taxes goods sent to the walk-in's own State as IGST", async () => {
+    await renderNew(sale("6"));
+    fireEvent.click(sent("Kerala (32)"));
+    expect(screen.getByText("Inter-state · IGST")).toBeInTheDocument();
+    expect(screen.queryByText(HINT)).toBeNull();
+    const sheet = await openReview(/Create Invoice/);
+    expect(reviewed(sheet, "Place of supply")).toHaveTextContent("Kerala (32) · sent to the buyer");
+    expect(heads(sheet)).toEqual(["IGST"]);
+    expect(await confirm(sheet, create)).toEqual(expect.objectContaining({
+      placeOfSupply: "32", isIGST: true, items: [expect.objectContaining({ cgst: 0, sgst: 0, igst: 2250 })],
+    }));
+  });
+
+  it("starts a registered dealer from another State on sent to the buyer, and can serve them at the counter", async () => {
+    await renderNew(sale("7"));
+    expect(sent("Gujarat (24)")).toBeChecked();
+    expect(screen.getByText("Inter-state · IGST")).toBeInTheDocument();
+    fireEvent.click(counter());
+    const sheet = await openReview(/Create Invoice/);
+    expect(heads(sheet)).toEqual(["CGST", "SGST"]);
+    expect(await confirm(sheet, create)).toEqual(expect.objectContaining({ placeOfSupply: "08", isIGST: false }));
+  });
+
+  it("gives a buyer in the shop's State its one place, with nothing to choose", async () => {
+    await renderNew(sale("5"));
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByText("Place of supply")).toBeInTheDocument();
+    expect(screen.getByText("Rajasthan (08)")).toBeInTheDocument();
+    const sheet = await openReview(/Create Invoice/);
+    expect(reviewed(sheet, "Place of supply")).toHaveTextContent(/^Rajasthan \(08\)$/);
+    expect(await confirm(sheet, create)).toEqual(expect.objectContaining({ placeOfSupply: "08" }));
+  });
+
+  it("has no Adjust: the place of supply is the one choice", async () => {
+    await renderNew(sale("6"));
+    expect(screen.queryByRole("button", { name: "Adjust" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "IGST" })).toBeNull();
+  });
+
+  it("starts another buyer on its own place", async () => {
+    await renderNew(sale("7"));
+    fireEvent.click(screen.getByRole("button", { name: "GUJARAT DEALER" }));
+    fireEvent.click(screen.getByText("KERALA WALK-IN"));
+    expect(counter()).toBeChecked();
+    fireEvent.click(sent("Kerala (32)"));
+    fireEvent.click(screen.getByRole("button", { name: "KERALA WALK-IN" }));
+    fireEvent.click(screen.getByText("GUJARAT DEALER"));
+    expect(sent("Gujarat (24)")).toBeChecked();
+  });
+
+  it("copies the place of the bill it duplicates", async () => {
+    await renderNew(sale("6", { placeOfSupply: "32" }));
+    expect(sent("Kerala (32)")).toBeChecked();
+  });
+
+  it("keeps a restored draft's place", async () => {
+    localStorage.setItem("gst_invoice_draft", JSON.stringify({
+      form: {
+        businessId: "1", customerId: "6", invoiceNumber: "P-45", date: "2026-09-14", type: "OUTWARD", paymentMode: "",
+        isIGST: true, financialYear: "", placeOfSupply: "32",
+      },
+      items: [{ productId: "line:1", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "7500", unit: "gms" }],
+      numberTyped: true,
+    }));
+    renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, "/billing/invoice/add");
+    fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(sent("Kerala (32)")).toBeChecked());
+  });
+
+  it("gives a purchase none: the supplier's State decides, as before", async () => {
+    await renderNew(sale("6"));
+    fireEvent.change(screen.getByDisplayValue("Outward (Sales)"), { target: { value: "INWARD" } });
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByText("GST Type")).toBeInTheDocument();
+    expect(screen.queryByText("Place of supply")).toBeNull();
+    expect(screen.getByText("Inter-state · IGST")).toBeInTheDocument();
+    const sheet = await openReview(/Create Invoice/);
+    expect(within(sheet).queryByText("Place of supply")).toBeNull();
+    expect(await confirm(sheet, create)).toEqual(expect.objectContaining({ placeOfSupply: "" }));
+  });
+});
+
+describe("a firm of no known State", () => {
+  it("records no place: the server goes by the buyer's State, as before", async () => {
+    await renderNew(sale("7", { businessId: "2" }));
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByText("GST Type")).toBeInTheDocument();
+    const sheet = await openReview(/Create Invoice/);
+    expect(within(sheet).queryByText("Place of supply")).toBeNull();
+    expect(await confirm(sheet, create)).toEqual(expect.objectContaining({ placeOfSupply: "" }));
+  });
+});
+
+describe("a saved sale's place of supply", () => {
+  it("opens a bill on the place it records", async () => {
+    Object.assign(stored, {
+      place_of_supply: "08", is_igst_applicable: false,
+      line_items: [{ ...legacy.line_items[0], cgst: "1125.000", sgst: "1125.000", igst: "0.000" }],
+    });
+    await renderEdit();
+    await waitFor(() => expect(counter()).toBeChecked());
+    const sheet = await openReview(/Update Invoice/);
+    expect(heads(sheet)).toEqual(["CGST", "SGST"]);
+    expect(await confirm(sheet, update)).toEqual(expect.objectContaining({ placeOfSupply: "08", isIGST: false }));
+  });
+
+  it("opens a bill saved before the place was recorded on the State its tax was worked out for", async () => {
+    await renderEdit();
+    await waitFor(() => expect(sent("Kerala (32)")).toBeChecked());
+    // Worked out on opening the bill: no change of the user's.
+    fireEvent.click(screen.getAllByRole("button", { name: /^Cancel$/ })[0]);
+    expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).toBeNull();
+  });
+
+  it("saves that bill's place with its tax as it was", async () => {
+    await renderEdit();
+    await waitFor(() => expect(sent("Kerala (32)")).toBeChecked());
+    const sheet = await openReview(/Update Invoice/);
+    expect(heads(sheet)).toEqual(["IGST"]);
+    expect(await confirm(sheet, update)).toEqual(expect.objectContaining({
+      placeOfSupply: "32", isIGST: true, items: [expect.objectContaining({ igst: 2250 })],
+    }));
+  });
+
+  it("can move a bill saved as IGST to the counter", async () => {
+    await renderEdit();
+    fireEvent.click(await screen.findByRole("radio", { name: "At the counter · Rajasthan (08)" }));
+    const sheet = await openReview(/Update Invoice/);
+    expect(heads(sheet)).toEqual(["CGST", "SGST"]);
+    expect(await confirm(sheet, update)).toEqual(expect.objectContaining({
+      placeOfSupply: "08", isIGST: false, items: [expect.objectContaining({ cgst: 1125, sgst: 1125, igst: 0 })],
+    }));
+  });
+
+  it("keeps a place the bill was saved with that is neither the shop's State nor the buyer's", async () => {
+    // Sent to Maharashtra, perhaps before the buyer's record moved to Kerala.
+    Object.assign(stored, { place_of_supply: "27" });
+    await renderEdit();
+    await waitFor(() => expect(sent("Maharashtra (27)")).toBeChecked());
+    const sheet = await openReview(/Update Invoice/);
+    expect(await confirm(sheet, update)).toEqual(expect.objectContaining({ placeOfSupply: "27", isIGST: true }));
+  });
+
+  it("drops the place of a bill changed to a purchase", async () => {
+    await renderEdit();
+    await waitFor(() => expect(sent("Kerala (32)")).toBeChecked());
+    fireEvent.change(screen.getByDisplayValue("Outward (Sales)"), { target: { value: "INWARD" } });
+    const sheet = await openReview(/Update Invoice/);
+    expect(await confirm(sheet, update)).toEqual(expect.objectContaining({ placeOfSupply: "" }));
+  });
+
+  it("offers no choice while the page hasn't loaded the buyer, and keeps the place the bill records", async () => {
+    data.customers = [data.local];
+    Object.assign(stored, { place_of_supply: "32" });
+    await renderEdit();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByText("Kerala (32)")).toBeInTheDocument();
+    const sheet = await openReview(/Update Invoice/);
+    expect(await confirm(sheet, update)).toEqual(expect.objectContaining({ placeOfSupply: "32", isIGST: true }));
+  });
+
+  it("works out nothing while the page hasn't loaded the buyer, whose State it can't know", async () => {
+    // Past the customers the page loads (B-08), the buyer is a stand-in with only a name.
+    data.customers = [data.local];
+    await renderEdit();
+    expect(screen.queryByRole("radio")).toBeNull();
+    const sheet = await openReview(/Update Invoice/);
+    expect(heads(sheet)).toEqual(["IGST"]);
+    expect(await confirm(sheet, update)).toEqual(expect.objectContaining({ placeOfSupply: "" }));
+  });
+});

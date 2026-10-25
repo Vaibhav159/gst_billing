@@ -149,6 +149,8 @@ export interface Invoice extends TallyInvoiceMeta {
   total: number;
   roundedOff?: number;
   paymentMode?: string; // "bank" | "cash" | "credit" | "mixed" | "" (not recorded)
+  // A sale's place of supply, a State's 2-digit code (B-05); "" on a bill from before it was recorded.
+  placeOfSupply?: string;
   jurisdictionCity?: string;
   financialYear: string;
   createdAt: string;

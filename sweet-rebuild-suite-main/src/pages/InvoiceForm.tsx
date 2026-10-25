@@ -18,7 +18,7 @@ import {
   FileText, Package, Calculator, CheckCircle2, UserPlus,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { isIntraState } from "@/utils/taxRules";
+import { defaultPlaceOfSupply, isIntraState, placeLabel, stateCodeOf } from "@/utils/taxRules";
 import { taxWarnings } from "@/utils/taxWarnings";
 import TaxWarningList from "@/components/TaxWarningList";
 import { cn } from "@/utils/utils";
@@ -58,8 +58,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     type: "OUTWARD",
     paymentMode: "",
     isIGST: false,
+    // A sale's place of supply, a State's 2-digit code (B-05): the shop's for goods handed over at the counter, the
+    // buyer's for goods sent to them. "" until the firm and buyer are known.
+    placeOfSupply: "",
     financialYear: "",
   });
+  // The firm and buyer the place of supply was set for: another firm or buyer starts again on its default.
+  const placeFor = useRef("");
 
   // Line items carry a `_key` for React's reconciler so removing /
   // reordering rows doesn't shuffle DOM nodes (which previously caused
@@ -87,8 +92,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       type: duplicateFrom.type || "OUTWARD",
       paymentMode: duplicateFrom.paymentMode || "",
       isIGST: duplicateFrom.isIGST || false,
+      placeOfSupply: duplicateFrom.placeOfSupply || "",
       financialYear: "",
     });
+    placeFor.current = `${duplicateFrom.businessId || ""}|${duplicateFrom.customerId || ""}`;
     if (duplicateFrom.items?.length > 0) {
       const drafts: DraftLine[] = duplicateFrom.items.map((it: any) => draftFromDuplicate(it, newItemKey()));
       setItems(drafts);
@@ -127,8 +134,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           type: (inv.type_of_invoice || "OUTWARD").toUpperCase(),
           paymentMode: inv.payment_mode || "",
           isIGST: inv.is_igst_applicable || false,
+          placeOfSupply: inv.place_of_supply || "",
           financialYear: inv.financial_year || currentFY,
         });
+        placeFor.current = `${inv.business || ""}|${inv.customer || ""}`;
 
         // Store fallback names for dropdown rendering
         setFallbackEntities({
@@ -228,7 +237,6 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   }, [form.date, form.financialYear]);
 
   const [dirty, setDirty] = useState(false);
-  const [showTaxAdjust, setShowTaxAdjust] = useState(false);
   const [showQuickCustomer, setShowQuickCustomer] = useState(false);
   const [showDraftBanner, setShowDraftBanner] = useState(false);
 
@@ -297,6 +305,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           numberTyped.current = typed;
           // A suggested number may since have gone to another bill: ask for a fresh one.
           setForm({ ...draft.form, invoiceNumber: typed ? draft.form.invoiceNumber : "" });
+          placeFor.current = `${draft.form.businessId || ""}|${draft.form.customerId || ""}`;
           if (!typed) setSuggestAgain((n) => n + 1);
         }
         if (draft.items?.length > 0) {
@@ -409,30 +418,58 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Same rule as billing/tax_rules.py (GSTIN state codes first, state_name
   // fallback) so the chip below, the client math, and the server's re-derived
   // heads can never disagree.
-  const isInterstate = !!(selectedBusiness && selectedCustomer) && !isIntraState(
+  const firmCode = selectedBusiness ? stateCodeOf(selectedBusiness.gst_number, selectedBusiness.state_name) : "";
+  const buyerCode = selectedCustomer ? stateCodeOf(selectedCustomer.gst_number, selectedCustomer.state_name) : "";
+  const byParties = !!(selectedBusiness && selectedCustomer) && !isIntraState(
     selectedCustomer.gst_number, selectedBusiness.gst_number,
     selectedCustomer.state_name, selectedBusiness.state_name,
   );
+  // A sale goes by its place of supply (B-05), as tax_rules.supply_interstate
+  // does; a purchase by the supplier's State against the firm's.
+  const isSale = form.type === "OUTWARD";
+  const isInterstate = isSale && form.placeOfSupply ? !!firmCode && form.placeOfSupply !== firmCode : byParties;
 
-  // Keep isIGST synced to the detected direction BOTH ways (the old effect
-  // only ever switched it on, never back). Manual override via "Adjust" wins.
-  // Edit mode too (B-18): the server works the heads out again on every save,
-  // from the buyer's and firm's States, so the form shows what will be stored.
+  // Keep isIGST synced to the direction BOTH ways (the old effect only ever
+  // switched it on, never back). Edit mode too (B-18): the server works the
+  // heads out again on every save, so the form shows what will be stored.
   // Not from a stand-in record, though: past the customers this page loads,
   // the bill's buyer is a name with no State, which would read as local. A
   // buyer added with New carries its real State (blank included).
-  const igstManual = useRef(false);
   const buyerKnown = allCustomers.some((c) => String(c.id) === String(form.customerId))
     || (fallbackEntities.customer?.id === String(form.customerId) && fallbackEntities.customer.state_name !== undefined);
   const partiesKnown = buyerKnown && businesses.some((b) => String(b.id) === String(form.businessId));
   useEffect(() => {
-    if (igstManual.current) return;
     if (!selectedBusiness || !selectedCustomer) return;
     if (mode === "edit" && !partiesKnown) return;
     // Not set(): a direction worked out on opening a bill is no unsaved change.
     if (form.isIGST !== isInterstate) setForm((p) => ({ ...p, isIGST: isInterstate }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.businessId, form.customerId, isInterstate, partiesKnown]);
+
+  // The place of supply a sale starts on, once its firm and buyer are known (B-05). A bill saved before the place was
+  // recorded opens on the State its tax was worked out for, so an edit leaves the tax as it was; the place can still be
+  // changed.
+  const parties = `${form.businessId}|${form.customerId}`;
+  useEffect(() => {
+    if (!partiesKnown || !firmCode) return;
+    if (placeFor.current === parties && form.placeOfSupply) return;
+    const place = mode === "edit" && placeFor.current === parties
+      ? (byParties ? buyerCode : firmCode)
+      : defaultPlaceOfSupply(selectedCustomer?.gst_number, buyerCode, firmCode);
+    placeFor.current = parties;
+    // Not set(): a place worked out for the firm and buyer is no change of the user's.
+    setForm((p) => (p.placeOfSupply === place ? p : { ...p, placeOfSupply: place }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parties, partiesKnown, firmCode, buyerCode, form.placeOfSupply]);
+  // The two places a sale can have, when they differ: the shop's State, for the counter, and the State the goods are
+  // sent to, which is the buyer's or another the bill was saved with.
+  const sentCode = form.placeOfSupply && form.placeOfSupply !== firmCode ? form.placeOfSupply : buyerCode;
+  const placeChoice = isSale && partiesKnown && !!firmCode && !!sentCode && sentCode !== firmCode;
+  const gstBadge = (
+    <span className={cn("premium-badge text-[10px]", form.isIGST ? "bg-warning/12 text-warning" : "bg-success/12 text-success")}>
+      {form.isIGST ? "Inter-state · IGST" : "Local · CGST + SGST"}
+    </span>
+  );
 
   // Any way off the page asks while the bill has unsaved changes: the menu,
   // the phone's tabs, Back, a shortcut key, Cancel (B-03). After a save, leave().
@@ -530,6 +567,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         businessName: selectedBiz?.name || "",
         type: form.type as "OUTWARD" | "INWARD",
         paymentMode: form.paymentMode,
+        placeOfSupply: isSale ? form.placeOfSupply : "",
         isIGST: form.isIGST,
         items: invoiceItems,
         subtotal,
@@ -576,7 +614,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           businessId: form.businessId,
           businessName: selectedBiz?.name || "",
           type: form.type as "OUTWARD" | "INWARD",
-        paymentMode: form.paymentMode,
+          paymentMode: form.paymentMode,
+          placeOfSupply: isSale ? form.placeOfSupply : "",
           isIGST: form.isIGST,
           items: invoiceItems,
           subtotal,
@@ -709,29 +748,39 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                     {PAYMENT_MODES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                   </select>
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">GST Type</label>
-                  {/* Read-out, not a decision: direction is auto-detected and
-                      the server re-derives the heads anyway. The raw checkbox
-                      (which silently rewired tax columns, on the screen Easy
-                      mode users see) now lives behind "Adjust" for the rare
-                      genuine override. */}
-                  <div className="flex items-center gap-2.5 h-10 flex-wrap">
-                    <span className={cn("premium-badge text-[10px]", form.isIGST ? "bg-warning/12 text-warning" : "bg-success/12 text-success")}>
-                      {form.isIGST ? "Inter-state · IGST" : "Local · CGST + SGST"}
-                    </span>
-                    {showTaxAdjust ? (
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input type="checkbox" checked={form.isIGST} onChange={(e) => { igstManual.current = true; set("isIGST", e.target.checked); }} className="accent-primary w-4 h-4" />
-                        <span className="text-[13px] text-foreground">IGST</span>
-                      </label>
-                    ) : (
-                      <button type="button" onClick={() => setShowTaxAdjust(true)} className="text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-2">
-                        Adjust
-                      </button>
-                    )}
+                {/* The place of supply decides the heads, as on the server (B-05). "Adjust" changed the review here while
+                    the server saved the heads its own rule gave. */}
+                {placeChoice ? (
+                  <fieldset className="sm:col-span-2 min-w-0 space-y-2.5">
+                    <legend className="text-[11px] font-semibold text-foreground uppercase tracking-wider mb-2">Place of supply</legend>
+                    <div className="flex flex-wrap gap-2">
+                      {([["At the counter", firmCode], ["Sent to the buyer", sentCode]] as const).map(([label, code]) => {
+                        const chosen = form.placeOfSupply === code;
+                        return (
+                          <label key={label} className={cn(
+                            "flex items-center gap-2 min-h-11 px-3.5 rounded-xl border text-[13px] cursor-pointer transition-colors",
+                            chosen ? "border-primary bg-primary/10 font-semibold text-foreground" : "border-border text-muted-foreground hover:text-foreground",
+                          )}>
+                            <input type="radio" name="place-of-supply" checked={chosen} onChange={() => set("placeOfSupply", code)} className="accent-primary" />
+                            {label} · {placeLabel(code)}
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      {gstBadge}
+                      {form.placeOfSupply === firmCode && <span className="text-[12px] text-muted-foreground">Goods handed over here are taxed in the shop's State.</span>}
+                    </div>
+                  </fieldset>
+                ) : (
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">{isSale && form.placeOfSupply ? "Place of supply" : "GST Type"}</label>
+                    <div className="flex items-center gap-2.5 h-10 flex-wrap">
+                      {gstBadge}
+                      {isSale && form.placeOfSupply && <span className="text-[13px] text-foreground">{placeLabel(form.placeOfSupply)}</span>}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             </div>
 
@@ -989,6 +1038,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
             <div className="px-5 py-3 bg-secondary/20 space-y-1.5 text-[13px] tabular-nums">
               <div className="flex justify-between"><span className="text-muted-foreground">Date</span><span>{form.date ? formatDate(form.date) : "—"}</span></div>
               <div className="flex justify-between"><span className="text-muted-foreground">Payment</span><span>{PAYMENT_MODES.find(([value]) => value === form.paymentMode)?.[1] ?? "Not recorded"}</span></div>
+              {isSale && form.placeOfSupply && (
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">Place of supply</span>
+                  <span className="text-right">{placeLabel(form.placeOfSupply)}{placeChoice ? (form.placeOfSupply === firmCode ? " · at the counter" : " · sent to the buyer") : ""}</span>
+                </div>
+              )}
               <div className="flex justify-between"><span className="text-muted-foreground">Taxable value</span><span>{formatMoney(subtotal)}</span></div>
               {form.isIGST ? (
                 <div className="flex justify-between"><span className="text-muted-foreground">IGST</span><span>{formatMoney(totalTax)}</span></div>

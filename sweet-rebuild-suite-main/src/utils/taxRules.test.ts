@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isIntraState, stateCode, stateInfo } from "./taxRules";
+import { defaultPlaceOfSupply, isIntraState, placeLabel, stateCode, stateInfo } from "./taxRules";
 
 describe("stateCode", () => {
   it("takes the first two digits of a GSTIN", () => {
@@ -64,5 +64,39 @@ describe("placeholder GSTINs (H12)", () => {
   it("keeps a local walk-in saved with NA intra-state", () => {
     expect(isIntraState("NA", "08AAGPL3375F1ZO", "RAJASTHAN", "RAJASTHAN")).toBe(true);
     expect(isIntraState("URP", "08AAGPL3375F1ZO")).toBe(true);
+  });
+});
+
+describe("the place of supply a sale starts on (B-05)", () => {
+  it("is the shop's State for a walk-in from another State, who buys at the counter", () => {
+    expect(defaultPlaceOfSupply("", "32", "08")).toBe("08");
+  });
+
+  it("is the buyer's State for a registered dealer from another State, whose goods are sent", () => {
+    expect(defaultPlaceOfSupply("24AAACG1234A1Z5", "24", "08")).toBe("24");
+  });
+
+  it("is the shop's State for a dealer in the same State, and for a buyer of no known State", () => {
+    expect(defaultPlaceOfSupply("08AABCS1429B1Z5", "08", "08")).toBe("08");
+    expect(defaultPlaceOfSupply("", "", "08")).toBe("08");
+  });
+
+  it("reads a placeholder GSTIN as none", () => {
+    expect(defaultPlaceOfSupply("NA", "32", "08")).toBe("08");
+  });
+});
+
+describe("placeLabel", () => {
+  it("names the State with its code, as the bill prints it", () => {
+    expect(placeLabel("08")).toBe("Rajasthan (08)");
+    expect(placeLabel("32")).toBe("Kerala (32)");
+  });
+
+  it("is blank for no place", () => {
+    expect(placeLabel("")).toBe("");
+  });
+
+  it("shows a code the table doesn't know as it is", () => {
+    expect(placeLabel("96")).toBe("96");
   });
 });

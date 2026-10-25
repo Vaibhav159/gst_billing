@@ -64,26 +64,38 @@ const openReview = async () => {
 };
 const heads = (sheet: HTMLElement) => ["IGST", "CGST", "SGST"].filter((h) => within(sheet).queryByText(h) !== null);
 
+// Goods sent to a buyer in another State are IGST; a walk-in from there buys at the counter, CGST + SGST (B-05).
+const sentToKerala = () => fireEvent.click(screen.getByRole("radio", { name: "Sent to the buyer · Kerala (32)" }));
+
 describe("editing a saved bill's buyer", () => {
-  it("switches to IGST for a buyer in another State, and saves what the review shows", async () => {
+  it("switches to IGST for goods sent to a buyer in another State, and saves what the review shows", async () => {
     await renderEdit();
     fireEvent.click(screen.getByRole("button", { name: "LOCAL BUYER" }));
     fireEvent.click(screen.getByText("KERALA BUYER"));
+    sentToKerala();
     const sheet = await openReview();
     expect(heads(sheet)).toEqual(["IGST"]);
     fireEvent.click(within(sheet).getByRole("button", { name: /Confirm & Save/ }));
     await waitFor(() => expect(update).toHaveBeenCalled());
     expect(update.mock.calls[0][1]).toEqual(expect.objectContaining({
-      isIGST: true, items: [expect.objectContaining({ igst: 1800, cgst: 0, sgst: 0 })],
+      isIGST: true, placeOfSupply: "32", items: [expect.objectContaining({ igst: 1800, cgst: 0, sgst: 0 })],
     }));
   });
 
-  it("switches to IGST for a buyer in another State added with New", async () => {
+  it("starts a walk-in from another State at the counter, CGST + SGST", async () => {
+    await renderEdit();
+    fireEvent.click(screen.getByRole("button", { name: "LOCAL BUYER" }));
+    fireEvent.click(screen.getByText("KERALA BUYER"));
+    expect(heads(await openReview())).toEqual(["CGST", "SGST"]);
+  });
+
+  it("switches to IGST for goods sent to a buyer in another State added with New", async () => {
     await renderEdit();
     fireEvent.click(screen.getByRole("button", { name: /^New$/ }));
     fireEvent.change(await screen.findByPlaceholderText("Customer name"), { target: { value: "NEW KERALA BUYER" } });
     fireEvent.click(screen.getByRole("button", { name: /Create Customer/ }));
     await waitFor(() => expect(screen.getByRole("button", { name: "NEW KERALA BUYER" })).toBeInTheDocument());
+    sentToKerala();
     expect(heads(await openReview())).toEqual(["IGST"]);
   });
 

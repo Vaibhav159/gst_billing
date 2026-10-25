@@ -47,3 +47,19 @@ describe("useInvoices().update and a stored line left as it was (review of B-12)
     expect(post.mock.calls[0][1].line_items[0]).not.toHaveProperty("stored_line_id");
   });
 });
+
+describe("useInvoices() and a sale's place of supply (B-05)", () => {
+  it("sends the place with a new bill", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.create({ placeOfSupply: "08", items: [line] as never }));
+    expect(post.mock.calls[0][1]).toHaveProperty("place_of_supply", "08");
+  });
+
+  it("sends the place with an edited bill's own fields", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { placeOfSupply: "32", items: [line] as never }));
+    expect(post.mock.calls[0][1].invoice).toHaveProperty("place_of_supply", "32");
+  });
+});

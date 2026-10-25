@@ -91,6 +91,20 @@ const CODE_BY_NAME: Record<string, string> = Object.fromEntries(
   Object.entries(STATE_CODES).map(([code, name]) => [normalizeStateName(name), code]),
 );
 
+/** A State's name and code as a bill prints them: "Rajasthan (08)". A code the table doesn't know shows as it is. */
+export function placeLabel(code: string): string {
+  return STATE_CODES[code] ? `${STATE_CODES[code]} (${code})` : code;
+}
+
+/**
+ * The place of supply a sale starts on (B-05), as a State's 2-digit code. Goods handed over at the counter are
+ * supplied in the shop's State (IGST Act s.10(1)), so a walk-in from another State pays CGST + SGST; a registered dealer
+ * from another State starts on having the goods sent, IGST. Either can be changed on the bill.
+ */
+export function defaultPlaceOfSupply(buyerGstin: string | null | undefined, buyerCode: string, firmCode: string): string {
+  return hasGstin(buyerGstin) && buyerCode && buyerCode !== firmCode ? buyerCode : firmCode;
+}
+
 /**
  * A party's state name and two-digit code. GSTIN prefix first; otherwise the
  * name is looked up in the table — the Tally template used to return an empty
