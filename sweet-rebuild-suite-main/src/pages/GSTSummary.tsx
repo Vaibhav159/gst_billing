@@ -251,6 +251,12 @@ export default function GSTSummary() {
   const [useCustomRange, setUseCustomRange] = useState(false);
   const [customStart, setCustomStart] = useState(new Date(parseInt(selectedFY.split("-")[0]), 3, 1));
   const [customEnd, setCustomEnd] = useState(new Date(parseInt(selectedFY.split("-")[0]) + 1, 2, 31));
+  // The custom range starts again on the year picked at the top (C-07).
+  useEffect(() => {
+    const fy = parseInt(selectedFY.split("-")[0]);
+    setCustomStart(new Date(fy, 3, 1));
+    setCustomEnd(new Date(fy + 1, 2, 31));
+  }, [selectedFY]);
   const [selectedMonth, setSelectedMonth] = useState("All");
   const [bizFilter, setBizFilter] = useState("all");
 
