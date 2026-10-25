@@ -129,7 +129,7 @@ def fy_start(day):
     return date(day.year if day.month >= 4 else day.year - 1, 4, 1)
 
 
-def find_duplicate(business, invoice_number, supplier=None, invoice_date=None):
+def find_duplicate(business, invoice_number, supplier=None, invoice_date=None, exclude_id=None):
     """Return an existing purchase that is really the same bill, or None.
 
     The one rule for every inward door: inward bills, AI import, GSTR-2A
@@ -138,6 +138,7 @@ def find_duplicate(business, invoice_number, supplier=None, invoice_date=None):
     supplier (supplier_key), the same number once spelt one way, the same FY.
     Supplier numbering is the supplier's own: two suppliers' "001" are two
     bills, and so is next year's "001" when a series restarts in April.
+    ``exclude_id`` leaves out the bill being edited.
     """
     from billing.models import Invoice
 
@@ -147,6 +148,8 @@ def find_duplicate(business, invoice_number, supplier=None, invoice_date=None):
     qs = Invoice.objects.defer("source_file", "source_preview").filter(
         business=business, type_of_invoice=INVOICE_TYPE_INWARD,
     )
+    if exclude_id:
+        qs = qs.exclude(pk=exclude_id)
     if supplier is not None:
         kind, value = supplier_key(supplier)
         if kind == "gstin":
