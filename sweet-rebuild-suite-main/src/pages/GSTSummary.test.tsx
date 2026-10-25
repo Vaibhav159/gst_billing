@@ -42,6 +42,11 @@ vi.mock("@/hooks/useDataStore", () => ({
 vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
+const { reconFiles } = vi.hoisted(() => ({ reconFiles: [] as string[] }));
+vi.mock("@/utils/generateReconExcel", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/generateReconExcel")>()),
+  downloadReconExcel: (_data: unknown, _split: boolean, name: string) => { reconFiles.push(name); },
+}));
 
 const heads = (cgst: number, sgst: number, igst = 0) => ({ cgst, sgst, igst, total: cgst + sgst + igst });
 const zero = heads(0, 0);
@@ -925,5 +930,50 @@ describe("the custom range and the year at the top (C-07)", () => {
     fireEvent.click(screen.getByRole("button", { name: "FY 2025-26" }));
     await waitFor(() => expect(get.mock.calls.map(([url]) => String(url)).some((url) =>
       url.startsWith("invoices/gst_summary") && url.includes("start_date=2025-04-01") && url.includes("end_date=2026-03-31"))).toBe(true));
+  });
+});
+
+describe("the GST page's file names (C-17)", () => {
+  const saved = () => {
+    const names: string[] = [];
+    URL.createObjectURL = vi.fn(() => "blob:file") as never;
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
+    return names;
+  };
+
+  it("name the firm, the month and what they hold", async () => {
+    const names = saved();
+    answer(summary(zero, zero, zero));
+    renderPage();
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    fireEvent.click(screen.getByRole("button", { name: /Download CSV/ }));
+    await waitFor(() => expect(names).toContain("AARAV-JEWELLERS_Sep-2026_GST-summary.csv"));
+    fireEvent.click(screen.getByRole("button", { name: "GSTR-1 (Outward)" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Raw data \(not for upload\)/ }));
+    await waitFor(() => expect(names).toContain("AARAV-JEWELLERS_Sep-2026_GSTR1-raw-data.json"));
+  });
+
+  it("name the CA bundle's three files alike", async () => {
+    const names = saved();
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=gstr1");
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    fireEvent.click(await screen.findByRole("button", { name: /CA bundle/ }));
+    await waitFor(() => expect(names).toEqual(expect.arrayContaining([
+      "AARAV-JEWELLERS_Sep-2026_GSTR1-portal.json", "AARAV-JEWELLERS_Sep-2026_GSTR3B.json", "AARAV-JEWELLERS_Sep-2026_GST-summary.csv"])));
+  });
+});
+
+describe("the reconciliation Excel's name (C-17)", () => {
+  it("names the firm and the year", async () => {
+    reconFiles.length = 0;
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=recon");
+    pickFirm();
+    fireEvent.click(await screen.findByRole("button", { name: /Export Excel/ }));
+    await waitFor(() => expect(reconFiles).toEqual(["AARAV-JEWELLERS_FY2026-27_reconciliation.xlsx"]));
   });
 });

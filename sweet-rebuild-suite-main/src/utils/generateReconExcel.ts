@@ -120,7 +120,8 @@ export function buildReconWorkbook(data: ReconPayload, includePayment: boolean) 
   return wb;
 }
 
-export function downloadReconExcel(data: ReconPayload, includePayment: boolean) {
+/** `fileName` names the firm and the year (C-17): "Reconciliation_2026-27.xlsx" named neither firm. */
+export function downloadReconExcel(data: ReconPayload, includePayment: boolean, fileName: string) {
   const wb = buildReconWorkbook(data, includePayment);
-  XLSX.writeFile(wb, `Reconciliation_${data.fy}${includePayment ? "_with_split" : ""}.xlsx`);
+  XLSX.writeFile(wb, fileName);
 }

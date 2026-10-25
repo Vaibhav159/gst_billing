@@ -42,6 +42,28 @@ export function invoicePdfName(inv: Named, firm?: Firm): string {
   return `${(saysItAll ? [number] : [firmPart, fy, number].filter(Boolean)).join("_")}.pdf`;
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "FY2026-27" for 1 April to 31 March; "Sep-2026" for a whole month; else "01-Sep-2026_to_15-Sep-2026". */
+function periodPart(start: string, end: string): string {
+  const [sy, sm, sd] = start.split("-").map(Number);
+  const [ey, em, ed] = end.split("-").map(Number);
+  if (sm === 4 && sd === 1 && em === 3 && ed === 31 && ey === sy + 1) return `FY${fyOf(start)}`;
+  // The last day of the month: day 0 of the next.
+  if (sy === ey && sm === em && sd === 1 && ed === new Date(ey, em, 0).getDate()) return `${MONTHS[sm - 1]}-${sy}`;
+  const day = (y: number, m: number, d: number) => `${String(d).padStart(2, "0")}-${MONTHS[m - 1]}-${y}`;
+  return `${day(sy, sm, sd)}_to_${day(ey, em, ed)}`;
+}
+
+/**
+ * "KIRAN-GOLD-HOUSE_Sep-2026_GST-report.xlsx": the firm, or ALL-FIRMS, the period and what the file is (C-17). The
+ * downloads said a year at most, often the year picked rather than the one held: "GST Report 2026-27.xlsx",
+ * "GSTR1_September.json", "Reconciliation_2026-27.xlsx".
+ */
+export function exportFileName(firm: string | null | undefined, start: string, end: string, kind: string, ext: string): string {
+  return `${[safe(firm || "ALL-FIRMS", 40) || "ALL-FIRMS", periodPart(start, end), safe(kind, 40)].join("_")}.${ext}`;
+}
+
 /** A namer that never hands out a name twice, comparing as Windows and macOS do (ignoring case). */
 export function uniqueNames(): (name: string) => string {
   const taken = new Set<string>();

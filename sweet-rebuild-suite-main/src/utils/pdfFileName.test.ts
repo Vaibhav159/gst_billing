@@ -18,7 +18,7 @@ vi.mock("@/components/TallyInvoicePDF", () => ({ default: () => null }));
 vi.mock("qrcode", () => ({ default: { toDataURL: async () => "data:image/png;base64," } }));
 
 import { generateBulkPDFZip } from "./generateBulkPDF";
-import { fyOf, invoicePdfName, uniqueNames, zipPdfs, zipResultToast } from "./pdfFileName";
+import { fyOf, invoicePdfName, uniqueNames, zipPdfs, zipResultToast, exportFileName } from "./pdfFileName";
 
 const firms = [
   { id: "12", name: "AARAV JEWELLERS (SANDBOX)", invoice_prefix: "" },
@@ -110,5 +110,23 @@ describe("generateBulkPDFZip — the customer page's Download All (UX2)", () => 
     const result = await generateBulkPDFZip([...numberOnes, invoiceOne("broken", "BROKEN FIRM")], firms, []);
     expect(result.written).toBe(3);
     expect(result.failed).toEqual(["1"]);
+  });
+});
+
+describe("exportFileName (C-17)", () => {
+  it("names the firm, the period and what the file is", () => {
+    expect(exportFileName("KIRAN GOLD HOUSE", "2026-09-01", "2026-09-30", "GST-report", "xlsx")).toBe("KIRAN-GOLD-HOUSE_Sep-2026_GST-report.xlsx");
+  });
+
+  it("calls a whole year by its FY, and any other range by its days", () => {
+    expect(exportFileName("KIRAN GOLD HOUSE", "2026-04-01", "2027-03-31", "report", "csv")).toBe("KIRAN-GOLD-HOUSE_FY2026-27_report.csv");
+    expect(exportFileName("KIRAN GOLD HOUSE", "2026-09-01", "2026-09-15", "report", "csv")).toBe("KIRAN-GOLD-HOUSE_01-Sep-2026_to_15-Sep-2026_report.csv");
+    // February of a leap year ends on the 29th.
+    expect(exportFileName("KIRAN", "2028-02-01", "2028-02-29", "report", "csv")).toBe("KIRAN_Feb-2028_report.csv");
+  });
+
+  it("says ALL-FIRMS for all, and keeps a firm's / out of the name", () => {
+    expect(exportFileName(null, "2026-09-01", "2026-09-30", "GST-summary", "csv")).toBe("ALL-FIRMS_Sep-2026_GST-summary.csv");
+    expect(exportFileName("M/S AARAV JEWELLERS", "2026-09-01", "2026-09-30", "GST-summary", "csv")).toBe("M-S-AARAV-JEWELLERS_Sep-2026_GST-summary.csv");
   });
 });
