@@ -1,0 +1,56 @@
+import { useEffect } from "react";
+import { createPortal } from "react-dom";
+import type { Blocker } from "react-router-dom";
+import { AnimatePresence, motion } from "framer-motion";
+import { AlertTriangle } from "lucide-react";
+
+/**
+ * The Unsaved Changes dialog for a navigation that useUnsavedChanges is holding. Stay keeps the form; so do Escape
+ * and a click outside. Leave goes where the user was going. At <body>: under a page root's transform a fixed
+ * dialog opened at top -108 px (UX4).
+ */
+export default function UnsavedChangesDialog({ blocker }: { blocker: Blocker }) {
+  const open = blocker.state === "blocked";
+
+  useEffect(() => {
+    if (blocker.state !== "blocked") return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") blocker.reset(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [blocker]);
+
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+          role="dialog" aria-modal="true" aria-label="Unsaved changes"
+          onClick={(e) => { if (e.target === e.currentTarget) blocker.reset?.(); }}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 16 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 16 }}
+            transition={{ duration: 0.2 }}
+            className="glass-panel rounded-2xl w-full max-w-sm p-6 space-y-5"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-warning/10 flex items-center justify-center"><AlertTriangle className="w-5 h-5 text-warning" /></div>
+              <div>
+                <h2 className="text-base font-display font-bold text-foreground">Unsaved Changes</h2>
+                <p className="text-[12px] text-muted-foreground mt-0.5">You have unsaved changes that will be lost.</p>
+              </div>
+            </div>
+            <div className="flex gap-3">
+              <button type="button" onClick={() => blocker.reset?.()} className="premium-btn-ghost flex-1 h-10 text-[13px]">Stay</button>
+              <button type="button" onClick={() => blocker.proceed?.()}
+                className="flex-1 h-10 rounded-xl text-[13px] font-semibold bg-destructive text-destructive-foreground hover:brightness-110 flex items-center justify-center gap-2 transition-all">
+                Leave Page
+              </button>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body,
+  );
+}

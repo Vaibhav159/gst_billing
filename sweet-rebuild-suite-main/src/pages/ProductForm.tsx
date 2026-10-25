@@ -3,6 +3,8 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useProducts, useProduct, useInvoices, generateId } from "@/hooks/useDataStore";
 import { itemUnits, itemUnitLabels, type ItemUnit } from "@/utils/mockData";
 import Breadcrumbs from "@/components/Breadcrumbs";
+import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import {
   Save, X, AlertTriangle, Package, Pencil, Hash, FileText,
   CheckCircle2, Info, Search,
@@ -63,8 +65,6 @@ export default function ProductForm() {
   }, [existing, isEdit]);
   const [dirty, setDirty] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [showUnsavedModal, setShowUnsavedModal] = useState(false);
-  const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
   const [showHSNSuggestions, setShowHSNSuggestions] = useState(false);
   const [showDuplicateWarning, setShowDuplicateWarning] = useState(false);
   // Must be declared before the isLoading early-return below — a hook after a
@@ -73,21 +73,11 @@ export default function ProductForm() {
   // boundary.
   const [isSaving, setIsSaving] = useState(false);
 
-  // Browser beforeunload guard
-  useEffect(() => {
-    const handler = (e: BeforeUnloadEvent) => {
-      if (dirty) { e.preventDefault(); e.returnValue = ""; }
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [dirty]);
+  // Any way off the page asks while the form has unsaved changes: the menu,
+  // the phone's tabs, Back, a shortcut key, Cancel (B-03). After a save, leave().
+  const { blocker, leave } = useUnsavedChanges(dirty);
 
   if (isEdit && isLoading) return <div className="p-8 text-muted-foreground">Loading product...</div>;
-
-  const safeNavigate = (to: string) => {
-    if (dirty) { setPendingNavigation(to); setShowUnsavedModal(true); }
-    else navigate(to);
-  };
 
   const handleChange = (field: string, val: string) => {
     setForm((p) => ({ ...p, [field]: val }));
@@ -147,7 +137,7 @@ export default function ProductForm() {
         toast({ title: "Product Created", description: form.name });
       }
       setDirty(false);
-      navigate("/billing/product/list");
+      leave("/billing/product/list");
     } catch (err: any) {
       // Previously create/update returned a promise but the function wasn't
       // async, so failures (network blip, unique-name conflict) toasted
@@ -306,7 +296,7 @@ export default function ProductForm() {
               <button type="submit" disabled={isSaving} className="premium-btn-primary w-full h-11 text-[14px] font-semibold disabled:opacity-50 disabled:cursor-not-allowed">
                 <Save className="w-4 h-4" /> {isSaving ? (isEdit ? "Updating…" : "Creating…") : (isEdit ? "Update Product" : "Create Product")}
               </button>
-              <button type="button" disabled={isSaving} onClick={() => safeNavigate("/billing/product/list")} className="premium-btn-ghost w-full h-11 text-[14px] disabled:opacity-50">
+              <button type="button" disabled={isSaving} onClick={() => navigate("/billing/product/list")} className="premium-btn-ghost w-full h-11 text-[14px] disabled:opacity-50">
                 <X className="w-4 h-4" /> Cancel
               </button>
 
@@ -367,41 +357,7 @@ export default function ProductForm() {
         </motion.div>
       </form>
 
-      {/* ── Unsaved Changes Modal ── */}
-      <AnimatePresence>
-        {showUnsavedModal && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 16 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 16 }}
-              transition={{ duration: 0.2 }}
-              className="glass-panel rounded-2xl w-full max-w-sm p-6 space-y-5"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-warning/10 flex items-center justify-center">
-                  <AlertTriangle className="w-5 h-5 text-warning" />
-                </div>
-                <div>
-                  <h2 className="text-base font-display font-bold text-foreground">Unsaved Changes</h2>
-                  <p className="text-[12px] text-muted-foreground mt-0.5">You have unsaved changes that will be lost.</p>
-                </div>
-              </div>
-              <div className="flex gap-3">
-                <button type="button"
-                  onClick={() => { setShowUnsavedModal(false); setPendingNavigation(null); }}
-                  className="premium-btn-ghost flex-1 h-10 text-[13px]">Stay</button>
-                <button type="button"
-                  onClick={() => { setShowUnsavedModal(false); setDirty(false); if (pendingNavigation) navigate(pendingNavigation); setPendingNavigation(null); }}
-                  className="flex-1 h-10 rounded-xl text-[13px] font-semibold bg-destructive text-destructive-foreground hover:brightness-110 flex items-center justify-center gap-2 transition-all">
-                  Leave Page
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <UnsavedChangesDialog blocker={blocker} />
     </div>
   );
 }

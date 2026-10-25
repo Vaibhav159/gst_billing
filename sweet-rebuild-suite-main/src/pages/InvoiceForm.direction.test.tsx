@@ -3,8 +3,8 @@
  * buyer's and firm's States, but the edit form kept the stored direction: a bill moved to a Kerala buyer showed
  * CGST + SGST in its review and was saved as IGST.
  */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { renderAt } from "@/test/renderRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 
@@ -54,11 +54,7 @@ afterEach(() => {
 });
 
 async function renderEdit() {
-  render(
-    <MemoryRouter initialEntries={["/billing/invoice/edit/9"]}>
-      <Routes><Route path="/billing/invoice/edit/:id" element={<InvoiceForm mode="edit" />} /></Routes>
-    </MemoryRouter>,
-  );
+  renderAt("/billing/invoice/edit/:id", <InvoiceForm mode="edit" />, "/billing/invoice/edit/9");
   await waitFor(() => expect(screen.getByDisplayValue("D-1")).toBeInTheDocument());
 }
 

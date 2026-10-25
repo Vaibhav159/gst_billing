@@ -3,11 +3,13 @@ import { useParams, useNavigate } from "react-router-dom";
 import { indianStates } from "@/utils/mockData";
 import { useBusinesses, useBusiness } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
+import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import {
   Save, X, AlertTriangle, Building2, Pencil, Phone, Mail, MapPin,
   Hash, CreditCard, Landmark, CheckCircle2, Info, FileText, Upload, Trash2, Image,
 } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
 import { useGstinLookup } from "@/hooks/useGstinLookup";
 import { validateGstin } from "@/utils/gstin";
@@ -77,8 +79,6 @@ export default function BusinessForm() {
   }, [existing, isEdit]);
   const [dirty, setDirty] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [showUnsavedModal, setShowUnsavedModal] = useState(false);
-  const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
   const [signatureFile, setSignatureFile] = useState<File | null>(null);
   const [signaturePreview, setSignaturePreview] = useState<string | null>(null);
   const [removeSignature, setRemoveSignature] = useState(false);
@@ -90,23 +90,10 @@ export default function BusinessForm() {
     }
   }, [existing, isEdit]);
 
-  // Browser beforeunload guard
-  useEffect(() => {
-    const handler = (e: BeforeUnloadEvent) => {
-      if (dirty) { e.preventDefault(); e.returnValue = ""; }
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [dirty]);
+  // Any way off the page asks while the form has unsaved changes: the menu,
+  // the phone's tabs, Back, a shortcut key, Cancel (B-03). After a save, leave().
+  const { blocker, leave } = useUnsavedChanges(dirty);
 
-  const safeNavigate = (to: string) => {
-    if (dirty) {
-      setPendingNavigation(to);
-      setShowUnsavedModal(true);
-    } else {
-      navigate(to);
-    }
-  };
 
   const handleChange = (field: string, val: string) => {
     const processedVal = (field === "gst_number" || field === "pan_number" || field === "bank_ifsc_code") ? val.toUpperCase() : val;
@@ -178,7 +165,7 @@ export default function BusinessForm() {
         toast({ title: "Business Created", description: form.name });
       }
       setDirty(false);
-      navigate("/billing/business/list");
+      leave("/billing/business/list");
     } catch (err: any) {
       toast({ title: `Save Failed ${errorTag(err)}`, description: formatApiError(err, "Could not save business."), variant: "destructive", duration: 12000 });
     }
@@ -391,7 +378,7 @@ export default function BusinessForm() {
               <button type="submit" className="premium-btn-primary w-full h-11 text-[14px] font-semibold">
                 <Save className="w-4 h-4" /> {isEdit ? "Update Business" : "Create Business"}
               </button>
-              <button type="button" onClick={() => safeNavigate("/billing/business/list")} className="premium-btn-ghost w-full h-11 text-[14px]">
+              <button type="button" onClick={() => navigate("/billing/business/list")} className="premium-btn-ghost w-full h-11 text-[14px]">
                 <X className="w-4 h-4" /> Cancel
               </button>
 
@@ -446,41 +433,7 @@ export default function BusinessForm() {
         </motion.div>
       </form>
 
-      {/* ── Unsaved Changes Modal ── */}
-      <AnimatePresence>
-        {showUnsavedModal && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 16 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 16 }}
-              transition={{ duration: 0.2 }}
-              className="glass-panel rounded-2xl w-full max-w-sm p-6 space-y-5"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-warning/10 flex items-center justify-center">
-                  <AlertTriangle className="w-5 h-5 text-warning" />
-                </div>
-                <div>
-                  <h2 className="text-base font-display font-bold text-foreground">Unsaved Changes</h2>
-                  <p className="text-[12px] text-muted-foreground mt-0.5">You have unsaved changes that will be lost.</p>
-                </div>
-              </div>
-              <div className="flex gap-3">
-                <button type="button"
-                  onClick={() => { setShowUnsavedModal(false); setPendingNavigation(null); }}
-                  className="premium-btn-ghost flex-1 h-10 text-[13px]">Stay</button>
-                <button type="button"
-                  onClick={() => { setShowUnsavedModal(false); setDirty(false); if (pendingNavigation) navigate(pendingNavigation); setPendingNavigation(null); }}
-                  className="flex-1 h-10 rounded-xl text-[13px] font-semibold bg-destructive text-destructive-foreground hover:brightness-110 flex items-center justify-center gap-2 transition-all">
-                  Leave Page
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <UnsavedChangesDialog blocker={blocker} />
     </div>
   );
 }

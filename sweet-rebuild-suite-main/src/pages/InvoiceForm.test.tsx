@@ -5,7 +5,7 @@
  * uses them, so putting back the old wiring fails a test.
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { renderAt } from "@/test/renderRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 import QuickCustomerModal from "@/components/QuickCustomerModal";
@@ -44,11 +44,7 @@ vi.mock("@/utils/api", () => ({
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 
 function renderEdit() {
-  return render(
-    <MemoryRouter initialEntries={["/billing/invoice/edit/9"]}>
-      <Routes><Route path="/billing/invoice/edit/:id" element={<InvoiceForm mode="edit" />} /></Routes>
-    </MemoryRouter>,
-  );
+  return renderAt("/billing/invoice/edit/:id", <InvoiceForm mode="edit" />, "/billing/invoice/edit/9");
 }
 
 describe("InvoiceForm, editing a stored invoice", () => {
@@ -109,11 +105,7 @@ describe("typing a line's quantity and rate (UX7)", () => {
   // fresh quantity came out "10.51", a rate "06543.21", and clearing a field
   // put the 0 back.
   function renderCreate() {
-    return render(
-      <MemoryRouter initialEntries={["/billing/invoice/add"]}>
-        <Routes><Route path="/billing/invoice/add" element={<InvoiceForm mode="create" />} /></Routes>
-      </MemoryRouter>,
-    );
+    return renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, "/billing/invoice/add");
   }
   const lineInputs = (container: HTMLElement) => [...container.querySelectorAll<HTMLInputElement>("tbody tr input")];
   // One change per keystroke, each adding to what the field holds, as typing does.
