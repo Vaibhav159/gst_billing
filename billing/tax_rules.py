@@ -5,6 +5,7 @@ inward-bills module decide this the same way, and so the rules can be unit
 tested without a request.
 """
 
+import re
 from decimal import ROUND_HALF_UP, Decimal
 
 PAISA = Decimal("0.01")
@@ -211,11 +212,13 @@ def place_from_heads(business, customer, cgst, sgst, igst):
 def hsn_problem(code):
     """Why an HSN or SAC code won't file in GSTR-1's Table 12 (C-19), or "".
 
-    Codes are 4, 6 or 8 digits; "71131" or "71" went into the portal file
-    unremarked. A blank code is said apart, as no HSN.
+    Codes are 4, 6 or 8 of the digits 0-9; "71131" or "71" went into the
+    portal file unremarked. A blank code is said apart, as no HSN. The digits
+    are the data-quality count's [0-9]: str.isdigit() also takes other
+    scripts' digits and superscripts.
     """
     code = (code or "").strip()
-    if code and not (code.isdigit() and len(code) in (4, 6, 8)):
+    if code and not re.fullmatch(r"[0-9]{4}|[0-9]{6}|[0-9]{8}", code):
         return f"HSN {code} isn't 4, 6 or 8 digits"
     return ""
 

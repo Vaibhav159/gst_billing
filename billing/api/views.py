@@ -764,9 +764,11 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
 
 def _bad_hsn_lines():
-    """Lines whose HSN code isn't 4, 6 or 8 digits (C-19); a blank code is "no
-    HSN", counted apart."""
-    return (LineItem.objects.exclude(hsn_code__isnull=True).exclude(hsn_code="")
+    """Sales lines whose HSN code isn't 4, 6 or 8 digits (C-19); a blank code is
+    "no HSN", counted apart. GSTR-1's HSN summary is of sales: a supplier's
+    code on a purchase blocks no filing of the firm's."""
+    return (LineItem.objects.filter(invoice__type_of_invoice=INVOICE_TYPE_OUTWARD)
+            .exclude(hsn_code__isnull=True).exclude(hsn_code="")
             .exclude(hsn_code__regex=r"^ *([0-9]{4}|[0-9]{6}|[0-9]{8}) *$"))
 
 
@@ -941,7 +943,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             ).distinct()
 
         if self.request.query_params.get("bad_hsn") == "1":
-            # An HSN code that isn't 4, 6 or 8 digits (C-19).
+            # A sale with an HSN code that isn't 4, 6 or 8 digits (C-19).
             queryset = queryset.filter(id__in=_bad_hsn_lines().values("invoice_id"))
 
         if self.request.query_params.get("dups") == "1":
@@ -1751,8 +1753,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                                        appear on GSTR-1 rate-slab tables)
           - line_items_missing_hsn   : line items with empty hsn_code
                                        (unfilable in GSTR-1 HSN summary)
-          - line_items_bad_hsn       : HSN codes that aren't 4, 6 or 8
-                                       digits (C-19)
+          - line_items_bad_hsn       : sales lines whose HSN code isn't
+                                       4, 6 or 8 digits (C-19)
           - duplicate_invoice_groups : same (business, number, FY, type)
                                        collisions — GST portal rejects these
                                        on filing. A purchase repeats only
