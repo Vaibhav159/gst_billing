@@ -388,6 +388,8 @@ class AuditLogSerializer(serializers.ModelSerializer):
         return "System"
 
     def get_can_undo(self, obj):
+        if obj.entity not in ("invoice", "customer", "product", "business"):
+            return False  # a ledger or a capture: undo restores neither (C-25)
         if (obj.snapshot or {}).get("_undo"):
             return False  # used already (H7)
         if obj.action == "deleted" and getattr(obj, "restored_before", False):

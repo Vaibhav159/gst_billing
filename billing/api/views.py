@@ -29,7 +29,7 @@ from num2words import num2words
 from openpyxl import Workbook
 from rest_framework import filters, permissions, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
@@ -111,6 +111,27 @@ class BusinessViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
     serializer_class = BusinessSerializer
     permission_classes = [RoleBasedPermission]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    # The admin's and the owner's (D-16, decided 25 Oct): the GSTIN every bill
+    # files under, the bank account every sales bill asks payment into, and the
+    # credit the returns start from (C-06). An editor could change all three.
+    ADMIN_FIELDS = ("gst_number", "bank_name", "bank_account_number", "bank_ifsc_code", "bank_branch_name",
+                    "opening_credit_cgst", "opening_credit_sgst", "opening_credit_igst", "opening_credit_month")
+
+    def create(self, request, *args, **kwargs):
+        if get_user_role(request.user) != "admin":
+            raise PermissionDenied("Only an admin can add a firm: its GSTIN and bank account go on every bill.")
+        return super().create(request, *args, **kwargs)
+
+    def perform_update(self, serializer):
+        if get_user_role(self.request.user) != "admin":
+            data, firm = serializer.validated_data, serializer.instance
+            # The firm form sends every field: one sent back as it was is no change.
+            changed = [field for field in self.ADMIN_FIELDS
+                       if field in data and (data[field] or None) != (getattr(firm, field) or None)]
+            if changed:
+                raise PermissionDenied("Only an admin can change the firm's GSTIN, bank account or starting credit.")
+        super().perform_update(serializer)
 
     def get_entity_name(self, instance):
         return instance.name
@@ -2993,9 +3014,26 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         entity_name = request.data.get("entity_name", "")
         details = request.data.get("details", "")
 
-        ALLOWED_ACTIONS = {"printed", "exported", "imported", "merged"}
+        # Only what happens in the browser: a merge or an import the server
+        # records itself, and anyone could post one, a viewer included (D-31).
+        ALLOWED_ACTIONS = {"printed", "exported"}
         if action_type not in ALLOWED_ACTIONS:
             return Response({"error": f"Action must be one of: {ALLOWED_ACTIONS}"}, status=400)
+        # About a record that exists, by its own name, or about none (id 0):
+        # a print of a bill that doesn't exist, or one named anyhow.
+        model = {"invoice": Invoice, "customer": Customer, "product": Product, "business": Business}.get(entity)
+        if model is None:
+            return Response({"error": "Unknown record type."}, status=400)
+        try:
+            entity_id = int(entity_id or 0)
+        except (TypeError, ValueError):
+            return Response({"error": "entity_id must be a number."}, status=400)
+        if entity_id:
+            record = model.objects.filter(pk=entity_id).first()
+            if record is None:
+                return Response({"error": "No such record."}, status=400)
+            entity_name = record.invoice_number if model is Invoice else record.name
+        entity_name, details = str(entity_name)[:255], str(details)[:1000]
 
         try:
             AuditLog.objects.create(
@@ -3252,6 +3290,8 @@ class ITCReclaimLedgerView(APIView):
         from .serializers import ITCReclaimLedgerSerializer
         serializer = ITCReclaimLedgerSerializer(ledger, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        fields = ("opening_cgst", "opening_sgst", "opening_igst", "opening_as_of")
+        before = {field: getattr(ledger, field) for field in fields}
         # Auto-stamp opening_as_of when the user mutates an opening_* field but
         # doesn't supply an explicit date — saves them a click on every edit.
         if "opening_as_of" not in request.data and any(
@@ -3260,6 +3300,17 @@ class ITCReclaimLedgerView(APIView):
             serializer.save(opening_as_of=timezone.localdate())
         else:
             serializer.save()
+        # Written down, as a firm's starting credit is (C-25): what changed, from and to.
+        changes = {field: {"old": None if old is None else str(old), "new": None if new is None else str(new)}
+                   for field in fields if (old := before[field]) != (new := getattr(ledger, field))}
+        if changes:
+            AuditLog.objects.create(
+                action="updated", entity="itc_ledger", entity_id=ledger.business_id,
+                entity_name=f"{ledger.business.name}: ECRRS opening balance",
+                user=request.user if request.user.is_authenticated else None,
+                details=f"Updated {', '.join(changes)}", changes=changes,
+                snapshot={field: None if value is None else str(value) for field, value in before.items()},
+            )
         return Response(serializer.data)
 
 
@@ -3336,6 +3387,8 @@ class UserManagementView(APIView):
                 "full_name": u.get_full_name() or u.username,
                 "role": get_user_role(u),
                 "is_active": u.is_active,
+                # The owner's account is the owner's to change (D-03).
+                "is_owner": u.is_superuser,
                 "date_joined": u.date_joined.isoformat(),
                 "last_login": u.last_login.isoformat() if u.last_login else None,
             }
@@ -3393,13 +3446,25 @@ class UserManagementView(APIView):
         except User.DoesNotExist:
             return Response({"error": "User not found"}, status=404)
 
+        # A staff admin reset the owner's password and locked the owner out of
+        # the app, Django admin and the SQL explorer (D-03).
+        if user.is_superuser and not request.user.is_superuser:
+            return Response({"error": "Only the owner can change the owner's account."}, status=403)
+        # Deactivating yourself, or demoting yourself as the last admin, left
+        # the shop with no one to manage it (D-03). Your password stays yours.
+        new_role = request.data.get("role")
+        if user.pk == request.user.pk and (
+            (new_role and new_role != get_user_role(user))
+            or ("is_active" in request.data and bool(request.data["is_active"]) != user.is_active)
+        ):
+            return Response({"error": "Another admin has to change your own role or status."}, status=400)
+
         # Before any change, so a refused password leaves the role and status as they were.
         problem = request.data.get("password") and _password_problem(request.data["password"], user)
         if problem:
             return Response({"error": problem}, status=400)
 
         # Update role
-        new_role = request.data.get("role")
         if new_role and new_role in ("admin", "editor", "viewer"):
             user.groups.clear()
             user.groups.add(Group.objects.get(name=new_role))

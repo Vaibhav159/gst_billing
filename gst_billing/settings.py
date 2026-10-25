@@ -317,7 +317,8 @@ if REDIS_PASSWORD:
         "ssl": True,
     }
 
-    print(f"Using Redis with password: {CACHEOPS_REDIS=}")
+    # Where, not with what: this went to the container logs, password and all.
+    print(f"Using Redis at {CACHEOPS_REDIS['host']}:{CACHEOPS_REDIS['port']}")
 
     CACHEOPS_DEFAULTS = {
         "timeout": 60 * 15,  # 15 minutes default cache timeout
