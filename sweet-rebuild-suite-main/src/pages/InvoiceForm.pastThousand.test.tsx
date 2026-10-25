@@ -9,15 +9,18 @@ import InvoiceForm from "./InvoiceForm";
 
 const { get, more } = vi.hoisted(() => ({
   more: { on: true },
-  get: vi.fn((url: string, config?: { params?: Record<string, unknown> }) => {
-    if (url === "customers/" && config?.params?.search) {
-      return Promise.resolve({ data: { results: [
-        { id: 1001, name: "RAMESH JEWELLERS SURAT", gst_number: "24AAAAA0000A1Z5", state_name: "GUJARAT", address: "Surat", pan_number: "" },
-      ] } });
-    }
-    return Promise.resolve({ data: [] });
-  }),
+  get: vi.fn(),
 }));
+
+function answer(url: string, config?: { params?: Record<string, unknown> }) {
+  if (url === "customers/" && config?.params?.search) {
+    return Promise.resolve({ data: { results: [
+      { id: 1001, name: "RAMESH JEWELLERS SURAT", gst_number: "24AAAAA0000A1Z5", state_name: "GUJARAT", address: "Surat", pan_number: "" },
+    ] } });
+  }
+  return Promise.resolve({ data: [] });
+}
+get.mockImplementation(answer);
 
 vi.mock("@/hooks/useDataStore", () => ({
   useInvoices: () => ({ create: vi.fn(), update: vi.fn() }),
@@ -31,7 +34,7 @@ vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn() } }));
 // jsdom lays nothing out, so it has no scrollIntoView for the option typing marks.
 Element.prototype.scrollIntoView ??= () => {};
 
-afterEach(() => { get.mockClear(); more.on = true; });
+afterEach(() => { get.mockClear(); get.mockImplementation(answer); more.on = true; });
 
 async function searchCustomers(text: string) {
   renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, "/billing/invoice/add");
@@ -76,6 +79,22 @@ describe("the bill form's customer picker, past the customers it loads (B-08)", 
   it("finds one by GSTIN too", async () => {
     await searchCustomers("24AAAAA");
     expect(await screen.findByText("RAMESH JEWELLERS SURAT")).toBeInTheDocument();
+  });
+
+  // Review of G6: "No results found" while it asked sent the shop to New, and a failed search said nothing.
+  it("says it's searching while it asks, not that there is no one", async () => {
+    get.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) =>
+      config?.params?.search ? new Promise(() => {}) : answer(url, config));
+    await searchCustomers("RAMESH");
+    expect(await screen.findByText("Searching all customers…")).toBeInTheDocument();
+    expect(screen.queryByText("No results found")).toBeNull();
+  });
+
+  it("says so when the search fails", async () => {
+    get.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) =>
+      config?.params?.search ? Promise.reject(new Error("offline")) : answer(url, config));
+    await searchCustomers("RAMESH");
+    expect(await screen.findByText("Couldn't search all customers. Check the connection and type again.")).toBeInTheDocument();
   });
 
   it("asks the server nothing when the page has every customer", async () => {

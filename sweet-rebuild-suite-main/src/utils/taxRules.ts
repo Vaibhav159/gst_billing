@@ -160,17 +160,21 @@ export function hsnProblem(code: string | null | undefined): string {
 }
 
 /**
- * The GSTR-1 table a sale files in (C-16), as tax_rules.classify_b2c has it: B2B to a party with a GSTIN; to anyone
- * else B2CL when supplied in another State with an invoice value over ₹1 lakh, else B2CS. The place is the bill's
- * own when it records one, else the party's State.
+ * The GSTR-1 table a sale files in (C-16) and its place of supply, as tax_rules.classify_b2c gives both: B2B to a
+ * party with a GSTIN; to anyone else B2CL when supplied in another State with an invoice value over ₹1 lakh, else
+ * B2CS. The place is the bill's own when it records one; else a dealer's GSTIN State; else an unregistered buyer's
+ * State when it's another, and the firm's otherwise, a State the app doesn't know included (review of G6: the CA
+ * Excel showed "-" for those).
  */
-export function gstr1TableOf(
+export function gstr1Of(
   inv: { placeOfSupply?: string; total: number },
   party: { gst_number?: string | null; state_name?: string | null } | undefined,
   firm: { gst_number?: string | null; state_name?: string | null } | undefined,
-): "B2B" | "B2CL" | "B2CS" {
-  if (hasGstin(party?.gst_number)) return "B2B";
-  const pos = inv.placeOfSupply || stateInfo(party?.gst_number, party?.state_name).code;
+): { table: "B2B" | "B2CL" | "B2CS"; place: string } {
   const own = stateInfo(firm?.gst_number, firm?.state_name).code;
-  return own && pos && pos !== own && inv.total > 100000 ? "B2CL" : "B2CS";
+  if (hasGstin(party?.gst_number)) return { table: "B2B", place: inv.placeOfSupply || stateCode(party?.gst_number) };
+  const theirs = stateInfo(party?.gst_number, party?.state_name).code;
+  const place = inv.placeOfSupply || (own && theirs && theirs !== own ? theirs : own);
+  const inter = !!own && !!place && place !== own;
+  return { table: inter && inv.total > 100000 ? "B2CL" : "B2CS", place };
 }

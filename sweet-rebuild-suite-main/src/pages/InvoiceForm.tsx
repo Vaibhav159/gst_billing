@@ -351,19 +351,29 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Past the customers the page loads, the picker asks the server as the shop types (B-08): customer #1,001 found
   // "No results" and couldn't be billed. Each found is kept, so a pick stays in the list through the next search.
   const [foundCustomers, setFoundCustomers] = useState<typeof allCustomers>([]);
+  // Said while it asks and when it couldn't: "No results found" sent the shop to New (review of G6).
+  const [customerSearchState, setCustomerSearchState] = useState<"idle" | "searching" | "failed">("idle");
   const customerSearch = useRef(0);
   const searchCustomers = (text: string) => {
     const turn = ++customerSearch.current;
     const q = text.trim();
-    if (!moreCustomers || q.length < 2) return;
+    if (!moreCustomers || q.length < 2) {
+      setCustomerSearchState("idle");
+      return;
+    }
+    setCustomerSearchState("searching");
     window.setTimeout(() => {
       if (turn !== customerSearch.current) return;
       api.get("customers/", { params: { search: q, page_size: 20 } })
         .then((res) => {
           const found: typeof allCustomers = res.data?.results || res.data || [];
           setFoundCustomers((had) => [...had, ...found.filter((c) => !had.some((h) => String(h.id) === String(c.id)))]);
+          if (turn === customerSearch.current) setCustomerSearchState("idle");
         })
-        .catch((err) => logger.error("Customer search failed", err));
+        .catch((err) => {
+          logger.error("Customer search failed", err);
+          if (turn === customerSearch.current) setCustomerSearchState("failed");
+        });
     }, 300);
   };
 
@@ -756,6 +766,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                     onChange={(val) => set("customerId", val)}
                     options={localCustomers.map((c) => ({ value: String(c.id), label: c.name, sublabel: c.gst_number ?? undefined }))}
                     onSearch={searchCustomers}
+                    emptyText={{ idle: undefined, searching: "Searching all customers…",
+                      failed: "Couldn't search all customers. Check the connection and type again." }[customerSearchState]}
                     placeholder="Search Customer"
                   />
                   <div className="flex items-center gap-2 mt-1">

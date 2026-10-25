@@ -285,6 +285,14 @@ describe("generateReportExcel's sheet names (C-10)", () => {
     }
     expect(wb.SheetNames[1]).toBe("M-S AARAV -JEWELLERS- (SANDBOX)");
   });
+
+  it("ends no sheet name with an apostrophe or a space, which Excel refuses (review of G6)", async () => {
+    const firms = [{ id: "1", name: "SHREE GANESH JEWELLERS AND SON'S PVT LTD", gst_number: "08AAGPL3375F1ZO" },
+      { id: "2", name: "SHREE GANESH JEWELLERS AND SO ' X", gst_number: "08AAAAA0000A1Z5" }] as unknown as Business[];
+    const wb = await workbookOf(generateReportExcel({
+      invoices: firms.map((f) => tInv({ id: f.id, businessId: f.id })), businesses: firms, customers: tCustomers }));
+    expect(wb.SheetNames.slice(1)).toEqual(["SHREE GANESH JEWELLERS AND SON", "SHREE GANESH JEWELLERS AND SO"]);
+  });
 });
 
 describe("generateReportExcel's net (C-15)", () => {
@@ -334,6 +342,20 @@ describe("generateReportExcel's place of supply and GSTR-1 table (C-16)", () => 
     expect([at(ws, line("3"), 16), at(ws, line("3"), 17)]).toEqual(["Rajasthan (08)", "B2CS"]);
     // A purchase: the supplier's State; no GSTR-1 table.
     expect([at(ws, line("P-4"), 16), at(ws, line("P-4"), 17) ?? ""]).toEqual(["Maharashtra (27)", ""]);
+  });
+
+  // As classify_b2c files them (review of G6): a walk-in with no State, or one the app doesn't know, on a bill from
+  // before the place was recorded, files B2CS in the firm's State; it showed "-".
+  it("gives a sale with no known State the firm's place, as GSTR-1 files it", async () => {
+    const invoices = [
+      sale({ id: "5", party: { name: "WALK-IN", address: "", gst_number: "", state_name: "" } }),
+      sale({ id: "6", party: { name: "WALK-IN", address: "", gst_number: "", state_name: "ORISSA" } }),
+      sale({ id: "7", party: { name: "GUJARAT WALK-IN", address: "", gst_number: "", state_name: "GUJARAT" } }),
+    ];
+    const ws = (await workbookOf(generateReportExcel({ invoices, businesses: firm, customers: tCustomers }))).Sheets["TEST JEWELLERS"];
+    for (const number of ["5", "6"]) expect([at(ws, rowOf(ws, number), 16), at(ws, rowOf(ws, number), 17)], number).toEqual(["Rajasthan (08)", "B2CS"]);
+    // An inter-state walk-in under Rs 1 lakh: B2CS, in their State.
+    expect([at(ws, rowOf(ws, "7"), 16), at(ws, rowOf(ws, "7"), 17)]).toEqual(["Gujarat (24)", "B2CS"]);
   });
 
   it("puts them after Payment when the split is asked for", async () => {

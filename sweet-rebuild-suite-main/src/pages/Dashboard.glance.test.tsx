@@ -3,7 +3,7 @@
  * later), it summed the 5 newest bills by entry time: on 3 Nov it said "Invoices 2 · Sales ₹0 · Purchases ₹60.71L"
  * where the server held 10 bills and ₹6,16,341.92 of sales for 4 Oct–3 Nov. It asks the server for the 30 days now.
  */
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatCurrency } from "@/utils/mockData";
@@ -24,6 +24,8 @@ const { calls, stats } = vi.hoisted(() => {
         top_customers: [], top_products: [],
       },
       last30: { totals: totals(616341.92, 6071000, 10), monthly: [], recent_invoices: [], top_customers: [], top_products: [] },
+      // The 30 days' answer not here yet.
+      pending: false,
     },
   };
 });
@@ -32,7 +34,7 @@ vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/useDataStore")>()),
   useDashboardStats: (filters: Record<string, unknown> = {}, enabled = true) => {
     calls.push({ filters, enabled });
-    if (filters.startDate) return { data: enabled ? stats.last30 : null, isLoading: false, error: null };
+    if (filters.startDate) return { data: enabled && !stats.pending ? stats.last30 : null, isLoading: enabled && stats.pending, error: null };
     return { data: stats.fy, isLoading: false, error: null };
   },
   useBusinesses: () => ({ items: [] }),
@@ -49,7 +51,7 @@ import Dashboard from "./Dashboard";
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as never;
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(2026, 10, 3, 10, 0)); });
-afterEach(() => { vi.useRealTimers(); calls.length = 0; });
+afterEach(() => { vi.useRealTimers(); calls.length = 0; stats.pending = false; });
 
 const open = () => render(
   <MemoryRouter initialEntries={["/"]}>
@@ -60,11 +62,20 @@ const open = () => render(
 describe("This Month at a Glance, early in a month (B-07)", () => {
   it("asks the server for the last 30 days and shows what it holds", async () => {
     open();
-    expect(calls).toContainEqual({ filters: { startDate: "2026-10-04", endDate: "2026-11-03", businessId: "all" }, enabled: true });
+    // 30 days, today counted (review of G6: today less 30 was 31).
+    expect(calls).toContainEqual({ filters: { startDate: "2026-10-05", endDate: "2026-11-03", businessId: "all" }, enabled: true });
     expect(screen.getByText("Last 30 days")).toBeInTheDocument();
     expect(screen.getByTitle(formatCurrency(616341.92))).toHaveTextContent("₹6.16L");
     expect(screen.getByTitle(formatCurrency(6071000))).toHaveTextContent("₹60.71L");
     await waitFor(() => expect(screen.getByText("Invoices").nextElementSibling).toHaveTextContent("10"));
+  });
+
+  it("shows nothing yet, not zeros, while it asks", () => {
+    stats.pending = true;
+    open();
+    const card = screen.getByText("This Month at a Glance").closest("div.elevated-card") as HTMLElement;
+    expect(within(card).getByText("Invoices").nextElementSibling).toHaveTextContent("…");
+    expect(within(card).queryByText("₹0")).toBeNull();
   });
 
   it("asks nothing more when the month has bills", () => {

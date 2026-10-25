@@ -7,6 +7,7 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from billing.api.media import sign_media_path
 from billing.models import Business, Customer, FiledPeriod, Invoice, ITCReclaimLedger, LineItem, Product
+from billing.tax_rules import line_taxable
 
 
 def signed_url(file):
@@ -300,7 +301,7 @@ class InwardBillListSerializer(serializers.ModelSerializer):
         return str(sum(values, Decimal("0")).quantize(Decimal("0.01")))
 
     def get_taxable(self, obj):
-        return self._sum([li.quantity * li.rate for li in self._lines(obj)])
+        return self._sum([line_taxable(li) for li in self._lines(obj)])
 
     def get_cgst(self, obj):
         return self._sum([li.cgst for li in self._lines(obj)])

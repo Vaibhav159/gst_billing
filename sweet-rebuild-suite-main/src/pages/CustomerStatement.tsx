@@ -16,6 +16,8 @@ import { formatApiError } from "@/utils/apiError";
 
 
 // Sales add, purchases take away: a running total of what was billed, not a balance owed (C-08).
+// Sale or Purchase, as the PDF says (review of G6).
+const kindOf = (type: string) => (type === "OUTWARD" ? "Sale" : "Purchase");
 // To the paisa, as the PDF and the books hold it: whole rupees disagreed with both (B-28).
 const signedCurrency = (n: number) => `${n < 0 ? "−" : ""}${formatMoney(Math.abs(n))}`;
 
@@ -185,7 +187,7 @@ export default function CustomerStatement() {
                     </div>
                     <div className="text-right shrink-0">
                       <p className="text-[13px] font-bold text-foreground tabular-nums">{formatMoney(inv.total)}</p>
-                      <span className={cn("text-[10px] font-bold", inv.type === "OUTWARD" ? "text-success" : "text-warning")}>{inv.type}</span>
+                      <span className={cn("text-[10px] font-bold", inv.type === "OUTWARD" ? "text-success" : "text-warning")}>{kindOf(inv.type)}</span>
                     </div>
                   </div>
                   {/* Running balance — the entire point of a statement.
@@ -220,7 +222,7 @@ export default function CustomerStatement() {
                       <td><Link to={`/billing/invoice/${inv.id}`} className="text-primary hover:underline font-semibold text-[13px]">{inv.invoiceNumber}</Link></td>
                       <td className="text-muted-foreground text-[13px] tabular-nums">{formatDate(inv.invoice_date || "")}</td>
                       <td className="text-[13px]">{inv.businessName}</td>
-                      <td><span className={cn("premium-badge text-[10px]", inv.type === "OUTWARD" ? "bg-success/10 text-success" : "bg-warning/10 text-warning")}>{inv.type}</span></td>
+                      <td><span className={cn("premium-badge text-[10px]", inv.type === "OUTWARD" ? "bg-success/10 text-success" : "bg-warning/10 text-warning")}>{kindOf(inv.type)}</span></td>
                       <td className="tabular-nums text-[13px] font-semibold">{formatMoney(inv.total)}</td>
                       <td className="tabular-nums text-[13px] font-bold text-foreground">{signedCurrency(rb)}</td>
                     </tr>

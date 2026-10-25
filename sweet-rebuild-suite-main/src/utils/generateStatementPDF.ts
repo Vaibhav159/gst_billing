@@ -113,7 +113,8 @@ export function generateStatementPDF(opts: StatementOptions): Blob {
   });
   pdf.setFont("helvetica", "normal");
   pdf.setFontSize(8);
-  pdf.text("Amounts billed; payments aren't recorded here.", 14, y + 2);
+  // The customer reads it: not "your payment wasn't recorded" (review of G6).
+  pdf.text("Bills issued; payments aren't shown, so this isn't a statement of dues.", 14, y + 2);
 
   // Footer
   y += 10;
