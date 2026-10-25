@@ -152,6 +152,12 @@ describe("taxWarnings: HSN codes GSTR-1 won't take (C-19)", () => {
       lines: [line("Silver Chain", "71")] }))).toEqual(["buyer_address", "cash_2_lakh", "pan", "hsn"]);
   });
 
+  it("takes a line saved before lines held their own name and HSN, with neither", () => {
+    // A local draft from before H17 whose product was deleted (review of C-19).
+    expect(keys(sale({ lines: [{ name: undefined, hsn: undefined } as never] }))).toEqual([]);
+    expect(keys(sale({ lines: [{ name: "Silver Chain", hsn: undefined } as never] }))).toEqual(["hsn"]);
+  });
+
   it("says nothing of good codes, of a line with no item picked, or of a purchase", () => {
     expect(keys(sale({ lines: [line("Gold Ring", "7113"), line("Payal", "71171900"), line("", "")] }))).toEqual([]);
     expect(keys(sale({ type: "INWARD", lines: [line("Silver Chain", "71131")] }))).toEqual([]);

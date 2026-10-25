@@ -74,7 +74,8 @@ function listed(parts: string[]): string {
 }
 
 function hsnWarning(lines: TaxWarningInput["lines"] = []): TaxWarning | null {
-  const named = lines.filter((line) => line.name.trim()).map((line) => ({ name: line.name.trim(), hsn: line.hsn.trim() }));
+  // A draft from before lines held their own name and HSN may have neither.
+  const named = lines.map((line) => ({ name: (line.name || "").trim(), hsn: (line.hsn || "").trim() })).filter((line) => line.name);
   const wrong = named.filter((line) => !line.hsn || hsnProblem(line.hsn));
   const said = [...new Set(wrong.map((line) => `${line.name} has ${line.hsn || "none"}`))];
   if (said.length === 0) return null;

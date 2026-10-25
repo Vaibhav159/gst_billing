@@ -576,6 +576,8 @@ def gstr_export(view, request):
             b2cl.append({
                 "pos": pos,
                 "inv": [{
+                    # The app's own export: the tab links the bill by it (review of C-03).
+                    "id": inv.id,
                     "inum": inv.invoice_number,
                     "idt": inv.invoice_date.strftime("%d-%m-%Y") if inv.invoice_date else "",
                     "val": float(inv.total_amount),
@@ -761,17 +763,24 @@ def gstr1_portal_json(view, request):
     )
 
     skipped, warnings, issues = [], [], []
+    said = set()
 
-    def issue(level, title, detail, inv=None, customer=None, link="bill"):
+    def issue(level, title, detail, inv=None, customer=None, link="bill", amount=None):
         """Something the file left out ("skipped") or to check before uploading
         it ("check"), naming where to fix it, for the GSTR-1 tab to list (C-04).
-        skipped and warnings keep the same words as text for other readers."""
+        skipped and warnings keep the same words as text for other readers.
+        A bill is named once for one problem, however many lines have it."""
+        if (level, inv.id if inv else None, detail) in said:
+            return
+        said.add((level, inv.id if inv else None, detail))
         (skipped if level == "skipped" else warnings).append(f"{title}: {detail}")
         issues.append({
             "level": level, "title": title, "detail": detail, "link": link,
             "invoice_id": inv.id if inv else None,
             "date": inv.invoice_date.isoformat() if inv and inv.invoice_date else None,
             "customer_id": customer.id if customer else None,
+            # A bill with no number is told apart by its amount.
+            "amount": f"{amount:.2f}" if amount is not None else None,
         })
 
     b2b_data, b2cl_data, b2cs_agg = {}, {}, {}
@@ -795,7 +804,8 @@ def gstr1_portal_json(view, request):
         items = list(inv.lineitem_set.all())
         label = inv.invoice_number or "Bill with no number"
         if not inv.invoice_number or not inv.invoice_date:
-            issue("skipped", label, "missing invoice number or date, so it can't be filed", inv)
+            issue("skipped", label, "missing invoice number or date, so it can't be filed", inv,
+                  amount=None if inv.invoice_number else (inv.total_amount or 0))
             continue
         if not items:
             issue("skipped", label, "has no items, so it can't be filed", inv)
@@ -803,6 +813,11 @@ def gstr1_portal_json(view, request):
         if len(inv.invoice_number) > 16:
             # CGST Rule 46(b): the portal rejects a longer number.
             issue("check", label, f"the number is {len(inv.invoice_number)} characters; the portal takes 16 at most "
+                  "(CGST Rule 46(b))", inv)
+        if stray := re.search(r"[^A-Za-z0-9/-]", inv.invoice_number):
+            # ...and letters, digits, "-" and "/" only (review of C-04).
+            char = "a space" if stray.group() == " " else f'"{stray.group()}"'
+            issue("check", label, f'the number has {char}; the portal takes letters, digits, "-" and "/" only '
                   "(CGST Rule 46(b))", inv)
 
         agg = slabs(items)
@@ -856,6 +871,10 @@ def gstr1_portal_json(view, request):
                 "inum": inv.invoice_number, "idt": idt, "val": val, "itms": itms,
             })
             counts["b2cl"] += 1
+            if any(s["camt"] or s["samt"] for s in agg.values()):
+                # B2CL files IGST only: the rest dropped out in silence (review of C-03).
+                issue("check", label, "a sale to another State over ₹1 lakh carries CGST/SGST, which B2CL can't "
+                      "file: run fix_tax_heads", inv)
             continue
 
         # Consolidated B2C: intra-state at any value, inter-state <= threshold.
@@ -948,13 +967,16 @@ def gstr1_portal_json(view, request):
             issue("check", "Table 13", f"numbers {d['from']} to {d['to']} leave {d['cancel']} unused, filed as "
                   "cancelled. If a number was mistyped, correct it before filing.", link="bills")
 
-    total_txval = sum(
-        r2(b["txval"]) for b in b2cs_agg.values()
-    ) + sum(
-        i["itm_det"]["txval"] for g in b2b_data.values() for v in g["inv"] for i in v["itms"]
-    ) + sum(
-        i["itm_det"]["txval"] for g in b2cl_data.values() for v in g["inv"] for i in v["itms"]
-    )
+    # The file's own taxable value, by table, for the tab to set against the
+    # books (review of C-03); each row is rounded to the paisa.
+    by_table = {
+        "b2b": sum(i["itm_det"]["txval"] for g in b2b_data.values() for v in g["inv"] for i in v["itms"]),
+        "b2cl": sum(i["itm_det"]["txval"] for g in b2cl_data.values() for v in g["inv"] for i in v["itms"]),
+        "b2cs": sum(r2(b["txval"]) for b in b2cs_agg.values()),
+    }
+    rows = (sum(len(v["itms"]) for g in [*b2b_data.values(), *b2cl_data.values()] for v in g["inv"])
+            + len(b2cs_agg))
+    total_txval = sum(by_table.values())
 
     return Response({
         "file": file_obj,
@@ -962,6 +984,8 @@ def gstr1_portal_json(view, request):
             "business": business.name, "gstin": gstin, "fp": fp,
             "invoice_counts": counts,
             "taxable_total": round(total_txval, 2),
+            "taxable_by_table": {table: round(value, 2) for table, value in by_table.items()},
+            "rows": rows,
             "skipped": skipped, "warnings": warnings, "issues": issues,
         },
     })
