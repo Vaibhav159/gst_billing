@@ -715,6 +715,103 @@ describe("the GSTR-1 tab (C-03, C-04, C-18)", () => {
     expect(within(section).queryByText(/Matches|short of|over /)).toBeNull();
   });
 
+  it("keeps a month's late summary off the next month's verdict", async () => {
+    // September's summary lands after October's (re-review of C-03).
+    september();
+    const sep = summary(zero, zero, zero);
+    sep.rate_slabs.outward = [{ rate: 3, taxable: 531133.19, cgst: 0, sgst: 0, igst: 0, total: 531133.19, invoice_count: 3 }] as never;
+    const oct = summary(zero, zero, zero);
+    oct.rate_slabs.outward = [{ rate: 3, taxable: 521133.19, cgst: 0, sgst: 0, igst: 0, total: 521133.19, invoice_count: 3 }] as never;
+    answer(oct);
+    const answered = get.getMockImplementation()!;
+    let lateSep: (value: unknown) => void = () => {};
+    get.mockImplementation((url: string) => (String(url).startsWith("invoices/gst_summary") && String(url).includes("start_date=2026-09-01")
+      ? new Promise((resolve) => { lateSep = resolve; }) : answered(url)));
+    renderPage("/billing/gst-summary?tab=gstr1");
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    await waitFor(() => expect(get.mock.calls.some(([url]) => String(url).includes("start_date=2026-09-01"))).toBe(true));
+    const toSeptember = lateSep;
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    expect(await screen.findByText("Matches October's outward taxable value, ₹5,21,133.19")).toBeInTheDocument();
+    toSeptember({ data: sep });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByText("Matches October's outward taxable value, ₹5,21,133.19")).toBeInTheDocument();
+  });
+
+  // September's summary answers only when told to; October's at once, or never.
+  const lateSummary = async (octoberAnswers: boolean) => {
+    september();
+    answer(summary(zero, zero, zero));
+    const answered = get.getMockImplementation()!;
+    let settle: { resolve: (value: unknown) => void; reject: (reason: unknown) => void } | null = null;
+    get.mockImplementation((url: string) => (String(url).startsWith("invoices/gst_summary") && String(url).includes("start_date=2026-09-01")
+      ? new Promise((resolve, reject) => { settle = { resolve, reject }; })
+      : String(url).startsWith("invoices/gst_summary") && String(url).includes("start_date=2026-10-01") && !octoberAnswers
+        ? new Promise(() => {}) : answered(url)));
+    renderPage("/billing/gst-summary?tab=gstr1");
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    await waitFor(() => expect(settle).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    return settle!;
+  };
+
+  it("keeps a month's late summary from ending the next month's wait", async () => {
+    const settle = await lateSummary(false);
+    await screen.findByText("Nothing left out of the portal file, and nothing to check.");
+    const sep = summary(zero, zero, zero);
+    sep.rate_slabs.outward = [{ rate: 3, taxable: 521133.19, cgst: 0, sgst: 0, igst: 0, total: 521133.19, invoice_count: 3 }] as never;
+    settle.resolve({ data: sep });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText(/(^Matches|short of|over) October's outward taxable value/)).toBeNull();
+  });
+
+  it("keeps a month's late summary failure off the next month", async () => {
+    const settle = await lateSummary(true);
+    await screen.findByText("Nothing left out of the portal file, and nothing to check.");
+    settle.reject(new Error("offline"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("Couldn't load: try again")).toBeNull();
+  });
+
+  it("keeps a download's late failure off another month", async () => {
+    download();
+    september();
+    await openTab(521133.19);
+    await screen.findByText("Nothing left out of the portal file, and nothing to check.");
+    const answered = get.getMockImplementation()!;
+    let failDownload: (reason: unknown) => void = () => {};
+    get.mockImplementationOnce(() => new Promise((_resolve, reject) => { failDownload = reject; }));
+    fireEvent.click(screen.getByRole("button", { name: /Portal JSON/ }));
+    get.mockImplementation(answered);
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await waitFor(() => expect(portalAsks().some((url) => url.includes("month=10"))).toBe(true));
+    await screen.findByText("Nothing left out of the portal file, and nothing to check.");
+    failDownload({ response: { data: { error: "late" } } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText(/Couldn't check the portal file/)).toBeNull();
+  });
+
+  it("says why when a download fails while the tab's own check is out", async () => {
+    download();
+    september();
+    answer(summary(zero, zero, zero));
+    const answered = get.getMockImplementation()!;
+    let asks = 0;
+    get.mockImplementation((url: string) => {
+      if (!String(url).startsWith("invoices/gstr1-portal-json")) return answered(url);
+      asks += 1;
+      return asks === 1 ? new Promise(() => {}) : Promise.reject({ response: { data: { error: "the portal file took too long" } } });
+    });
+    renderPage("/billing/gst-summary?tab=gstr1");
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    await waitFor(() => expect(asks).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: /Portal JSON/ }));
+    expect(await screen.findByText("Couldn't check the portal file: the portal file took too long")).toBeInTheDocument();
+  });
+
   it("keeps a download's list off another month it lands on", async () => {
     // Downloaded for September, switched to October before it came (review of C-04).
     download();
@@ -740,6 +837,15 @@ describe("filing readiness and ITC aging (C-20)", () => {
   const aging = { buckets: { fresh: { label: "≤ 60 days to cutoff", count: 36, tax: 1147755 }, warning: { count: 0, tax: 0 },
     stale: { count: 0, tax: 0 }, expired: { count: 0, tax: 0 } },
     urgent_invoices: [{ id: 91, invoice_number: "SUP-9", invoice_date: "2025-10-01", total_amount: 50000, tax: 1500, cutoff: "2026-11-30", days_left: 36, bucket: "fresh" }] };
+
+  it("says the period's own purchases are inside the cutoff, not that nothing is urgent", async () => {
+    // It can't see other periods' purchases (review of C-20).
+    answer(summary(zero, zero, zero));
+    renderPage();
+    pickFirm();
+    expect(await screen.findByText("This period's purchases are inside the cutoff")).toBeInTheDocument();
+    expect(screen.queryByText("No urgent ITC")).toBeNull();
+  });
 
   it("counts purchases within 60 days of the cutoff, unless claimed", async () => {
     answer({ ...summary(zero, zero, zero), itc_aging: aging } as never);
