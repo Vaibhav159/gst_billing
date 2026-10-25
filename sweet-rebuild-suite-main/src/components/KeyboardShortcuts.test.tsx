@@ -54,6 +54,31 @@ describe("a letter shortcut", () => {
   });
 });
 
+describe("a letter shortcut on an editing page (review of D-20)", () => {
+  it("does nothing on a page that switches shortcuts off", () => {
+    renderAt(<div data-shortcuts="off"><button type="button">Add line</button></div>);
+    press("d", screen.getByRole("button", { name: "Add line" }));
+    press("i");
+    expect(screen.queryByText("The invoice list")).toBeNull();
+  });
+
+  it("does nothing while any part of the page holds unsaved changes, not only a form", () => {
+    renderAt(<div data-unsaved="true"><button type="button">Save Settings</button></div>);
+    press("i");
+    expect(screen.queryByText("The invoice list")).toBeNull();
+  });
+
+  it("ignores a keydown with no key, which Chrome's autofill sends", () => {
+    renderAt(<input aria-label="Name" />);
+    const errors: string[] = [];
+    const onError = (ev: ErrorEvent) => { errors.push(ev.message); ev.preventDefault(); };
+    window.addEventListener("error", onError);
+    screen.getByRole("textbox", { name: "Name" }).dispatchEvent(new Event("keydown", { bubbles: true }));
+    window.removeEventListener("error", onError);
+    expect(errors).toEqual([]);
+  });
+});
+
 describe("Ctrl+S", () => {
   it("submits the form the cursor is in, not the first form on the page", () => {
     const bill = vi.fn((e: React.FormEvent) => e.preventDefault());

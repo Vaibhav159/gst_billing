@@ -93,8 +93,8 @@ export default function SearchableSelect({
     } else if (e.key === "Enter") {
       e.preventDefault();
       // The marked option; typing marks the top match (B-23: with three
-      // matches Enter used to pick nothing).
-      const pick = filtered[highlightIdx];
+      // matches Enter used to pick nothing). A lone option needs no marking.
+      const pick = filtered[highlightIdx] ?? (filtered.length === 1 ? filtered[0] : undefined);
       if (pick) select(pick.value);
     } else if (e.key === "Escape") {
       close();
@@ -108,6 +108,14 @@ export default function SearchableSelect({
         ref={triggerRef}
         type="button"
         onClick={() => (isOpen ? setIsOpen(false) : open())}
+        // Tab to the picker and type: the first letter opens the search with it (B-23).
+        onKeyDown={(e) => {
+          if (isOpen || e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey) return;
+          e.preventDefault();
+          open();
+          setSearch(e.key);
+          setHighlightIdx(0);
+        }}
         className={cn(
           "premium-select w-full text-left flex items-center justify-between gap-2",
           !selectedOption && "text-muted-foreground"

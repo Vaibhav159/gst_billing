@@ -142,7 +142,7 @@ export default function Profile() {
   };
 
   return (
-    <div className={cn("space-y-5 animate-fade-in max-w-4xl mx-auto", isMobile ? "p-4 pb-28" : "p-6 lg:p-8 space-y-6")}>
+    <div data-unsaved={dirty || undefined} className={cn("space-y-5 animate-fade-in max-w-4xl mx-auto", isMobile ? "p-4 pb-28" : "p-6 lg:p-8 space-y-6")}>
       <Breadcrumbs items={[{ label: "Profile" }]} />
 
       {/* Header — avatar, name, role, and unsaved-changes indicator. The
