@@ -170,7 +170,12 @@ function usePortalCheck(enabled: boolean, bizFilter: string, year: number, month
         setFailed(null);
         return true;
       },
-      fail: (reason: string) => { if (turn.current === mine) setFailed(reason); },
+      // The latest attempt wins: the earlier check's "Nothing left out" beside a failure contradicted it.
+      fail: (reason: string) => {
+        if (turn.current !== mine) return;
+        setCheck(null);
+        setFailed(reason);
+      },
     };
   };
   return { check, failed, take };

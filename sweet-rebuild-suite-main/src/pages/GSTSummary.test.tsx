@@ -775,6 +775,21 @@ describe("the GSTR-1 tab (C-03, C-04, C-18)", () => {
     expect(screen.queryByText("Couldn't load: try again")).toBeNull();
   });
 
+  it("says a failed download alone, not beside the check it came after", async () => {
+    // The latest attempt wins (confirmation of the re-review of C-04).
+    download();
+    september();
+    await openTab(521133.19);
+    await screen.findByText("Nothing left out of the portal file, and nothing to check.");
+    const answered = get.getMockImplementation()!;
+    get.mockImplementationOnce(() => Promise.reject({ response: { data: { error: "timeout" } } }));
+    fireEvent.click(screen.getByRole("button", { name: /Portal JSON/ }));
+    get.mockImplementation(answered);
+    expect(await screen.findByText("Couldn't check the portal file: timeout")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing left out of the portal file, and nothing to check.")).toBeNull();
+    expect(screen.queryByText(/^Matches September's/)).toBeNull();
+  });
+
   it("keeps a download's late failure off another month", async () => {
     download();
     september();
