@@ -760,7 +760,8 @@ export default function ImportPage({ type }: ImportPageProps) {
   };
 
   return (
-    <div className="p-6 lg:p-10 space-y-7 max-w-[1440px] mx-auto">
+    // Rows are edited here without a <form>, so the letter shortcuts are off (re-review of D-20).
+    <div data-shortcuts="off" className="p-6 lg:p-10 space-y-7 max-w-[1440px] mx-auto">
       <Breadcrumbs items={config.breadcrumb} />
 
       {/* Header */}

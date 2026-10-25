@@ -274,9 +274,16 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         localStorage.setItem(DRAFT_KEY, JSON.stringify({ form, items, numberTyped: numberTyped.current, savedAt: new Date().toISOString() }));
       } catch { /* storage full */ }
     };
+    // A phone may kill a hidden tab without a pagehide.
+    const onHide = () => { if (document.visibilityState === "hidden") write(); };
     const t = setTimeout(write, 2000);
     window.addEventListener("pagehide", write);
-    return () => { clearTimeout(t); window.removeEventListener("pagehide", write); };
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("pagehide", write);
+      document.removeEventListener("visibilitychange", onHide);
+    };
   }, [form, items, dirty, mode]);
 
   const restoreDraft = () => {
@@ -463,14 +470,19 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const confirmRef = useRef<HTMLButtonElement>(null);
   useDialogFocus(showReview, reviewRef, confirmRef);
   useEscapeKey(showReview && !isSaving, () => setShowReview(false));
-  // Back with the review open closes the review, as Back closes a sheet on a
-  // phone. The Unsaved Changes dialog used to open behind it (review of B-03).
+  // Back with the review or a quick-add pop-up open closes it, as Back closes
+  // a sheet on a phone. The Unsaved Changes dialog used to open behind the
+  // review, and behind Quick Add it could be neither clicked nor reached with
+  // Tab (review of B-03).
+  const popUpOpen = showReview || showQuickCustomer || showQuickProduct;
   useEffect(() => {
-    if (blocker.state === "blocked" && showReview && !isSaving) {
+    if (blocker.state === "blocked" && popUpOpen && !isSaving) {
       blocker.reset();
       setShowReview(false);
+      setShowQuickCustomer(false);
+      setShowQuickProduct(false);
     }
-  }, [blocker, showReview, isSaving]);
+  }, [blocker, popUpOpen, isSaving]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -927,7 +939,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           setShowQuickProduct(false);
         }} />
 
-      {!showReview && <UnsavedChangesDialog blocker={blocker} />}
+      {!popUpOpen && <UnsavedChangesDialog blocker={blocker} />}
 
       {/* ── Review before save: every figure eyeballed once, then committed.
              Portaled + opaque per the overlay rules; Escape goes back. ── */}

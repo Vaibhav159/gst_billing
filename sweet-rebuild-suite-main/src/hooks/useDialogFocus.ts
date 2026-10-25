@@ -14,6 +14,9 @@ export function useDialogFocus(open: boolean, box: RefObject<HTMLElement>, first
     first.current?.focus({ preventScroll: true });
     const keepTab = (e: KeyboardEvent) => {
       if (e.key !== "Tab" || !box.current) return;
+      // A pop-up opened over this one (the command palette, say) keeps its own Tab.
+      const other = document.activeElement?.closest('[role="dialog"]');
+      if (other && !box.current.contains(other) && !other.contains(box.current)) return;
       const stops = [...box.current.querySelectorAll<HTMLElement>(STOPS)];
       if (!stops.length) return;
       const head = stops[0];
