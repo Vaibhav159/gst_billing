@@ -781,7 +781,8 @@ def _supplier_key():
     from django.db.models.functions import Upper
     from django.db.models.lookups import Regex
 
-    gstin = Trim("customer__gst_number")
+    # The supplier as on the bill (B-27).
+    gstin = Trim("party_gstin")
     by_gstin = Case(When(Regex(gstin, GSTIN_SHAPE), then=Upper(gstin)),
                     default=Concat(Value("id:"), Cast("customer_id", CharField())), output_field=CharField())
     return Case(When(type_of_invoice=INVOICE_TYPE_INWARD, then=by_gstin), default=None, output_field=CharField())
@@ -961,13 +962,13 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             from collections import defaultdict
             buckets = defaultdict(list)
             for inv in queryset.values("id", "business_id", "invoice_number", "invoice_date", "type_of_invoice",
-                                       "customer_id", "customer__gst_number"):
+                                       "customer_id", "party_gstin"):
                 d = inv["invoice_date"]
                 if not d or not inv["invoice_number"]:
                     continue
                 fy = d.year if d.month >= 4 else d.year - 1
                 # By GSTIN, or the record without one, as the count (review of C-33).
-                supplier = (clean_gstin(inv["customer__gst_number"]) or f"id:{inv['customer_id']}"
+                supplier = (clean_gstin(inv["party_gstin"]) or f"id:{inv['customer_id']}"
                             if inv["type_of_invoice"] == INVOICE_TYPE_INWARD else None)
                 key = (inv["business_id"], inv["invoice_number"], fy, inv["type_of_invoice"], supplier)
                 buckets[key].append(inv["id"])

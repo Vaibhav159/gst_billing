@@ -241,3 +241,17 @@ class ImportedBillTest(PartyBase):
             "customerGST": "22BBBBB0000B1Z5", "type": "OUTWARD", "total": 10300, "items": [item]}]}, format="json")
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual(party(Invoice.objects.get(invoice_number="BK-9")), self.ORIGINAL)
+
+
+class DuplicateByBillTest(PartyBase):
+    def test_a_purchase_repeats_by_the_supplier_as_on_the_bill(self):
+        # Two records for one registration both sent bill "1" in March, since filed; one record's GSTIN changed after.
+        a = Customer.objects.create(name="SHREE GEMS", gst_number="22EEEEE0000E1Z5", state_name="MAHARASHTRA")
+        b = Customer.objects.create(name="SHREE GEMS RAIPUR", gst_number="22EEEEE0000E1Z5", state_name="MAHARASHTRA")
+        self._bill("1", "2026-03-10", customer=a, kind="inward")
+        self._bill("1", "2026-03-11", customer=b, kind="inward")
+        self._file(2026, 3)
+        b.gst_number = "22FFFFF0000F1Z5"
+        b.save()
+        self.assertEqual(self.client.get(reverse("invoice-data-quality")).data["duplicate_invoice_groups"], 1)
+        self.assertEqual(len(self.client.get(reverse("invoice-list"), {"dups": "1"}).data["results"]), 2)
