@@ -456,3 +456,25 @@ class InwardBillSavedSupplierHeadTest(BaseAPITestCase):
         li = inv.lineitem_set.get()
         self.assertEqual((li.cgst, li.sgst, li.igst), (D("0"), D("0"), D("3000")))
         self.assertTrue(inv.is_igst_applicable)
+
+
+class SuppliersMoneyStandsTest(BaseAPITestCase):
+    """A purchase keeps the supplier's money (review of B-12).
+
+    The weight column keeps 3 decimals, so 10.1235 g is stored as 10.124. The
+    taxable stays as typed from the supplier's bill: rounding it, or refusing
+    the 4th decimal, would put the record Rs 3.07 off the bill, which the
+    supplier's GSTR-1 (and so the credit) won't match.
+    """
+
+    def test_a_4_decimal_weight_keeps_the_bills_taxable(self):
+        r = self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": "WEIGHT SUPPLIER", "supplier_gstin": "22ZZZZZ0000Z1Z5",
+            "invoice_number": "W4-1", "invoice_date": "2026-08-01", "payment_mode": "bank",
+            "lines": json.dumps([{"product_name": "Gold", "hsn_code": "711319", "quantity": "10.1235",
+                                  "rate": "6153.5", "gst_tax_rate": "0.03", "unit": "gms"}]),
+        })
+        self.assertEqual(r.status_code, 201, getattr(r, "data", r.content))
+        li = Invoice.objects.get(invoice_number="W4-1").lineitem_set.get()
+        self.assertEqual(li.amount - li.cgst - li.sgst - li.igst, D("62294.96"))
+        self.assertEqual(li.quantity, D("10.124"))
