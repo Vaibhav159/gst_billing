@@ -52,6 +52,16 @@ describe("the review sheet", () => {
     await waitFor(() => expect(confirm).toHaveFocus());
   });
 
+  it("opens at its top: Confirm takes the focus without scrolling the sheet down", async () => {
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    const { confirm } = await openReview();
+    await waitFor(() => expect(confirm).toHaveFocus());
+    const onConfirm = focus.mock.calls.filter((_, i) => focus.mock.contexts[i] === confirm);
+    expect(onConfirm.length).toBeGreaterThan(0);
+    expect(onConfirm.every(([options]) => (options as FocusOptions | undefined)?.preventScroll === true)).toBe(true);
+    focus.mockRestore();
+  });
+
   it("keeps Tab inside it", async () => {
     const { sheet, confirm } = await openReview();
     await waitFor(() => expect(confirm).toHaveFocus());

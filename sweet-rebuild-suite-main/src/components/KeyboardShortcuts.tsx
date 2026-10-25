@@ -30,6 +30,8 @@ export default function KeyboardShortcuts() {
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // Chrome's autofill sends keydowns with no key.
+      if (typeof e.key !== "string") return;
       if ((e.ctrlKey || e.metaKey) && e.key === "s") {
         e.preventDefault();
         const form = formToSubmit(e.target);
@@ -41,13 +43,14 @@ export default function KeyboardShortcuts() {
       }
 
       // A letter is a shortcut only from the page itself (D-20, B-03). Not while typing, nor on a picker or button
-      // in a form (a buyer's name typed there opened the invoice list at its "i"), nor in a pop-up, nor while a form
-      // holds unsaved changes. Alt, Ctrl or Cmd held means another key.
+      // in a form (a buyer's name typed there opened the invoice list at its "i"), nor in a pop-up, nor while the
+      // page holds unsaved changes or is one that enters a bill without a form (data-shortcuts="off"). Alt, Ctrl or
+      // Cmd held means another key.
       const page = PAGES[e.key.toLowerCase()];
       if (!page || e.altKey || e.ctrlKey || e.metaKey) return;
       const target = e.target instanceof HTMLElement ? e.target : null;
       if (target && (target.isContentEditable || target.closest('input, textarea, select, form, [role="dialog"]'))) return;
-      if (document.querySelector('form[data-unsaved], [role="dialog"]')) return;
+      if (document.querySelector('[data-unsaved], [data-shortcuts="off"], [role="dialog"]')) return;
       navigate(page);
     };
 

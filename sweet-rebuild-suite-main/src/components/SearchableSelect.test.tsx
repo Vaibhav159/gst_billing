@@ -68,6 +68,28 @@ describe("a SearchableSelect", () => {
     expect(onChange).toHaveBeenCalledWith("2");
   });
 
+  it("takes the only option on Enter, as with one firm", async () => {
+    const onChange = vi.fn();
+    render(<SearchableSelect value="" onChange={onChange} options={[OPTIONS[0]]} placeholder="Search Product" />);
+    fireEvent.click(screen.getByRole("button", { name: "Search Product" }));
+    fireEvent.keyDown(screen.getByPlaceholderText("Search Product"), { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith("1");
+  });
+
+  it("opens and searches when a letter is typed on it, so Tab-and-type works", () => {
+    const onChange = vi.fn();
+    render(<Picker onChange={onChange} />);
+    const trigger = screen.getByRole("button", { name: "Search Product" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "s" });
+    const search = screen.getByPlaceholderText("Search Product");
+    expect(search).toHaveValue("s");
+    expect(search).toHaveFocus();
+    fireEvent.change(search, { target: { value: "silver" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith("4");
+  });
+
   it("puts the focus back on itself after a pick, by keyboard or click", async () => {
     render(<Picker />);
     const search = await openAndType("silver");

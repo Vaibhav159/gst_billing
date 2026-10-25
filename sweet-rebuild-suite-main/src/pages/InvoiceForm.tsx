@@ -8,6 +8,7 @@ import DraftRestoreBanner from "@/components/DraftRestoreBanner";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
+import { useDialogFocus } from "@/hooks/useDialogFocus";
 import type { ItemUnit } from "@/utils/mockData";
 import { useInvoices, useBusinesses, useCustomers, useProducts, generateId } from "@/hooks/useDataStore";
 import api from "@/utils/api";
@@ -450,25 +451,21 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const [showReview, setShowReview] = useState(false);
 
   // The review takes the keyboard while it's open (B-23): the focus goes to
-  // Confirm & Save, Tab stays inside, Escape goes back, and the focus returns
-  // to where it was. The focus used to stay on the form behind it.
+  // Confirm & Save (the sheet stays at its top), Tab stays inside, Escape goes
+  // back, and the focus returns to where it was. It used to stay on the form
+  // behind it.
   const reviewRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!showReview) return;
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    confirmRef.current?.focus();
-    return () => before?.focus();
-  }, [showReview]);
+  useDialogFocus(showReview, reviewRef, confirmRef);
   useEscapeKey(showReview && !isSaving, () => setShowReview(false));
-  const keepTabInReview = (e: React.KeyboardEvent) => {
-    if (e.key !== "Tab" || !reviewRef.current) return;
-    const stops = [...reviewRef.current.querySelectorAll<HTMLElement>("button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])")];
-    if (!stops.length) return;
-    const [first, last] = [stops[0], stops[stops.length - 1]];
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-  };
+  // Back with the review open closes the review, as Back closes a sheet on a
+  // phone. The Unsaved Changes dialog used to open behind it (review of B-03).
+  useEffect(() => {
+    if (blocker.state === "blocked" && showReview && !isSaving) {
+      blocker.reset();
+      setShowReview(false);
+    }
+  }, [blocker, showReview, isSaving]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -925,7 +922,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           setShowQuickProduct(false);
         }} />
 
-      <UnsavedChangesDialog blocker={blocker} />
+      {!showReview && <UnsavedChangesDialog blocker={blocker} />}
 
       {/* ── Review before save: every figure eyeballed once, then committed.
              Portaled + opaque per the overlay rules; Escape goes back. ── */}
@@ -941,7 +938,6 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
             ref={reviewRef}
             className="bg-card border border-border/60 w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl shadow-xl"
             onClick={(e) => e.stopPropagation()}
-            onKeyDown={keepTabInReview}
           >
             <div className="px-5 py-4 border-b border-border/40 flex items-center justify-between">
               <div>

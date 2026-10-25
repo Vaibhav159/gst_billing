@@ -245,8 +245,9 @@ export default function InwardBillAdd() {
   }
 
   return (
-    // The page margin every other page has (UX6).
-    <div className={cn("space-y-5 max-w-4xl", isMobile ? "p-4 pb-24" : "p-6 lg:p-8")}>
+    // The page margin every other page has (UX6). A bill is typed here without
+    // a <form>, so the letter shortcuts are off (review of D-20).
+    <div data-shortcuts="off" className={cn("space-y-5 max-w-4xl", isMobile ? "p-4 pb-24" : "p-6 lg:p-8")}>
       <Breadcrumbs items={[{ label: "Inward Bills", href: "/billing/inward-bills" }, { label: "Add" }]} />
       <div className="flex items-center gap-2">
         <Button variant="ghost" size="icon" onClick={() => navigate("/billing/inward-bills")}>

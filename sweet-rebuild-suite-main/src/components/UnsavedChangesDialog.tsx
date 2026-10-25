@@ -1,18 +1,23 @@
+import { useRef } from "react";
 import { createPortal } from "react-dom";
 import type { Blocker } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertTriangle } from "lucide-react";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
+import { useDialogFocus } from "@/hooks/useDialogFocus";
 
 /**
  * The Unsaved Changes dialog for a navigation that useUnsavedChanges is holding. Stay keeps the form; so do Escape
- * and a click outside. Leave goes where the user was going. At <body>: under a page root's transform a fixed
- * dialog opened at top -108 px (UX4).
+ * and a click outside. Leave goes where the user was going. It opens with the focus on Stay, keeps Tab inside, and
+ * gives the focus back on Stay. At <body>: under a page root's transform a fixed dialog opened at top -108 px (UX4).
  */
 export default function UnsavedChangesDialog({ blocker }: { blocker: Blocker }) {
   const open = blocker.state === "blocked";
+  const card = useRef<HTMLDivElement>(null);
+  const stay = useRef<HTMLButtonElement>(null);
 
   useEscapeKey(open, () => blocker.reset?.());
+  useDialogFocus(open, card, stay);
 
   return createPortal(
     <AnimatePresence>
@@ -24,6 +29,7 @@ export default function UnsavedChangesDialog({ blocker }: { blocker: Blocker }) 
           className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
         >
           <motion.div
+            ref={card}
             initial={{ opacity: 0, scale: 0.95, y: 16 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 16 }}
             transition={{ duration: 0.2 }}
             className="glass-panel rounded-2xl w-full max-w-sm p-6 space-y-5"
@@ -36,7 +42,7 @@ export default function UnsavedChangesDialog({ blocker }: { blocker: Blocker }) 
               </div>
             </div>
             <div className="flex gap-3">
-              <button type="button" onClick={() => blocker.reset?.()} className="premium-btn-ghost flex-1 h-10 text-[13px]">Stay</button>
+              <button ref={stay} type="button" onClick={() => blocker.reset?.()} className="premium-btn-ghost flex-1 h-10 text-[13px]">Stay</button>
               <button type="button" onClick={() => blocker.proceed?.()}
                 className="flex-1 h-10 rounded-xl text-[13px] font-semibold bg-destructive text-destructive-foreground hover:brightness-110 flex items-center justify-center gap-2 transition-all">
                 Leave Page

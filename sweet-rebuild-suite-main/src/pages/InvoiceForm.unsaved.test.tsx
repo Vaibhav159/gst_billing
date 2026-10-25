@@ -113,6 +113,40 @@ describe("a bill with unsaved changes", () => {
   });
 });
 
+describe("the Unsaved Changes dialog and the keyboard (review of B-03)", () => {
+  it("opens with the focus on Stay, keeps Tab inside, and Stay gives the focus back", async () => {
+    await openBill();
+    typeChange();
+    numberBox().focus();
+    fireEvent.click(screen.getByRole("link", { name: "Menu: Invoices" }));
+    const box = await screen.findByRole("dialog", { name: "Unsaved changes" });
+    const stay = screen.getByRole("button", { name: "Stay" });
+    const leave = screen.getByRole("button", { name: "Leave Page" });
+    await waitFor(() => expect(stay).toHaveFocus());
+    leave.focus();
+    fireEvent.keyDown(leave, { key: "Tab" });
+    expect(stay).toHaveFocus();
+    fireEvent.keyDown(stay, { key: "Tab", shiftKey: true });
+    expect(leave).toHaveFocus();
+    fireEvent.click(stay);
+    await waitFor(() => expect(box).not.toBeInTheDocument());
+    await waitFor(() => expect(numberBox()).toHaveFocus());
+  });
+});
+
+describe("Back with the review sheet open (review of B-03)", () => {
+  it("closes the review and stays on the bill, as Back closes a sheet on a phone", async () => {
+    const { router } = await openBill(["/billing/invoice/list", "/billing/invoice/edit/9"], 1);
+    typeChange();
+    fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);
+    await screen.findByRole("dialog", { name: "Review invoice before saving" });
+    await act(() => router.navigate(-1));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Review invoice before saving" })).toBeNull());
+    expect(dialog()).toBeNull();
+    expect(numberBox()).toHaveValue("U-1A");
+  });
+});
+
 describe("the shortcut keys", () => {
   it("know the bill has unsaved changes, so a letter leaves it alone (D-20)", async () => {
     const { container } = await openBill();
