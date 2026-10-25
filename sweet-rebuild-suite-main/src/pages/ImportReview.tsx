@@ -466,7 +466,8 @@ export default function ImportReview() {
   });
 
   return (
-    <div className="space-y-5 max-w-[1400px] mx-auto animate-fade-in p-6 lg:p-8">
+    // Rows are edited here without a <form>, so the letter shortcuts are off (re-review of D-20).
+    <div data-shortcuts="off" className="space-y-5 max-w-[1400px] mx-auto animate-fade-in p-6 lg:p-8">
       <Breadcrumbs items={[{ label: "Invoices", href: "/billing/invoice/list" }, { label: "Import", href: "/billing/invoice/import" }, { label: "Review" }]} />
 
       {/* Header */}

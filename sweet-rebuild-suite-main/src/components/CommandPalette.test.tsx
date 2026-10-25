@@ -25,3 +25,12 @@ describe("the command palette", () => {
     expect(letters).toEqual(["C", "D", "I", "N", "P"]);
   });
 });
+
+describe("the command palette and an open pop-up (re-review of D-20)", () => {
+  it("doesn't open under a pop-up such as the review sheet", async () => {
+    render(<MemoryRouter><CommandPalette /><div role="dialog" aria-modal="true" aria-label="Review invoice before saving" /></MemoryRouter>);
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })); });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("Dashboard")).toBeNull();
+  });
+});

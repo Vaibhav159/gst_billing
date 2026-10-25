@@ -147,6 +147,32 @@ describe("Back with the review sheet open (review of B-03)", () => {
   });
 });
 
+describe("Back with Quick Add Customer open (re-review of B-03)", () => {
+  it("closes the pop-up and stays on the bill, as it does for the review", async () => {
+    const { router } = await openBill(["/billing/invoice/list", "/billing/invoice/edit/9"], 1);
+    typeChange();
+    fireEvent.click(screen.getByRole("button", { name: /^New$/ }));
+    await screen.findByPlaceholderText("Customer name");
+    await act(() => router.navigate(-1));
+    await waitFor(() => expect(screen.queryByPlaceholderText("Customer name")).toBeNull());
+    expect(dialog()).toBeNull();
+    expect(numberBox()).toHaveValue("U-1A");
+  });
+});
+
+describe("the draft of a new bill and a phone (re-review of B-03)", () => {
+  it("is written when the tab is hidden, which a phone may kill without pagehide", async () => {
+    renderRoutes([{ path: "/billing/invoice/add", element: <InvoiceForm mode="create" /> }], ["/billing/invoice/add"]);
+    const number = await screen.findByText("Invoice Number");
+    fireEvent.change(number.parentElement!.querySelector("input")!, { target: { value: "P-48" } });
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    expect(JSON.parse(localStorage.getItem("gst_invoice_draft") ?? "null")?.form?.invoiceNumber).toBe("P-48");
+    localStorage.clear();
+  });
+});
+
 describe("the shortcut keys", () => {
   it("know the bill has unsaved changes, so a letter leaves it alone (D-20)", async () => {
     const { container } = await openBill();
