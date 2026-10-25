@@ -67,8 +67,14 @@ def build_line_items(
     *,
     source: Source,
     default_rate: Decimal | None = None,
+    kept: dict | None = None,
 ) -> tuple[list, Decimal]:
-    """Return ``(unsaved LineItem rows, total)`` for ``items`` on ``invoice``."""
+    """Return ``(unsaved LineItem rows, total)`` for ``items`` on ``invoice``.
+
+    ``kept`` maps the id of each line the invoice holds now to that line. A form
+    item naming one (``stored_line_id``) with the same quantity, rate and GST
+    rate keeps that line's money (review of B-12).
+    """
     from billing.models import LineItem  # models imports this module's helper
 
     interstate = is_interstate(invoice.business, invoice.customer)
@@ -78,12 +84,6 @@ def build_line_items(
     for item in items:
         qty = _dec(item.get("quantity"), "1" if source == "form" else "0")
         rate = _dec(item.get("rate"))
-        if source == "form":
-            # The form asks for at most 3 decimals; anything sent with more
-            # would be rounded on save while the amount kept it (B-12). A
-            # document's lines keep the document's money: a supplier's bill
-            # must match its GSTR-1, a sale the paper the buyer holds.
-            check_line_figures(item, qty, rate)
         raw_rate = item.get("gst_tax_rate")
         # Only a rate that is absent takes the default: an explicit 0 is an
         # exempt line, and defaulting it billed 3% (M19).
@@ -92,7 +92,26 @@ def build_line_items(
         gst_rate = normalize_rate(raw_rate or 0, assume="fraction")
         net = qty * rate
 
-        if source == "form":
+        old = (kept or {}).get(str(item.get("stored_line_id") or "")) if source == "form" else None
+        if old is not None and (qty, rate, gst_rate) == (old.quantity, old.rate, old.gst_tax_rate):
+            # An edit that left this stored line as it was keeps its money. A
+            # supplier's bill read with a 4-decimal weight is stored at the
+            # bill's taxable while its weight rounds to 3 decimals: worked out
+            # again, any edit moved it off the supplier's GSTR-1. Its tax moves
+            # to the other heads only if the supply's direction changed.
+            amount = old.amount
+            stored_inter = bool(old.igst) and not (old.cgst or old.sgst)
+            stored_intra = not old.igst
+            if (stored_inter and not interstate) or (stored_intra and interstate):
+                cgst, sgst, igst = normalize_tax_heads(old.cgst, old.sgst, old.igst, interstate)
+            else:
+                cgst, sgst, igst = old.cgst, old.sgst, old.igst
+        elif source == "form":
+            # The form asks for at most 3 decimals; anything sent with more
+            # would be rounded on save while the amount kept it (B-12). A
+            # document's lines keep the document's money: a supplier's bill
+            # must match its GSTR-1, a sale the paper the buyer holds.
+            check_line_figures(item, qty, rate)
             amount = _dec(item.get("amount"), str(net))
             check_line_money(item, qty, rate, amount)
             check_tax_rate(item, net, gst_rate)

@@ -28,6 +28,12 @@ export type DraftLine = {
   qty: string;
   rate: string;
   unit: ItemUnit;
+  /**
+   * A stored line's money, kept while its figures stay as loaded (review of B-12). A supplier's bill read with a
+   * 4-decimal weight is stored at the bill's taxable while its weight column rounds to 3 decimals; worked out again
+   * from the rounded weight, any edit of the bill (even its payment mode) moved it off the supplier's GSTR-1.
+   */
+  kept?: { qty: string; rate: string; gstRate: number; taxable: number; tax: number; lineId: string };
 };
 
 /** A stored line's dropdown key. Never equal to a catalog product's id. */
@@ -91,15 +97,24 @@ type StoredLine = {
 /** A line as the API returned it, for editing. */
 export function draftFromStored(li: StoredLine, key: string): DraftLine {
   const tax = (Number(li.cgst) || 0) + (Number(li.sgst) || 0) + (Number(li.igst) || 0);
+  const figures = qtyAndRate(Number(li.quantity) || 0, Number(li.rate) || 0, Number(li.amount) || 0, tax);
+  const gstRate = rateToPercent(li.gst_tax_rate);
   return {
     _key: key,
     productId: storedLineKey(li.id),
     productName: li.product_name || li.item_name || "",
     hsn: li.hsn_code || "",
-    gstRate: rateToPercent(li.gst_tax_rate),
-    ...qtyAndRate(Number(li.quantity) || 0, Number(li.rate) || 0, Number(li.amount) || 0, tax),
+    gstRate,
+    ...figures,
     unit: (li.unit || "gms") as ItemUnit,
+    kept: { ...figures, gstRate, taxable: round2((Number(li.amount) || 0) - tax), tax: round2(tax), lineId: String(li.id) },
   };
+}
+
+/** The stored line's kept money, while the line's figures are still as loaded. */
+function keptMoney(draft: Pick<DraftLine, "qty" | "rate" | "gstRate" | "kept">) {
+  const k = draft.kept;
+  return k && draft.qty === k.qty && draft.rate === k.rate && draft.gstRate === k.gstRate ? k : undefined;
 }
 
 type DuplicateItem = {
@@ -146,8 +161,10 @@ export function withProduct(draft: DraftLine, product: CatalogProduct): DraftLin
            unit: product.defaultUnit || draft.unit };
 }
 
-/** Taxable value and tax as the form shows them, in paise. */
-export function lineMoney(draft: Pick<DraftLine, "qty" | "rate" | "gstRate">): { amount: number; tax: number } {
+/** Taxable value and tax as the form shows them, in paise: a stored line's own while its figures are as loaded. */
+export function lineMoney(draft: Pick<DraftLine, "qty" | "rate" | "gstRate"> & { kept?: DraftLine["kept"] }): { amount: number; tax: number } {
+  const kept = keptMoney(draft);
+  if (kept) return { amount: kept.taxable, tax: kept.tax };
   const amount = round2(lineQty(draft) * lineRate(draft));
   return { amount, tax: round2((amount * draft.gstRate) / 100) };
 }
@@ -170,5 +187,7 @@ export function lineToSave(draft: DraftLine, isIGST: boolean) {
     cgst,
     sgst,
     igst,
+    // The server keeps this stored line's money when its figures still match it.
+    ...(keptMoney(draft) ? { storedLineId: draft.kept!.lineId } : {}),
   };
 }

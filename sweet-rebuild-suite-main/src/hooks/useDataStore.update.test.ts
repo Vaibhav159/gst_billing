@@ -31,3 +31,19 @@ describe("useInvoices().update", () => {
     expect(post.mock.calls[0][1].invoice).toHaveProperty("payment_mode", "");
   });
 });
+
+describe("useInvoices().update and a stored line left as it was (review of B-12)", () => {
+  it("names the stored line, so the server can keep its money", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { items: [{ ...line, storedLineId: "7" }] as never }));
+    expect(post.mock.calls[0][1].line_items[0]).toHaveProperty("stored_line_id", "7");
+  });
+
+  it("names nothing for a line that was changed", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { items: [line] as never }));
+    expect(post.mock.calls[0][1].line_items[0]).not.toHaveProperty("stored_line_id");
+  });
+});

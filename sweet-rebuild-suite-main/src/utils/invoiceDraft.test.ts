@@ -129,3 +129,30 @@ describe("a line holds what was typed (UX7)", () => {
     expect(lineToSave(restored, false).amount).toBe(40100);
   });
 });
+
+describe("a stored line keeps its money while its figures are as loaded (review of B-12)", () => {
+  // A supplier's bill with a 4-decimal weight: stored at the bill's taxable, Rs 62,294.96, with its weight rounded to
+  // 10.124. Worked out again from 10.124 x 6,153.50 it came to Rs 62,298.03, so changing only the payment mode moved
+  // the bill off the supplier's GSTR-1.
+  const document = {
+    id: 7, product_name: "Gold", hsn_code: "711319", gst_tax_rate: "0.0300", quantity: "10.124", rate: "6153.500",
+    amount: "64163.800", cgst: "934.420", sgst: "934.420", igst: "0.000", unit: "gms",
+  };
+
+  it("shows and saves the stored money, with the stored line's id", () => {
+    const line = draftFromStored(document, "k1");
+    expect(lineMoney(line)).toEqual({ amount: 62294.96, tax: 1868.84 });
+    expect(lineToSave(line, false)).toMatchObject({ amount: 64163.8, cgst: 934.42, sgst: 934.42, igst: 0, storedLineId: "7" });
+  });
+
+  it("files the stored tax under IGST when the bill turns inter-state, total unchanged", () => {
+    expect(lineToSave(draftFromStored(document, "k2"), true)).toMatchObject({ amount: 64163.8, cgst: 0, sgst: 0, igst: 1868.84 });
+  });
+
+  it("works the money out again once the weight, rate or GST rate changes", () => {
+    const line = draftFromStored(document, "k3");
+    expect(lineMoney({ ...line, qty: "10.125" })).toEqual({ amount: 62304.19, tax: 1869.13 });
+    expect(lineToSave({ ...line, rate: "6200" }, false)).not.toHaveProperty("storedLineId");
+    expect(lineMoney({ ...line, gstRate: 5 }).tax).toBe(3114.9);
+  });
+});

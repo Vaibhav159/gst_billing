@@ -480,6 +480,8 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
             sgst: it.sgst || 0,
             igst: it.igst || 0,
             amount: it.amount || 0,
+            // A stored line the edit left as it was: the server keeps its money (review of B-12).
+            ...(it.storedLineId ? { stored_line_id: it.storedLineId } : {}),
           };
         }),
       });
