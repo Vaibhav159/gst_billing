@@ -175,7 +175,7 @@ def supply_interstate(invoice):
     if pos:
         firm = state_code(invoice.business)
         return bool(firm) and pos != firm
-    return is_interstate(invoice.business, invoice.customer)
+    return is_interstate(invoice.business, invoice.party)
 
 
 def place_of_supply_problem(code):
@@ -231,7 +231,7 @@ def supply_direction_known(invoice):
     """
     if recorded_place_of_supply(invoice):
         return bool(state_code(invoice.business))
-    return direction_known(invoice.business, invoice.customer)
+    return direction_known(invoice.business, invoice.party)
 
 
 def classify_b2c(business, invoice):
@@ -247,7 +247,8 @@ def classify_b2c(business, invoice):
     """
     from billing.constants import B2CL_THRESHOLD
 
-    customer = invoice.customer
+    # The party as on the bill: a filed month files as it was filed (C-23).
+    customer = invoice.party
     cust_gstin = clean_gstin(getattr(customer, "gst_number", ""))
     pos = recorded_place_of_supply(invoice)
     if cust_gstin:

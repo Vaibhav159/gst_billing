@@ -1,6 +1,7 @@
 import math
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
@@ -338,6 +339,15 @@ class Invoice(AbstractBaseModel):
         help_text="2-digit State code where a sale is supplied; blank = the buyer's State.",
     )
 
+    # The party as the bill was made out to them (B-27, C-23): reprints and the
+    # returns read these, not the customer as it is today. An edit to the
+    # customer reaches the bills of months not filed and locked (signals); a
+    # filed month keeps what it was filed with.
+    party_name = models.CharField(max_length=255, blank=True, default="", help_text="The party's name, as on the bill.")
+    party_address = models.CharField(max_length=255, blank=True, default="", help_text="The party's address, as on the bill.")
+    party_gstin = models.CharField(max_length=255, blank=True, default="", help_text="The party's GSTIN, as on the bill.")
+    party_state = models.CharField(max_length=255, blank=True, default="", help_text="The party's State, as on the bill.")
+
     # Source image — primarily populated by AI Import (the original
     # invoice photo the user uploaded for extraction) so we have an
     # audit trail of what the OCR actually saw. Nothing else writes
@@ -412,6 +422,19 @@ class Invoice(AbstractBaseModel):
     # its place (save), so the type needs no place here.
     DIRECTION_FIELDS = ("business_id", "customer_id", "place_of_supply")
 
+    # Each copied field of the party, and the customer's field it copies (B-27).
+    PARTY_FIELDS = {"party_name": "name", "party_address": "address", "party_gstin": "gst_number", "party_state": "state_name"}
+
+    def copy_party(self):
+        """Take the customer's details as they are now, for the bill to keep."""
+        for field, source in self.PARTY_FIELDS.items():
+            setattr(self, field, getattr(self.customer, source, "") or "")
+
+    @property
+    def party(self):
+        """The party as on the bill, in the customer's shape, for the tax rules."""
+        return SimpleNamespace(**{source: getattr(self, field) for field, source in self.PARTY_FIELDS.items()})
+
     @classmethod
     def from_db(cls, db, field_names, values):
         instance = super().from_db(db, field_names, values)
@@ -471,6 +494,12 @@ class Invoice(AbstractBaseModel):
             loaded = Invoice.objects.filter(pk=self.pk).values_list(*self.DIRECTION_FIELDS).first()
         # As text: an id assigned from a request ("5") is the 5 loaded, not a move.
         moved = loaded is not None and tuple(map(str, loaded)) != tuple(map(str, direction))
+        # A new bill, or one moved to another party, takes the party's details
+        # as they are now; any other save keeps the bill's own (B-27).
+        if self._state.adding or (moved and str(loaded[1]) != str(self.customer_id)):
+            self.copy_party()
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = [*kwargs["update_fields"], *self.PARTY_FIELDS]
         super().save(*args, **kwargs)
         self._loaded_direction = direction
         if moved:
@@ -758,8 +787,9 @@ class LineItem(AbstractBaseModel):
             .values_list(
                 "invoice__invoice_number",
                 "invoice_date",
-                "customer__name",
-                "customer__gst_number",
+                # The party as on the bill (C-23).
+                "invoice__party_name",
+                "invoice__party_gstin",
                 "product_name",
                 "hsn_code",
                 "gst_tax",

@@ -222,8 +222,9 @@ class PlaceOfSupplyTest(BaseAPITestCase):
 
     def test_b2cl_starts_above_one_lakh_for_a_sale_sent_out_of_state(self):
         def sale(total):
-            return SimpleNamespace(customer=self.walk_in, total_amount=D(total), type_of_invoice=INVOICE_TYPE_OUTWARD,
-                                   place_of_supply="32", business=self.business)
+            # The rule reads the party as on the bill (B-27).
+            return SimpleNamespace(customer=self.walk_in, party=self.walk_in, total_amount=D(total),
+                                   type_of_invoice=INVOICE_TYPE_OUTWARD, place_of_supply="32", business=self.business)
         self.assertEqual(classify_b2c(self.business, sale("100000")), ("b2cs", True, "32", False))
         self.assertEqual(classify_b2c(self.business, sale("100000.01")), ("b2cl", True, "32", False))
 

@@ -21,7 +21,8 @@ def _rows(qs):
             "id": inv.id,
             "invoice_number": inv.invoice_number,
             "invoice_date": inv.invoice_date,
-            "customer_gstin": (inv.customer.gst_number or "") if inv.customer_id else "",
+            # As on the bill: a filed month reconciles as it was filed (C-23).
+            "customer_gstin": inv.party_gstin,
             "payment_mode": inv.payment_mode or "",
             "total_amount": inv.total_amount or 0,
             "lines": [
@@ -35,7 +36,7 @@ def _rows(qs):
                 for li in inv.lineitem_set.all()
             ],
         }
-        for inv in qs.select_related("customer").prefetch_related("lineitem_set")
+        for inv in qs.prefetch_related("lineitem_set")
     ]
 
 

@@ -79,7 +79,7 @@ class Command(BaseCommand):
             for inv in invoices:
                 # A sale's recorded place of supply (B-05) stands without the GSTIN.
                 inter = supply_interstate(SimpleNamespace(
-                    business=inv.business, customer=unregistered,
+                    business=inv.business, party=unregistered,
                     type_of_invoice=inv.type_of_invoice, place_of_supply=inv.place_of_supply))
                 for li in inv.lineitem_set.all():
                     on_igst = bool(li.igst) and not (li.cgst or li.sgst)

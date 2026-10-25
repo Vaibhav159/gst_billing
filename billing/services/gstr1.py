@@ -515,7 +515,7 @@ def gstr_export(view, request):
     # B2B: Invoices to registered dealers (customer has GSTIN)
     b2b_data = {}
     for inv in outward_invoices:
-        cust_gst = clean_gstin(inv.customer.gst_number)
+        cust_gst = clean_gstin(inv.party_gstin)
         if not cust_gst:
             continue  # Unregistered, or a placeholder like "NA"/"URP"
         items = inv.lineitem_set.all()
@@ -566,8 +566,8 @@ def gstr_export(view, request):
         table, inter, pos, _downgraded = classify_b2c(inv.business, inv)
         if table == "b2b":
             continue  # Registered — belongs in B2B
-        if gstin_problem(inv.customer.gst_number):
-            warnings.append(f"{inv.invoice_number}: {inv.customer.name}'s GSTIN {inv.customer.gst_number.strip()} "
+        if gstin_problem(inv.party_gstin):
+            warnings.append(f"{inv.invoice_number}: {inv.party_name}'s GSTIN {inv.party_gstin.strip()} "
                             "isn't a GSTIN, so the sale is filed as B2C. Correct it on the customer.")
 
         items = inv.lineitem_set.all()
@@ -627,7 +627,7 @@ def gstr_export(view, request):
     items_all = LineItem.objects.filter(invoice_id__in=invoice_ids)
     hsn_agg = {"hsn_b2b": {}, "hsn_b2c": {}}
     for inv in outward_invoices:
-        tab = hsn_agg[_hsn_tab(inv.customer)]
+        tab = hsn_agg[_hsn_tab(inv.party)]
         for li in inv.lineitem_set.all():
             code = li.hsn_code or "0"
             h = tab.setdefault(code, {"hsn_sc": code, "qty": 0, "txval": 0, "camt": 0, "samt": 0, "iamt": 0})
@@ -688,8 +688,8 @@ def gstr_export(view, request):
         inward_list.append({
             "invoice_number": inv.invoice_number,
             "invoice_date": inv.invoice_date.strftime("%d-%m-%Y") if inv.invoice_date else "",
-            "supplier_name": inv.customer.name,
-            "supplier_gstin": inv.customer.gst_number or "",
+            "supplier_name": inv.party_name,
+            "supplier_gstin": inv.party_gstin,
             "taxable_value": total_taxable,
             "tax_amount": total_tax,
             "total": float(inv.total_amount),
@@ -823,11 +823,12 @@ def gstr1_portal_json(view, request):
         agg = slabs(items)
         idt = inv.invoice_date.strftime("%d-%m-%Y")
         val = r2(inv.total_amount)
-        cust_gstin = clean_gstin(inv.customer.gst_number)
-        if gstin_problem(inv.customer.gst_number):
+        # The party as on the bill: a filed month files as it was filed (C-23).
+        cust_gstin = clean_gstin(inv.party_gstin)
+        if gstin_problem(inv.party_gstin):
             # On file from before the API refused typos: filed as B2C, the
             # buyer gets no credit, so say so before it goes up.
-            issue("check", label, f"{inv.customer.name}'s GSTIN {inv.customer.gst_number.strip()} isn't a GSTIN, "
+            issue("check", label, f"{inv.party_name}'s GSTIN {inv.party_gstin.strip()} isn't a GSTIN, "
                   "so the sale is filed as B2C and the buyer gets no credit. Correct it on the customer, then "
                   "download again.", inv, inv.customer, link="customer")
 
@@ -849,13 +850,13 @@ def gstr1_portal_json(view, request):
             if pos == state_code(business) != cust_gstin[:2]:
                 # A counter sale to a dealer registered elsewhere (review of
                 # B-05): their credit for CGST + SGST charged here is refused.
-                issue("check", label, f"{inv.customer.name} is registered in another State and can't claim the "
+                issue("check", label, f"{inv.party_name} is registered in another State and can't claim the "
                       "CGST + SGST of a sale at the counter. If the goods were sent to them, make it IGST.", inv)
             continue
 
         table, inter, pos, downgraded = classify_b2c(business, inv)
         if downgraded:
-            issue("check", label, f"{inv.customer.name}'s State \"{inv.customer.state_name.strip()}\" isn't one the "
+            issue("check", label, f"{inv.party_name}'s State \"{inv.party_state.strip()}\" isn't one the "
                   "app knows, so the sale is filed as local. Correct the State on the customer.", inv, inv.customer,
                   link="customer")
 
@@ -901,7 +902,7 @@ def gstr1_portal_json(view, request):
     for inv in invoices:
         if not inv.invoice_number or not inv.invoice_date:
             continue
-        tab = hsn_agg[_hsn_tab(inv.customer)]
+        tab = hsn_agg[_hsn_tab(inv.party)]
         for li in inv.lineitem_set.all():
             hsn = (li.hsn_code or "").strip()
             service = _is_service(hsn)
