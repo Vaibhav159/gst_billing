@@ -33,6 +33,15 @@ def _tax_total(value):
         return Decimal("0")
 
 
+def _printed_total(value):
+    """The bill's total as read and reviewed, to the paisa, or None."""
+    try:
+        total = Decimal(str(value)).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        return None
+    return total if total.is_finite() and total > 0 else None
+
+
 def create_from_ai(request):
     """Create an invoice from AI-extracted data.
 
@@ -418,6 +427,13 @@ def create_from_ai(request):
         # the AI's `total_amount` was off.
         # A sale scanned from paper rounds to the rupee, as the paper does (B-42).
         invoice.round_off, invoice.total_amount = bill_total(invoice, running_total)
+        printed = _printed_total(invoice_data.get("total_amount"))
+        if type_of_invoice == INVOICE_TYPE_INWARD and printed is not None and abs(printed - running_total) <= 1:
+            # A purchase keeps its printed total, its rounding the round-off, as
+            # the inward form keeps it (A-40): a bill printed at Rs 5,73,800.00
+            # was stored at Rs 5,73,800.42. Past a rupee it's a misread, which
+            # the review shows beside the bill's own total.
+            invoice.round_off, invoice.total_amount = printed - running_total, printed
         invoice.save()
 
         # Inter-firm: also write the INWARD mirror for the buyer firm

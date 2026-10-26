@@ -131,6 +131,24 @@ GST_SLABS = (
 )
 
 
+def slab_names():
+    """The slabs as a person reads them: "0%, 0.1%, ... or 40%"."""
+    names = [f"{slab.normalize():f}%" for slab in GST_SLABS]
+    return f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def slab_rate(value):
+    """A rate of either shape as the slab fraction it means, read as
+    normalize_rate reads a stored one (0.25 is 0.25%, 1 is 1%, 0.03 and 3 are
+    3%), or None when it isn't a slab (A-28: a backup's "0.0300" mapped as a
+    percent came as 0.0003)."""
+    try:
+        rate = normalize_rate(value, assume="fraction")
+    except (ArithmeticError, ValueError, TypeError):
+        return None
+    return rate if rate.is_finite() and rate * 100 in GST_SLABS else None
+
+
 def _resolve_percent(value):
     """Return the percent this value must mean, or None if it is off-slab.
 

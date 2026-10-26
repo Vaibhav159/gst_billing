@@ -27,6 +27,21 @@ UNIT_CHOICES = (
     ("set", "Set"),
     ("dozen", "Dozen"),
 )
+# A unit as bills print it, as the app spells it (A-15): "1.150 Cts" of
+# diamond was stored as 1.150 gms. Each code is itself too.
+UNIT_ALIASES = {
+    **{code: code for code, _ in UNIT_CHOICES},
+    "gm": "gms", "gram": "gms", "grams": "gms", "grm": "gms", "grms": "gms",
+    "carat": "ct", "carats": "ct", "cts": "ct", "crt": "ct",
+    "no": "nos", "number": "nos", "numbers": "nos",
+    "pc": "pcs", "piece": "pcs", "pieces": "pcs",
+    "kgs": "kg", "kilogram": "kg", "kilograms": "kg",
+    "tolas": "tola", "pairs": "pair", "prs": "pair", "sets": "set", "doz": "dozen", "dzn": "dozen",
+    "gr": "gms", "units": "unit", "u": "unit", "ounce": "oz", "ounces": "oz", "ozs": "oz",
+    "meter": "mtr", "meters": "mtr", "metre": "mtr", "metres": "mtr",
+    "litre": "ltr", "litres": "ltr", "liter": "ltr", "liters": "ltr",
+}
+
 # Mass units only — a quantity in pcs/box/set has no gram equivalent, and
 # mapping them to 1 (as the original units draft did) would silently corrupt
 # any normalized weight report. ct is the metric carat; oz is the troy ounce

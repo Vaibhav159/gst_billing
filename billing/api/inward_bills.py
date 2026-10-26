@@ -132,7 +132,7 @@ class InwardBillListCreateView(APIView):
         # refused: "0.5" was stored as 50%, "0.125" (half of 0.25%) as 12.5%.
         # Checked before the supplier is resolved, so a refused bill creates
         # nothing.
-        rates, unrated = [], []
+        rates, unrated, figures = [], [], []
         for n, ln in enumerate(lines_in, start=1):
             try:
                 rate = normalize_rate(ln.get("gst_tax_rate"), "fraction")
@@ -141,10 +141,38 @@ class InwardBillListCreateView(APIView):
             if rate is None or not rate.is_finite() or rate * 100 not in GST_SLABS:
                 unrated.append(str(n))
             rates.append(rate)
+            # Typed text like "1,000" or "10.5g" was a 500, where the form's
+            # preview read 1 and 10.5 (review of G8): named, before anything
+            # is made.
+            line_figures = []
+            for field in ("quantity", "rate"):
+                raw = ln.get(field)
+                try:
+                    figure = Decimal(str(raw or "0"))
+                except (ArithmeticError, ValueError):
+                    figure = None
+                if figure is None or not figure.is_finite():
+                    return Response(
+                        {"error": f"Line {n}'s {field} '{raw}' isn't a number: type digits and a decimal point only."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                line_figures.append(figure)
+            figures.append(line_figures)
         if unrated:
             return Response(
                 {"error": f"Pick a GST rate from the slab list for line {', '.join(unrated)} "
                           "(0% if the bill charges no GST)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # The bill's printed total, if sent, read as the lines' figures are: "5,73,800" was a 500 (review of P2-G1, S7).
+        raw_total = request.data.get("bill_total")
+        try:
+            bill_total = Decimal(str(raw_total)) if raw_total not in (None, "") else None
+        except (ArithmeticError, ValueError):
+            bill_total = Decimal("NaN")
+        if bill_total is not None and not bill_total.is_finite():
+            return Response(
+                {"error": f"The bill's total '{raw_total}' isn't a number: type digits and a decimal point only."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -205,9 +233,7 @@ class InwardBillListCreateView(APIView):
         )
         intra = not is_interstate(business, supplier_for_rule)
         service_lines = []
-        for ln, gst_rate in zip(lines_in, rates, strict=True):
-            qty = Decimal(str(ln.get("quantity") or "0"))
-            price = Decimal(str(ln.get("rate") or "0"))
+        for ln, gst_rate, (qty, price) in zip(lines_in, rates, figures, strict=True):
             # Quantity x rate, never a taxable as sent: a script sent 1 x Rs 10,000 with a taxable of
             # Rs 97,086.41 and stored Rs 2,912.60 of credit (C-34, review of G7). The form sends none.
             taxable = qty * price
@@ -221,8 +247,6 @@ class InwardBillListCreateView(APIView):
                 "taxable": taxable,
                 "rate": gst_rate,
             })
-        bill_total = request.data.get("bill_total")
-        bill_total = Decimal(str(bill_total)) if bill_total not in (None, "") else None
         # The supplier's rounding is all a total may add: a script stored a
         # Rs 10,300 bill at Rs 99,999, ITC and all (C-34).
         computed, lines_total = compute_lines(service_lines, intra=intra)

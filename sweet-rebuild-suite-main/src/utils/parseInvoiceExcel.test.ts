@@ -57,6 +57,16 @@ describe("toImportReadyInvoices — Product master lookup", () => {
     };
   }
 
+  it("says whether a bill's total is the sheet's or worked out (review of P2-G1, I2)", () => {
+    // Worked out, the lines' sum went to the server as if printed, and a sheet's sale stayed at the paisa.
+    const products = [{ name: "GOLD ORNAMENTS", hsn_code: "711319", gst_tax_rate: 0.03 }];
+    const worked = toImportReadyInvoices(makeParsed([{ commodity: "GOLD ORNAMENTS", qty: 5, rate: 14000 }]), products)[0];
+    expect(worked.totalFromSheet).toBe(false);
+    const printed = toImportReadyInvoices(
+      makeParsed([{ commodity: "GOLD ORNAMENTS", qty: 5, rate: 14000, totalInvoiceValue: 72100 }]), products)[0];
+    expect(printed.totalFromSheet).toBe(true);
+  });
+
   it("computes taxable + tax + total when only Qty + Rate are present, looking up GST from Product master", () => {
     const parsed = makeParsed([{ commodity: "GOLD ORNAMENTS", qty: 5, rate: 14000 }]);
     const products = [{ name: "GOLD ORNAMENTS", hsn_code: "711319", gst_tax_rate: 0.03 }];

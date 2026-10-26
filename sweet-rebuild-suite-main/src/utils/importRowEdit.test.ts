@@ -158,3 +158,20 @@ describe("review of H9 — an edit sends the taxable value it made", () => {
     expect(after.items[0]).toMatchObject({ qty: 11, rate: 6000, taxable: 66000, amount: 67980 });
   });
 });
+
+describe("an edited row's total is worked out (review of P2-G1, N1)", () => {
+  it("says so, for the server to round a sale to the rupee as it does a sheet with no total", () => {
+    // Edited, a sheet's ₹10,300 became its lines' ₹10,300.40 and, still marked as the sheet's, stayed at the paisa.
+    const after = applyRowEdit({ ...invoice([line(10000)]), totalFromSheet: true }, { qty: 2, rate: 10000 });
+    expect(after.totalFromSheet).toBe(false);
+  });
+});
+
+describe("an edit that leaves the quantity and rate keeps the sheet's total (review of P2-G1, S-g)", () => {
+  it("so a purchase keeps its supplier's rounding when only its party or date changed", () => {
+    // Lines of ₹10,300.40, billed at the supplier's ₹10,300.
+    const before = { ...invoice([line(10000.39)]), total: 10300, totalFromSheet: true };
+    const after = applyRowEdit(before, { qty: 1, rate: 10000.39 });
+    expect([after.total, after.totalFromSheet]).toEqual([10300, true]);
+  });
+});

@@ -269,6 +269,33 @@ class InwardBillRateTest(BaseAPITestCase):
             "lines": json.dumps([ln]),
         })
 
+    def test_a_figure_that_isnt_a_number_is_named_and_creates_nothing(self):
+        # Typed text like "1,000" or "10.5g" was a 500, where the form's preview read 1 and 10.5 (review of G8).
+        for field, value in (("quantity", "1,000"), ("rate", "10.5g")):
+            with self.subTest(field=field):
+                line = {"product_name": "Cut & Polished Diamonds", "hsn_code": "710239", "quantity": "2",
+                        "rate": "500000", "unit": "ct", "gst_tax_rate": "0.0025", field: value}
+                r = self.client.post(reverse("inward-bill-list"), {
+                    "business_id": self.business.id, "supplier_name": "GEM HOUSE", "supplier_gstin": "22CCCCC0000C1Z5",
+                    "invoice_number": f"FIG-{field}", "invoice_date": "2026-05-05", "lines": json.dumps([line])})
+                self.assertEqual(r.status_code, 400, r.data)
+                self.assertEqual(r.data["error"], f"Line 1's {field} '{value}' isn't a number: "
+                                                  "type digits and a decimal point only.")
+        self.assertFalse(Customer.objects.filter(name="GEM HOUSE").exists())
+        self.assertFalse(Invoice.objects.filter(invoice_number__startswith="FIG-").exists())
+
+    def test_a_total_that_isnt_a_number_is_named_and_creates_nothing(self):
+        # "5,73,800" was a 500 (review of P2-G1, S7).
+        line = {"product_name": "Cut & Polished Diamonds", "hsn_code": "710239", "quantity": "2", "rate": "500000",
+                "unit": "ct", "gst_tax_rate": "0.0025"}
+        r = self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": "GEM HOUSE", "supplier_gstin": "22CCCCC0000C1Z5",
+            "invoice_number": "FIG-total", "invoice_date": "2026-05-05", "bill_total": "5,73,800",
+            "lines": json.dumps([line])})
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertEqual(r.data["error"], "The bill's total '5,73,800' isn't a number: type digits and a decimal point only.")
+        self.assertFalse(Customer.objects.filter(name="GEM HOUSE").exists())
+
     def test_every_rate_shape_is_stored_as_the_slab_it_means(self):
         # (what arrives, stored fraction, CGST on a 10,00,000 taxable line)
         cases = [

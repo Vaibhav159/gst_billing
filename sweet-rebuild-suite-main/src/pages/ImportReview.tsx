@@ -13,7 +13,7 @@ import { useToast } from "@/hooks/use-toast";
 import type { ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
-import { applyRowEdit } from "@/utils/importRowEdit";
+import { applyRowEdit, type EditableInvoice } from "@/utils/importRowEdit";
 
 interface LocationState {
   parsedInvoices: ImportReadyInvoice[];
@@ -356,16 +356,11 @@ export default function ImportReview() {
     inv.customerGST = editForm.gst;
     // Money math lives in utils/importRowEdit.ts, under test. Rebuilding it
     // here by hand is what produced A7: an unchanged save moved the total.
-    const recomputed = applyRowEdit(inv as any, {
+    // Every field it gives back, as ImportPage takes them: copied one by one, a new one was missed (review of P2-G1, N1).
+    Object.assign(inv, applyRowEdit(inv as unknown as EditableInvoice, {
       qty: parseFloat(editForm.qty) || 0,
       rate: parseFloat(editForm.rate) || 0,
-    });
-    inv.items = recomputed.items as typeof inv.items;
-    inv.subtotal = recomputed.subtotal;
-    inv.totalCGST = recomputed.totalCGST;
-    inv.totalSGST = recomputed.totalSGST;
-    inv.totalIGST = recomputed.totalIGST;
-    inv.total = recomputed.total;
+    }));
     setEditingIdx(null);
   };
 

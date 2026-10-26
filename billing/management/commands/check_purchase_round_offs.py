@@ -10,12 +10,14 @@ its taxable value, is let pass; anything else is listed, however small
 listed too: such a bill, or one whose extra is another charge rather than a
 second GST rate, is left as it is (re-review, R3-2).
 
-Read-only: it changes nothing. A listed bill is put right by deleting it and
-entering it again on Inward Bills, one line for each GST rate, before its
-year's credit closes: 30 November after the year ends (Sec 16(4)), so FY
-2025-26's on 30 November 2026. A line keyed onto the bill as it stands would
-count the other rate twice, as its round-off still holds that value
-(re-review, N2). A filed month is unlocked first.
+Read-only: it changes nothing. A listed bill is put right before its year's
+credit closes, 30 November after the year ends (Sec 16(4)), so FY 2025-26's
+on 30 November 2026: by importing its month's GSTR-2A file again, which now
+gives a bill the rates an earlier import left out (PR 2), or by deleting it
+and entering it again on Inward Bills, one line for each GST rate. A line
+keyed onto the bill as it stands would count the other rate twice, as its
+round-off still holds that value (re-review, N2). A filed month is unlocked
+first.
 
     python manage.py check_purchase_round_offs
     python manage.py check_purchase_round_offs --business 1 --from 2025-04-01
@@ -73,8 +75,9 @@ class Command(BaseCommand):
         self.stdout.write(self.style.WARNING(
             f"{len(past)} purchase(s) whose round-off is neither a rupee's rounding nor a 0.1% TCS. A GSTR-2A bill of "
             "more than one GST rate keeps its other rates' value here, and their input credit isn't recorded. Before "
-            "its credit closes, delete it and enter it again on Inward Bills, one line for each GST rate (unlock a filed "
-            "month first): a line added to it as it stands would count that value twice. If the extra on the "
+            "its credit closes, import its month's GSTR-2A file again (import_gstr2a --apply): it adds the rates left "
+            "out. Or delete it and enter it again on Inward Bills, one line for each GST rate. Unlock a filed month "
+            "first. A line added to the bill as it stands would count that value twice. If the extra on the "
             "supplier's bill is TCS or another charge, not a second GST rate, leave the bill as it is.\n"))
         for bill in past:
             mark = "  FILED" if (bill.business_id, bill.invoice_date.year, bill.invoice_date.month) in filed else ""

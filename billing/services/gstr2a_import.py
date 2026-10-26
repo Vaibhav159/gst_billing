@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
@@ -53,7 +53,9 @@ import pandas as pd
 from django.db import transaction
 
 from billing.api.inward_bills_service import find_duplicate
+from billing.cache import invalidate
 from billing.constants import INVOICE_TYPE_INWARD
+from billing.management.commands._repair import log_repair
 from billing.models import Business, Customer, Invoice, LineItem
 from billing.period_lock import locked_period_or_none
 
@@ -157,6 +159,10 @@ class ImportResult:
     # cash (3B 3.1(d) and 4(A)(3)), and a filed month is locked.
     skipped_reverse_charge: list[str] = field(default_factory=list)
     skipped_locked: list[str] = field(default_factory=list)
+    # Bills the import before this release booked with their first GST rate
+    # only, given the rates it left out (review of PR 1).
+    repaired_invoices: int = 0
+    repaired_detail: list[str] = field(default_factory=list)
 
 
 # ── parsing ────────────────────────────────────────────────────────────
@@ -202,6 +208,27 @@ def _extract_recipient_gstin(header_row_0: str) -> str:
 
     m = re.search(r"\b([0-9]{2}[A-Z0-9]{13})\b", header_row_0 or "")
     return m.group(1) if m else ""
+
+
+def _notes(notes: list[GSTR2ANote]) -> list[GSTR2ANote]:
+    """The note sheet's rows a note at a time. A note of two GST rates is two
+    rows, each with the note's whole value, as the invoice sheet gives a bill:
+    its second row cancelled another bill of that value from the supplier
+    (review of P2-G1, M1). Its taxable value and tax are its rows' sum: from its
+    first row only, a note that cancels no bill showed that rate's credit to
+    reverse (N2). A row with no note number stands alone."""
+    first, out = {}, []
+    for note in notes:
+        number = note.note_number if note.note_number.lower() not in ("", "nan", "none") else ""
+        key = (note.supplier_gstin, number, note.note_date, (note.note_type or "").strip().lower())
+        if number and key in first:
+            i = first[key]
+            out[i] = replace(out[i], taxable_value=out[i].taxable_value + note.taxable_value, igst=out[i].igst + note.igst,
+                             cgst=out[i].cgst + note.cgst, sgst=out[i].sgst + note.sgst)
+            continue
+        first[key] = len(out)
+        out.append(note)
+    return out
 
 
 def _match_credit_notes(
@@ -377,7 +404,7 @@ def preview_file(file_path_or_buffer, filename: str | None = None) -> FilePrevie
     # credit notes cancel out their invoices (skipped on import).
     # Unmatched / partial CNs are reported but not auto-applied.
     notes = _parse_note_sheet(xl)
-    cancelled_keys, partials = _match_credit_notes(rows, notes)
+    cancelled_keys, partials = _match_credit_notes(rows, _notes(notes))
 
     return FilePreview(
         filename=fname,
@@ -445,6 +472,80 @@ def _find_or_create_supplier(row: GSTR2ARow, dry_run: bool) -> tuple[Customer | 
     return cust, True
 
 
+def _bills(rows: list[GSTR2ARow]) -> list[list[GSTR2ARow]]:
+    """The file's rows a bill at a time. The portal gives a bill of two GST
+    rates as two rows, each with the bill's whole value: the import booked the
+    first and skipped the second as a duplicate of it, so that rate's input
+    credit was never recorded (review of PR 1)."""
+    bills: dict[tuple, list[GSTR2ARow]] = {}
+    for row in rows:
+        bills.setdefault((row.supplier_gstin, row.invoice_number, row.invoice_date), []).append(row)
+    return list(bills.values())
+
+
+def _amount(row: GSTR2ARow) -> Decimal:
+    """A rate row's lot: its taxable value and tax. The rest of the portal's
+    value (the supplier's rounding, TCS, cess) is the bill's round-off (B-42)."""
+    return row.taxable_value + row.cgst + row.sgst + row.igst
+
+
+def _lot(invoice: Invoice, cust: Customer, row: GSTR2ARow) -> LineItem:
+    return LineItem(
+        invoice=invoice,
+        customer=cust,
+        product_name=f"GSTR-2A import · {row.supplier_name[:80]}",
+        hsn_code="",  # 2A doesn't expose per-line HSN
+        gst_tax_rate=row.gst_tax_rate,
+        quantity=Decimal("1"),
+        rate=row.taxable_value,
+        cgst=row.cgst,
+        sgst=row.sgst,
+        igst=row.igst,
+        amount=_amount(row),  # tax-inclusive (matches app contract)
+        unit="lot",
+    )
+
+
+def _rates(rows: list[GSTR2ARow]) -> str:
+    return " and ".join(f"{(row.gst_tax_rate * 100).normalize():f}%" for row in rows)
+
+
+def _left_out(invoice: Invoice, rows: list[GSTR2ARow], value: Decimal) -> list[GSTR2ARow]:
+    """The rows of a bill the import before this release booked that it left
+    out: it kept the first rate's lot and the rest as the round-off (0046).
+    None unless the bill is still as that import left it: its lines all 2A
+    lots, each one of the file's rows, and its total the file's value. A bill
+    changed since is left to whoever changed it."""
+    total = Invoice.objects.nocache().filter(pk=invoice.pk).values_list("total_amount", flat=True).get()
+    if total != value:
+        return []
+    left = list(rows)
+    lines = list(LineItem.objects.nocache().filter(invoice=invoice))
+    for line in lines:
+        if not (line.unit == "lot" and line.quantity == 1 and line.product_name.startswith("GSTR-2A import")):
+            return []
+        match = next((row for row in left if (row.taxable_value, row.cgst, row.sgst, row.igst)
+                      == (line.rate, line.cgst, line.sgst, line.igst)), None)
+        if match is None:
+            return []
+        left.remove(match)
+    return left if lines else []
+
+
+def _why_kept(invoice: Invoice, rows: list[GSTR2ARow]) -> str:
+    """Why a bill the import before this release booked with fewer rates than
+    the file's wasn't given them: it changed since, or the supplier amended it
+    (S-d). Said, so it's put right before its credit closes (review of P2-G1,
+    S6); "" for any other duplicate."""
+    lots = LineItem.objects.nocache().filter(invoice=invoice, unit="lot",
+                                             product_name__startswith="GSTR-2A import").count()
+    if not lots or lots >= len(rows):
+        return ""
+    return (f": it has {lots} of the file's {len(rows)} GST rates and doesn't match the file: changed since an import "
+            "booked it, or amended by the supplier. Enter it again on Inward Bills, one line for each rate, before its "
+            "credit closes")
+
+
 def import_file(
     file_path_or_buffer,
     *,
@@ -484,7 +585,7 @@ def import_file(
     # doesn't claim "created 5" when the txn reverted them.
     pre_counters = (
         result.created_invoices, result.created_line_items,
-        result.created_suppliers, result.skipped_duplicates,
+        result.created_suppliers, result.skipped_duplicates, result.repaired_invoices,
     )
     # Surface partial credit notes regardless of dry-run/live — these
     # are informational, the import doesn't act on them either way.
@@ -496,8 +597,15 @@ def import_file(
 
     try:
       with transaction.atomic():
-        for row in preview.parsed_rows:
-            # Skip rows that a credit note fully cancelled. This is the
+        repaired = []
+        for rows in _bills(preview.parsed_rows):
+            row = rows[0]
+            # The bill's value, from whichever row gives it: some exports give
+            # it on one row only, and a blank one is none, not a second value;
+            # from the first row, a bill was stored at Rs 0 (review of P2-G1, S5).
+            values = sorted({r.invoice_value for r in rows if r.invoice_value})
+            value = values[0] if values else row.invoice_value
+            # Skip bills that a credit note fully cancelled. This is the
             # main behaviour change from v1 — previously these slipped
             # through as phantom invoices and had to be manually deleted.
             row_key = (row.supplier_gstin, row.invoice_number, row.invoice_date)
@@ -505,14 +613,14 @@ def import_file(
                 result.skipped_credit_noted += 1
                 result.skipped_detail.append(
                     f"  CN-cancelled {row.invoice_number} from {row.supplier_name} "
-                    f"({row.invoice_date}) ₹{row.invoice_value}"
+                    f"({row.invoice_date}) ₹{value}"
                 )
                 continue
 
-            if row.reverse_charge:
+            if any(r.reverse_charge for r in rows):
                 result.skipped_reverse_charge.append(
                     f"  RC {row.invoice_number} from {row.supplier_name} ({row.invoice_date}) "
-                    f"₹{row.invoice_value}: reverse charge, credit only once the tax is paid"
+                    f"₹{value}: reverse charge, credit only once the tax is paid"
                 )
                 continue
             if locked_period_or_none(business_id, row.invoice_date):
@@ -521,6 +629,20 @@ def import_file(
                     "its month is filed; unlock it on the GST page to import"
                 )
                 continue
+            if len(values) > 1:
+                result.errors.append(
+                    f"Invoice {row.invoice_number} from {row.supplier_name} ({row.invoice_date}): the file gives it "
+                    f"two values (₹{values[0]} and ₹{values[-1]}), one on each rate's row. Check the file: it wasn't booked."
+                )
+                continue
+            if not values:
+                # Booked at Rs 0, its round-off minus its lines (review of P2-G1, S-c).
+                result.errors.append(
+                    f"Invoice {row.invoice_number} from {row.supplier_name} ({row.invoice_date}): the file gives it "
+                    "no value. Check the file: it wasn't booked."
+                )
+                continue
+            not_filed = not all(r.filed_3b for r in rows)
 
             cust, was_created = _find_or_create_supplier(row, dry_run=dry_run)
             if dry_run and was_created:
@@ -532,11 +654,11 @@ def import_file(
                 # for a preview.
                 result.created_invoices += 1
                 result.created_detail.append(
-                    f"  WOULD CREATE supplier '{row.supplier_name}' ({row.supplier_gstin}) + invoice {row.invoice_number} {row.invoice_date} ₹{row.invoice_value}"
+                    f"  WOULD CREATE supplier '{row.supplier_name}' ({row.supplier_gstin}) + invoice {row.invoice_number} {row.invoice_date} ₹{value}"
                 )
-                if not row.filed_3b:
+                if not_filed:
                     result.not_filed_warnings.append(
-                        f"  ! 3B-not-filed: {row.invoice_number} from {row.supplier_name} ₹{row.invoice_value}"
+                        f"  ! 3B-not-filed: {row.invoice_number} from {row.supplier_name} ₹{value}"
                     )
                 continue
             if cust is None:
@@ -549,28 +671,52 @@ def import_file(
                 result.created_suppliers += 1
             # The one inward rule (M28): the same bill entered on the inward
             # form as "SJ-101" is this file's "SJ/101".
-            if find_duplicate(business_id, row.invoice_number, cust, row.invoice_date):
+            existing = find_duplicate(business_id, row.invoice_number, cust, row.invoice_date)
+            if existing:
+                left_out = _left_out(existing, rows, value)
+                if left_out:
+                    # Booked before this release with its first rate only: the
+                    # rest of its value sat in the round-off as "Other charges".
+                    # Its total stands; the rates come out of the round-off.
+                    result.repaired_invoices += 1
+                    verb = "WOULD ADD" if dry_run else "+ added"
+                    result.repaired_detail.append(
+                        f"  {verb} the {_rates(left_out)} rate to {row.invoice_number} from {cust.name} "
+                        f"({row.invoice_date}) ₹{sum(_amount(r) for r in left_out)}"
+                    )
+                    if not_filed:
+                        result.not_filed_warnings.append(
+                            f"  ! 3B-not-filed: {row.invoice_number} from {cust.name} ₹{value}"
+                        )
+                    if not dry_run:
+                        # The bill's own supplier: the record matched by the file's
+                        # GSTIN may be another (review of P2-G1, M7).
+                        LineItem.objects.bulk_create([_lot(existing, existing.customer, r) for r in left_out])
+                        Invoice.objects.filter(pk=existing.pk).update(
+                            round_off=value - sum(_amount(r) for r in rows))
+                        repaired.append(existing.pk)
+                        result.created_line_items += len(left_out)
+                    continue
                 result.skipped_duplicates += 1
                 result.skipped_detail.append(
-                    f"  DUP {row.invoice_number} from {cust.name} ({row.invoice_date}) ₹{row.invoice_value}"
+                    f"  DUP {row.invoice_number} from {cust.name} ({row.invoice_date}) ₹{value}{_why_kept(existing, rows)}"
                 )
                 continue
 
             if dry_run:
                 result.created_invoices += 1
                 result.created_detail.append(
-                    f"  WOULD CREATE invoice {row.invoice_number} from {cust.name} ({row.invoice_date}) ₹{row.invoice_value}"
+                    f"  WOULD CREATE invoice {row.invoice_number} from {cust.name} ({row.invoice_date}) ₹{value}"
                 )
-                if not row.filed_3b:
+                if not_filed:
                     result.not_filed_warnings.append(
-                        f"  ! 3B-not-filed: {row.invoice_number} from {cust.name} ₹{row.invoice_value}"
+                        f"  ! 3B-not-filed: {row.invoice_number} from {cust.name} ₹{value}"
                     )
                 continue
 
-            # Real write — invoice + one synthetic line item. The line is its
+            # Real write — the invoice and a lot for each GST rate: each its
             # taxable value and tax; whatever else the portal's value holds (the
-            # supplier's rounding, TCS, cess) is the bill's round-off, as given (B-42).
-            amount = row.taxable_value + row.cgst + row.sgst + row.igst
+            # supplier's rounding, TCS, cess) is the bill's round-off (B-42).
             invoice = Invoice.objects.create(
                 business_id=business_id,
                 customer=cust,
@@ -578,33 +724,24 @@ def import_file(
                 invoice_date=row.invoice_date,
                 type_of_invoice=INVOICE_TYPE_INWARD,
                 # bulk_create below skips the resync signal, so this stored
-                # total IS the final value: the line amount and the round-off.
-                total_amount=row.invoice_value,
-                round_off=row.invoice_value - amount,
+                # total IS the final value: the lots' amounts and the round-off.
+                total_amount=value,
+                round_off=value - sum(_amount(r) for r in rows),
             )
-            LineItem.objects.bulk_create([LineItem(
-                invoice=invoice,
-                customer=cust,
-                product_name=f"GSTR-2A import · {row.supplier_name[:80]}",
-                hsn_code="",  # 2A doesn't expose per-line HSN
-                gst_tax_rate=row.gst_tax_rate,
-                quantity=Decimal("1"),
-                rate=row.taxable_value,
-                cgst=row.cgst,
-                sgst=row.sgst,
-                igst=row.igst,
-                amount=amount,  # tax-inclusive (matches app contract)
-                unit="lot",
-            )])
+            LineItem.objects.bulk_create([_lot(invoice, cust, r) for r in rows])
             result.created_invoices += 1
-            result.created_line_items += 1
+            result.created_line_items += len(rows)
             result.created_detail.append(
-                f"  + {row.invoice_number} from {cust.name} ({row.invoice_date}) ₹{row.invoice_value}"
+                f"  + {row.invoice_number} from {cust.name} ({row.invoice_date}) ₹{value}"
             )
-            if not row.filed_3b:
+            if not_filed:
                 result.not_filed_warnings.append(
-                    f"  ! 3B-not-filed: {row.invoice_number} from {cust.name} ₹{row.invoice_value}"
+                    f"  ! 3B-not-filed: {row.invoice_number} from {cust.name} ₹{value}"
                 )
+
+        if repaired:
+            log_repair("import_gstr2a", "invoice", f"gave {len(repaired)} bill(s) the GST rates the import before "
+                       "this release left out", invoices=repaired)
 
         if dry_run:
             # Inside the atomic() block — mark for rollback on exit.
@@ -614,9 +751,14 @@ def import_file(
         # claim work that no longer exists in the DB. created_detail
         # is left intact (it's documentary — shows what was attempted).
         (result.created_invoices, result.created_line_items,
-         result.created_suppliers, result.skipped_duplicates) = pre_counters
+         result.created_suppliers, result.skipped_duplicates, result.repaired_invoices) = pre_counters
         result.errors.append(f"Transaction rolled back (file reverted): {e!s}")
         logger.exception("GSTR-2A import failed for %s", fname)
+    else:
+        # bulk_create and update() pass cacheops by, so a bill's page showed it
+        # without the lots it was given (review of PR 1, M1).
+        if not dry_run and (result.created_invoices or result.repaired_invoices):
+            invalidate(Invoice, LineItem)
 
     return result
 

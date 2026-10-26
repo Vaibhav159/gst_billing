@@ -68,7 +68,10 @@ export function percentToRate(
     percent = v > 1 || assume === "percent" ? v : v * 100;
   }
   const factor = 10 ** STORED_DP;
-  return Math.round((percent / 100) * factor) / factor;
+  const rounded = Math.round((percent / 100) * factor) / factor;
+  // Never a rate to 0%: a damaged backup's 0.0003% rounded to the 0% slab, and its products were saved at 0% GST
+  // (review of P2-G1, M6). Unrounded, the server refuses it. A rate within rounding of another slab is that slab (S-a).
+  return rounded === 0 && percent !== 0 ? percent / 100 : rounded;
 }
 
 /** The stored fraction (0.0025) -> the percent people read (0.25). */

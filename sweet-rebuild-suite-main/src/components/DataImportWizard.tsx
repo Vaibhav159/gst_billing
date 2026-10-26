@@ -6,6 +6,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useCustomers, useProducts, useBusinesses, generateId } from "@/hooks/useDataStore";
 import { motion, AnimatePresence } from "framer-motion";
 import { todayLocal } from "@/utils/localDate";
+import { findHeader } from "@/utils/importHeaders";
 
 type ImportStep = "upload" | "preview" | "mapping" | "result";
 type ImportEntity = "customers" | "products" | "businesses";
@@ -19,7 +20,7 @@ interface ParsedRow {
   [key: string]: string;
 }
 
-const entityColumns: Record<ImportEntity, { key: string; label: string; required: boolean }[]> = {
+const entityColumns: Record<ImportEntity, { key: string; label: string; required: boolean; aliases?: string[] }[]> = {
   customers: [
     { key: "name", label: "Name", required: true },
     { key: "gst", label: "GST Number", required: false },
@@ -31,8 +32,9 @@ const entityColumns: Record<ImportEntity, { key: string; label: string; required
   ],
   products: [
     { key: "name", label: "Product Name", required: true },
-    { key: "hsn", label: "HSN Code", required: true },
-    { key: "gstRate", label: "GST Rate (%)", required: true },
+    // As the app's own backup names them (A-28).
+    { key: "hsn", label: "HSN Code", required: true, aliases: ["hsn_code"] },
+    { key: "gstRate", label: "GST Rate (%)", required: true, aliases: ["gst_tax_rate"] },
     { key: "description", label: "Description", required: false },
   ],
   businesses: [
@@ -132,7 +134,7 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
           // Auto-map matching columns
           const autoMap: Record<string, string> = {};
           columns.forEach((col) => {
-            const match = headers.find((h) => h.toLowerCase().replace(/[^a-z]/g, "") === col.key.toLowerCase() || h.toLowerCase().includes(col.label.toLowerCase()));
+            const match = findHeader(headers, col, (h) => h.toLowerCase().replace(/[^a-z]/g, "") === col.key.toLowerCase() || h.toLowerCase().includes(col.label.toLowerCase()));
             if (match) autoMap[col.key] = match;
           });
           setMapping(autoMap);
@@ -151,7 +153,7 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
     // Auto-map
     const autoMap: Record<string, string> = {};
     columns.forEach((col) => {
-      const match = headers.find((h) =>
+      const match = findHeader(headers, col, (h) =>
         h.toLowerCase().replace(/[^a-z0-9]/g, "").includes(col.key.toLowerCase()) ||
         h.toLowerCase().includes(col.label.toLowerCase().replace(/[^a-z0-9]/g, ""))
       );

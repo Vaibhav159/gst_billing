@@ -16,7 +16,7 @@ from google.genai import types
 
 from billing.period_lock import assert_period_unlocked
 from billing.services.line_items import build_line_items, rate_for_product
-from billing.tax_rules import bill_total, clean_gstin, gstin_problem, normalize_rate
+from billing.tax_rules import bill_total, clean_gstin, gstin_problem, normalize_rate, slab_names, slab_rate
 
 GEMINI_TIMEOUT_MS = 45_000  # extraction of a 10MB photo takes ~10-20s; 45s is generous
 
@@ -331,6 +331,14 @@ def process_product_csv(file_content: bytes) -> dict[str, int | list[str]]:
                             )
                     else:
                         gst_tax_rate = 0.03  # Default to 3%
+                    # A slab, as the API takes one (review of P2-G1, I3): off it,
+                    # 0.0003, 0.3 and "7%" were saved at 0.03%, 30% and 7%.
+                    if slab_rate(gst_tax_rate) is None:
+                        raw = row.get("gst_tax_rate")
+                        result["errors"].append(
+                            f"Product '{product_name}': its GST rate '{raw}' isn't a GST slab ({slab_names()}). Row skipped."
+                        )
+                        continue
 
                     product = Product.objects.create(
                         name=product_name,
@@ -576,8 +584,14 @@ def process_invoice_csv(
         with transaction.atomic():
             # One catalog read for the whole file (Product.name is unique) —
             # the old per-line helper SELECTed the product and the invoice
-            # again for every row.
-            products_by_name = {p.name: p for p in Product.objects.all()}
+            # again for every row. The exact name first, then case-blind, as
+            # bulk import finds one: "diamond" for "Diamond" took grams and the
+            # default HSN and rate (review of P2-G1, N4).
+            products = list(Product.objects.order_by("name"))
+            products_by_name = {p.name: p for p in products}
+            products_by_lower = {}
+            for p in products:
+                products_by_lower.setdefault(p.name.lower(), p)
             for invoice_number, data in invoice_data.items():
                 invoice_info = data["invoice_info"]
                 line_items_data = data["line_items"]
@@ -620,7 +634,8 @@ def process_invoice_csv(
                 new_total = Decimal("0")
                 for item_data in line_items_data:
                     try:
-                        product = products_by_name.get(item_data["product_name"])
+                        name = str(item_data["product_name"] or "")
+                        product = products_by_name.get(name) or products_by_lower.get(name.lower())
                         # The row's own rate and HSN first, the product master
                         # only for what the row leaves blank: a 0.0025 diamond
                         # not in the master was booked at 3% under 711319 (M27).
@@ -634,6 +649,8 @@ def process_invoice_csv(
                                 "hsn_code": _csv_cell(item_data.get("hsn_code"))
                                 or (product.hsn_code if product else HSN_CODE),
                                 "gst_tax_rate": _csv_rate(row_rate) if row_rate else rate_for_product(product),
+                                # Its product's, as held here: looked up again, a query a line (review of P2-G1, M5).
+                                "unit": product.default_unit if product else "gms",
                             }],
                             source="csv",
                         )
@@ -1011,7 +1028,9 @@ class AIInvoiceProcessor:
         return f"""Extract structured data from this Indian GST invoice image.
 
 Rules:
-1. Extract EVERY visible line item — do not summarise or skip.
+1. Extract EVERY visible line item — do not summarise or skip. Never a
+   row of tax (CGST, SGST, IGST, cess), round-off or total: those go in
+   cgst_total, sgst_total, igst_total and total_amount.
 2. NORMALIZE jewellery product names to clean category strings:
      - Anything gold (gold ornament, gold bullion, semi-finished gold,
        22ct/20ct/24ct/18ct gold, BIS hallmarked gold, etc.)
@@ -1026,7 +1045,9 @@ Rules:
    descriptors (semi-finished/rough/polished/hallmarked), part/SKU
    codes. HSN code + GST rate already tell us the material breakdown
    — the product_name field is for human-readable category.
-3. Convert tax percentages to decimals: 3% → 0.03, 18% → 0.18.
+3. `gst_tax_rate` is each line's FULL GST rate: CGST and SGST together,
+   or IGST. A bill showing CGST 1.5% and SGST 1.5% is 0.03, not 0.015.
+   Convert percentages to decimals: 3% → 0.03, 18% → 0.18.
 4. Convert dates from DD/MM/YYYY (or DD-MM-YYYY) to YYYY-MM-DD.
 5. Transliterate Devanagari/Hindi names to English Roman script
    (e.g. "अमरकान्त दार्शन मुस्काना" → "Amarakant Darshan Muskana").
@@ -1045,9 +1066,11 @@ Rules:
    (the one that is NOT our business; usually equals seller_name on
    a purchase invoice, or buyer_name on a sale invoice).
 8. `amount` for each line is the tax-inclusive line subtotal as shown
-   on the invoice. If only rate × quantity is given, compute it.
-9. `total_amount` = sum(line_items.amount) + cgst_total + sgst_total
-   + igst_total.
+   on the invoice. If only rate × quantity is given, compute it. `unit`
+   for each line is its unit as printed (gms, ct, nos, pcs, kg), or null
+   if the bill shows none.
+9. `total_amount` is the bill's grand total as printed, its round-off
+   included.
 10. Use null for any field genuinely absent from the invoice — do not
     guess or fabricate values."""
 
@@ -1066,6 +1089,7 @@ Rules:
                 "hsn_code": types.Schema(type=types.Type.STRING, nullable=True),
                 "gst_tax_rate": types.Schema(type=types.Type.NUMBER),
                 "amount": types.Schema(type=types.Type.NUMBER, nullable=True),
+                "unit": types.Schema(type=types.Type.STRING, nullable=True),
             },
             required=["product_name", "quantity", "rate", "gst_tax_rate"],
         )
@@ -1190,8 +1214,14 @@ Rules:
         def _s(v):
             return (v or "").strip() if isinstance(v, str) else (v or "")
 
-        line_items = []
+        line_items, left_out = [], []
         for item in data.get("line_items") or []:
+            # Text, whatever came: a number crashed the rule, and the read was a 500 (review of P2-G1, S3).
+            name = str(item.get("product_name") or "").strip()
+            # Its spaces collapsed for the rule, which tried every split of a long run (review of P2-G1, N7).
+            if _NOT_GOODS.match(" ".join(name.split())):
+                left_out.append(name)
+                continue
             qty = _f(item.get("quantity"))
             rate = _f(item.get("rate"))
             amount = _f(item.get("amount"))
@@ -1201,7 +1231,7 @@ Rules:
                 amount = qty * rate
             line_items.append(
                 {
-                    "product_name": _s(item.get("product_name")),
+                    "product_name": name,
                     "quantity": qty,
                     "rate": rate,
                     "hsn_code": _s(item.get("hsn_code")),
@@ -1210,8 +1240,12 @@ Rules:
                     # purchase books 0 (C1); sales keep their own default.
                     "gst_tax_rate": _f(item.get("gst_tax_rate"), None),
                     "amount": amount,
+                    # As printed; the line builder spells it the app's way (A-15).
+                    "unit": _s(item.get("unit")),
                 }
             )
+
+        _full_rates(line_items, _f(data.get("cgst_total")), _f(data.get("sgst_total")), _f(data.get("igst_total")))
 
         return {
             # GSTINs emitted in upper case — GST format is uppercase and
@@ -1228,11 +1262,62 @@ Rules:
             "customer_pan_number": _s(data.get("customer_pan_number")),
             "customer_mobile_number": _s(data.get("customer_mobile_number")),
             "line_items": line_items,
+            # The rows left out as the bill's tax, rounding or total, for the review to say (A-06).
+            "left_out": left_out,
             "total_amount": _f(data.get("total_amount")),
             "cgst_total": _f(data.get("cgst_total")),
             "sgst_total": _f(data.get("sgst_total")),
             "igst_total": _f(data.get("igst_total")),
         }
+
+
+# A line that is the bill's tax, rounding or total row, not goods (A-06): bill
+# #26's "CGST" and "SGST" rows were read as goods and tripled it. Only a whole
+# name, and "round" only as a rounding: "Totally Gold Ring" and a "Round 1.01"
+# diamond are goods (review of P2-G1, M3). Its words as bills print them:
+# "C.G.S.T.", "SGST Amt", "TCS", "Invoice Total", "Integrated GST", "TDS" (S-b).
+_NOT_GOODS = re.compile(
+    r"^(?:(?:add|less|output|input|rs\.?|₹)\s*:?\s*)?"
+    r"(?:(?:(?:c|s|u\.?t|i)\.?)?g\.?s\.?t\.?|(?:compensation\s+)?cess|t[cd]s|(?:central|state|integrated|ut)\s+(?:tax|gst)"
+    r"|(?:total\s+)?tax(?:es)?(?:\s+total)?|round(?:ed)?[\s-]*off|rounding(?:[\s-]*off)?"
+    r"|(?:sub|grand|net|invoice)?\s*total(?:\s+(?:amount|gst|tax|value|invoice)){0,2}|net\s+amount|taxable\s+value)"
+    # No optional "." on a word here: the class takes it, and "Rs." read as
+    # "rs." or as "rs" then "." doubled the time at each repeat (review of
+    # P2-G1, N6).
+    r"(?:[\s@:%\d.,()/+\-₹]|rs|output|input|amount|amt)*$",
+    re.IGNORECASE,
+)
+
+
+def _full_rates(lines, cgst_total, sgst_total, igst_total):
+    """A line's rate read as its CGST or SGST alone (A-01, Critical): a gold
+    bill showing "CGST 1.5% + SGST 1.5%" was read as 0.015 and booked half its
+    3% credit, and 1.5% is itself a slab, so the rate check let it pass.
+
+    Where every line has a rate, the bill shows CGST and SGST alike (no IGST),
+    the lines' tax at their rates (each read through the slab list, so 1.5 is
+    1.5%) is half of it to the rupee, and each rate doubled is a slab, the
+    rates are doubled. Anything else is left as read, for the review to show
+    beside the bill's own tax: a real 1.5% line beside half-read gold, half
+    the pair unread, a bill too small to tell (review of P2-G1, M2)."""
+    from billing.tax_rules import GST_SLABS, normalize_rate
+
+    if igst_total or cgst_total <= 0 or sgst_total <= 0 or abs(cgst_total - sgst_total) > 1:
+        return
+    if not lines or any(li["gst_tax_rate"] is None for li in lines):
+        return
+    try:
+        rates = [normalize_rate(li["gst_tax_rate"], assume="fraction") for li in lines]
+    except (ArithmeticError, ValueError, TypeError):
+        return
+    shown = cgst_total + sgst_total
+    read = sum(li["quantity"] * li["rate"] * float(rate) for li, rate in zip(lines, rates, strict=True))
+    if abs(read - shown) <= 1 or abs(2 * read - shown) > 1:
+        return
+    doubled = [rate * 2 for rate in rates]
+    if all(d * 100 in GST_SLABS for d in doubled):
+        for li, d in zip(lines, doubled, strict=True):
+            li["gst_tax_rate"] = float(d)
 
 
 class AIInvoiceProcessingError(Exception):

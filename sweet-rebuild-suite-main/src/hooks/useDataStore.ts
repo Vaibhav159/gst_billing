@@ -5,7 +5,7 @@ import { logger } from "@/utils/logger";
 import { formatApiError } from "@/utils/apiError";
 
 import { Invoice, Product } from "@/utils/mockData";
-import { rateToPercent, lineItemToStoredRate } from "@/utils/gstRate";
+import { rateToPercent, lineItemToStoredRate, percentToRate } from "@/utils/gstRate";
 import { fyBounds, fyMonthBounds } from "@/utils/localDate";
 import { halveTax, lineTaxable, round2 } from "@/utils/money";
 // Re-exported: several pages import { Invoice } from this module because it
@@ -661,7 +661,8 @@ export function useProducts(fy?: string, businessId?: string, enabled = true) {
   }, [items]);
 
   const create = async (data: Partial<Product>) => {
-    const payload: any = { ...data, hsn_code: data.hsn, gst_tax_rate: (data.gstRate || 0) / 100 };
+    // Through the slab list: a backup's "0.0300", mapped onto the import's percent column, went in at 0.03% (A-28).
+    const payload: Record<string, unknown> = { ...data, hsn_code: data.hsn, gst_tax_rate: percentToRate(data.gstRate || 0) };
     if (payload.defaultUnit !== undefined) { payload.default_unit = payload.defaultUnit; delete payload.defaultUnit; }
     const res = await api.post<any>("products/", payload);
     setItems((prev) => [...prev, mapDjangoProduct(res.data)]);
@@ -671,7 +672,7 @@ export function useProducts(fy?: string, businessId?: string, enabled = true) {
   const update = async (id: string | number, updates: Partial<Product>) => {
     const payload = { ...updates };
     if (payload.hsn !== undefined) { (payload as any).hsn_code = payload.hsn; delete payload.hsn; }
-    if (payload.gstRate !== undefined) { (payload as any).gst_tax_rate = payload.gstRate / 100; delete payload.gstRate; }
+    if (payload.gstRate !== undefined) { (payload as Record<string, unknown>).gst_tax_rate = percentToRate(payload.gstRate); delete payload.gstRate; }
     if (payload.defaultUnit !== undefined) { (payload as any).default_unit = payload.defaultUnit; delete payload.defaultUnit; }
     
     const res = await api.patch<any>(`products/${id}/`, payload);

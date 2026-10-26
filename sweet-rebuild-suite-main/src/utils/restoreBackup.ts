@@ -129,13 +129,23 @@ export async function restoreBackup(
   const haveProd = await existingNames(api, "products/");
   for (const pr of data.products || []) {
     if (!pr?.name || haveProd.has(lower(pr.name))) continue;
-    await api.post("products/", {
-      name: pr.name, hsn_code: pr.hsn || pr.hsn_code || "",
-      gst_tax_rate: pr.gst_tax_rate != null ? pr.gst_tax_rate : percentToRate(pr.gstRate ?? 0, "percent"),
-      description: pr.description || "",
-      // The unit a new line starts in (D-05); a backup without one leaves the server's default.
-      ...(pr.default_unit || pr.defaultUnit ? { default_unit: pr.default_unit || pr.defaultUnit } : {}),
-    });
+    try {
+      await api.post("products/", {
+        // The rate as stored: the server reads an old 0.25 or 1 as its slab, as the app does, and refuses a rate off
+        // the list (A-28).
+        name: pr.name, hsn_code: pr.hsn || pr.hsn_code || "",
+        gst_tax_rate: pr.gst_tax_rate != null ? pr.gst_tax_rate : percentToRate(pr.gstRate ?? 0, "percent"),
+        description: pr.description || "",
+        // The unit a new line starts in (D-05); a backup without one leaves the server's default.
+        ...(pr.default_unit || pr.defaultUnit ? { default_unit: pr.default_unit || pr.defaultUnit } : {}),
+      });
+    } catch (e) {
+      // A product the server refuses is left out and said, the rest still restored, as a firm is: thrown, no customer
+      // or bill came back (review of P2-G1, I1).
+      if ((e as { response?: { status?: number } })?.response?.status !== 400) throw e;
+      report.skipped.push(`${pr.name}: ${formatApiError(e)}`);
+      continue;
+    }
     report.products++;
   }
 
