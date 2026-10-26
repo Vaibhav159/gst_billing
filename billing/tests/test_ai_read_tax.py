@@ -170,3 +170,13 @@ class ReadUnitTest(SimpleTestCase):
 
     def test_the_prompt_asks_for_it(self):
         self.assertIn("`unit` for each line is its unit as printed", prompt())
+
+
+class ReadGstinTest(SimpleTestCase):
+    def test_a_gstin_read_with_spaces_is_read_without_them(self):
+        # "08WWUF P9975S1ZN": the firm wasn't found, and the party's was refused at create (review of P2-G2, S6).
+        out = AIInvoiceProcessor._convert_to_dict({"line_items": [], "buyer_gst_number": "08wwuf p9975s1zn",
+                                                   "seller_gst_number": " 08JAIPU 0000B1Z4", "customer_gst_number": "08JAIPU 0000 B1Z4"})
+        self.assertEqual((out["buyer_gst_number"], out["seller_gst_number"], out["customer_gst_number"]),
+                         ("08WWUFP9975S1ZN", "08JAIPU0000B1Z4", "08JAIPU0000B1Z4"))
+

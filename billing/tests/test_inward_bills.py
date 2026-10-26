@@ -492,3 +492,85 @@ class SuppliersMoneyStandsTest(BaseAPITestCase):
         li = Invoice.objects.get(invoice_number="W4-1").lineitem_set.get()
         self.assertEqual(li.amount - li.cgst - li.sgst - li.igst, D("62294.96"))
         self.assertEqual(li.quantity, D("10.124"))
+
+
+class InwardBillOwnFirmTest(BaseAPITestCase):
+    """The review of P2-G2 (M6). Inward Bills, AI import's twin, booked the firm as its own supplier, called its own
+    GSTIN read with a space "doesn't match this firm", and pre-filled the firm as the supplier from the customer
+    fields."""
+
+    def _extract(self, **fake):
+        f = SimpleUploadedFile("b.jpg", b"x", content_type="image/jpeg")
+        read = {"invoice_number": "J-5", "invoice_date": "2026-05-05", "line_items": [], **fake}
+        with patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image", return_value=read):
+            return self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
+
+    def test_the_firms_own_gstin_as_the_supplier_is_refused(self):
+        resp = self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": self.business.name, "supplier_gstin": self.business.gst_number,
+            "invoice_number": "OWN-1", "invoice_date": "2026-05-05",
+            "lines": json.dumps([{"product_name": "Silver", "hsn_code": "711319", "quantity": "1", "rate": "10000",
+                                  "gst_tax_rate": "0.03", "unit": "gms"}])})
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn("itself", str(resp.data))
+        self.assertFalse(Invoice.objects.filter(invoice_number="OWN-1").exists())
+
+    def test_the_firms_gstin_read_with_a_space_is_the_firms(self):
+        g = self.business.gst_number
+        resp = self._extract(buyer_gst_number=f"{g[:7]} {g[7:]}", buyer_name="", seller_gst_number="27AABCR1718E1ZP",
+                             seller_name="ACME SUPPLIES")
+        self.assertFalse(resp.data["warnings"]["gstin_mismatch"])
+
+    def test_the_firms_misread_gstin_beside_its_name_is_the_firms(self):
+        resp = self._extract(buyer_gst_number=self.business.gst_number[:14], buyer_name=f"M/s {self.business.name}",
+                             seller_gst_number="27AABCR1718E1ZP", seller_name="ACME SUPPLIES")
+        self.assertFalse(resp.data["warnings"]["gstin_mismatch"])
+
+    def test_a_bill_to_another_gstin_is_still_flagged(self):
+        resp = self._extract(buyer_gst_number="27AABCR1718E1ZP", buyer_name=self.business.name,
+                             seller_gst_number="", seller_name="SOMEONE")
+        self.assertTrue(resp.data["warnings"]["gstin_mismatch"])
+
+    def test_the_firm_read_into_the_customer_fields_isnt_the_supplier(self):
+        resp = self._extract(customer_name=self.business.name, customer_gst_number=self.business.gst_number)
+        self.assertEqual((resp.data["supplier"]["name"], resp.data["supplier"]["gstin"]), ("", ""))
+
+    def _create(self, number, name, gstin=""):
+        return self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": name, "supplier_gstin": gstin,
+            "invoice_number": number, "invoice_date": "2026-05-05",
+            "lines": json.dumps([{"product_name": "Silver", "hsn_code": "711319", "quantity": "1", "rate": "10000",
+                                  "gst_tax_rate": "0", "unit": "gms"}])})
+
+    def test_a_supplier_named_as_the_firm_with_no_gstin_is_refused(self):
+        # R6: the mirror's record of the firm was found, and the firm booked as its own supplier (re-review, S-d).
+        Customer.objects.create(workspace_id=1, name=self.business.name, gst_number=self.business.gst_number)
+        for number, name in (("OWN-2", self.business.name), ("OWN-3", f"M/s {self.business.name}")):
+            resp = self._create(number, name)
+            self.assertEqual(resp.status_code, 400, resp.data)
+            self.assertIn("itself", str(resp.data))
+        self.assertFalse(Invoice.objects.filter(invoice_number__startswith="OWN-").exists())
+
+    def test_a_supplier_on_file_under_the_firms_gstin_is_refused_whatever_its_name(self):
+        # The mirror's record of the firm from before a rename (S-d).
+        old = Customer.objects.create(workspace_id=1, name="OLD FIRM NAME", gst_number=self.business.gst_number)
+        resp = self._create("OWN-4", "OLD FIRM NAME")
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn("itself", str(resp.data))
+        self.assertFalse(Invoice.objects.filter(invoice_number="OWN-4").exists())
+        # Refused, the firm isn't left among its own suppliers (re-review of P2-G2, N5).
+        self.assertNotIn(self.business, old.businesses.all())
+
+    def test_a_supplier_named_as_the_firm_under_a_misread_gstin_is_refused(self):
+        # A new supplier named as the firm would have been created under the misread GSTIN, with credit (N6).
+        g = self.business.gst_number
+        resp = self._create("OWN-5", f"M/s {self.business.name}", gstin=g[:14] + ("Z" if g[14] != "Z" else "Y"))
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn("itself", str(resp.data))
+
+    def test_the_customer_fields_are_the_supplier_not_the_buyer(self):
+        # The prompt's rule 7: flagged "doesn't match this firm" for the supplier's own GSTIN (re-review, S-f).
+        resp = self._extract(customer_name="ACME SUPPLIES", customer_gst_number="27AABCR1718E1ZP")
+        self.assertFalse(resp.data["warnings"]["gstin_mismatch"])
+        self.assertEqual(resp.data["supplier"]["gstin"], "27AABCR1718E1ZP")
+

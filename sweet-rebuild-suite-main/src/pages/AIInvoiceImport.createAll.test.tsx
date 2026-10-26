@@ -13,7 +13,7 @@ import AIInvoiceImport from "./AIInvoiceImport";
 const { data, server } = vi.hoisted(() => ({
   data: { businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }] } },
   server: {
-    post: (() => Promise.resolve({})) as (url: string) => Promise<unknown>,
+    post: (() => Promise.resolve({})) as (url: string, body?: unknown) => Promise<unknown>,
     customers: [] as Array<Record<string, unknown>>,
     reads: 0,
     failReads: 0,
@@ -42,7 +42,7 @@ vi.mock("@/hooks/useDataStore", async () => {
     },
   };
 });
-vi.mock("@/utils/api", () => ({ default: { post: (url: string) => server.post(url) } }));
+vi.mock("@/utils/api", () => ({ default: { post: (url: string, body?: unknown) => server.post(url, body) } }));
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
 
@@ -145,3 +145,78 @@ describe("Create All and a bill's own tax (A-01)", () => {
     expect(creates()).toBe(1);
   });
 });
+
+describe("A bill for another of our firms (A-12)", () => {
+  // The create endpoint refuses a bill addressed to another of our firms until told to record it anyway.
+  function refusingUntilConfirmed(count: number) {
+    serve(Array(count).fill(0.03));
+    const read = server.post;
+    const sent: FormData[] = [];
+    server.post = (url: string, body?: unknown) => {
+      if (url !== "ai/invoice/create/") return read(url);
+      posts.push(url);
+      sent.push(body as FormData);
+      if ((body as FormData).get("confirm_firm") !== "true") {
+        return Promise.reject({ response: { status: 400, data: { firm_mismatch: true, error:
+          "This bill is addressed to MEERA GEMS (08MMMMM1111M1Z5), not KIRAN GOLD HOUSE. Record it under KIRAN GOLD HOUSE anyway?" } } });
+      }
+      return Promise.resolve({ data: { invoice_id: 77, invoice_number: "J-1" } });
+    };
+    return sent;
+  }
+
+  // One bill: its card, with no Create All.
+  async function dropOne() {
+    const { container } = render(<MemoryRouter><AIInvoiceImport /></MemoryRouter>);
+    fireEvent.change(container.querySelector<HTMLInputElement>('input[type="file"]')!,
+      { target: { files: [new File(["jpeg"], "bill.jpg", { type: "image/jpeg" })] } });
+    return screen.findByRole("button", { name: "Create Invoice" }, { timeout: 5000 });
+  }
+
+  it("its card asks first, as Add Inward Bill does, and records it when told to", async () => {
+    const sent = refusingUntilConfirmed(1);
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
+    fireEvent.click(await dropOne());
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(ask).toHaveBeenCalledWith(expect.stringContaining("MEERA GEMS"));
+    expect(sent[1].get("confirm_firm")).toBe("true");
+    ask.mockRestore();
+  });
+
+  it("a no keeps it, saying why", async () => {
+    const sent = refusingUntilConfirmed(1);
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    fireEvent.click(await dropOne());
+    expect(await screen.findByText(/addressed to MEERA GEMS/)).toBeInTheDocument();
+    expect(sent).toHaveLength(1);
+    ask.mockRestore();
+  });
+
+  it("Create All leaves it to its card, without asking", async () => {
+    const sent = refusingUntilConfirmed(2);
+    const ask = vi.spyOn(window, "confirm");
+    await dropBills(2);
+    fireEvent.click(screen.getByRole("button", { name: /Create All/ }));
+    expect(await screen.findAllByText(/addressed to MEERA GEMS/)).toHaveLength(2);
+    expect([sent.length, ask.mock.calls.length]).toEqual([2, 0]);
+    ask.mockRestore();
+  });
+});
+
+describe("An inter-firm bill's firm (A-13)", () => {
+  it("is locked on its card: switched to the buyer, a firm sold to and bought from itself", async () => {
+    posts = [];
+    server.post = (url: string) => {
+      posts.push(url);
+      const read = reading(0.03);
+      return Promise.resolve({ data: { ...read, detected_type: "outward", inter_firm: true,
+        inter_firm_buyer_business: { id: 2, name: "MEERA GEMS", gst_number: "08AAGPL3375F2ZN" } } });
+    };
+    const { container } = render(<MemoryRouter><AIInvoiceImport /></MemoryRouter>);
+    fireEvent.change(container.querySelector<HTMLInputElement>('input[type="file"]')!,
+      { target: { files: [new File(["jpeg"], "bill.jpg", { type: "image/jpeg" })] } });
+    await screen.findByRole("button", { name: "Create Invoice" }, { timeout: 5000 });
+    expect(screen.getByDisplayValue("KIRAN GOLD HOUSE")).toBeDisabled();
+  });
+});
+
