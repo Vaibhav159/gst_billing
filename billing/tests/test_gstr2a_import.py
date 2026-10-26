@@ -83,6 +83,12 @@ class GSTR2AImportTests(TestCase):
         self.assertEqual(Invoice.objects.filter(business=self.biz).count(), 2)
         self.assertEqual(Customer.objects.filter(gst_number__in=["27AAAAA0000A1Z5", "08BBBBB0000B1Z5"]).count(), 2)
 
+    def test_a_bills_supplier_is_linked_to_the_firm(self):
+        # As AI import's and Inward Bills' are: a firm-filtered list showed none of the 2A import's (A-21's twin).
+        import_file(portal_file(), filename="2A.xlsx", dry_run=False)
+        for gstin in ("27AAAAA0000A1Z5", "08BBBBB0000B1Z5"):
+            self.assertEqual(list(Customer.objects.get(gst_number=gstin).businesses.all()), [self.biz], gstin)
+
     def test_dry_run_commits_nothing(self):
         import_file(portal_file(), filename="2A.xlsx", dry_run=True)
         self.assertEqual(Invoice.objects.count(), 0)

@@ -311,8 +311,9 @@ export default function AIInvoiceImport() {
     });
   };
 
-  // Create one invoice from a ready file.
-  const createOne = useCallback(async (entry: FileEntry): Promise<boolean> => {
+  // Create one invoice from a ready file. Its own card asks first about a bill for another of our firms, as Add Inward
+  // Bill does, and Create All leaves such a bill to its card (A-12).
+  const createOne = useCallback(async (entry: FileEntry, ask = false): Promise<boolean> => {
     if (!entry.extracted) return false;
     const bizId = billFirm(entry);
     if (!bizId) {
@@ -323,49 +324,53 @@ export default function AIInvoiceImport() {
       updateFile(entry.id, { errorMsg: "Pick a GST rate for every line before creating." });
       return false;
     }
-    try {
-      // Multipart so we can ship the original source image alongside
-      // the extracted data. Backend saves it as audit trail on
-      // invoice.source_file (visible on InvoiceDetail). JSON fields
-      // get JSON.stringified — backend parses on the way in.
-      const fd = new FormData();
-      fd.append("business_id", bizId);
-      fd.append("type_of_invoice", entry.type);
-      fd.append("invoice_data", JSON.stringify(entry.extracted));
-      fd.append("source_file", entry.file, entry.file.name);
-      // Inter-firm: ask the backend to also write the INWARD mirror
-      // for the buyer firm from this same upload.
-      if (entry.interFirm && entry.interFirmBuyer) {
-        fd.append("inter_firm", "true");
-        fd.append("inter_firm_buyer_business_id", String(entry.interFirmBuyer.id));
-      }
-      const res = await api.post<{
-        invoice_id: number;
-        invoice_number: string;
-        line_items_created: number;
-        duplicate?: boolean;
-        inward_invoice_id?: number | null;
-        inward_duplicate?: boolean;
-      }>("ai/invoice/create/", fd);
-      updateFile(entry.id, {
-        // Distinguish "we created a new one" from "backend dedup'd to
-        // an existing one" so the user knows we skipped a duplicate.
-        status: res.data.duplicate ? "duplicate" : "created",
-        createdInvoiceId: res.data.invoice_id,
-        errorMsg: "",
-      });
-      if (entry.interFirm && res.data.inward_invoice_id) {
-        toast({
-          title: res.data.inward_duplicate ? "Inter-firm: inward already existed" : "Inter-firm: 2 entries created",
-          description: `${entry.matchedBusiness?.name || "Seller"} outward + ${entry.interFirmBuyer?.name || "buyer"} inward #${res.data.invoice_number}`,
+    for (let confirmFirm = false; ; confirmFirm = true) {
+      try {
+        // Multipart so we can ship the original source image alongside
+        // the extracted data. Backend saves it as audit trail on
+        // invoice.source_file (visible on InvoiceDetail). JSON fields
+        // get JSON.stringified — backend parses on the way in.
+        const fd = new FormData();
+        fd.append("business_id", bizId);
+        fd.append("type_of_invoice", entry.type);
+        fd.append("invoice_data", JSON.stringify(entry.extracted));
+        fd.append("source_file", entry.file, entry.file.name);
+        if (confirmFirm) fd.append("confirm_firm", "true");
+        // Inter-firm: ask the backend to also write the INWARD mirror
+        // for the buyer firm from this same upload.
+        if (entry.interFirm && entry.interFirmBuyer) {
+          fd.append("inter_firm", "true");
+          fd.append("inter_firm_buyer_business_id", String(entry.interFirmBuyer.id));
+        }
+        const res = await api.post<{
+          invoice_id: number;
+          invoice_number: string;
+          line_items_created: number;
+          duplicate?: boolean;
+          inward_invoice_id?: number | null;
+          inward_duplicate?: boolean;
+        }>("ai/invoice/create/", fd);
+        updateFile(entry.id, {
+          // Distinguish "we created a new one" from "backend dedup'd to
+          // an existing one" so the user knows we skipped a duplicate.
+          status: res.data.duplicate ? "duplicate" : "created",
+          createdInvoiceId: res.data.invoice_id,
+          errorMsg: "",
         });
+        if (entry.interFirm && res.data.inward_invoice_id) {
+          toast({
+            title: res.data.inward_duplicate ? "Inter-firm: inward already existed" : "Inter-firm: 2 entries created",
+            description: `${entry.matchedBusiness?.name || "Seller"} outward + ${entry.interFirmBuyer?.name || "buyer"} inward #${res.data.invoice_number}`,
+          });
+        }
+        return true;
+      } catch (e: unknown) {
+        const err = e as { response?: { data?: { error?: string; firm_mismatch?: boolean } } };
+        const msg = err?.response?.data?.error || "Create failed.";
+        if (ask && !confirmFirm && err?.response?.data?.firm_mismatch && window.confirm(msg)) continue;
+        updateFile(entry.id, { errorMsg: msg });
+        return false;
       }
-      return true;
-    } catch (e: unknown) {
-      const err = e as { response?: { data?: { error?: string } } };
-      const msg = err?.response?.data?.error || "Create failed.";
-      updateFile(entry.id, { errorMsg: msg });
-      return false;
     }
   }, [updateFile]);
 
@@ -541,7 +546,7 @@ export default function AIInvoiceImport() {
                   customers={customers}
                   onRemove={() => removeFile(f.id)}
                   onProcess={() => processOne(f)}
-                  onCreate={() => createOne(f)}
+                  onCreate={() => createOne(f, true)}
                   onUpdate={(patch) => updateFile(f.id, patch)}
                   onUpdateExtracted={(ex) => updateFile(f.id, { extracted: ex })}
                 />
@@ -835,9 +840,12 @@ function ReviewForm({
           <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
             Business {entry.matchedBusiness && <span className="text-success normal-case font-normal">· auto-detected</span>}
           </label>
+          {/* Locked on an inter-firm bill, the seller firm's sale and the buyer firm's purchase: switched to the
+              buyer, a firm sold to and bought from itself (A-13). */}
           <select
             value={entry.businessOverrideId}
             onChange={(e) => onUpdate({ businessOverrideId: e.target.value })}
+            disabled={entry.interFirm}
             className="premium-select w-full text-[12px]"
           >
             <option value="">Select business</option>

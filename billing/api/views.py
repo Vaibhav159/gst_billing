@@ -50,7 +50,7 @@ from billing.csv_cells import spreadsheet_safe
 from billing.models import AuditLog, Business, Customer, FiledPeriod, Invoice, LineItem, Product
 from billing.period_lock import assert_period_unlocked
 from billing.services import gstr1
-from billing.services.ai_import import create_from_ai
+from billing.services.ai_import import create_from_ai, detect_firm
 from billing.services.bulk_import import run_bulk_import
 from billing.services.line_items import build_line_items
 from billing.tax_rules import (
@@ -2811,150 +2811,12 @@ class AIInvoiceProcessingView(APIView):
                 image_file, business_id=business_id
             )
 
-            # Auto-detect which Business this invoice belongs to AND the
-            # invoice direction. We check EVERY GSTIN the AI extracted
-            # (buyer, seller, AND the legacy customer_gst_number),
-            # because in practice the AI sometimes ignores the
-            # buyer/seller split and only fills the legacy customer
-            # field — particularly on Indian invoices where the "Bill
-            # To" block is the most visually prominent block.
-            #
-            # Routing:
-            #   - GSTIN matches on buyer or customer side → our business
-            #     bought from someone → INWARD. The "customer" (in the
-            #     app's data-model sense, i.e. the OTHER party) is the
-            #     seller.
-            #   - GSTIN matches on seller side → our business sold to
-            #     someone → OUTWARD. The "customer" is the buyer.
-            #
-            # If the AI confused itself and put our business's data into
-            # the customer_* fields, we'll detect this here and clear
-            # them — user fills in the actual supplier/buyer manually
-            # rather than seeing their own business listed as the
-            # customer (the previous behaviour, which the user flagged
-            # as wrong).
-            matched_business = None
-            detected_type = None
-            our_role: str | None = None  # "buyer" or "seller"
-            inter_firm_buyer = None      # set when BOTH parties are our firms
-
-            buyer_gstin = (extracted_data.get("buyer_gst_number") or "").strip().upper()
-            seller_gstin = (extracted_data.get("seller_gst_number") or "").strip().upper()
-            customer_gstin = (extracted_data.get("customer_gst_number") or "").strip().upper()
-
-            buyer_biz = (
-                Business.objects.filter(gst_number=buyer_gstin).first()
-                if buyer_gstin else None
-            )
-            seller_biz = (
-                Business.objects.filter(gst_number=seller_gstin).first()
-                if seller_gstin else None
-            )
-            # Legacy fallback: the AI sometimes only fills the customer_*
-            # fields (usually the buyer — the "Bill To" block is the most
-            # prominent on Indian invoices).
-            if buyer_biz is None and seller_biz is None and customer_gstin:
-                buyer_biz = Business.objects.filter(gst_number=customer_gstin).first()
-
-            if buyer_biz and seller_biz and buyer_biz.id != seller_biz.id:
-                # ── INTER-FIRM: both parties are our businesses. One
-                # physical bill = two ledger entries. Primary is the
-                # OUTWARD for the seller firm; the create endpoint also
-                # writes the INWARD mirror for the buyer firm (see
-                # AIInvoiceCreateView inter_firm handling). Detected
-                # this way, the sale AND the purchase/ITC side both
-                # land without the user importing the bill twice.
-                matched_business = {
-                    "id": seller_biz.id, "name": seller_biz.name,
-                    "gst_number": seller_biz.gst_number,
-                }
-                inter_firm_buyer = {
-                    "id": buyer_biz.id, "name": buyer_biz.name,
-                    "gst_number": buyer_biz.gst_number,
-                }
-                our_role = "seller"
-                detected_type = INVOICE_TYPE_OUTWARD
-                # The outward entry's customer is the buyer firm.
-                extracted_data["customer_name"] = buyer_biz.name
-                extracted_data["customer_gst_number"] = buyer_biz.gst_number
-            elif seller_biz:
-                matched_business = {
-                    "id": seller_biz.id, "name": seller_biz.name,
-                    "gst_number": seller_biz.gst_number,
-                }
-                our_role = "seller"
-                detected_type = INVOICE_TYPE_OUTWARD
-            elif buyer_biz:
-                matched_business = {
-                    "id": buyer_biz.id, "name": buyer_biz.name,
-                    "gst_number": buyer_biz.gst_number,
-                }
-                our_role = "buyer"
-                detected_type = INVOICE_TYPE_INWARD
-
-            if matched_business and not inter_firm_buyer:
-                # Promote the OTHER party into the legacy customer_*
-                # fields the review form binds against. Preference
-                # order: the explicit field for that side → the legacy
-                # customer field if it's not our own business name.
-                our_gstin = matched_business["gst_number"]
-                our_name_upper = matched_business["name"].upper()
-                if our_role == "buyer":
-                    other_name = extracted_data.get("seller_name") or ""
-                    other_gstin = seller_gstin
-                else:
-                    other_name = extracted_data.get("buyer_name") or ""
-                    other_gstin = buyer_gstin
-
-                # Fall back to the legacy customer_* fields ONLY if they
-                # don't refer to our own business (avoids the AI's
-                # mistake leaking through to the review form).
-                legacy_name = extracted_data.get("customer_name") or ""
-                if not other_name and legacy_name and legacy_name.upper() != our_name_upper:
-                    other_name = legacy_name
-                if not other_gstin and customer_gstin and customer_gstin != our_gstin:
-                    other_gstin = customer_gstin
-
-                extracted_data["customer_name"] = other_name
-                extracted_data["customer_gst_number"] = other_gstin
-
-                # ── Backfill from existing Customer if we can find one ──
-                # AI vision often misses small text like GSTINs (15
-                # alphanumeric chars in fine print). The Customer table
-                # is the source of truth — if a Customer matches the
-                # extracted name and/or GSTIN, copy the missing fields
-                # (GSTIN, address, PAN, mobile) from the DB record so
-                # the review form is fully populated.
-                # Match priority:
-                #   1. Exact GSTIN match (most reliable identifier)
-                #   2. Case-insensitive name match scoped to the
-                #      matched business (multi-state suppliers have
-                #      distinct rows; we want the one this business
-                #      actually transacts with)
-                existing = None
-                if other_gstin:
-                    existing = Customer.objects.filter(gst_number=other_gstin).first()
-                if existing is None and other_name:
-                    existing = (
-                        Customer.objects.filter(
-                            businesses__id=matched_business["id"],
-                            name__iexact=other_name,
-                        ).first()
-                    )
-                if existing:
-                    # Always trust DB for canonical name (handles AI
-                    # casing/whitespace differences). Backfill the rest
-                    # only when AI didn't extract them.
-                    extracted_data["customer_name"] = existing.name
-                    if not extracted_data.get("customer_gst_number") and existing.gst_number:
-                        extracted_data["customer_gst_number"] = existing.gst_number
-                    for db_field, ai_key in (
-                        ("address", "customer_address"),
-                        ("pan_number", "customer_pan_number"),
-                        ("mobile_number", "customer_mobile_number"),
-                    ):
-                        if not extracted_data.get(ai_key) and getattr(existing, db_field, ""):
-                            extracted_data[ai_key] = getattr(existing, db_field)
+            # Which of our firms the bill is for, and its direction, the other
+            # party promoted into the customer_* fields the review binds: by a
+            # firm's name too, its GSTIN often misread (A-04).
+            found = detect_firm(extracted_data)
+            matched_business, detected_type = found["matched_business"], found["detected_type"]
+            inter_firm_buyer = found["inter_firm_buyer"]
 
             # Strip internal-only fields before responding. _key_index
             # / _key_total are re-surfaced at the top level so the UI

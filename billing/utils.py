@@ -1250,15 +1250,16 @@ Rules:
         return {
             # GSTINs emitted in upper case — GST format is uppercase and
             # the view matches exact against Business.gst_number.
-            "buyer_gst_number": _s(data.get("buyer_gst_number")).upper(),
+            # Spaces out: "08WWUF P9975S1ZN" (review of P2-G2, S6).
+            "buyer_gst_number": "".join(str(_s(data.get("buyer_gst_number"))).split()).upper(),
             "buyer_name": _s(data.get("buyer_name")),
-            "seller_gst_number": _s(data.get("seller_gst_number")).upper(),
+            "seller_gst_number": "".join(str(_s(data.get("seller_gst_number"))).split()).upper(),
             "seller_name": _s(data.get("seller_name")),
             "invoice_number": _s(data.get("invoice_number")),
             "invoice_date": _s(data.get("invoice_date")),
             "customer_name": _s(data.get("customer_name")),
             "customer_address": _s(data.get("customer_address")),
-            "customer_gst_number": _s(data.get("customer_gst_number")),
+            "customer_gst_number": "".join(str(_s(data.get("customer_gst_number"))).split()).upper(),
             "customer_pan_number": _s(data.get("customer_pan_number")),
             "customer_mobile_number": _s(data.get("customer_mobile_number")),
             "line_items": line_items,

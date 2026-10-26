@@ -729,6 +729,8 @@ def import_file(
                 round_off=value - sum(_amount(r) for r in rows),
             )
             LineItem.objects.bulk_create([_lot(invoice, cust, r) for r in rows])
+            # The firm's supplier, as AI import and Inward Bills link theirs (A-21).
+            cust.businesses.add(business_id)
             result.created_invoices += 1
             result.created_line_items += len(rows)
             result.created_detail.append(

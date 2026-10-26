@@ -22,8 +22,10 @@ from rest_framework.views import APIView
 
 from billing.api.media import sign_media_path
 from billing.constants import INVOICE_TYPE_INWARD, normalize_payment_mode
+from billing.gstin import validate as gstin_valid
 from billing.models import AuditLog, Business, Customer, Invoice, InwardCapture, LineItem
 from billing.period_lock import assert_period_unlocked
+from billing.services.ai_import import firm_key, our_firm, spaceless
 from billing.tax_rules import GST_SLABS, gstin_problem, has_gstin, is_interstate, itc_refusal, normalize_rate
 from billing.utils import AIInvoiceProcessor
 
@@ -184,12 +186,23 @@ class InwardBillListCreateView(APIView):
             # "NA", "URP" and the like: not a GSTIN to store on the supplier,
             # or to look one up by.
             supplier_gstin = ""
+        # A firm doesn't buy from itself, as AI import refuses it (A-13; review of
+        # P2-G2, M6).
+        if supplier_gstin and spaceless(supplier_gstin) == spaceless(business.gst_number):
+            return Response({"error": f"The supplier's GSTIN {supplier_gstin} is {business.name}'s own: a firm doesn't "
+                                      "buy from itself."}, status=status.HTTP_400_BAD_REQUEST)
         supplier_name = (request.data.get("supplier_name") or "").strip()
         if not supplier_name and not supplier_gstin:
             return Response(
                 {"error": "A supplier name or GSTIN is required."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # Nor named as the firm with no valid GSTIN: the mirror's record of the
+        # firm was found, and the firm booked as its own supplier (re-review of
+        # P2-G2, S-d).
+        if not gstin_valid(supplier_gstin)[0] and firm_key(supplier_name) == firm_key(business.name):
+            return Response({"error": f"The supplier is {business.name} itself: a firm doesn't buy from itself."},
+                            status=status.HTTP_400_BAD_REQUEST)
         # No GSTIN on the bill, no input tax on it (C1b). Before the supplier
         # is resolved, so a refused bill creates nothing.
         problem = itc_refusal(supplier_gstin, lines_in)
@@ -206,6 +219,12 @@ class InwardBillListCreateView(APIView):
                  f"A different customer is already named '{supplier_name}'. Adjust the name."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # A record found under the firm's own GSTIN, whatever its name (S-d),
+        # unlinked again: resolving it made the firm its own supplier (N5).
+        if spaceless(supplier.gst_number) and spaceless(supplier.gst_number) == spaceless(business.gst_number):
+            transaction.set_rollback(True)
+            return Response({"error": f"The supplier is {business.name} itself: a firm doesn't buy from itself."},
+                            status=status.HTTP_400_BAD_REQUEST)
 
         # Dup check AFTER the supplier is known, so the key is
         # (business, supplier, number) — the same bill number from two
@@ -431,12 +450,19 @@ class InwardBillExtractView(APIView):
             logger.warning("inward-bill extraction failed: %s", e)
             return Response(blank)
 
-        buyer_gstin = (data.get("buyer_gst_number") or data.get("customer_gst_number") or "").strip().upper()
+        # The buyer as read: the customer fields are the other party, here the
+        # supplier (the prompt's rule 7): their GSTIN was flagged as not this
+        # firm's (re-review of P2-G2, S-f).
+        buyer_gstin = (data.get("buyer_gst_number") or "").strip().upper()
+        buyer_name = data.get("buyer_name") or ""
         seller_gstin = (data.get("seller_gst_number") or "").strip().upper()
         seller_name = data.get("seller_name") or ""
         # On an inward bill our firm is the buyer; the supplier is the seller.
-        # If the model only filled the "Bill To" customer_* block, fall back to it.
-        if not seller_gstin and not seller_name:
+        # If the model only filled the "Bill To" customer_* block, fall back to
+        # it, unless it holds the firm itself (review of P2-G2, M6).
+        if not seller_gstin and not seller_name and (
+                business is None or our_firm([business], spaceless(data.get("customer_gst_number")),
+                                             data.get("customer_name"))[0] is None):
             seller_gstin = (data.get("customer_gst_number") or "").strip().upper()
             seller_name = data.get("customer_name") or ""
 
@@ -461,8 +487,11 @@ class InwardBillExtractView(APIView):
                 # Only flag a mismatch when the AI actually read a buyer GSTIN
                 # that differs from the firm's — not when it simply failed to
                 # extract one (empty), which would false-positive on clean bills.
+                # Our firm as AI import finds it: its GSTIN spaces aside, else its
+                # name beside a misread GSTIN (review of P2-G2, M6).
                 "gstin_mismatch": bool(business) and bool(buyer_gstin)
-                and not gstin_matches(buyer_gstin, firm_gstin),
+                and not gstin_matches(buyer_gstin, firm_gstin)
+                and our_firm([business], spaceless(buyer_gstin), buyer_name)[0] is None,
                 "duplicate": bool(business and invoice_number
                                   and find_duplicate(business, invoice_number)),
                 "extraction_failed": False,

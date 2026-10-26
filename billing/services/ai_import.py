@@ -1,11 +1,13 @@
-"""Invoice creation from AI-extracted data (audit F2).
+"""Invoice creation from AI-extracted data (audit F2), and which of our firms
+a read bill is for (A-04).
 
-Moved verbatim out of ``AIInvoiceCreateView.post`` into a service with a thin
-view adapter. Behaviour is unchanged.
+Moved out of ``AIInvoiceCreateView.post`` and ``AIInvoiceProcessingView.post``
+into a service with thin view adapters.
 """
 
 import json
 import logging
+import re
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
@@ -16,10 +18,11 @@ from rest_framework.response import Response
 
 from billing.api.inward_bills_service import find_duplicate, gstin_conflict
 from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD
+from billing.gstin import validate as gstin_valid
 from billing.models import Business, Customer, Invoice, LineItem
 from billing.period_lock import assert_period_unlocked
 from billing.services.line_items import build_line_items
-from billing.tax_rules import HEADS, bill_total, clean_gstin, gstin_problem, itc_refusal, place_from_heads
+from billing.tax_rules import HEADS, bill_total, clean_gstin, gstin_problem, has_gstin, itc_refusal, place_from_heads
 from billing.utils import AIInvoiceProcessor
 
 logger = logging.getLogger(__name__)
@@ -112,6 +115,21 @@ def create_from_ai(request):
                 {"error": "Business not found"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # A firm doesn't sell to or buy from itself: KIRAN as both firm and buyer booked
+        # Rs 11,53,600 of sales and Rs 33,600 of credit that never happened (A-13).
+        if inter_firm and inter_firm_buyer_id and str(inter_firm_buyer_id) == str(business.id):
+            return Response(
+                {"error": f"{business.name} can't be its own inter-firm buyer: a firm doesn't sell to or buy from itself."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # Booked as a purchase, the mirror made it two purchases, the credit
+        # claimed twice and no sale (review of P2-G2, S1).
+        if inter_firm and inter_firm_buyer_id and type_of_invoice != INVOICE_TYPE_OUTWARD:
+            return Response(
+                {"error": "An inter-firm bill is booked as the selling firm's sale, the buying firm's purchase written "
+                          "beside it: send it as a sale."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         extracted_name = (invoice_data.get("customer_name") or "").strip()
         if not extracted_name:
@@ -133,6 +151,39 @@ def create_from_ai(request):
         if problem := gstin_problem(invoice_data.get("customer_gst_number")):
             return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
         extracted_gstin = clean_gstin(invoice_data.get("customer_gst_number"))
+        # The party of an inter-firm bill is the buying firm: another typed in on
+        # the card was sold to while the buyer firm's purchase was written
+        # (review of P2-G2, S1).
+        if inter_firm and inter_firm_buyer_id:
+            buyer_firm = Business.objects.filter(id=inter_firm_buyer_id).first()
+            if buyer_firm is not None:
+                # No other GSTIN; with none, the buying firm named is the buying
+                # firm, booked under its own: by name alone, the sale went to a
+                # walk-in while the mirror claimed the credit (re-review, N2).
+                if not extracted_gstin and firm_key(extracted_name) == firm_key(buyer_firm.name):
+                    extracted_gstin = clean_gstin(buyer_firm.gst_number)
+                    invoice_data = {**invoice_data, "customer_gst_number": extracted_gstin}
+                if spaceless(extracted_gstin) != spaceless(buyer_firm.gst_number):
+                    return Response(
+                        {"error": f"An inter-firm bill's party is the buying firm, {buyer_firm.name}, under its GSTIN "
+                                  f"{buyer_firm.gst_number}, not {extracted_gstin or extracted_name}."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+        # A bill for another of our firms, asked about first, as Add Inward Bill
+        # asks: a purchase whose buyer GSTIN was KIRAN's went in under AARAV, its
+        # credit claimed by the wrong firm (A-12). Ours is the buyer's side on a
+        # purchase and the seller's on a sale.
+        if str(request.data.get("confirm_firm", "")).lower() not in ("true", "1"):
+            side = "buyer" if type_of_invoice == INVOICE_TYPE_INWARD else "seller"
+            bill_firm, _ = our_firm(list(Business.objects.only("id", "name", "gst_number").order_by("id")),
+                                    spaceless(invoice_data.get(f"{side}_gst_number")), invoice_data.get(f"{side}_name"))
+            if bill_firm is not None and bill_firm.id != business.id:
+                return Response(
+                    {"error": f"This bill is {'addressed to' if side == 'buyer' else 'from'} {bill_firm.name}, not "
+                              f"{business.name}. Record it under {business.name} anyway?",
+                     "firm_mismatch": True, "bill_firm": {"id": bill_firm.id, "name": bill_firm.name}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         if not extracted_gstin:
             # "NA", "URP": not a GSTIN to match, create or backfill a party
             # with, on a sale (H12) as on a purchase (C1b).
@@ -146,10 +197,40 @@ def create_from_ai(request):
                     businesses__id=business_id, name__iexact=extracted_name
                 ).first()
             )
+            # A walk-in has only a name, and names are unique: another firm's
+            # party of that name is this one, linked to this firm below. The card
+            # said "existing", create "not found for this business", and adding
+            # him "already exists" (A-05).
+            if customer is None and not extracted_gstin:
+                customer = Customer.objects.filter(name__iexact=extracted_name).first()
+                # Not on a sale, a registered one: a walk-in's bill went in B2B
+                # to a stranger's GSTIN (review of P2-G2, M2). A purchase takes
+                # its supplier's GSTIN on file (C1b).
+                if customer is not None and type_of_invoice == INVOICE_TYPE_OUTWARD and has_gstin(customer.gst_number) \
+                        and spaceless(customer.gst_number) != spaceless(business.gst_number):  # the firm's own: below
+                    return Response(
+                        {"error": f"'{customer.name}' on file is registered as {customer.gst_number}. Give the bill "
+                                  "that GSTIN if it's theirs, or the walk-in a name of their own."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
             # Matched by name under another GSTIN: another branch, or a misread
             # GSTIN. Booked there, the bill followed the record's GSTIN.
             if customer is not None and (problem := gstin_conflict(customer, extracted_gstin)):
                 return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
+        # The firm itself: by the bill's GSTIN, by the GSTIN of a record found by
+        # name, or a party named as the firm with no valid GSTIN (a misread one
+        # is no GSTIN). A firm doesn't sell to or buy from itself (A-13); found
+        # by name, its sale to and purchase from itself both went in (review of
+        # P2-G2, I2, N1). A namesake under its own valid GSTIN is another party.
+        own = spaceless(business.gst_number)
+        party_gstin = spaceless(extracted_gstin or getattr(customer, "gst_number", ""))
+        party_name = customer.name if customer is not None else extracted_name
+        if (own and party_gstin == own) or (not gstin_valid(party_gstin)[0] and firm_key(party_name) == firm_key(business.name)):
+            return Response(
+                {"error": f"The bill's party is {business.name} itself: a firm doesn't sell to or buy from itself. "
+                          "Check who the bill is with."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         # C1b: no GSTIN, no input tax. The bill's GSTIN as reviewed, else the
         # supplier's on file, so a scan that missed it doesn't cost a
         # registered supplier its credit. Before anything is written.
@@ -162,22 +243,12 @@ def create_from_ai(request):
                 return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
 
         if not customer:
-            if not extracted_gstin:
-                # No GSTIN to auto-create with — surface a clear error
-                # so the user creates the customer manually with the
-                # right details. Better than guessing.
-                return Response(
-                    {
-                        "error": (
-                            f"Customer '{extracted_name}' not found for this "
-                            "business and no GSTIN was extracted to auto-create. "
-                            "Add the customer manually first."
-                        ),
-                        "customer_name": extracted_name,
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            # Auto-create with disambiguated name if needed.
+            # Auto-create with disambiguated name if needed: a walk-in from the
+            # paper book too, with no GSTIN, as Excel import creates one, where
+            # this refused him (A-05, A-22). Its State is the bill's, never the
+            # firm's guessed: blank is honest (state_name_from_gstin), the bill's
+            # place of supply comes from its own heads, and Rule 46(f)'s
+            # warnings ask for the buyer's State.
             extracted_state = (invoice_data.get("customer_state_name") or "").strip()
             final_name = extracted_name[:255]
             if Customer.objects.filter(name=final_name).exists():
@@ -215,6 +286,9 @@ def create_from_ai(request):
                 dirty = True
         if dirty:
             customer.save()
+        # The firm's party, as bulk import and Inward Bills link theirs: a
+        # firm-filtered list showed none of AI import's (A-21).
+        customer.businesses.add(business)
 
         # Dedup check — same natural key as GSTR-2A import: a given
         # (business, customer, invoice_number, invoice_date) tuple
@@ -255,6 +329,7 @@ def create_from_ai(request):
                     state_name=(getattr(business, "state_name", "") or "RAJASTHAN")[:255],
                     workspace_id=1,
                 )
+            supplier_cust.businesses.add(buyer_business)  # the buying firm's supplier (A-21)
             # The buyer's purchase, by the one inward rule (M28).
             mirror_existing = find_duplicate(buyer_business, inv_number, supplier_cust, inv_date)
             if mirror_existing is not None:
@@ -484,3 +559,154 @@ def create_from_ai(request):
         )
 
 
+# How a bill addresses a firm: "M/s", "M.S.", "Ms", "Messrs", after a "To,"
+# (review of P2-G2, S3).
+_FIRM_PREFIX = re.compile(r"^(?:to\b[\s,.:-]*)?(?:(?:m\s*/\s*s|m\.\s*s\b|ms\b|messrs\b)\.?\s*)?", re.IGNORECASE)
+
+
+def spaceless(value):
+    return "".join(str(value or "").split()).upper()
+
+
+def firm_key(name):
+    """A firm's name as a bill and our record are compared: its case, "M/s",
+    "&" or "and", and punctuation aside."""
+    name = re.sub(r"&amp;", "&", str(name or "").strip(), flags=re.IGNORECASE).replace("&", " and ")
+    name = _FIRM_PREFIX.sub("", name)
+    return " ".join(re.sub(r"[^\w\s]", " ", name).upper().split())
+
+
+def our_firm(firms, gstin, name):
+    """Which of our firms a side of a bill is, and how it was known:
+    (firm, "gstin" or "name"), or (None, None). By its GSTIN read, spaces taken
+    out, else by its name when exactly one firm has it: the shop's own GSTIN was
+    misread on 4 bills in 9 ("08WWUF P9975S1ZN", "08DLFTFT2681H1ZV"), its name
+    never (A-04). Never by a GSTIN merely like a firm's, and never by name over a
+    valid GSTIN that isn't ours: that is the party's own, whatever its name (a
+    Surat "KIRAN GEMS" became our KIRAN, and the bill inter-firm; review of
+    P2-G2, I1)."""
+    if gstin:
+        for firm in firms:
+            if spaceless(firm.gst_number) == gstin:
+                return firm, "gstin"
+        if gstin_valid(gstin)[0]:
+            return None, None
+    key = firm_key(name)
+    named = [firm for firm in firms if key and firm_key(firm.name) == key]
+    return (named[0], "name") if len(named) == 1 else (None, None)
+
+
+def detect_firm(extracted_data):
+    """Which of our firms an AI-read bill is for, and its direction. Moved out
+    of AIInvoiceProcessingView.post to test it without the reader (A-04).
+
+    We check every side the AI read (buyer, seller and the legacy customer_*
+    fields, which it sometimes fills alone: the "Bill To" block is the most
+    prominent on Indian bills):
+      - our firm is the buyer: we bought from someone, INWARD, and the
+        "customer" (in the app's sense, the other party) is the seller;
+      - our firm is the seller: we sold, OUTWARD, and the customer is the buyer;
+      - both sides are our firms: inter-firm, the seller's OUTWARD, the create
+        endpoint writing the buyer's INWARD mirror.
+    The other party goes into the customer_* fields the review binds, never our
+    own name or our GSTIN as read (the review once showed the shop as its own
+    supplier), and is backfilled from its record. With no firm found, the
+    bill's buyer GSTIN goes back as `recipient_gst_number` for the card's hint.
+
+    Mutates `extracted_data`; returns {"matched_business", "detected_type",
+    "inter_firm_buyer"}, each None when not found."""
+    firms = list(Business.objects.only("id", "name", "gst_number").order_by("id"))
+    buyer_gstin = spaceless(extracted_data.get("buyer_gst_number"))
+    seller_gstin = spaceless(extracted_data.get("seller_gst_number"))
+    customer_gstin = spaceless(extracted_data.get("customer_gst_number"))
+    buyer_biz, buyer_how = our_firm(firms, buyer_gstin, extracted_data.get("buyer_name"))
+    seller_biz, seller_how = our_firm(firms, seller_gstin, extracted_data.get("seller_name"))
+    our_read = {"buyer": (buyer_gstin, extracted_data.get("buyer_name")),
+                "seller": (seller_gstin, extracted_data.get("seller_name"))}
+    if buyer_biz is None and seller_biz is None:
+        buyer_biz, buyer_how = our_firm(firms, customer_gstin, extracted_data.get("customer_name"))
+        if buyer_biz is not None:
+            our_read["buyer"] = (customer_gstin, extracted_data.get("customer_name"))
+            # Kept as the bill's buyer, so the create sees whose bill it is when
+            # the firm is switched, over whatever that side held: a misread buyer
+            # GSTIN, a name that isn't ours (review of P2-G2, M1, N3, Q3). A
+            # valid buyer GSTIN is another's, and stays.
+            if not gstin_valid(buyer_gstin)[0]:
+                extracted_data["buyer_name"] = extracted_data.get("customer_name") or ""
+                extracted_data["buyer_gst_number"] = extracted_data.get("customer_gst_number") or ""
+    if buyer_biz is not None and seller_biz is not None and buyer_biz.id == seller_biz.id:
+        # One firm on both sides: ours is the side its GSTIN matched, the other
+        # side's copy of our name the AI's confusion; known alike on both, which
+        # side is ours can't be told (review of P2-G2, I1).
+        if buyer_how == "gstin" and seller_how != "gstin":
+            seller_biz = None
+        elif seller_how == "gstin" and buyer_how != "gstin":
+            buyer_biz = None
+        else:
+            buyer_biz = seller_biz = None
+
+    def firm(biz):
+        return {"id": biz.id, "name": biz.name, "gst_number": biz.gst_number}
+
+    matched_business = detected_type = our_role = inter_firm_buyer = None
+    if buyer_biz and seller_biz:
+        matched_business, inter_firm_buyer = firm(seller_biz), firm(buyer_biz)
+        our_role, detected_type = "seller", INVOICE_TYPE_OUTWARD
+        # The outward entry's customer is the buyer firm.
+        extracted_data["customer_name"] = buyer_biz.name
+        extracted_data["customer_gst_number"] = buyer_biz.gst_number
+    elif seller_biz:
+        matched_business, our_role, detected_type = firm(seller_biz), "seller", INVOICE_TYPE_OUTWARD
+    elif buyer_biz:
+        matched_business, our_role, detected_type = firm(buyer_biz), "buyer", INVOICE_TYPE_INWARD
+    elif buyer_gstin and all(spaceless(f.gst_number) != buyer_gstin for f in firms):
+        # Who the bill is addressed to; the customer fields are the other
+        # party (the prompt's rule 7), not the recipient (review of P2-G2, M4).
+        # Not our own GSTIN, read on both sides (S-a).
+        extracted_data["recipient_gst_number"] = buyer_gstin
+
+    if matched_business and not inter_firm_buyer:
+        # The other side's own fields first, then the legacy customer_* ones,
+        # never our firm: by its GSTIN on file or as read, or by its name on
+        # file or as read on our side (M3). The other side's copy of our name,
+        # with no valid GSTIN of its own, is the AI's confusion, read as
+        # nothing; with its own valid GSTIN it is a namesake, the party (I1).
+        our_gstin_read, our_name_read = our_read[our_role]
+        ours = {spaceless(matched_business["gst_number"]), our_gstin_read} - {""}
+        our_names = {firm_key(matched_business["name"]), firm_key(our_name_read)} - {""}
+        if our_role == "buyer":
+            other_name, other_gstin = extracted_data.get("seller_name") or "", seller_gstin
+        else:
+            other_name, other_gstin = extracted_data.get("buyer_name") or "", buyer_gstin
+        if other_gstin in ours:
+            other_gstin = ""
+        if firm_key(other_name) in our_names and not gstin_valid(other_gstin)[0]:
+            other_name = other_gstin = ""  # our copy, its GSTIN misread or none (re-review of P2-G2, N1)
+        legacy_name = extracted_data.get("customer_name") or ""
+        if not other_name and legacy_name and firm_key(legacy_name) not in our_names:
+            other_name = legacy_name
+        if not other_gstin and customer_gstin and customer_gstin not in ours:
+            other_gstin = customer_gstin
+        extracted_data["customer_name"] = other_name
+        extracted_data["customer_gst_number"] = other_gstin
+
+        # Backfill from the party's record: AI vision often misses small text
+        # like GSTINs. By exact GSTIN first, then by name among this firm's
+        # parties (multi-state suppliers have distinct rows; we want the one
+        # this firm deals with). The record's name is the canonical one; the
+        # rest only where the AI read nothing.
+        existing = None
+        if other_gstin:
+            existing = Customer.objects.filter(gst_number=other_gstin).first()
+        if existing is None and other_name:
+            existing = Customer.objects.filter(businesses__id=matched_business["id"], name__iexact=other_name).first()
+        if existing:
+            extracted_data["customer_name"] = existing.name
+            if not extracted_data.get("customer_gst_number") and existing.gst_number:
+                extracted_data["customer_gst_number"] = existing.gst_number
+            for db_field, ai_key in (("address", "customer_address"), ("pan_number", "customer_pan_number"),
+                                     ("mobile_number", "customer_mobile_number")):
+                if not extracted_data.get(ai_key) and getattr(existing, db_field, ""):
+                    extracted_data[ai_key] = getattr(existing, db_field)
+
+    return {"matched_business": matched_business, "detected_type": detected_type, "inter_firm_buyer": inter_firm_buyer}

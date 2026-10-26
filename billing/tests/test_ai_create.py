@@ -235,6 +235,237 @@ class AICreateTests(TestCase):
         self.assertEqual(r.status_code, 403)
 
 
+class PartyRulesTest(TestCase):
+    """Who a bill is with, and for which firm (P2-G2): a walk-in from the paper book was refused (A-05, A-22), parties
+    weren't linked to the firm (A-21), a bill for one firm went in under another (A-12), and a firm could sell to and
+    buy from itself (A-13)."""
+
+    def setUp(self):
+        self.aarav = Business.objects.create(name="AARAV JEWELLERS", gst_number="08ABCDE1234A1Z5", state_name="RAJASTHAN")
+        self.meera = Business.objects.create(name="MEERA GEMS", gst_number="08MMMMM1111M1Z5", state_name="RAJASTHAN")
+        self.client = _client_as("editor")
+
+    def _create(self, number, party, gstin="", kind="outward", business=None, **extra):
+        data = {"customer_name": party, "customer_gst_number": gstin, "invoice_number": number, "invoice_date": "2026-05-10",
+                "line_items": [{"product_name": "Silver", "hsn_code": "711311", "quantity": 1, "rate": 10000,
+                                "gst_tax_rate": 0.03 if kind == "outward" else 0}], **extra.pop("invoice_data", {})}
+        return self.client.post(reverse("ai-invoice-create"), {
+            "business_id": (business or self.aarav).id, "type_of_invoice": kind, "invoice_data": data, **extra},
+            format="json")
+
+    def test_a_walk_in_buyer_from_the_paper_book_is_created_with_the_bills_state(self):
+        r = self._create("P-1", "Kamla Devi Sharma", invoice_data={"customer_state_name": "Gujarat",
+                                                                   "customer_address": "Station Road, Surat"})
+        self.assertEqual(r.status_code, 200, r.data)
+        buyer = Invoice.objects.get(invoice_number="P-1").customer
+        self.assertEqual((buyer.name, buyer.gst_number or "", buyer.state_name, buyer.address),
+                         ("Kamla Devi Sharma", "", "Gujarat", "Station Road, Surat"))
+        self.assertEqual(list(buyer.businesses.all()), [self.aarav])
+
+    def test_a_walk_in_with_no_state_read_has_none(self):
+        # Not the firm's guessed: blank is honest, and the bill's Rule 46(f) warnings ask for it (A-22).
+        self.assertEqual(self._create("P-2", "Ramesh Kumar").status_code, 200)
+        self.assertEqual(Customer.objects.get(name="Ramesh Kumar").state_name or "", "")
+
+    def test_another_firms_party_is_this_firms_too(self):
+        # A-05: "existing" on the card, "not found for this business" on create, "already exists" on adding him.
+        rohit = Customer.objects.create(name="Rohit Verma", state_name="RAJASTHAN")
+        rohit.businesses.add(self.meera)
+        r = self._create("P-3", "ROHIT VERMA")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(Invoice.objects.get(invoice_number="P-3").customer, rohit)
+        self.assertEqual(set(rohit.businesses.all()), {self.meera, self.aarav})
+
+    def test_a_namesake_of_another_firms_party_under_its_own_gstin_is_a_new_party(self):
+        # Another branch of a supplier: its own GSTIN, its own record, as before.
+        other = Customer.objects.create(name="JAIPUR BULLION", gst_number="08BBBBB0000B1Z5", state_name="RAJASTHAN")
+        other.businesses.add(self.meera)
+        r = self._create("P-4", "JAIPUR BULLION", gstin="27AAAAA0000A1Z5")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertNotEqual(Invoice.objects.get(invoice_number="P-4").customer, other)
+
+    def test_a_party_found_or_created_is_linked_to_the_firm(self):
+        # A-21: a firm-filtered list showed none of the parties AI import created.
+        self.assertEqual(self._create("P-5", "SURAT TRADERS", gstin="24AABCS1234A1Z5").status_code, 200)
+        self.assertEqual(list(Customer.objects.get(gst_number="24AABCS1234A1Z5").businesses.all()), [self.aarav])
+
+    def test_the_mirrors_supplier_is_linked_to_the_buying_firm(self):
+        r = self._create("P-6", self.meera.name, gstin=self.meera.gst_number, inter_firm=True,
+                         inter_firm_buyer_business_id=self.meera.id)
+        self.assertEqual(r.status_code, 200, r.data)
+        mirror = Invoice.objects.get(id=r.data["inward_invoice_id"])
+        self.assertIn(self.meera, mirror.customer.businesses.all())
+
+    def test_a_firm_cant_be_its_own_inter_firm_buyer(self):
+        # A-13: KIRAN sold to and bought from itself, Rs 11,53,600 of sales and Rs 33,600 of credit that never happened.
+        # The bill's party another firm's, so only the buyer firm is wrong.
+        r = self._create("P-7", self.meera.name, gstin=self.meera.gst_number, inter_firm=True,
+                         inter_firm_buyer_business_id=self.aarav.id)
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn("itself", r.data["error"])
+        self.assertFalse(Invoice.objects.filter(invoice_number="P-7").exists())
+
+    def test_a_firm_cant_bill_its_own_gstin(self):
+        for kind in ("outward", "inward"):
+            with self.subTest(kind=kind):
+                r = self._create(f"P-8-{kind}", "Anything", gstin=self.aarav.gst_number, kind=kind)
+                self.assertEqual(r.status_code, 400, r.data)
+                self.assertIn("itself", r.data["error"])
+        self.assertFalse(Invoice.objects.filter(invoice_number__startswith="P-8").exists())
+
+    def test_a_purchase_addressed_to_another_firm_asks_first(self):
+        # A-12: a purchase whose buyer GSTIN was KIRAN's, sent with AARAV as the firm, went in under AARAV.
+        bill = {"buyer_name": "MEERA GEMS", "buyer_gst_number": self.meera.gst_number,
+                "seller_name": "JAIPUR BULLION", "seller_gst_number": "08BBBBB0000B1Z5"}
+        r = self._create("P-9", "JAIPUR BULLION", gstin="08BBBBB0000B1Z5", kind="inward", invoice_data=bill)
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertTrue(r.data["firm_mismatch"])
+        self.assertIn("MEERA GEMS", r.data["error"])
+        self.assertFalse(Invoice.objects.filter(invoice_number="P-9").exists())
+        r = self._create("P-9", "JAIPUR BULLION", gstin="08BBBBB0000B1Z5", kind="inward", invoice_data=bill, confirm_firm=True)
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(Invoice.objects.get(invoice_number="P-9").business, self.aarav)
+
+    def test_a_sale_from_another_firm_asks_first(self):
+        bill = {"seller_name": "MEERA GEMS", "seller_gst_number": "08MMMMM 1111M1Z5", "buyer_name": "Rohit Verma"}
+        r = self._create("P-10", "Rohit Verma", invoice_data=bill)
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertTrue(r.data["firm_mismatch"])
+
+    def test_a_bill_for_the_firm_it_is_sent_with_goes_in(self):
+        bill = {"seller_name": "AARAV JEWELLERS", "seller_gst_number": self.aarav.gst_number, "buyer_name": "Rohit Verma"}
+        self.assertEqual(self._create("P-11", "Rohit Verma", invoice_data=bill).status_code, 200)
+
+
+class PartyRulesReviewTest(TestCase):
+    """The review of P2-G2: the firm itself found by name (I2), another firm's registered namesake on a walk-in sale
+    (M2), an inter-firm bill sent as a purchase or to another party (S1), and a namesake supplier's own GSTIN (I1)."""
+
+    AARAV, KIRAN, SURAT_KIRAN, ROHIT = "08AARAV1234A1ZM", "08KIRAN1234K1ZI", "24KIRAN5678K1Z0", "08ROHIT1234R1Z8"
+
+    def setUp(self):
+        self.aarav = Business.objects.create(name="AARAV JEWELLERS", gst_number=self.AARAV, state_name="RAJASTHAN")
+        self.kiran = Business.objects.create(name="KIRAN GEMS", gst_number=self.KIRAN, state_name="RAJASTHAN")
+        self.client = _client_as("editor")
+
+    def _create(self, number, party, gstin="", kind="outward", business=None, **extra):
+        data = {"customer_name": party, "customer_gst_number": gstin, "invoice_number": number, "invoice_date": "2026-05-10",
+                "line_items": [{"product_name": "Silver", "hsn_code": "711311", "quantity": 1, "rate": 10000,
+                                "gst_tax_rate": 0.03 if kind == "outward" else 0}], **extra.pop("invoice_data", {})}
+        return self.client.post(reverse("ai-invoice-create"), {
+            "business_id": (business or self.aarav).id, "type_of_invoice": kind, "invoice_data": data, **extra},
+            format="json")
+
+    def test_the_firms_own_record_found_by_name_is_refused(self):
+        # The mirror made a party of AARAV, under its GSTIN, for KIRAN; a blank-GSTIN card named "Aarav Jewellers"
+        # found it, and AARAV sold to and bought from itself (I2).
+        own = Customer.objects.create(name="AARAV JEWELLERS", gst_number=self.AARAV, state_name="RAJASTHAN")
+        own.businesses.add(self.kiran)
+        for kind in ("outward", "inward"):
+            with self.subTest(kind=kind):
+                r = self._create(f"S-1-{kind}", "Aarav Jewellers", kind=kind)
+                self.assertEqual(r.status_code, 400, r.data)
+                self.assertIn("itself", r.data["error"])
+        self.assertNotIn(self.aarav, own.businesses.all())
+
+    def test_a_walk_in_named_as_the_firm_is_refused(self):
+        for kind in ("outward", "inward"):
+            with self.subTest(kind=kind):
+                r = self._create(f"S-2-{kind}", "M/s Aarav Jewellers", kind=kind)
+                self.assertEqual(r.status_code, 400, r.data)
+                self.assertIn("itself", r.data["error"])
+        self.assertFalse(Customer.objects.filter(name__iexact="M/s Aarav Jewellers").exists())
+
+    def test_a_namesake_supplier_under_its_own_gstin_is_bought_from(self):
+        r = self._create("S-3", "KIRAN GEMS", gstin=self.SURAT_KIRAN, kind="inward", business=self.kiran)
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(Invoice.objects.get(invoice_number="S-3").customer.gst_number, self.SURAT_KIRAN)
+
+    def test_a_walk_in_sale_isnt_booked_to_another_firms_registered_namesake(self):
+        # Booked there, a B2C bill went in B2B to a stranger's GSTIN (M2).
+        rohit = Customer.objects.create(name="Rohit Verma", gst_number=self.ROHIT, state_name="RAJASTHAN")
+        rohit.businesses.add(self.kiran)
+        r = self._create("S-4", "Rohit Verma")
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn(self.ROHIT, r.data["error"])
+        self.assertFalse(Invoice.objects.filter(invoice_number="S-4").exists())
+
+    def test_a_purchase_from_another_firms_registered_supplier_takes_it(self):
+        # C1b: a registered supplier on file keeps its credit when the scan missed the GSTIN.
+        rohit = Customer.objects.create(name="Rohit Verma", gst_number=self.ROHIT, state_name="RAJASTHAN")
+        rohit.businesses.add(self.kiran)
+        r = self._create("S-5", "Rohit Verma", kind="inward")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(Invoice.objects.get(invoice_number="S-5").customer, rohit)
+
+    def test_an_inter_firm_bill_sent_as_a_purchase_is_refused(self):
+        # Two purchases, the credit claimed twice and no sale (S1).
+        r = self._create("S-6", self.kiran.name, gstin=self.KIRAN, kind="inward", inter_firm=True,
+                         inter_firm_buyer_business_id=self.kiran.id)
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertFalse(Invoice.objects.filter(invoice_number="S-6").exists())
+
+    def test_an_inter_firm_bills_party_is_the_buying_firm(self):
+        r = self._create("S-7", "SOMEONE ELSE", gstin="24AABCS1234A1Z5", inter_firm=True,
+                         inter_firm_buyer_business_id=self.kiran.id)
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn("KIRAN GEMS", r.data["error"])
+        # Named, with no GSTIN: the buying firm, booked under its own GSTIN, not a walk-in (re-review, N2).
+        r = self._create("S-8", "M/s Kiran Gems", inter_firm=True, inter_firm_buyer_business_id=self.kiran.id)
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(Invoice.objects.get(invoice_number="S-8", business=self.aarav).customer.gst_number, self.KIRAN)
+        # Its name under another valid GSTIN is another firm, named in the refusal: the Surat namesake (R3).
+        r = self._create("S-8B", "KIRAN GEMS", gstin=self.SURAT_KIRAN, inter_firm=True,
+                         inter_firm_buyer_business_id=self.kiran.id)
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn(self.SURAT_KIRAN, r.data["error"])
+        # Another name with no GSTIN isn't filled in as the buying firm (N6).
+        r = self._create("S-8C", "SOMEONE ELSE", inter_firm=True, inter_firm_buyer_business_id=self.kiran.id)
+        self.assertEqual(r.status_code, 400, r.data)
+
+    def test_the_firm_under_a_misread_gstin_is_the_firm_itself(self):
+        # R14: a sale to "M/s Aarav Jewellers" under a one-character typo went in, AARAV selling to itself (N1).
+        for kind in ("outward", "inward"):
+            with self.subTest(kind=kind):
+                r = self._create(f"S-11-{kind}", "M/s Aarav Jewellers", gstin="08AARAV1234A1ZX", kind=kind)
+                self.assertEqual(r.status_code, 400, r.data)
+                self.assertIn("itself", r.data["error"])
+
+    def test_a_record_under_the_firms_gstin_is_the_firm_whatever_its_name(self):
+        # The mirror's record of the firm from before a rename (N4).
+        old = Customer.objects.create(name="AARAV OLD NAME", gst_number=self.AARAV, state_name="RAJASTHAN")
+        old.businesses.add(self.kiran)
+        r = self._create("S-12", "AARAV OLD NAME")
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn("itself", r.data["error"])
+
+    def test_the_firms_gstin_stored_with_spaces_is_still_its_own(self):
+        Business.objects.filter(pk=self.aarav.pk).update(gst_number="08aarav 1234a1zm")
+        r = self._create("S-13", "ANY PARTY", gstin=self.AARAV)
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn("itself", r.data["error"])
+
+    def test_a_registered_namesake_with_no_firm_is_named_without_one(self):
+        # Every AI or 2A party from before A-21 has no firm: "another firm's" wasn't so (S-c).
+        Customer.objects.create(name="Rohit Verma", gst_number=self.ROHIT, state_name="RAJASTHAN")
+        r = self._create("S-14", "Rohit Verma")
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertNotIn("another firm", r.data["error"])
+
+    def test_a_bill_for_another_firm_known_by_its_name_asks_first(self):
+        bill = {"buyer_name": "M/s Kiran Gems", "buyer_gst_number": "08KIRAN1234K1Z",
+                "seller_name": "JAIPUR BULLION", "seller_gst_number": "08JAIPU0000B1Z4"}
+        r = self._create("S-9", "JAIPUR BULLION", gstin="08JAIPU0000B1Z4", kind="inward", invoice_data=bill)
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertTrue(r.data["firm_mismatch"])
+
+    def test_a_bill_for_another_firm_by_its_gstin_read_with_a_space_asks_first(self):
+        bill = {"seller_name": "K G", "seller_gst_number": "08KIRAN 1234K1ZI", "buyer_name": "Rohit Verma"}
+        r = self._create("S-10", "Rohit Verma", invoice_data=bill)
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertTrue(r.data["firm_mismatch"])
+
+
 class KnownUnitTest(SimpleTestCase):
     def test_the_spellings_bills_print_are_the_apps_units(self):
         # As GSTR-1's Table 12 files them (A-15; review of P2-G1, M4).
