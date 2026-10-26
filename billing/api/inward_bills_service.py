@@ -36,14 +36,13 @@ def resolve_tax(taxable, rate, intra):
     return (Decimal("0.00"), Decimal("0.00"), _r(taxable * rate))
 
 
-def compute_lines(lines, intra, bill_total=None):
+def compute_lines(lines, intra):
     """Compute tax + tax-inclusive amount for each line.
 
     Each input line is a dict with at least ``taxable`` and ``rate``. Returns
     ``(lines_out, total)`` where every line gains ``cgst/sgst/igst/amount`` and
-    ``total == sum(amount)``. When ``bill_total`` is given and differs from the
-    natural sum (printed round-off), the difference is absorbed into the last
-    line's amount so the stored total matches the printed total to the paisa.
+    ``total == sum(amount)``. A printed total's rounding is the bill's
+    round-off, not any line's (B-42).
     """
     out = []
     for ln in lines:
@@ -56,11 +55,6 @@ def compute_lines(lines, intra, bill_total=None):
              "cgst": cgst, "sgst": sgst, "igst": igst, "amount": amount}
         )
     total = sum((line["amount"] for line in out), Decimal("0.00"))
-    if bill_total is not None and out:
-        bill_total = Decimal(bill_total)
-        if total != bill_total:
-            out[-1]["amount"] = _r(out[-1]["amount"] + (bill_total - total))
-            total = sum((line["amount"] for line in out), Decimal("0.00"))
     return out, total
 
 

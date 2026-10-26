@@ -11,6 +11,7 @@ Row shape:
         "customer_gstin": str,            # "" for B2C
         "payment_mode": str,              # "" when never recorded
         "total_amount": Decimal,          # invoice gross as stored
+        "round_off": Decimal,             # what the gross adds to its lines (B-42); 0 if absent
         "lines": [
             {"taxable": Decimal, "cgst": Decimal, "sgst": Decimal,
              "igst": Decimal, "rate": Decimal},   # rate as fraction, e.g. 0.03
@@ -77,6 +78,7 @@ class ModeBucket:
     cgst: Decimal = Z
     sgst: Decimal = Z
     igst: Decimal = Z
+    round_off: Decimal = Z
     invoice_count: int = 0
     share_pct: Decimal = Z
 
@@ -149,6 +151,7 @@ def payment_split(rows) -> list[ModeBucket]:
         mode = (row.get("payment_mode") or "").strip() or "(not set)"
         b = buckets.setdefault(mode, ModeBucket(mode=mode))
         b.gross += row["total_amount"]
+        b.round_off += row.get("round_off") or Z
         b.invoice_count += 1
         for line in row["lines"]:
             b.taxable += line["taxable"]
@@ -172,6 +175,7 @@ def payment_split(rows) -> list[ModeBucket]:
         b.cgst = b.cgst.quantize(TWO)
         b.sgst = b.sgst.quantize(TWO)
         b.igst = b.igst.quantize(TWO)
+        b.round_off = b.round_off.quantize(TWO)
     return ordered
 
 
@@ -235,9 +239,10 @@ def run_checks(result: ReconResult, modes: list[ModeBucket]) -> list[Check]:
     # bucket participates so the identity is honest even for old years)
     fy_cell = R["gstr3b"]["FY"]
     total_tax = fy_cell.cgst + fy_cell.sgst + fy_cell.igst
+    # A bill's gross holds its round-off too (B-42): a sale's rounding to the rupee, a purchase's as billed.
     checks.append(_check(
-        "mode_gross", "Σ mode gross = GSTR-3B taxable + GST", "FY",
-        fy_cell.taxable + total_tax, sum((b.gross for b in modes), Z),
+        "mode_gross", "Σ mode gross = GSTR-3B taxable + GST + round-off", "FY",
+        fy_cell.taxable + total_tax + sum((b.round_off for b in modes), Z), sum((b.gross for b in modes), Z),
     ))
     checks.append(_check(
         "mode_taxable", "Σ mode taxable = GSTR-3B taxable", "FY",

@@ -17,6 +17,7 @@ import GstinStatus from "@/components/GstinStatus";
 import { cn } from "@/utils/utils";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { usePermission } from "@/hooks/usePermission";
+import { mobileProblem, phoneDigits } from "@/utils/phone";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
@@ -132,7 +133,8 @@ export default function BusinessForm() {
   const validate = () => {
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = "Business name is required";
-    if (form.mobile_number && (form.mobile_number.length !== 10 || !/^\d+$/.test(form.mobile_number))) errs.mobile_number = "Enter valid 10-digit number";
+    const mobile = mobileProblem(form.mobile_number, existing?.mobile_number || "");
+    if (mobile) errs.mobile_number = mobile;
     if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
     // Not what this person can't change (review of G7): a GSTIN or IFSC stored before these checks is an admin's to fix.
     if (form.gst_number && !locked) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
@@ -235,8 +237,8 @@ export default function BusinessForm() {
                 </FormField>
 
                 <FormField label="Mobile Number" icon={Phone} error={errors.mobile_number}>
-                  <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile_number} onChange={(e) => handleChange("mobile_number", e.target.value.replace(/\D/g, "").slice(0, 10))}
-                    placeholder="10-digit number" maxLength={10} className={cn("premium-input tabular-nums", errors.mobile_number && "border-destructive/50 focus:ring-destructive/30")} />
+                  <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile_number} onChange={(e) => handleChange("mobile_number", phoneDigits(e.target.value))}
+                    placeholder="10-digit number" className={cn("premium-input tabular-nums", errors.mobile_number && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
                 <FormField label="Email Address" icon={Mail} error={errors.email}>

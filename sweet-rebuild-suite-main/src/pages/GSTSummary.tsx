@@ -326,11 +326,13 @@ export default function GSTSummary() {
   const gstr3b = gstData?.gstr3b || { output_tax: { cgst: 0, sgst: 0, igst: 0, total: 0 }, input_tax_credit: { cgst: 0, sgst: 0, igst: 0, total: 0 }, net_payable: null };
   // Outward Supply must honour the month/range filter like every other card
   // on this row. statsData is FY-scoped (it fed this card ₹24.3L on an empty
-  // February); the gst_summary payload is period-scoped and its outward
-  // slabs' `total` is gross sales+tax — exactly this card's number.
+  // February); the gst_summary payload is period-scoped. Its bills' totals,
+  // round-off and all, as the year's are: the slabs' totals are their lines',
+  // and the months stopped adding up to the year (B-42; review of G8, M4).
   const periodScoped = useCustomRange || selectedMonth !== "All";
   const totalOutward = periodScoped
-    ? (gstData?.rate_slabs?.outward || []).reduce((s: number, r: any) => s + Number(r.total || 0), 0)
+    ? gstData?.invoice_totals?.outward
+      ?? (gstData?.rate_slabs?.outward || []).reduce((s: number, r: { total?: number | string }) => s + Number(r.total || 0), 0)
     : statsData?.totals?.outward || 0;
   const totalOutwardTax = gstr3b.output_tax.total;
   const totalITC = gstr3b.input_tax_credit.total;
@@ -421,13 +423,14 @@ export default function GSTSummary() {
       try {
         const params = new URLSearchParams({ fy: selectedFY, start_date: startDate, end_date: endDate });
         if (bizFilter !== "all") params.set("business_id", bizFilter);
-        type ModeRow = { mode: string; invoice_count: number; gross: string; taxable: string; cgst: string; sgst: string; igst: string; share_pct: string };
+        type ModeRow = { mode: string; invoice_count: number; gross: string; taxable: string; cgst: string; sgst: string; igst: string; round_off: string; share_pct: string };
         const rd = (await api.get<{ payment_split: ModeRow[] }>(`reconciliation/?${params.toString()}`)).data;
         rows.push([]);
         rows.push(["PAYMENT SPLIT (cash / bank)"]);
-        rows.push(["Mode", "Invoices", "Gross", "Taxable", "CGST", "SGST", "IGST", "Share %"]);
+        // Gross is the taxable, the tax and the round-off (B-42): without it, nothing cross-footed (review of G8, M3).
+        rows.push(["Mode", "Invoices", "Gross", "Taxable", "CGST", "SGST", "IGST", "Round off", "Share %"]);
         rd.payment_split.forEach((m) => {
-          rows.push([m.mode, String(m.invoice_count), m.gross, m.taxable, m.cgst, m.sgst, m.igst, m.share_pct]);
+          rows.push([m.mode, String(m.invoice_count), m.gross, m.taxable, m.cgst, m.sgst, m.igst, m.round_off ?? "0.00", m.share_pct]);
         });
       } catch { /* split unavailable — export the plain report */ }
     }
@@ -1581,7 +1584,7 @@ export default function GSTSummary() {
                   </div>
 
                   <div className="rounded-xl border border-border/60 bg-card overflow-x-auto">
-                    <table className="w-full min-w-[40rem] text-[12px]">
+                    <table className="w-full min-w-[44rem] text-[12px]">
                       <thead><tr className="text-[10px] uppercase tracking-wider text-muted-foreground border-b border-border/40">
                         <th className="px-3 py-2 text-left font-semibold">Payment mode</th>
                         <th className="px-3 py-2 text-right font-semibold">Invoices</th>
@@ -1590,6 +1593,7 @@ export default function GSTSummary() {
                         <th className="px-3 py-2 text-right font-semibold">CGST</th>
                         <th className="px-3 py-2 text-right font-semibold">SGST</th>
                         <th className="px-3 py-2 text-right font-semibold">IGST</th>
+                        <th className="px-3 py-2 text-right font-semibold">Round off</th>
                         <th className="px-3 py-2 text-right font-semibold">Share</th>
                       </tr></thead>
                       <tbody>
@@ -1597,7 +1601,7 @@ export default function GSTSummary() {
                           <tr key={m.mode} className="border-t border-border/20">
                             <td className="px-3 py-2 capitalize">{m.mode}</td>
                             <td className="text-right tabular-nums px-3 py-2 text-muted-foreground">{m.invoice_count}</td>
-                            <Cell v={m.gross} /><Cell v={m.taxable} /><Cell v={m.cgst} /><Cell v={m.sgst} /><Cell v={m.igst} />
+                            <Cell v={m.gross} /><Cell v={m.taxable} /><Cell v={m.cgst} /><Cell v={m.sgst} /><Cell v={m.igst} /><Cell v={m.round_off ?? "0"} />
                             <td className="text-right tabular-nums px-3 py-2">{Number(m.share_pct).toFixed(4)}%</td>
                           </tr>
                         ))}

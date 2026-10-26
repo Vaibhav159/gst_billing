@@ -35,6 +35,12 @@ def unit_split(quantity, rate, taxable):
     return Decimal("1"), taxable
 
 
+def is_one_lot(unit, quantity):
+    """A GSTR-2A purchase's line: one lot, its rate the invoice's taxable value
+    (services/gstr2a_import.py)."""
+    return unit == "lot" and quantity == 1
+
+
 def line_taxable(line):
     """A line's taxable value as stored, to the paisa (half up): its amount
     less its tax (B-28, review of G6). Quantity x rate summed across lines
@@ -44,7 +50,7 @@ def line_taxable(line):
     rounding in it, is its rate; a line kept with no amount, from before
     amounts were, is quantity x rate. Mirrored by lineTaxable in
     src/utils/money.ts."""
-    if getattr(line, "unit", "") == "lot" and line.quantity == 1:
+    if is_one_lot(getattr(line, "unit", ""), line.quantity):
         value = line.rate or 0
     elif not line.amount:
         value = (line.quantity or 0) * (line.rate or 0)
@@ -69,6 +75,33 @@ def line_taxable_expr(prefix=""):
 def to_paise(value):
     """Round to the paisa, half-up (the GST convention)."""
     return Decimal(str(value or 0)).quantize(PAISA, rounding=ROUND_HALF_UP)
+
+
+def rounded_bill(lines_total):
+    """A sale's ``(round_off, total)``: its lines' amounts to the rupee, 50
+    paise or more going up, away from zero for a credit (B-42, decided 25 Oct).
+    The round-off is what is added to the lines, whose taxable value and tax
+    stay exact. Mirrored by roundedBill in src/utils/money.ts."""
+    lines_total = Decimal(str(lines_total or 0))
+    total = lines_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return total - lines_total, total
+
+
+def bill_total(invoice, lines_total, before=None):
+    """The bill's ``(round_off, total)`` for lines whose amounts sum to
+    ``lines_total`` (B-42). A sale rounds to the rupee when it's made, and
+    again when an edit changes its lines' money: ``before`` is their sum as
+    the edit found it, so the same sum keeps the round-off stored and a bill
+    from before round-off, edited for its payment mode, keeps the total it was
+    filed with. A purchase keeps its supplier's round-off, set where its total
+    is given."""
+    from billing.constants import INVOICE_TYPE_OUTWARD
+
+    lines_total = Decimal(str(lines_total or 0))
+    if invoice.type_of_invoice == INVOICE_TYPE_OUTWARD and (before is None or Decimal(str(before)) != lines_total):
+        return rounded_bill(lines_total)
+    round_off = Decimal(str(invoice.round_off or 0))
+    return round_off, lines_total + round_off
 
 
 # The legal GST rate slabs, as percents. This list is what makes a rate of
@@ -207,6 +240,18 @@ def supply_interstate(invoice):
         firm = state_code(invoice.business)
         return bool(firm) and pos != firm
     return is_interstate(invoice.business, invoice.party)
+
+
+def place_unsettled(invoice):
+    """A sale from before its place of supply was recorded, to a buyer with no
+    GSTIN from another State, billed CGST + SGST or not: right for a counter
+    sale (B-05, the CA confirmed), IGST for goods sent there, and the bill
+    doesn't say which. Its place, set on the bill, settles it; fix_tax_heads
+    lists it and never moves it."""
+    from billing.constants import INVOICE_TYPE_OUTWARD
+
+    return (getattr(invoice, "type_of_invoice", "") == INVOICE_TYPE_OUTWARD and supply_interstate(invoice)
+            and not recorded_place_of_supply(invoice) and not has_gstin(invoice.party_gstin))
 
 
 def place_of_supply_problem(code):

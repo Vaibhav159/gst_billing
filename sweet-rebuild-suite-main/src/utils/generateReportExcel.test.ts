@@ -9,6 +9,7 @@ import type { Invoice, Business, Customer } from "./mockData";
 import { buildReconWorkbook, type ReconPayload } from "./generateReconExcel";
 import * as XLSX from "xlsx-js-style";
 import { generateReportExcel } from "./generateReportExcel";
+import { mapDjangoInvoice } from "@/hooks/useDataStore";
 
 // Mirrors the adapter (useDataStore mapDjangoInvoice): total is the
 // whole-rupee rounded figure, roundedOff the signed difference.
@@ -190,6 +191,20 @@ describe("generateReportExcel cash/bank toggle", () => {
     expect(texts).toContain("SHARE %");
   });
 
+  it("gives the split its round-off, so each mode's gross is its taxable, GST and round-off (review of G8, M3)", async () => {
+    const blob = generateReportExcel({
+      invoices: [tInv({ total: 1029.6, roundedOff: -0.4 }), tInv({ id: "2", invoiceNumber: "T-2", total: 1031, roundedOff: 1 })],
+      businesses: tBusinesses, customers: tCustomers, includePayment: true,
+    });
+    const ws = Object.values((await workbookOf(blob)).Sheets).find((sheet) => rowOf(sheet, "PAYMENT SPLIT (cash / bank)") >= 0)!;
+    const head = rowOf(ws, "ROUND OFF (\u20b9)");
+    const titles = [0, 1, 2, 3, 4, 5, 6].map((c) => at(ws, head, c));
+    const cash = (title: string) => Number(at(ws, head + 1, titles.indexOf(title)));
+    expect(at(ws, head + 1, 0)).toBe("Cash");
+    expect(cash("ROUND OFF (\u20b9)")).toBeCloseTo(0.6, 10);
+    expect(cash("GROSS (\u20b9)")).toBeCloseTo(cash("TAXABLE (\u20b9)") + cash("GST (\u20b9)") + cash("ROUND OFF (\u20b9)"), 10);
+  });
+
   it("toggle state does not leak between calls", async () => {
     generateReportExcel({ invoices: [tInv()], businesses: tBusinesses, customers: tCustomers, includePayment: true } as any);
     const plain = generateReportExcel({ invoices: [tInv()], businesses: tBusinesses, customers: tCustomers });
@@ -212,7 +227,7 @@ describe("buildReconWorkbook", () => {
       b2b: { taxable: "160.00", cgst: "2.40", sgst: "2.40", igst: "0.00" },
       b2c: { taxable: "240.00", cgst: "3.60", sgst: "3.60", igst: "0.00" },
     },
-    payment_split: [{ mode: "bank", gross: "412.00", taxable: "400.00", cgst: "6.00", sgst: "6.00", igst: "0.00", share_pct: "100.0000" }],
+    payment_split: [{ mode: "bank", gross: "411.60", taxable: "400.00", cgst: "6.00", sgst: "6.00", igst: "0.00", round_off: "-0.40", share_pct: "100.0000" }],
     checks: [{ id: "x", label: "B2B + B2C = 3B", period: "FY", expected: "400.00", actual: "400.00", difference: "0.00", status: "pass" }],
   };
 
@@ -229,6 +244,14 @@ describe("buildReconWorkbook", () => {
     const texts2 = Object.keys(ws2).filter((k) => !k.startsWith("!")).map((k) => String((ws2 as any)[k]?.v ?? ""));
     expect(texts2.join("|")).not.toContain("PAYMENT SPLIT");
     expect(texts2.join("|")).toContain("TIE-OUT CHECKS");
+  });
+
+  it("gives the payment split its round-off, so the gross cross-foots (review of G8, M3)", () => {
+    const ws = Object.values(buildReconWorkbook(payload, true).Sheets)[0];
+    const head = rowOf(ws, "ROUND OFF");
+    const row = (r: number) => [0, 1, 2, 3, 4, 5, 6, 7].map((c) => at(ws, r, c));
+    expect(row(head)).toEqual(["MODE", "GROSS", "TAXABLE", "CGST", "SGST", "IGST", "ROUND OFF", "SHARE %"]);
+    expect(row(head + 1)).toEqual(["bank", 411.6, 400, 6, 6, 0, -0.4, 100]);
   });
 });
 
@@ -362,5 +385,21 @@ describe("generateReportExcel's place of supply and GSTR-1 table (C-16)", () => 
     const ws = (await workbookOf(generateReportExcel({ invoices: [tInv()], businesses: firm, customers: tCustomers, includePayment: true }))).Sheets["TEST JEWELLERS"];
     const head = rowOf(ws, "S.No.");
     expect([at(ws, head, 16), at(ws, head, 17), at(ws, head, 18)]).toEqual(["Payment", "Place of Supply", "GSTR-1 Table"]);
+  });
+});
+
+describe("generateReportExcel's Round Off, as the server stores it (B-42)", () => {
+  it("fills the column from a stored bill, which then cross-foots", async () => {
+    const stored = mapDjangoInvoice({
+      id: 9, invoice_number: "RO-1", invoice_date: "2025-07-10", customer: 1, business: "b1", type_of_invoice: "outward",
+      total_amount: "64173.000", round_off: "-0.320",
+      line_items: [{ id: 1, product_name: "Gold Chain", hsn_code: "711319", gst_tax_rate: "0.0300", quantity: "10.125",
+        rate: "6153.500", amount: "64173.320", cgst: "934.570", sgst: "934.560", igst: "0.000", unit: "gms" }],
+    } as any);
+    const blob = generateReportExcel({ invoices: [{ ...stored, businessId: "b1", businessName: "TEST FIRM" }], businesses, customers });
+    const ws = XLSX.read(await blobToArrayBuffer(blob), { type: "array" }).Sheets["TEST FIRM"];
+    const r = findRow(ws, 14, "Round Off (₹)") + 1;
+    expect([num(ws, r, 14), num(ws, r, 15)]).toEqual([-0.32, 64173]);
+    expect(num(ws, r, 10) + num(ws, r, 11) + num(ws, r, 12) + num(ws, r, 13) + num(ws, r, 14)).toBeCloseTo(64173, 2);
   });
 });

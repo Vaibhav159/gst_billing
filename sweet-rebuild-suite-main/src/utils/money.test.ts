@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { round2, halveTax, formatMoney, formatRate, lineTaxable } from "./money";
+import { round2, halveTax, formatMoney, formatRate, lineTaxable, roundedBill, billTotal, formatRoundOff, purchaseLine, roundOffLabel } from "./money";
+import roundOffCases from "@/test/fixtures/round-off.json";
+import purchaseCases from "@/test/fixtures/purchase-lines.json";
 
 describe("round2", () => {
   it("quantizes a raw float sum to paise", () => {
@@ -100,5 +102,58 @@ describe("lineTaxable (B-28)", () => {
   it("is the amount less its tax, to the paisa", () => {
     expect(lineTaxable({ amount: 64163.81, igst: 1868.85 })).toBe(62294.96);
     expect(lineTaxable({ amount: 0.3, cgst: 0.1 })).toBe(0.2);
+  });
+});
+
+describe("roundedBill — a sale's total to the rupee, as billing/tax_rules.rounded_bill (B-42)", () => {
+  it.each(roundOffCases.bills)("$case", (bill) => {
+    expect(roundedBill(bill.lines.map(Number))).toEqual({ roundOff: Number(bill.round_off), total: Number(bill.total) });
+  });
+});
+
+describe("billTotal — the total the server will store, as billing/tax_rules.bill_total (B-42)", () => {
+  it("rounds a new sale", () => {
+    expect(billTotal([40000.24, 24173.08], { sale: true })).toEqual({ roundOff: -0.32, total: 64173 });
+  });
+
+  it("keeps the round-off stored when an edit leaves the lines' money, a bill from before round-off included", () => {
+    expect(billTotal([64173.32], { sale: true, before: 64173.32, roundOff: 0 })).toEqual({ roundOff: 0, total: 64173.32 });
+    expect(billTotal([64173.32], { sale: true, before: 64173.32, roundOff: -0.32 })).toEqual({ roundOff: -0.32, total: 64173 });
+  });
+
+  it("rounds again when an edit changes the money", () => {
+    expect(billTotal([64648.67], { sale: true, before: 64173.32, roundOff: -0.32 })).toEqual({ roundOff: 0.33, total: 64649 });
+  });
+
+  it("keeps a purchase's own round-off", () => {
+    expect(billTotal([5529.86, 26003.38], { sale: false, roundOff: -0.24 })).toEqual({ roundOff: -0.24, total: 31533 });
+    expect(billTotal([5529.86, 26003.38], { sale: false })).toEqual({ roundOff: 0, total: 31533.24 });
+  });
+});
+
+describe("formatRoundOff (B-42)", () => {
+  it("signs it, as the PDF's (+) and (-) do", () => {
+    expect([formatRoundOff(-0.32), formatRoundOff(0.5), formatRoundOff(0)]).toEqual(["−₹0.32", "+₹0.50", "₹0.00"]);
+  });
+});
+
+describe("purchaseLine — a purchase line as billing/api/inward_bills_service.compute_lines books it (review of G8, I5)", () => {
+  for (const c of purchaseCases.lines) {
+    it(c.case, () => {
+      // As typed: the server books quantity x rate from the text, to every decimal it has (re-review of G8, N1).
+      const line = purchaseLine(c.qty, c.rate, Number(c.gst_rate), c.intra);
+      expect([line.cgst, line.sgst, line.igst, line.amount]).toEqual([c.cgst, c.sgst, c.igst, c.amount].map(Number));
+    });
+  }
+});
+
+describe("roundOffLabel — past a rupee it isn't rounding (review of G8, S2)", () => {
+  it.each([[0.48, "Round off"], [-0.48, "Round off"], [1, "Round off"], [-1, "Round off"]])("calls %s a %s", (n, label) => {
+    expect(roundOffLabel(n)).toBe(label);
+  });
+
+  // A GSTR-2A purchase keeps the rest of the portal's value there, unchecked: its supplier's TCS or cess.
+  it.each([1.01, 641.68, -5])("calls %s other charges", (n) => {
+    expect(roundOffLabel(n)).toBe("Other charges");
   });
 });

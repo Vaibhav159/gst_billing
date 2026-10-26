@@ -22,16 +22,16 @@ const fadeUp = {
 };
 const stagger = { hidden: {}, visible: { transition: { staggerChildren: 0.06 } } };
 
-// Common HSN codes for jewellery / general
+// Common HSN codes for jewellery / general. Silver jewellery is 7113 11, as the rest of the app files it; 71131920 is
+// gold set with pearls. No imitation jewellery: the shop sells gold, silver and diamonds (D-06, decided 25 Oct).
 const commonHSNCodes = [
   { hsn: "71131910", name: "Gold Jewellery", gst: 3 },
-  { hsn: "71131920", name: "Silver Jewellery", gst: 3 },
+  { hsn: "711311", name: "Silver Jewellery", gst: 3 },
   { hsn: "71131990", name: "Other Precious Jewellery", gst: 3 },
   { hsn: "71141910", name: "Gold Articles", gst: 3 },
   { hsn: "71023100", name: "Diamonds (Non-Industrial)", gst: 0.25 },
   { hsn: "71069210", name: "Silver Bars", gst: 3 },
   { hsn: "71081200", name: "Gold (Non-Monetary)", gst: 3 },
-  { hsn: "71171900", name: "Imitation Jewellery", gst: 12 },
   { hsn: "96062100", name: "Buttons", gst: 18 },
   { hsn: "48191010", name: "Packaging Boxes", gst: 18 },
 ];

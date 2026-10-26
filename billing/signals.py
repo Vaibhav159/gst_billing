@@ -18,10 +18,13 @@ def _resync_invoice_total(invoice):
     """Sum in SQL, write with .update() (no Invoice.save() side effects), and
     keep the in-memory instance in step — callers hold references to it and a
     later instance.save() must not write a stale total back."""
+    # The lines and the round-off kept (B-42): a line saved on its own doesn't
+    # round the bill again, nor does an undo bringing its lines back.
+    round_off = Invoice.objects.filter(id=invoice.id).values_list("round_off", flat=True).first() or 0
     total = (
         LineItem.objects.filter(invoice_id=invoice.id).aggregate(t=Sum("amount"))["t"]
         or 0
-    )
+    ) + round_off
     Invoice.objects.filter(id=invoice.id).update(total_amount=total)
     invoice.total_amount = total
 

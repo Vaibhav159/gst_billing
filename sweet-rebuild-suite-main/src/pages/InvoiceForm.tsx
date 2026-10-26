@@ -32,7 +32,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
 import { todayLocal, invoiceDateWarning } from "@/utils/localDate";
-import { round2, formatMoney, formatRate } from "@/utils/money";
+import { round2, formatMoney, formatRate, billTotal, formatRoundOff, roundOffLabel } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
 import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
 import { usePermission } from "@/hooks/usePermission";
@@ -73,6 +73,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // with: picking that firm and buyer again brings the place back (review of B-05).
   const loaded = useRef<{ parties: string; place: string; heads: { cgst?: number | string; sgst?: number | string; igst?: number | string }[] }>(
     { parties: "", place: "", heads: [] });
+  // A saved bill's lines' money and round-off as stored (B-42): an edit that leaves the money keeps its total.
+  const storedBill = useRef<{ lines: number; roundOff: number } | null>(null);
 
   // Line items carry a `_key` for React's reconciler so removing /
   // reordering rows doesn't shuffle DOM nodes (which previously caused
@@ -152,6 +154,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         });
         placeFor.current = `${inv.business || ""}|${inv.customer || ""}`;
         loaded.current = { parties: placeFor.current, place: inv.place_of_supply || "", heads: inv.line_items || [] };
+        storedBill.current = {
+          lines: (inv.line_items || []).reduce((sum: number, li: { amount?: string }) => sum + (parseFloat(li.amount ?? "0") || 0), 0),
+          roundOff: parseFloat(inv.round_off ?? "0") || 0,
+        };
         setBillParty(inv.party_name ? {
           customerId: String(inv.customer || ""),
           party: { name: inv.party_name, address: inv.party_address || "", gst_number: inv.party_gstin || "", state_name: inv.party_state || "" },
@@ -444,12 +450,15 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Quantized once, not carried as a raw float sum into the figures on screen.
   const subtotal = round2(items.reduce((s, it) => s + calcItem(it).amount, 0));
   const totalTax = round2(items.reduce((s, it) => s + calcItem(it).tax, 0));
-  const total = round2(subtotal + totalTax);
   // The confirm sheet must show the halves that will be written — summed per
   // line, paise-exact — not totalTax / 2, which rounded both halves up.
   // The heads each line will be saved with (lineToSave), so a kept line's own
   // split shows to the paisa.
   const savedHeads = items.map((it) => lineToSave(it, form.isIGST));
+  // The total the server will store (B-42): a sale to the rupee, unless an edit leaves its lines' money as stored.
+  const { roundOff, total } = billTotal(savedHeads.map((l) => l.amount), {
+    sale: form.type === "OUTWARD", before: storedBill.current?.lines, roundOff: storedBill.current?.roundOff,
+  });
   const viewCGST = round2(savedHeads.reduce((s, l) => s + l.cgst, 0));
   const viewSGST = round2(savedHeads.reduce((s, l) => s + l.sgst, 0));
 
@@ -976,6 +985,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 ) : (
                   <><div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{formatMoney(viewCGST)}</span></div><div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{formatMoney(viewSGST)}</span></div></>
                 )}
+                {roundOff !== 0 && (
+                  <div className="flex justify-between"><span className="text-muted-foreground">{roundOffLabel(roundOff)}</span><span>{formatRoundOff(roundOff)}</span></div>
+                )}
                 <div className="border-t border-border/50 pt-3 flex justify-between font-bold">
                   <span className="text-foreground">Grand Total</span>
                   <span className="text-primary text-lg font-display">{formatMoney(total)}</span>
@@ -1115,6 +1127,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   <div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{formatMoney(viewCGST)}</span></div>
                   <div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{formatMoney(viewSGST)}</span></div>
                 </>
+              )}
+              {roundOff !== 0 && (
+                <div className="flex justify-between"><span className="text-muted-foreground">{roundOffLabel(roundOff)}</span><span>{formatRoundOff(roundOff)}</span></div>
               )}
               <div className="flex justify-between items-baseline pt-2 border-t border-border/40">
                 <span className="font-semibold">Grand Total</span>

@@ -13,6 +13,8 @@ export interface InwardBillRow {
   invoice_number: string;
   invoice_date: string;
   total_amount: string;
+  // The supplier's rounding, added to the lines (B-42).
+  round_off?: string;
   business: number;
   business_name: string;
   business_gstin: string;

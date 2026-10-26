@@ -2,7 +2,7 @@
  * Batch Print's Download gives one ZIP holding each bill as its own PDF, named as each bill's own download is (the
  * owner asked for separate bills, 19 Oct 2026). Print All still makes one document: a printer takes one job.
  */
-import type { ReactElement, ReactNode } from "react";
+import { StrictMode, type ReactElement, type ReactNode } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import JSZip from "jszip";
@@ -131,6 +131,15 @@ describe("BatchPrint's Download", () => {
     expect(await zip.file("KIRAN-GOLD-HOUSE_2026-27_29.pdf")!.async("string")).toBe("%PDF bill 29");
   });
 
+  it("works under StrictMode, whose mount, unmount and mount again left the page thinking it had closed (review of G8, S5)", async () => {
+    render(<StrictMode><MemoryRouter><BatchPrint /></MemoryRouter></StrictMode>);
+    // The joined PDF is offered for Print All, and Download is ready again once its ZIP is saved.
+    expect(await screen.findByRole("button", { name: /Print All/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Download/ }));
+    await waitFor(() => expect(saved?.name).toBe("invoices_batch_2.zip"));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Download/ })).toBeEnabled());
+  });
+
   it("is offered once every bill's PDF is ready, even when joining them for Print All fails", async () => {
     join.fails = true;
     render(<MemoryRouter><BatchPrint /></MemoryRouter>);
@@ -169,6 +178,8 @@ describe("BatchPrint's buyer (B-27)", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
     await waitFor(() => expect(printedTo.length).toBeGreaterThan(0));
     expect(printedTo[0]).toMatchObject({ name: "LOCAL BUYER", address: "Old Bazaar, Jaipur", state_name: "RAJASTHAN" });
+    // The ZIP finished, not left running past the test.
+    await waitFor(() => expect(saved).not.toBeNull());
   });
 });
 
@@ -182,6 +193,7 @@ describe("BatchPrint's buyer when the record isn't loaded (B-27)", () => {
       fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
       await waitFor(() => expect(printedTo.length).toBeGreaterThan(0));
       expect(printedTo[0]).toMatchObject({ address: "Old Bazaar, Jaipur", state_name: "RAJASTHAN" });
+      await waitFor(() => expect(saved).not.toBeNull());
     } finally {
       data.customers.items = loaded;
     }

@@ -22,7 +22,8 @@ vi.mock("@/hooks/useDataStore", () => ({
     // IGST stored; the party now predicts a local supply.
     return Promise.resolve([{
       id: "9", invoiceNumber: "31", invoice_date: "2026-07-15", customerName: "LOCAL BUYER", businessName: "KIRAN", type: "OUTWARD",
-      paymentMode: "bank", subtotal: 10000, totalTax: 300, total: 10300, isIGST: false,
+      // Rs 10,000.39 + 300.01 of lines, billed Rs 10,300.
+      paymentMode: "bank", subtotal: 10000.39, totalTax: 300.01, roundedOff: -0.4, total: 10300, isIGST: false,
       items: [{ cgst: 0, sgst: 0, igst: 300 }],
     }]);
   },
@@ -49,5 +50,8 @@ describe("InvoiceList's CSV (B-39)", () => {
     await waitFor(() => expect(csvs).toHaveLength(1));
     expect(asked).toEqual([{ withItems: true }]);
     expect(csvs[0].trim().split("\n")[1]).toMatch(/,IGST$/);
+    // A total is its subtotal, tax and round-off: without the round-off no row added up (review of G8, M3).
+    expect(csvs[0]).toContain("Subtotal,Tax,Round off,Total,GST Type");
+    expect(csvs[0].trim().split("\n")[1]).toContain("10000.39,300.01,-0.4,10300,IGST");
   });
 });

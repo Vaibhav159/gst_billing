@@ -19,7 +19,7 @@ from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD
 from billing.models import Business, Customer, Invoice, LineItem
 from billing.period_lock import assert_period_unlocked
 from billing.services.line_items import build_line_items
-from billing.tax_rules import HEADS, clean_gstin, gstin_problem, itc_refusal, place_from_heads
+from billing.tax_rules import HEADS, bill_total, clean_gstin, gstin_problem, itc_refusal, place_from_heads
 from billing.utils import AIInvoiceProcessor
 
 logger = logging.getLogger(__name__)
@@ -258,6 +258,8 @@ def create_from_ai(request):
                 invoice_date=inv_date,
                 type_of_invoice=INVOICE_TYPE_INWARD,
                 total_amount=primary_invoice.total_amount,
+                # The sale's rounding is the purchase's too: its supplier billed it so (B-42).
+                round_off=primary_invoice.round_off,
             )
             # bulk_create: the per-line signal would re-sum the mirror
             # once per copied line; the total is set explicitly below.
@@ -414,7 +416,8 @@ def create_from_ai(request):
         # `amount` is the tax-inclusive line subtotal (matches
         # InvoiceForm's contract), so its sum is the true total even if
         # the AI's `total_amount` was off.
-        invoice.total_amount = running_total
+        # A sale scanned from paper rounds to the rupee, as the paper does (B-42).
+        invoice.round_off, invoice.total_amount = bill_total(invoice, running_total)
         invoice.save()
 
         # Inter-firm: also write the INWARD mirror for the buyer firm

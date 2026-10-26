@@ -1,7 +1,7 @@
 """Find (and optionally re-sum) invoice headers whose total isn't their lines' sum.
 
-An invoice's total is the sum of its line amounts: dashboards read the
-header, the GSTR tables read the lines. Two paths broke that. Undo of an
+An invoice's total is the sum of its line amounts and its round-off (B-42):
+dashboards read the header, the GSTR tables read the lines. Two paths broke that. Undo of an
 "updated" invoice copied a stale total back over changed lines (M9), and a
 line-item PATCH could move a line to another invoice, leaving the source's
 total behind (H5). Both are fixed; this measures what they left.
@@ -12,7 +12,8 @@ Read-only by default. Nothing is written without --apply.
     python manage.py fix_invoice_totals --business 1     # scope to one firm
     python manage.py fix_invoice_totals --apply          # re-sum the headers
 
-Only headers change, to the sum of their lines; no line moves. An invoice
+Only headers change, to the sum of their lines and their round-off; no line
+moves. An invoice
 with no lines but a total is listed and never zeroed: which is wrong there,
 the header or the missing lines, is for a person to decide.
 """
@@ -43,7 +44,7 @@ class Command(BaseCommand):
             line_count=Coalesce(Subquery(
                 LineItem.objects.filter(invoice=OuterRef("pk")).values("invoice")
                 .annotate(c=Count("id")).values("c")), 0),
-        ).exclude(total_amount=F("lines_total")).order_by("invoice_date", "id")
+        ).exclude(total_amount=F("lines_total") + F("round_off")).order_by("invoice_date", "id")
         stale = list(qs)  # compared in SQL: a production book is too big to load whole
         if not stale:
             self.stdout.write(self.style.SUCCESS("No invoice totals disagree with their lines."))
@@ -53,12 +54,13 @@ class Command(BaseCommand):
         fixable = [inv for inv in stale if inv.line_count]
         empty = [inv for inv in stale if not inv.line_count]
         if fixable:
-            self.stdout.write(self.style.WARNING(f"\n{len(fixable)} invoice(s) whose total isn't their lines' sum:\n"))
+            self.stdout.write(self.style.WARNING(f"\n{len(fixable)} invoice(s) whose total isn't their lines' sum and round-off:\n"))
         for inv in fixable:
             mark = "  FILED" if (inv.business_id, inv.invoice_date.year, inv.invoice_date.month) in filed else ""
             self.stdout.write(
                 f"  #{str(inv.invoice_number)[:14]:<14} {inv.invoice_date}  {inv.business.name[:24]:<24} "
-                f"header {inv.total_amount}  lines {inv.lines_total}{mark}"
+                f"header {inv.total_amount}  lines {inv.lines_total}"
+                f"{f'  round-off {inv.round_off}' if inv.round_off else ''}{mark}"
             )
         if empty:
             self.stdout.write(self.style.ERROR(
@@ -74,7 +76,7 @@ class Command(BaseCommand):
         with transaction.atomic():
             Invoice.objects.filter(pk__in=[inv.pk for inv in fixable]).update(
                 total_amount=Coalesce(Subquery(line_sum, output_field=DecimalField()), Decimal("0"),
-                                      output_field=DecimalField())
+                                      output_field=DecimalField()) + F("round_off")
             )
             log_repair("fix_invoice_totals", "invoice", f"re-summed {len(fixable)} invoice total(s)",
                        invoices=[inv.pk for inv in fixable])

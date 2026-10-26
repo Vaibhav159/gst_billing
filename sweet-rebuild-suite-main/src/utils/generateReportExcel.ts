@@ -241,19 +241,20 @@ function writeGrandTotal(ws: any, merges: any[], r: number, invs: Invoice[]): nu
 /** Per-mode totals block (bank / cash / credit / not-set): the split the
     CA does by hand. Written only when the toggle asks for it. */
 function writePaymentSplit(ws: any, merges: any[], r: number, invs: Invoice[]): number {
-  const buckets = new Map<string, { gross: number; taxable: number; tax: number; n: number }>();
+  const buckets = new Map<string, { gross: number; taxable: number; tax: number; roundOff: number; n: number }>();
   invs.forEach((inv) => {
     const mode = ((inv as any).paymentMode || "(not set)") as string;
-    const b = buckets.get(mode) || { gross: 0, taxable: 0, tax: 0, n: 0 };
-    b.gross += inv.total; b.taxable += inv.subtotal; b.tax += inv.totalTax; b.n += 1;
+    const b = buckets.get(mode) || { gross: 0, taxable: 0, tax: 0, roundOff: 0, n: 0 };
+    b.gross += inv.total; b.taxable += inv.subtotal; b.tax += inv.totalTax; b.roundOff += ro(inv); b.n += 1;
     buckets.set(mode, b);
   });
   r += 1;
   sc(ws, r, 0, "PAYMENT SPLIT (cash / bank)", hdrSupplyS());
-  fillR(ws, r, 6, hdrSupplyS());
-  merges.push({ s: { r, c: 0 }, e: { r, c: 5 } });
+  fillR(ws, r, 7, hdrSupplyS());
+  merges.push({ s: { r, c: 0 }, e: { r, c: 6 } });
   r += 1;
-  ["MODE", "INVOICES", "GROSS (\u20b9)", "TAXABLE (\u20b9)", "GST (\u20b9)", "SHARE %"].forEach((h, c) => sc(ws, r, c, h, hdrS()));
+  // Gross is the taxable, the GST and the round-off (B-42): without it, nothing cross-footed (review of G8, M3).
+  ["MODE", "INVOICES", "GROSS (\u20b9)", "TAXABLE (\u20b9)", "GST (\u20b9)", "ROUND OFF (\u20b9)", "SHARE %"].forEach((h, c) => sc(ws, r, c, h, hdrS()));
   r += 1;
   const all = [...buckets.entries()].sort((a, b) => b[1].gross - a[1].gross);
   const totalGross = all.reduce((s2, [, b]) => s2 + b.gross, 0) || 1;
@@ -267,7 +268,8 @@ function writePaymentSplit(ws: any, merges: any[], r: number, invs: Invoice[]): 
     sc(ws, r, 2, r2(b.gross), dS(false, "right"), NF);
     sc(ws, r, 3, r2(b.taxable), dS(false, "right"), NF);
     sc(ws, r, 4, r2(b.tax), dS(false, "right"), NF);
-    sc(ws, r, 5, pct, dS(false, "right"), "0.0000");
+    sc(ws, r, 5, r2(b.roundOff), dS(false, "right"), NF);
+    sc(ws, r, 6, pct, dS(false, "right"), "0.0000");
     r += 1;
   });
   return r + 1;

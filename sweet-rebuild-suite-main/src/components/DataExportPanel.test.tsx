@@ -13,8 +13,9 @@ vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
     // IGST stored on a bill the party now calls local.
     if (url.startsWith("customers/")) return Promise.resolve([{ id: 3, name: '=HYPERLINK("https://x.example","Open")', state_name: "RAJASTHAN" }]);
     return Promise.resolve(url.startsWith("invoices/") ? [{
-      id: 9, invoice_number: "31", invoice_date: "2026-07-15", type_of_invoice: "outward", total_amount: "10300.00",
-      is_igst_applicable: false, line_items: [{ id: 1, product_name: "Silver", quantity: "100", rate: "100", amount: "10300", cgst: "0", sgst: "0", igst: "300", gst_tax_rate: "0.03" }],
+      // Rs 10,000.39 + 300.01 of lines, billed Rs 10,300.
+      id: 9, invoice_number: "31", invoice_date: "2026-07-15", type_of_invoice: "outward", total_amount: "10300.00", round_off: "-0.400",
+      is_igst_applicable: false, line_items: [{ id: 1, product_name: "Silver", quantity: "1", rate: "10000.39", amount: "10300.40", cgst: "0", sgst: "0", igst: "300.01", gst_tax_rate: "0.03" }],
     }] : []);
   },
 }));
@@ -84,6 +85,9 @@ describe("DataExportPanel's invoices (B-39)", () => {
     });
     expect(csv.split("\n")[1]).toContain("IGST");
     expect(csv.split("\n")[1]).not.toContain("CGST/SGST");
+    // A total is its subtotal, tax and round-off: without the round-off no row added up (review of G8, M3).
+    expect(csv.split("\n")[0]).toContain("Subtotal,Total Tax,Round Off,Total");
+    expect(csv.split("\n")[1]).toContain("10000.39,300.01,-0.4,10300");
   });
 });
 

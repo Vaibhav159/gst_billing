@@ -1,6 +1,6 @@
 import { amountToWords, formatDate, type Business, type Invoice } from "@/utils/mockData";
 import type { Customer } from "@/hooks/useDataStore";
-import { lineTaxable, round2 } from "@/utils/money";
+import { formatRoundOff, lineTaxable, round2, roundOffLabel } from "@/utils/money";
 
 // Amounts to the paisa, as the PDF prints them; a rate keeps a third decimal when it has one (B-10).
 const paise = (n: number) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -95,6 +95,9 @@ export default function InvoiceHTMLPreview({ invoice, business, customer }: {
             <div className="flex justify-between text-[11px]"><span className="text-neutral-600">SGST</span><span className="tabular-nums">₹{paise(items.reduce((s: number, it) => s + (it.sgst || 0), 0))}</span></div>
           </>
         )}
+        {invoice.roundedOff ? (
+          <div className="flex justify-between text-[11px]"><span className="text-neutral-600">{roundOffLabel(invoice.roundedOff)}</span><span className="tabular-nums">{formatRoundOff(invoice.roundedOff)}</span></div>
+        ) : null}
         <div className="flex justify-between font-bold text-[13px] border-t border-black pt-1 mt-1">
           <span>Total</span>
           <span className="tabular-nums">₹{paise(invoice.total)}</span>

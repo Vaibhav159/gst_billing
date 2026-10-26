@@ -1,5 +1,5 @@
 import { logger } from "@/utils/logger";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, Download, Loader2, Printer, FileText, Check } from "lucide-react";
 import { useBusinesses, useCustomers, mapDjangoInvoice } from "@/hooks/useDataStore";
@@ -132,6 +132,16 @@ export default function BatchPrint() {
     return () => { cancelled = true; };
   }, [invoiceIds, businesses, customers, isLoadingBiz, isLoadingCust]);
 
+  // Whether the page is still open: a ZIP or a merge finishing after it closed set state on a page that had gone, and
+  // in the test runner, after its window had gone too ("window is not defined").
+  // Set in the effect, not only at first render: StrictMode mounts, unmounts and mounts again, and the page went on
+  // thinking it had closed (review of G8, S5).
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
   // Track when individual PDFs are ready
   const handleBlobReady = (invoiceId: string, blob: Blob | null) => {
     if (!blob) return;
@@ -161,14 +171,15 @@ export default function BatchPrint() {
         }
         const mergedBytes = await merged.save();
         const mergedBlobResult = new Blob([mergedBytes as unknown as ArrayBuffer], { type: "application/pdf" });
-        const url = URL.createObjectURL(mergedBlobResult);
-        setMergedPdfUrl(url);
+        if (!alive.current) return;
+        setMergedPdfUrl(URL.createObjectURL(mergedBlobResult));
       } catch (err) {
         logger.error("PDF merge failed", err);
+        if (!alive.current) return;
         setJoinFailed(true);
         toast({ title: "Merge Failed", description: "Could not combine PDFs", variant: "destructive" });
       }
-      setGenerating(false);
+      if (alive.current) setGenerating(false);
     }
 
     mergePDFs();
@@ -218,7 +229,7 @@ export default function BatchPrint() {
       logger.error("Batch ZIP failed", err);
       toast({ title: "Download failed", description: "Couldn't make the ZIP. Try again.", variant: "destructive" });
     } finally {
-      setZipping(false);
+      if (alive.current) setZipping(false);
     }
   };
 

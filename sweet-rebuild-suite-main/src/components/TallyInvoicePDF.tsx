@@ -14,7 +14,7 @@ import {
 import type { Invoice } from "@/utils/mockData";
 import type { Business, Customer } from "@/hooks/useDataStore";
 import { amountToWords } from "@/utils/mockData";
-import { lineTaxable, round2 } from "@/utils/money";
+import { isRounding, lineTaxable, round2 } from "@/utils/money";
 import { storedShowsIGST } from "@/utils/taxRules";
 import { STATE_CODES, stateInfo } from "@/utils/taxRules";
 import { bankDetailRows, COPY_MARK, documentTitle, partyLabels, declarationText, isInwardDocument, type InvoiceCopy } from "@/utils/printDocument";
@@ -460,8 +460,8 @@ export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl
           {/* ROUNDING ROW */}
           {invoice.roundedOff !== undefined && invoice.roundedOff !== 0 && (
             <View style={s.row} wrap={false}>
-              <Text style={[s.colSl, s.italic]}>Less :</Text>
-              <Text style={[s.colDesc, s.boldItalic, { textAlign: "right" }]}>Rounded Off</Text>
+              <Text style={[s.colSl, s.italic]}>{invoice.roundedOff < 0 ? "Less :" : "Add :"}</Text>
+              <Text style={[s.colDesc, s.boldItalic, { textAlign: "right" }]}>{isRounding(invoice.roundedOff) ? "Rounded Off" : "Other Charges"}</Text>
               <Text style={s.colHSN}></Text>
               <Text style={s.colQty}></Text>
               <Text style={s.colRate}></Text>

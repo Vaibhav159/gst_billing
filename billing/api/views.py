@@ -53,7 +53,15 @@ from billing.services import gstr1
 from billing.services.ai_import import create_from_ai
 from billing.services.bulk_import import run_bulk_import
 from billing.services.line_items import build_line_items
-from billing.tax_rules import GSTIN_SHAPE, clean_gstin, itc_refusal
+from billing.tax_rules import (
+    GSTIN_SHAPE,
+    HEADS,
+    bill_total,
+    clean_gstin,
+    itc_refusal,
+    place_from_heads,
+    place_unsettled,
+)
 from billing.utils import (
     AIInvoiceProcessingError,
     AIInvoiceProcessor,
@@ -1225,9 +1233,11 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 if line_items_data:
                     new_lis, new_total = build_line_items(invoice, line_items_data, source="form")
                     LineItem.objects.bulk_create(new_lis, batch_size=100)
-                    # Bypass save()'s sum() roundtrip — we already know the total.
-                    invoice.total_amount = new_total
-                    Invoice.objects.filter(pk=invoice.pk).update(total_amount=new_total)
+                    # Bypass save()'s sum() roundtrip — we already know the total,
+                    # a sale's to the rupee (B-42).
+                    invoice.round_off, invoice.total_amount = bill_total(invoice, new_total)
+                    Invoice.objects.filter(pk=invoice.pk).update(total_amount=invoice.total_amount,
+                                                                 round_off=invoice.round_off)
 
         except IntegrityError:
             # The DB-level guard (uniq_outward_number_per_business_fy) caught a
@@ -1373,7 +1383,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # the row lock serialises them.
             invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
             stored_place = _number_place(invoice)
-            stored_customer = invoice.customer_id
+            stored_customer, stored_business = invoice.customer_id, invoice.business_id
             # 1. Patch invoice-level fields if provided (in-memory only)
             if invoice_data:
                 if "customer" in parties:
@@ -1407,6 +1417,15 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             old_lis_qs = LineItem.objects.filter(invoice=invoice)
             # The lines as stored, for those the edit left as they were.
             kept = {str(li.pk): li for li in old_lis_qs}
+            lines_before = sum((li.amount for li in kept.values()), Decimal("0"))
+            # An old walk-in sale from another State, edited with no place sent
+            # and its parties kept: the bill can't say where the goods went, but
+            # its heads say how it was billed, as the form reads them (G2's N2).
+            # Left to the buyer's State, an unrelated edit re-filed it IGST.
+            if (place is None and (invoice.customer_id, invoice.business_id) == (stored_customer, stored_business)
+                    and place_unsettled(invoice)):
+                invoice.place_of_supply = place_from_heads(invoice.business, invoice.party, *(
+                    sum((getattr(li, head) or 0 for li in kept.values()), Decimal("0")) for head in HEADS))
             old_lis_qs._raw_delete(old_lis_qs.db)
 
             # After the in-memory patch above, so a changed customer, business or
@@ -1419,7 +1438,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             #    simple-history (this is the hot edit path, so the history table
             #    missed most real total changes) and surfaced a duplicate number
             #    as a raw 500 instead of the create path's clean 409.
-            invoice.total_amount = new_total
+            # A sale rounds again only when the edit changed its lines' money (B-42).
+            invoice.round_off, invoice.total_amount = bill_total(invoice, new_total, before=lines_before)
             try:
                 with transaction.atomic():
                     invoice.save()
@@ -1454,8 +1474,10 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # 4. Single audit log entry
             try:
                 changes = {}
-                if old_total != new_total:
-                    changes["total_amount"] = {"old": str(old_total), "new": str(new_total)}
+                # The total as stored, its round-off in it (B-42), to the column's places.
+                stored_total = Decimal(invoice.total_amount).quantize(Decimal("0.001"))
+                if old_total != stored_total:
+                    changes["total_amount"] = {"old": str(old_total), "new": str(stored_total)}
                 if old_inv_number != invoice.invoice_number:
                     changes["invoice_number"] = {"old": str(old_inv_number), "new": str(invoice.invoice_number)}
                 if str(old_inv_date) != str(invoice.invoice_date):
@@ -2129,19 +2151,27 @@ class LineItemViewSet(viewsets.ModelViewSet):
         (line,), _ = build_line_items(invoice, [item], source="form")
         return {f: getattr(line, f) for f in LineItemViewSet._BUILT_FIELDS}
 
+    # A line added, changed or removed here rounds a sale again when its
+    # lines' money moves (Invoice.rebill; review of G8, S1).
     def perform_create(self, serializer):
         invoice = serializer.validated_data["invoice"]
+        before = invoice.lines_total()
         serializer.save(customer=invoice.customer, **self._built(invoice, serializer.validated_data))
+        invoice.rebill(before)
 
     def perform_update(self, serializer):
         inv = serializer.instance.invoice
         assert_period_unlocked(inv.business_id, inv.invoice_date, "edit")
+        before = inv.lines_total()
         serializer.save(customer=inv.customer, **self._built(inv, serializer.validated_data, serializer.instance))
+        inv.rebill(before)
 
     def perform_destroy(self, instance):
         inv = instance.invoice
         assert_period_unlocked(inv.business_id, inv.invoice_date, "edit")
+        before = inv.lines_total()
         super().perform_destroy(instance)
+        inv.rebill(before)
 
     def create(self, request, *args, **kwargs):
         # Get invoice_id from URL path if available
@@ -2151,6 +2181,7 @@ class LineItemViewSet(viewsets.ModelViewSet):
             if _inv:
                 assert_period_unlocked(_inv.business_id, _inv.invoice_date, "edit")
             try:
+                before = _inv.lines_total() if _inv else Decimal("0")
                 # Use the LineItem.create_line_item_for_invoice method directly
                 # This method handles all the calculations and validations
                 line_item = LineItem.create_line_item_for_invoice(
@@ -2159,15 +2190,7 @@ class LineItemViewSet(viewsets.ModelViewSet):
                     rate=request.data.get("rate"),
                     invoice_id=invoice_id,
                 )
-
-                # Update the invoice total_amount
-                invoice_obj = Invoice.objects.get(id=invoice_id)
-                invoice_obj.total_amount = sum(
-                    LineItem.objects.filter(invoice_id=invoice_id).values_list(
-                        "amount", flat=True
-                    )
-                )
-                invoice_obj.save()
+                Invoice.objects.get(id=invoice_id).rebill(before)
 
                 # Return the serialized line item
                 serializer = self.get_serializer(line_item)
@@ -2210,6 +2233,7 @@ class LineItemViewSet(viewsets.ModelViewSet):
         if target is None:
             return Response({"error": f"Invoice with ID {invoice_id} does not exist"}, status=status.HTTP_404_NOT_FOUND)
         assert_period_unlocked(target.business_id, target.invoice_date, "edit")
+        before = target.lines_total()
 
         line_item = LineItem.create_line_item_for_invoice(
             invoice_id=invoice_id,
@@ -2217,12 +2241,8 @@ class LineItemViewSet(viewsets.ModelViewSet):
             rate=rate,
             quantity=qty,
         )
-
-        # Update invoice total
-        line_items = LineItem.objects.filter(invoice_id=invoice_id)
-        Invoice.objects.filter(id=invoice_id).update(
-            total_amount=sum(line_items.values_list("amount", flat=True))
-        )
+        # Wrote the bare line sum over a rounded sale's total (review of G8, M2).
+        target.rebill(before)
 
         return Response(LineItemSerializer(line_item).data)
 
@@ -3163,6 +3183,8 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                             **{k: (None if v in (None, "None") else v) for k, v in line.items()},
                         )
                     if snap.get("line_items"):
+                        if model is Invoice:
+                            obj.book_lots()  # a 2A lot deleted before round-off (review of G8, M6)
                         obj.save()  # re-sums total_amount from the restored lines
                     log = AuditLog.objects.create(
                         action="created",
@@ -3189,7 +3211,7 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                     # The total is the lines' sum, and the lines may have
                     # changed since the snapshot: copying it back left a header
                     # of 1,030 over lines of 2,060 (M9). Re-summed below.
-                    skip = {"id", "total_amount"} if model is Invoice else {"id"}
+                    skip = {"id", "total_amount", "round_off"} if model is Invoice else {"id"}
                     # Only what this edit changed. The snapshot holds every
                     # field: copied back whole, it undid later edits too, a
                     # firm's starting credit among them (review of C-06).

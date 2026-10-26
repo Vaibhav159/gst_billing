@@ -8,8 +8,9 @@ import {
 } from "@/components/ui/table";
 import { useInwardBill } from "@/hooks/useInwardBills";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { formatCurrency, formatDate } from "@/utils/mockData";
+import { formatDate } from "@/utils/mockData";
 import { cn } from "@/utils/utils";
+import { formatMoney, formatRate, formatRoundOff, roundOffLabel } from "@/utils/money";
 
 export default function InwardBillDetail() {
   const { id } = useParams();
@@ -75,10 +76,10 @@ export default function InwardBillDetail() {
                   <div className="min-w-0">
                     <p className="font-medium">{l.product_name}</p>
                     <p className="text-xs text-muted-foreground tabular-nums">
-                      HSN {l.hsn_code || "—"} · {parseFloat(l.quantity)} {l.unit} × {formatCurrency(parseFloat(l.rate))}
+                      HSN {l.hsn_code || "—"} · {parseFloat(l.quantity)} {l.unit} × {formatRate(parseFloat(l.rate))}
                     </p>
                   </div>
-                  <p className="font-medium tabular-nums shrink-0">{formatCurrency(parseFloat(l.amount))}</p>
+                  <p className="font-medium tabular-nums shrink-0">{formatMoney(parseFloat(l.amount))}</p>
                 </div>
               ))}
             </div>
@@ -100,8 +101,8 @@ export default function InwardBillDetail() {
                     <TableCell>{l.product_name}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">{l.hsn_code}</TableCell>
                     <TableCell className="text-right tabular-nums">{parseFloat(l.quantity)} {l.unit}</TableCell>
-                    <TableCell className="text-right tabular-nums">{formatCurrency(parseFloat(l.rate))}</TableCell>
-                    <TableCell className="text-right tabular-nums">{formatCurrency(parseFloat(l.amount))}</TableCell>
+                    <TableCell className="text-right tabular-nums">{formatRate(parseFloat(l.rate))}</TableCell>
+                    <TableCell className="text-right tabular-nums">{formatMoney(parseFloat(l.amount))}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -119,9 +120,16 @@ export default function InwardBillDetail() {
                 <SumRow label="SGST" value={bill.sgst} />
               </>
             )}
+            {/* The supplier's rounding, as on their bill (B-42): a GSTR-2A purchase's value holds it. */}
+            {parseFloat(bill.round_off ?? "0") ? (
+              <div className="flex justify-between text-muted-foreground">
+                <span>{roundOffLabel(parseFloat(bill.round_off ?? "0"))}</span>
+                <span className="tabular-nums">{formatRoundOff(parseFloat(bill.round_off ?? "0"))}</span>
+              </div>
+            ) : null}
             <div className="flex justify-between font-semibold text-base pt-1.5 border-t">
               <span>Total</span>
-              <span className="tabular-nums">{formatCurrency(parseFloat(bill.total_amount))}</span>
+              <span className="tabular-nums">{formatMoney(parseFloat(bill.total_amount))}</span>
             </div>
           </div>
         </div>
@@ -160,7 +168,7 @@ function SumRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex justify-between text-muted-foreground">
       <span>{label}</span>
-      <span className="tabular-nums">{formatCurrency(parseFloat(value))}</span>
+      <span className="tabular-nums">{formatMoney(parseFloat(value))}</span>
     </div>
   );
 }

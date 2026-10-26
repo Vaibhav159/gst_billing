@@ -39,3 +39,26 @@ describe("ProductForm's HSN code (C-19)", () => {
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ hsn: "711311" })));
   });
 });
+
+describe("ProductForm's HSN suggestions (D-06)", () => {
+  const suggest = () => {
+    renderAt("/billing/product/new", <ProductForm />);
+    const hsn = screen.getByPlaceholderText("e.g. 71131910");
+    fireEvent.change(hsn, { target: { value: "71" } });
+    fireEvent.focus(hsn);
+  };
+
+  it("give silver jewellery silver's code, as the rest of the app files it", () => {
+    suggest();
+    const silver = screen.getByText("Silver Jewellery").closest("button")!;
+    expect(silver).toHaveTextContent("711311");
+    // 71131920 is gold jewellery set with pearls.
+    expect(screen.queryByText("71131920")).toBeNull();
+  });
+
+  it("offer no imitation jewellery at 12% (decided 25 Oct: the shop sells gold, silver and diamonds)", () => {
+    suggest();
+    expect(screen.queryByText(/Imitation/)).toBeNull();
+  });
+});
+

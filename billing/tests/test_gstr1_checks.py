@@ -145,6 +145,20 @@ class PortalIssuesTest(BaseAPITestCase):
         issue = self._one(self._issues(), invoice_id=inv.id)
         self.assertIn("CGST/SGST", issue["detail"])
         self.assertIn("B2CL", issue["detail"])
+        self.assertIn("set its place of supply on the bill", issue["detail"])
+
+    # A walk-in from another State with no place of supply recorded: CGST + SGST is right for a counter sale and wrong
+    # for goods sent there. fix_tax_heads lists it and moves nothing, so the check says to set the place on the bill
+    # (review of G8, M7); a sale whose place says it was sent is still for the repair.
+    def test_a_walk_in_sale_from_another_state_asks_for_its_place_of_supply(self):
+        inv = self._sale("W-1", customer=self._party("JAIPUR WALK-IN", state_name="RAJASTHAN"))
+        detail = self._one(self._issues(), invoice_id=inv.id)["detail"]
+        self.assertIn("set its place of supply on the bill", detail)
+        self.assertNotIn("fix_tax_heads", detail)
+
+    def test_a_sale_sent_to_another_state_with_cgst_and_sgst_is_for_the_repair(self):
+        inv = self._sale("W-2", customer=self._party("JAIPUR WALK-IN", state_name="RAJASTHAN"), place="08")
+        self.assertIn("run fix_tax_heads", self._one(self._issues(), invoice_id=inv.id)["detail"])
 
     def test_a_bill_is_named_once_for_one_problem(self):
         inv = self._sale("H-1", hsn="71131")

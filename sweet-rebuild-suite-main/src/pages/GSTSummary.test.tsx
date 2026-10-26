@@ -80,7 +80,9 @@ const STATS = {
 // The period's cash/bank split, as the reconciliation endpoint gives it for the dates asked.
 const RECON = {
   fy: "2026-27", quarters: [], checks: [], total: { gstr3b: {}, b2b: {}, b2c: {}, invoice_count: 1 },
-  payment_split: [{ mode: "bank", invoice_count: 1, gross: "10300.00", taxable: "10000.00", cgst: "0.00", sgst: "0.00", igst: "300.00", share_pct: "100.0000" }],
+  // Rs 10,000.39 of silver at 3%: Rs 10,300.40 of lines, billed Rs 10,300.
+  payment_split: [{ mode: "bank", invoice_count: 1, gross: "10300.00", taxable: "10000.39", cgst: "0.00", sgst: "0.00", igst: "300.01",
+                    round_off: "-0.40", share_pct: "100.0000" }],
 };
 
 // The export (mutable for the GSTR-1 tab's tests) and the portal file's meta.
@@ -224,6 +226,19 @@ describe("the monthly tax trend (C-13)", () => {
 });
 
 describe("the GST page's figures (C-21)", () => {
+  it("gives a month's Outward Supply as its bills' totals, as the year's is (review of G8, M4)", async () => {
+    // Lines of Rs 2,69,506.88, billed Rs 2,69,507: the lines' sum for a month beside the totals' for the year, the
+    // months no longer added up to the year.
+    const perFirm = { ...summary(zero, zero, zero), invoice_totals: { outward: 269507, inward: 0 } };
+    perFirm.rate_slabs.outward = [{ rate: 3, taxable: 268834.45, cgst: 336.22, sgst: 336.21, igst: 0, total: 269506.88, invoice_count: 2 }] as never;
+    answer(perFirm);
+    renderPage();
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    const card = () => screen.getByText("Outward Supply").closest(".stat-card") as HTMLElement;
+    await waitFor(() => expect(card()).toHaveAttribute("title", "₹2,69,507.00"));
+  });
+
   it("shows paise, so a row adds up", async () => {
     const perFirm = summary(zero, zero, zero);
     perFirm.rate_slabs.outward = [{ rate: 3, taxable: 268834.45, cgst: 336.22, sgst: 336.21, igst: 0, total: 269506.88, invoice_count: 2 }] as never;
@@ -261,8 +276,9 @@ describe("the summary CSV's cash/bank split (C-22)", () => {
       reader.onload = () => resolve(String(reader.result));
       reader.readAsText(saved[0]);
     });
-    expect(csv).toContain("Mode,Invoices,Gross,Taxable,CGST,SGST,IGST,Share %");
-    expect(csv).toContain("bank,1,10300.00,10000.00,0.00,0.00,300.00,100.0000");
+    // The gross is the taxable, the tax and the round-off: without it, nothing cross-footed (review of G8, M3).
+    expect(csv).toContain("Mode,Invoices,Gross,Taxable,CGST,SGST,IGST,Round off,Share %");
+    expect(csv).toContain("bank,1,10300.00,10000.39,0.00,0.00,300.01,-0.40,100.0000");
     expect(csv).toContain("'=1+2,1.000,100.00");
     // Through the guarded writer, marked UTF-8 (B-43, review of G7).
     const bytes = new Uint8Array(await new Promise<ArrayBuffer>((resolve) => {
@@ -352,14 +368,17 @@ describe("review of C-01 and C-06", () => {
     expect(within(form).getByText(/after the last return you filed/)).toBeInTheDocument();
   });
 
-  it("shows IGST in the reconciliation's cash/bank split", async () => {
+  it("shows IGST and the round-off in the reconciliation's cash/bank split", async () => {
     answer(summary(zero, zero, zero));
     renderPage("/billing/gst-summary?tab=recon");
     pickFirm();
     const header = await screen.findByText("Payment mode");
     const table = header.closest("table") as HTMLElement;
     expect(within(table).getByText("IGST")).toBeInTheDocument();
-    expect(within(table).getByText("₹300.00")).toBeInTheDocument();
+    expect(within(table).getByText("₹300.01")).toBeInTheDocument();
+    // Gross is taxable, tax and round-off (review of G8, M3).
+    expect(within(table).getByText("Round off")).toBeInTheDocument();
+    expect(within(table).getByText("-₹0.40")).toBeInTheDocument();
   });
 });
 

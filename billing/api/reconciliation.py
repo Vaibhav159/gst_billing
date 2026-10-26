@@ -26,6 +26,7 @@ def _rows(qs):
             "customer_gstin": inv.party_gstin,
             "payment_mode": inv.payment_mode or "",
             "total_amount": inv.total_amount or 0,
+            "round_off": inv.round_off or 0,
             "lines": [
                 {
                     # As stored, as every return reads it (review of G6).
@@ -104,6 +105,7 @@ class ReconciliationView(APIView):
                     "cgst": str(b.cgst),
                     "sgst": str(b.sgst),
                     "igst": str(b.igst),
+                    "round_off": str(b.round_off),
                     "invoice_count": b.invoice_count,
                     "share_pct": str(b.share_pct),
                 }

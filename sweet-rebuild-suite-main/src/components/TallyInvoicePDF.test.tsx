@@ -176,3 +176,30 @@ describe("TallyInvoicePDF's amounts (B-28)", () => {
     expect(text).not.toContain("62,298.03");
   });
 });
+
+describe("TallyInvoicePDF's round-off (B-42)", () => {
+  const rounded = (roundedOff: number, total: number) =>
+    render({ ...props, invoice: { ...props.invoice, roundedOff, total } } as Props).then((pdf) => pageTexts(pdf)[0]);
+
+  it("takes off what the total drops", async () => {
+    const text = await rounded(-0.2, 62739);
+    expect(text).toContain("Less :");
+    expect(text).toContain("(-)0.20");
+    expect(text).not.toContain("Add :");
+  });
+
+  it("adds what the total gains", async () => {
+    const text = await rounded(0.8, 62740);
+    expect(text).toContain("Add :");
+    expect(text).toContain("(+)0.80");
+    expect(text).not.toContain("Less :");
+  });
+
+  it("calls a purchase's TCS or cess past a rupee other charges, not rounding (review of G8, S2)", async () => {
+    const pdf = await render(asPurchase({ ...props, invoice: { ...props.invoice, roundedOff: 641.68, total: 63380.88 } } as Props));
+    const text = pageTexts(pdf)[0];
+    expect(text).toContain("Other Charges");
+    expect(text).not.toContain("Rounded Off");
+    expect(text).toContain("(+)641.68");
+  });
+});

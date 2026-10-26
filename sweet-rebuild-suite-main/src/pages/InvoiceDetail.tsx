@@ -1,7 +1,8 @@
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { formatDate } from "@/utils/mockData";
-import { formatMoney } from "@/utils/money";
+import { formatMoney, formatRoundOff, roundOffLabel } from "@/utils/money";
 import { gstTypeOf, placeLabel } from "@/utils/taxRules";
+import { hasGstin } from "@/utils/gstin";
 import { useInvoice, useInvoices, useBusiness, useCustomer, businessSlug } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 // Tally format is the only invoice print format
@@ -58,6 +59,11 @@ export default function InvoiceDetail() {
     (it: any) => Number(it.cgst) > 0 || Number(it.sgst) > 0
   );
   const headsMismatch = !!inv && (storedIsIGST || storedIsSplit) && storedIsIGST !== !!inv.isIGST;
+  // A walk-in from another State, from before the place of supply was recorded: CGST + SGST is right for a counter
+  // sale, IGST for goods sent there, and the bill can't say which. The repair lists it and moves nothing; its place,
+  // set on the bill, settles it (tax_rules.place_unsettled; review of G8, M7).
+  const placeUnsettled = headsMismatch && inv?.type === "OUTWARD" && !!inv.isIGST && !inv.placeOfSupply
+    && !hasGstin(inv.party?.gst_number);
   const showIGST = storedIsIGST || (!storedIsSplit && !!inv?.isIGST);
 
   // The loaded record's id. The URL slug is an id only on /billing/invoice/:id:
@@ -295,10 +301,13 @@ export default function InvoiceDetail() {
     </DropdownMenu>
   );
 
-  const summaryCards = [
+  // The Grand Total says what it holds past the subtotal and tax, which no longer add up to it alone (B-42; review of
+  // G8, S4).
+  const summaryCards: { label: string; value: string; icon: typeof Package; color: string; note?: string }[] = [
     { label: "Subtotal", value: formatMoney(inv.subtotal), icon: Package, color: "text-foreground" },
     { label: "Total Tax", value: formatMoney(inv.totalTax), icon: Receipt, color: "text-chart-3" },
-    { label: "Grand Total", value: formatMoney(inv.total), icon: IndianRupee, color: "text-primary" },
+    { label: "Grand Total", value: formatMoney(inv.total), icon: IndianRupee, color: "text-primary",
+      note: inv.roundedOff ? `incl. ${roundOffLabel(inv.roundedOff).toLowerCase()} ${formatRoundOff(inv.roundedOff)}` : undefined },
     { label: "Items", value: pluralize(inv.items.length, "product"), icon: TrendingUp, color: "text-success" },
   ];
 
@@ -347,6 +356,7 @@ export default function InvoiceDetail() {
               <card.icon className={cn("w-3.5 h-3.5", card.color)} />
             </div>
             <p className={cn("font-display font-bold", card.color, isMobile ? "text-base" : "text-xl")}>{card.value}</p>
+            {card.note && <p className="text-[11px] text-muted-foreground mt-0.5 tabular-nums">{card.note}</p>}
           </motion.div>
         ))}
       </div>
@@ -359,10 +369,20 @@ export default function InvoiceDetail() {
           <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
           <span className="text-[13px] text-foreground flex-1">
             {/* For the shop, not a developer (B-39). */}
-            This bill charges {storedIsIGST ? "IGST" : "CGST + SGST"}, but it's
-            {inv?.isIGST ? " an inter-state supply, which takes IGST." : " a local supply, which takes CGST + SGST."} Check
-            the buyer's GSTIN and State on this bill first: an edit to the customer can change them. If they're right, ask
-            for the tax-head repair (fix_tax_heads) to be run on the server: it corrects bills like this.
+            {placeUnsettled ? (
+              <>
+                This bill charges CGST + SGST to a buyer from another State, and records no place of supply: right if they
+                bought at the counter, IGST if the goods were sent to them. Edit the bill and set its place of supply: its
+                tax follows.
+              </>
+            ) : (
+              <>
+                This bill charges {storedIsIGST ? "IGST" : "CGST + SGST"}, but it's
+                {inv?.isIGST ? " an inter-state supply, which takes IGST." : " a local supply, which takes CGST + SGST."} Check
+                the buyer's GSTIN and State on this bill first: an edit to the customer can change them. If they're right,
+                ask for the tax-head repair (fix_tax_heads) to be run on the server: it corrects bills like this.
+              </>
+            )}
           </span>
         </div>
       )}
@@ -575,6 +595,8 @@ export default function InvoiceDetail() {
                 !showIGST ? { label: "CGST", value: formatMoney(inv.totalCGST) } : null,
                 !showIGST ? { label: "SGST", value: formatMoney(inv.totalSGST) } : null,
                 { label: "Total Tax", value: formatMoney(inv.totalTax) },
+                // The bill's rounding to its total (B-42).
+                inv.roundedOff ? { label: roundOffLabel(inv.roundedOff), value: formatRoundOff(inv.roundedOff) } : null,
               ].filter(Boolean).map((row) => row && (
                 <div key={row.label} className="flex justify-between"><span className="text-muted-foreground">{row.label}</span><span className="text-foreground">{row.value}</span></div>
               ))}

@@ -11,7 +11,7 @@ const { excel, csv, toast, post, more } = vi.hoisted(() => ({
   // gate: a pending answer for every customer, to hold the download while it gathers them.
   more: { customers: false, gate: null as Promise<unknown[]> | null },
   excel: { names: [] as string[], customers: [] as unknown[], fails: false },
-  csv: { names: [] as string[] },
+  csv: { names: [] as string[], texts: [] as string[] },
   toast: vi.fn(),
   post: vi.fn(() => Promise.resolve({})),
 }));
@@ -23,7 +23,7 @@ vi.mock("@/hooks/useDataStore", () => ({
   mapDjangoInvoice: (row: unknown) => row,
   fetchAllPages: (url: string) => (url.startsWith("customers/") && more.gate) || Promise.resolve(url.startsWith("customers/")
     ? [{ id: "1", name: "FIRST BUYER" }, { id: "1001", name: "LATE BUYER", pan_number: "ABCDE1234F" }]
-    : [{ id: "1", invoiceNumber: "1", invoice_date: "2026-07-10", type: "OUTWARD", items: [], subtotal: 1000, totalTax: 30, total: 1030 }]),
+    : [{ id: "1", invoiceNumber: "1", invoice_date: "2026-07-10", type: "OUTWARD", items: [], subtotal: 1000.2, totalTax: 30, roundedOff: -0.2, total: 1030 }]),
 }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: {} })), post } }));
 vi.mock("@/utils/generateReportExcel", () => ({
@@ -35,7 +35,7 @@ vi.mock("@/utils/generateReportExcel", () => ({
 }));
 vi.mock("@/utils/csv", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/utils/csv")>()),
-  downloadCSV: (_text: string, name: string) => { csv.names.push(name); },
+  downloadCSV: (text: string, name: string) => { csv.names.push(name); csv.texts.push(text); },
 }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
 
@@ -43,7 +43,7 @@ beforeAll(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as never;
 });
 beforeEach(() => localStorage.setItem("gst_access_token", "token"));
-afterEach(() => { excel.names = []; excel.customers = []; excel.fails = false; more.customers = false; more.gate = null; csv.names = []; toast.mockClear(); post.mockClear(); localStorage.clear(); });
+afterEach(() => { excel.names = []; excel.customers = []; excel.fails = false; more.customers = false; more.gate = null; csv.names = []; csv.texts = []; toast.mockClear(); post.mockClear(); localStorage.clear(); });
 
 function renderReports() {
   render(
@@ -69,6 +69,9 @@ describe("Reports' downloads (C-17, C-10)", () => {
     expect(post).toHaveBeenCalledWith("audit-logs/log/", expect.objectContaining({ details: expect.stringContaining("AARAV-JEWELLERS_FY2026-27_GST-report.xlsx") }));
     fireEvent.click(screen.getAllByRole("button", { name: /^CSV$/ })[0]);
     await waitFor(() => expect(csv.names).toEqual(["AARAV-JEWELLERS_FY2026-27_report.csv"]));
+    // A total is its subtotal, tax and round-off: without the round-off no row added up (review of G8, M3).
+    expect(csv.texts[0]).toContain("Subtotal,Tax,Round off,Total");
+    expect(csv.texts[0]).toContain("1000.2,30,-0.2,1030");
   });
 
   // Review of G6: the preview named "GST Report 2026-27.xlsx", and a sales-only and a purchases-only download one name.

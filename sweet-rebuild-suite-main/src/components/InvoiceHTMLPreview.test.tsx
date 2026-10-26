@@ -39,3 +39,13 @@ describe("InvoiceHTMLPreview's amounts (B-10)", () => {
     expect(container.textContent).not.toContain("1,868.857");
   });
 });
+
+describe("InvoiceHTMLPreview's round-off (B-42)", () => {
+  it("shows the round-off and the rupee total, in figures and in words", () => {
+    const rounded = { ...(invoice as object), total: 64173, roundedOff: -0.32 } as never;
+    const { container } = render(<InvoiceHTMLPreview invoice={rounded} business={business} customer={customer} />);
+    const text = container.textContent || "";
+    expect(text).toContain("SGST₹934.56Round off−₹0.32Total₹64,173.00");
+    expect(text).toContain("INR Sixty Four Thousand One Hundred Seventy Three Rupees Only");
+  });
+});

@@ -194,7 +194,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
         # depends on.
         # The party as on the bill is copied, never written: a PATCH stored any
         # GSTIN there unchecked, and the portal file filed it (review of B-27).
-        read_only_fields = ("total_amount", "workspace_id", "party_name", "party_address", "party_gstin", "party_state")
+        read_only_fields = ("total_amount", "round_off", "workspace_id", "party_name", "party_address", "party_gstin",
+                            "party_state")
         extra_kwargs = {"source_file": {"write_only": True}, "source_preview": {"write_only": True}}
 
     def get_source_file_url(self, obj):
@@ -230,6 +231,8 @@ class InvoiceListSerializer(serializers.ModelSerializer):
             "invoice_number",
             "invoice_date",
             "total_amount",
+            # Taxable is the total less tax and round-off (B-42): the Reports CSV works it out from the list.
+            "round_off",
             "type_of_invoice",
             "payment_mode",
             # A duplicate made from the list keeps the sale's place (review of B-05).
@@ -272,6 +275,7 @@ class InwardBillListSerializer(serializers.ModelSerializer):
             "invoice_number",
             "invoice_date",
             "total_amount",
+            "round_off",
             "payment_mode",
             "business",
             "business_name",

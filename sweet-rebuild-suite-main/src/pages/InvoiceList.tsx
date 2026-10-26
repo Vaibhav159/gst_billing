@@ -182,8 +182,9 @@ export default function InvoiceList() {
       toast({ title: "Export failed", description: formatApiError(e, "Could not load invoices."), variant: "destructive" });
       return;
     }
-    const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Payment", "Subtotal", "Tax", "Total", "GST Type"];
-    const rows = all.map((inv) => [inv.invoiceNumber, inv.invoice_date, inv.customerName, inv.businessName, inv.type, inv.paymentMode || "", inv.subtotal, inv.totalTax, inv.total, gstTypeOf(inv)]);
+    // A total is its subtotal, tax and round-off (B-42): without the round-off no row added up (review of G8, M3).
+    const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Payment", "Subtotal", "Tax", "Round off", "Total", "GST Type"];
+    const rows = all.map((inv) => [inv.invoiceNumber, inv.invoice_date, inv.customerName, inv.businessName, inv.type, inv.paymentMode || "", inv.subtotal, inv.totalTax, inv.roundedOff || 0, inv.total, gstTypeOf(inv)]);
     downloadCSV(toCSV([headers, ...rows]), "invoices-export.csv");
     toast({ title: "Exported", description: `${all.length} invoices exported to CSV` });
   };

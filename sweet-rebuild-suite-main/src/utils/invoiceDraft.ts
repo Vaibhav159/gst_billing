@@ -36,6 +36,8 @@ export type DraftLine = {
   kept?: {
     qty: string; rate: string; gstRate: number; taxable: number; tax: number; lineId: string;
     cgst: number; sgst: number; igst: number;
+    // The amount as stored, to the thousandth the server keeps (review of G8, M1). A draft saved before has none.
+    amount?: number;
   };
 };
 
@@ -112,7 +114,7 @@ export function draftFromStored(li: StoredLine, key: string): DraftLine {
     unit: (li.unit || "gms") as ItemUnit,
     kept: {
       ...figures, gstRate, taxable: round2((Number(li.amount) || 0) - tax), tax: round2(tax), lineId: String(li.id),
-      cgst: Number(li.cgst) || 0, sgst: Number(li.sgst) || 0, igst: Number(li.igst) || 0,
+      cgst: Number(li.cgst) || 0, sgst: Number(li.sgst) || 0, igst: Number(li.igst) || 0, amount: Number(li.amount) || 0,
     },
   };
 }
@@ -198,8 +200,9 @@ export function lineToSave(draft: DraftLine, isIGST: boolean) {
     qty: lineQty(draft),
     rate: lineRate(draft),
     unit: draft.unit,
-    // GROSS (net + tax): Invoice.total_amount is the sum of the lines' amounts.
-    amount: round2(net + cgst + sgst + igst),
+    // GROSS (net + tax): Invoice.total_amount is the sum of the lines' amounts. A kept line's as stored, which the
+    // server keeps: worked out to the paisa, 64,163.817 was 64,163.82, a change of money that rounded the bill (M1).
+    amount: kept?.amount ?? round2(net + cgst + sgst + igst),
     cgst,
     sgst,
     igst,
