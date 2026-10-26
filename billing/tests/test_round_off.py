@@ -11,10 +11,12 @@ from decimal import Decimal as D
 from importlib import import_module
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 from django.apps import apps as django_apps
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from django.db.models import QuerySet
 from django.test import SimpleTestCase
 from django.urls import reverse
 
@@ -153,6 +155,32 @@ class SaleRoundOffTest(BaseAPITestCase):
             "quantity": "10.2", "cgst": "941.49", "sgst": "941.48", "igst": "0", "amount": "64648.67"}, format="json")
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(self._bill(inv), (D("0.33"), D("64649")))
+
+    # cacheops never sees update(): a second line edit within its 30 minutes read the old round-off and stored a total
+    # that wasn't a rupee's (review of PR 1, M1). Redis isn't in the tests, so these check that the reads go past the
+    # cache and the writes drop it, each path on its own.
+    @staticmethod
+    def _watched(where):
+        return (mock.patch.object(QuerySet, "nocache", autospec=True, side_effect=lambda qs: qs),
+                mock.patch(f"billing.{where}.invalidate"))
+
+    def test_a_rebill_reads_past_the_cache_and_drops_it(self):
+        inv = self._sell("RO-28")
+        nocache_patch, drops_patch = self._watched("models")
+        with nocache_patch as nocache, drops_patch as drops:
+            Invoice.objects.get(pk=inv.pk).rebill(D("0"))
+        self.assertLessEqual({Invoice, LineItem}, {c.args[0].model for c in nocache.call_args_list})
+        self.assertIn(Invoice, [m for call in drops.call_args_list for m in call.args])
+
+    def test_a_line_saved_from_the_shell_reads_past_the_cache_and_drops_it(self):
+        inv = self._sell("RO-29")
+        nocache_patch, drops_patch = self._watched("signals")
+        with nocache_patch as nocache, drops_patch as drops:
+            LineItem.objects.create(workspace_id=1, invoice=inv, customer=self.buyer, product_name="Silver", hsn_code="711311",
+                                    gst_tax_rate=D("0.03"), quantity=D("10"), rate=D("100"), cgst=D("15"), sgst=D("15"),
+                                    igst=D("0"), amount=D("1030"), unit="gms")
+        self.assertLessEqual({Invoice, LineItem}, {c.args[0].model for c in nocache.call_args_list})
+        self.assertIn(Invoice, [m for call in drops.call_args_list for m in call.args])
 
     def test_a_line_removed_through_the_line_api_rounds_the_sale_again(self):
         inv = self._sell("RO-18", lines=(GOLD, SILVER))
@@ -314,6 +342,65 @@ class SaleRoundOffTest(BaseAPITestCase):
         self.assertEqual(check["status"], "pass", check)
         self.assertEqual(data["payment_split"][0]["round_off"], "-0.32")
 
+    def test_the_totals_repair_rounds_a_rounded_sale_again(self):
+        # Edited by the image before this release, a rounded sale's total became its lines' while its round-off stayed:
+        # re-summed with that round-off, 64,648.35 wasn't a rupee's (re-review of PR 1, N3).
+        inv = self._sell("RO-31")
+        line = inv.lineitem_set.get()
+        LineItem.objects.filter(pk=line.pk).update(quantity=D("10.2"), cgst=D("941.49"), sgst=D("941.48"),
+                                                   amount=D("64648.67"))
+        Invoice.objects.filter(pk=inv.pk).update(total_amount=D("64648.67"))
+        call_command("fix_invoice_totals", "--apply", stdout=StringIO())
+        inv.refresh_from_db()
+        self.assertEqual((inv.round_off, inv.total_amount), (D("0.33"), D("64649")))
+
+    def test_the_totals_repair_leaves_a_sale_from_before_round_off_to_the_paisa(self):
+        old, _line = self._pre_round_off_bill("RO-32")
+        Invoice.objects.filter(pk=old.pk).update(total_amount=D("1"))
+        call_command("fix_invoice_totals", "--apply", stdout=StringIO())
+        self.assertEqual(self._bill(old), (D("0"), D("64173.32")))
+
+    def test_the_totals_repair_never_zeroes_a_bill_whose_lines_went_meanwhile(self):
+        # Its lines deleted between the listing and the write: from no lines, a rounded sale's total became 0 and an
+        # unrounded one's its round-off, where a bill with no lines is listed and never zeroed (re-review of PR 1).
+        from billing.management.commands import fix_invoice_totals as command
+
+        rounded, (old, _line), kept = self._sell("RO-33"), self._pre_round_off_bill("RO-34"), self._sell("RO-37")
+        Invoice.objects.filter(pk__in=[rounded.pk, old.pk, kept.pk]).update(total_amount=D("1"))
+        real = command.filed_months
+
+        def meanwhile():
+            LineItem.objects.filter(invoice_id__in=[rounded.pk, old.pk]).delete()
+            Invoice.objects.filter(pk__in=[rounded.pk, old.pk]).update(total_amount=D("1"))
+            return real()
+
+        with mock.patch.object(command, "filed_months", side_effect=meanwhile):
+            call_command("fix_invoice_totals", "--apply", stdout=StringIO())
+        self.assertEqual([self._bill(rounded)[1], self._bill(old)[1], self._bill(kept)[1]], [D("1"), D("1"), D("64173")])
+        # Its audit entry names the bill it put right, not those it left.
+        self.assertEqual(AuditLog.objects.get(entity_name="(repair) fix_invoice_totals").changes["invoices"], [kept.pk])
+
+    def test_the_totals_repair_leaves_a_bill_whose_lines_went_while_it_waited(self):
+        # Postgres checks the hold's EXISTS against the snapshot taken before it waited on the lock: a bill whose lines
+        # another session deleted meanwhile came back held, and the re-sum after it zeroed it (re-review of PR 1, round 4).
+        from billing.management.commands import fix_invoice_totals as command
+
+        (old, _line), rounded = self._pre_round_off_bill("RO-35"), self._sell("RO-36")
+        Invoice.objects.filter(pk__in=[old.pk, rounded.pk]).update(total_amount=D("1"))
+        real = command.hold
+
+        def held_then_gone(ids):
+            held = real(ids)
+            LineItem.objects.filter(invoice_id__in=[old.pk, rounded.pk]).delete()
+            Invoice.objects.filter(pk__in=[old.pk, rounded.pk]).update(total_amount=D("1"))
+            return held
+
+        with mock.patch.object(command, "hold", side_effect=held_then_gone):
+            call_command("fix_invoice_totals", "--apply", stdout=StringIO())
+        self.assertEqual([self._bill(old)[1], self._bill(rounded)[1]], [D("1"), D("1")])
+        # Nothing was written, so nothing is logged: the entry named the bills held (re-review of PR 1, round 5).
+        self.assertFalse(AuditLog.objects.filter(entity_name="(repair) fix_invoice_totals").exists())
+
     def test_the_totals_check_counts_the_round_off(self):
         self._sell("RO-7")
         out = StringIO()
@@ -410,6 +497,15 @@ class PurchaseRoundOffTest(BaseAPITestCase):
         self.assertEqual(r.status_code, 200, r.data)
         inv.refresh_from_db()
         self.assertEqual((inv.round_off, inv.total_amount), (D("-0.24"), D("31588.62")))
+
+    def test_the_totals_repair_keeps_a_purchases_round_off(self):
+        # A supplier's TCS isn't a rupee's rounding: a purchase is re-summed, never rounded again (re-review of PR 1, N3).
+        self.test_inward_bills_keep_the_lines_exact_and_the_rounding_apart()
+        inv = Invoice.objects.get(invoice_number="P-RO-1")
+        Invoice.objects.filter(pk=inv.pk).update(round_off=D("31.53"), total_amount=D("1"))
+        call_command("fix_invoice_totals", "--apply", stdout=StringIO())
+        inv.refresh_from_db()
+        self.assertEqual((inv.round_off, inv.total_amount), (D("31.53"), D("31564.77")))
 
     def test_a_gstr2a_purchase_keeps_the_portals_value_apart_from_its_line(self):
         # The acceptance case (review of G6, M-b): 6,23,456.78 + 18,703.70 - 0.48 = 6,42,160.00.
@@ -561,6 +657,30 @@ class PurchaseRoundOffTest(BaseAPITestCase):
         lot.refresh_from_db()
         silver = inv.lineitem_set.get(unit="gms")
         self.assertEqual((lot.amount, silver.amount), (D("642160.00"), D("1030")))
+
+    def test_a_lot_priced_at_nothing_is_left_as_it_is(self):
+        # Its taxable is in its amount: moved to the round-off, Rs 1,030 became Rs 30 of tax and Rs 1,000 of other
+        # charges (review of PR 1, M2). Neither the migration nor an undo's booking takes it for a 2A lot.
+        supplier = Customer.objects.create(workspace_id=1, name="NO RATE CO", gst_number="22BBBBB0000B1Z5", state_name="MAHARASHTRA")
+        inv = Invoice.objects.create(workspace_id=1, business=self.business, customer=supplier, invoice_number="J-ZERO",
+                                     invoice_date="2026-05-12", type_of_invoice="inward", total_amount=D("1030"))
+        lot = LineItem.objects.create(workspace_id=1, invoice=inv, customer=supplier, product_name="Silver", hsn_code="711311",
+                                      gst_tax_rate=D("0.03"), quantity=D("1"), rate=D("0"), cgst=D("15"), sgst=D("15"),
+                                      igst=D("0"), amount=D("1030"), unit="lot")
+        self._migration().repair_2a_lots(django_apps, None)
+        Invoice.objects.get(pk=inv.pk).book_lots()
+        lot.refresh_from_db()
+        inv.refresh_from_db()
+        self.assertEqual((lot.amount, inv.round_off, inv.total_amount), (D("1030"), D("0"), D("1030")))
+
+    def test_the_repair_takes_a_few_statements_however_many_lots(self):
+        # Two queries a lot was minutes on Neon at a round trip each, the app down while it migrated (review of PR 1).
+        bills = [self._old_2a(f"J-MANY-{n}")[0] for n in range(12)]
+        with self.assertNumQueries(4):
+            self._migration().repair_2a_lots(django_apps, None)
+        for inv in bills:
+            inv.refresh_from_db()
+            self.assertEqual((inv.round_off, inv.total_amount), (D("-0.48"), D("642160.00")))
 
     def test_the_2a_lots_stored_before_are_repaired_with_their_totals_kept(self):
         supplier = Customer.objects.create(workspace_id=1, name="JAIPUR BULLION", gst_number="22BBBBB0000B1Z5", state_name="MAHARASHTRA")

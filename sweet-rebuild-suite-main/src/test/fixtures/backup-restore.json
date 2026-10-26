@@ -1,11 +1,15 @@
 {
-  "_about": "A JSON backup's bill as the API returns it (the Backup page saves it so), and the bulk-import row a restore sends for it (D-05). src/utils/restoreBackup.test.ts maps the one to the other; billing/tests/test_backup_restore.py imports the row and reads the bill back, so a restore gives back the bill it saved: 2.5 ct of diamonds, paid in cash, came back as 2.5 gms with no payment mode. The bill is rounded to the rupee (B-42): its round-off comes back too.",
+  "_about": "A JSON backup's bill as the API returns it (the Backup page saves it so), and the bulk-import row a restore sends for it (D-05). src/utils/restoreBackup.test.ts maps the one to the other; billing/tests/test_backup_restore.py imports the row and reads the bill back, so a restore gives back the bill it saved: 2.5 ct of diamonds, paid in cash, came back as 2.5 gms with no payment mode. The bill is rounded to the rupee (B-42): its round-off comes back too. It keeps its own party, here an address its customer's record no longer has, and the firm its starting credit (review of PR 1, I4).",
   "firm": {
     "id": "b1",
     "name": "LODHA JEWELLERS",
     "gst_number": "08ABCDE1234A1Z5",
     "state_name": "RAJASTHAN",
-    "invoice_prefix": "LJ"
+    "invoice_prefix": "LJ",
+    "opening_credit_month": "2026-04-01",
+    "opening_credit_cgst": "1200.00",
+    "opening_credit_sgst": "1200.00",
+    "opening_credit_igst": "350.50"
   },
   "customer": {
     "id": 7,
@@ -29,7 +33,7 @@
     "party_name": "DIAMOND BUYER",
     "party_gstin": "",
     "party_state": "RAJASTHAN",
-    "party_address": "",
+    "party_address": "12 Johari Bazaar, Jaipur",
     "business": "b1",
     "business_name": "LODHA JEWELLERS",
     "type_of_invoice": "outward",
@@ -64,6 +68,10 @@
     "invoice_date": "2026-05-10",
     "customerName": "DIAMOND BUYER",
     "customerGST": "",
+    "partyName": "DIAMOND BUYER",
+    "partyAddress": "12 Johari Bazaar, Jaipur",
+    "partyGstin": "",
+    "partyState": "RAJASTHAN",
     "firmName": "LODHA JEWELLERS",
     "firmGSTIN": "08ABCDE1234A1Z5",
     "type": "OUTWARD",

@@ -237,6 +237,8 @@ describe("the GST page's figures (C-21)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sep" }));
     const card = () => screen.getByText("Outward Supply").closest(".stat-card") as HTMLElement;
     await waitFor(() => expect(card()).toHaveAttribute("title", "₹2,69,507.00"));
+    // The bills' totals hold their round-off, which the rate slabs beside it don't (review of PR 1, M6).
+    expect(card()).toHaveTextContent("Sales + tax + round-off");
   });
 
   it("shows paise, so a row adds up", async () => {

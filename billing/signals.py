@@ -20,13 +20,17 @@ def _resync_invoice_total(invoice):
     later instance.save() must not write a stale total back."""
     # The lines and the round-off kept (B-42): a line saved on its own doesn't
     # round the bill again, nor does an undo bringing its lines back.
-    round_off = Invoice.objects.filter(id=invoice.id).values_list("round_off", flat=True).first() or 0
+    # Past cacheops, and dropping it after: it never sees update(), so the
+    # bill's cached reads kept the old total, and a second line edit within
+    # their 30 minutes the old round-off (review of PR 1, M1).
+    round_off = Invoice.objects.nocache().filter(id=invoice.id).values_list("round_off", flat=True).first() or 0
     total = (
-        LineItem.objects.filter(invoice_id=invoice.id).aggregate(t=Sum("amount"))["t"]
+        LineItem.objects.nocache().filter(invoice_id=invoice.id).aggregate(t=Sum("amount"))["t"]
         or 0
     ) + round_off
     Invoice.objects.filter(id=invoice.id).update(total_amount=total)
     invoice.total_amount = total
+    invalidate(Invoice)
 
 
 @receiver(pre_delete, sender=Invoice)

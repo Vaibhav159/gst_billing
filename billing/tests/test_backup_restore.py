@@ -20,7 +20,7 @@ FX = json.loads(FIXTURE.read_text())
 
 BILL = ("invoice_number", "invoice_date", "type_of_invoice", "total_amount", "round_off", "place_of_supply", "payment_mode",
         "eway_bill_number", "transporter_name", "transporter_gstin", "vehicle_number", "vehicle_type", "transport_mode",
-        "distance_km")
+        "distance_km", "party_name", "party_address", "party_gstin", "party_state")
 LINE = ("product_name", "hsn_code", "gst_tax_rate", "quantity", "rate", "cgst", "sgst", "igst", "amount", "unit")
 
 
@@ -44,6 +44,30 @@ class BackupRestoreTest(BaseAPITestCase):
         self.assertEqual({k: bill[k] for k in BILL}, {k: FX["invoice"][k] for k in BILL})
         self.assertEqual([{k: li[k] for k in LINE} for li in bill["line_items"]],
                          [{k: li[k] for k in LINE} for li in FX["invoice"]["line_items"]])
+
+    def test_an_old_sales_place_comes_from_the_bills_own_party(self):
+        # No place recorded, IGST, its copy in Kerala and its record moved to Maharashtra since: the place was read off
+        # the record, and the portal file moved the filed month's row to POS 27 (re-review of PR 1, N1).
+        Customer.objects.filter(name=FX["customer"]["name"]).update(state_name="MAHARASHTRA")
+        row = {k: v for k, v in FX["row"].items() if k != "placeOfSupply"}
+        row.update(partyState="KERALA", items=[{**FX["row"]["items"][0], "cgst": 0, "sgst": 0, "igst": 250}])
+        self.assertEqual(self._restore(row)["errors"], [])
+        self.assertEqual(Invoice.objects.get(invoice_number="LJ-12").place_of_supply, "32")
+
+    def test_a_party_gstin_that_isnt_one_stays_the_records(self):
+        # The bill's copy as the backup holds it, but not a GSTIN that would file a B2B row the portal refuses.
+        self._restore({**FX["row"], "partyGstin": "08ABC"})
+        self.assertEqual(Invoice.objects.get(invoice_number="LJ-12").party_gstin, "")
+
+    def test_a_party_the_columns_cant_hold_is_refused(self):
+        data = self._restore({**FX["row"], "partyAddress": "A" * 256})
+        self.assertEqual(data["errors"], [f"Invoice LJ-12: Party address '{'A' * 40}…' is longer than 255 characters."])
+        self.assertFalse(Invoice.objects.filter(invoice_number="LJ-12").exists())
+
+    def test_a_row_from_before_bills_kept_their_party_takes_the_record(self):
+        bare = {k: v for k, v in FX["row"].items() if not k.startswith("party")}
+        self._restore(bare)
+        self.assertEqual(Invoice.objects.get(invoice_number="LJ-12").party_address, "")
 
     def test_a_row_without_them_keeps_the_defaults(self):
         # An Excel sheet has no e-way columns: the bill keeps the columns' own defaults.

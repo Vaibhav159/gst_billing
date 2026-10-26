@@ -35,7 +35,8 @@ LABELS = {"party_name": "Name", "party_address": "Address", "party_gstin": "GSTI
 
 # What an all-clear can't speak for (re-review of G8, N4).
 UNSEEN = ("It reads the customer edits and merges the app logged. It can't see an edit made in the Django admin, a "
-          "detail filled in by an import, or a change between filing a return and marking its month filed.")
+          "detail filled in by an import, or a change between filing a return and marking its month filed. A month "
+          "unlocked and locked again counts from its last locking.")
 
 
 def _as_filed(entries):

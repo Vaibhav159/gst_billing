@@ -29,6 +29,8 @@ READS = {
     "fix_amount_only_lines": {LineItem},
     "check_line_tax": {LineItem},
     "check_filed_parties": {Invoice},
+    "check_purchase_round_offs": {Invoice},
+    "fill_party_copies": {Invoice},
 }
 
 

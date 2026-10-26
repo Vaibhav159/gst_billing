@@ -35,10 +35,12 @@ def unit_split(quantity, rate, taxable):
     return Decimal("1"), taxable
 
 
-def is_one_lot(unit, quantity):
+def is_one_lot(unit, quantity, rate):
     """A GSTR-2A purchase's line: one lot, its rate the invoice's taxable value
-    (services/gstr2a_import.py)."""
-    return unit == "lot" and quantity == 1
+    (services/gstr2a_import.py). One priced at nothing isn't one: its taxable
+    is in its amount, as any line's. Moving its value to the round-off made it
+    a bill of tax alone (review of PR 1, M2)."""
+    return unit == "lot" and quantity == 1 and (rate or 0) > 0
 
 
 def line_taxable(line):
@@ -50,7 +52,7 @@ def line_taxable(line):
     rounding in it, is its rate; a line kept with no amount, from before
     amounts were, is quantity x rate. Mirrored by lineTaxable in
     src/utils/money.ts."""
-    if is_one_lot(getattr(line, "unit", ""), line.quantity):
+    if is_one_lot(getattr(line, "unit", ""), line.quantity, line.rate):
         value = line.rate or 0
     elif not line.amount:
         value = (line.quantity or 0) * (line.rate or 0)
@@ -65,7 +67,7 @@ def line_taxable_expr(prefix=""):
     from django.db.models.functions import Round
 
     return Round(Case(
-        When(**{f"{prefix}unit": "lot", f"{prefix}quantity": 1}, then=F(f"{prefix}rate")),
+        When(**{f"{prefix}unit": "lot", f"{prefix}quantity": 1, f"{prefix}rate__gt": 0}, then=F(f"{prefix}rate")),
         When(**{f"{prefix}amount": 0}, then=F(f"{prefix}quantity") * F(f"{prefix}rate")),
         default=F(f"{prefix}amount") - F(f"{prefix}cgst") - F(f"{prefix}sgst") - F(f"{prefix}igst"),
         output_field=DecimalField(max_digits=24, decimal_places=6),

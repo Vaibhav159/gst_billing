@@ -15,7 +15,7 @@ from django.core.management import call_command
 from django.urls import reverse
 
 from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD
-from billing.models import Customer, Invoice, LineItem
+from billing.models import Customer, FiledPeriod, Invoice, LineItem
 from billing.tax_rules import classify_b2c, place_from_heads, supply_direction_known
 from billing.tests.test_base import BaseAPITestCase
 
@@ -203,6 +203,27 @@ class PlaceOfSupplyTest(BaseAPITestCase):
         self._old_local_heads(far, "P-31")
         call_command("fix_tax_heads", "--apply", stdout=StringIO())
         self.assertEqual(self._heads("P-31"), (D("0"), D("0"), D("300")))
+
+    def test_the_head_repair_marks_a_filed_month_and_leaves_it_unless_asked(self):
+        # A filed month's heads moved on --apply with no word: a GSTIN corrected after filing reaches the bill's copy
+        # through 0044, and the bill page sends the shop to this repair (review of PR 1, I1).
+        far = Customer.objects.create(workspace_id=1, name="KERALA DEALER", gst_number="32AAAAA0000A1Z5", state_name="KERALA")
+        self._old_local_heads(far, "P-50")
+        FiledPeriod.objects.create(business=self.business, year=2026, month=6)
+        self.assertIn("FILED", self._command("fix_tax_heads"))
+        call_command("fix_tax_heads", "--apply", stdout=StringIO())
+        self.assertEqual(self._heads("P-50"), (D("150"), D("150"), D("0")))
+        call_command("fix_tax_heads", "--apply", "--include-filed", stdout=StringIO())
+        self.assertEqual(self._heads("P-50"), (D("0"), D("0"), D("300")))
+
+    def test_the_head_repair_names_the_state_on_the_bill(self):
+        # It printed the customer record's State code while it decided by the bill's copy (review of PR 1, M4).
+        far = Customer.objects.create(workspace_id=1, name="KERALA DEALER", gst_number="32AAAAA0000A1Z5", state_name="KERALA")
+        self._old_local_heads(far, "P-51")
+        Customer.objects.filter(pk=far.pk).update(gst_number="27AAAAA0000A1Z5")
+        out = self._command("fix_tax_heads")
+        self.assertIn("22→32", out)
+        self.assertNotIn("22→27", out)
 
     def test_the_head_repair_moves_a_sale_its_place_says_was_sent(self):
         self._old_local_heads(self.walk_in, "P-32", pos="32")

@@ -56,6 +56,12 @@ export function backupInvoiceToImportRow(raw: any, bizById: Map<string, any>, cu
     invoice_date: inv.invoice_date,
     customerName: inv.customerName,
     customerGST: inv.customerGST || cust.gst_number || "",
+    // The party as the bill kept it (B-27): its record may have changed since, or been merged (review of PR 1, I4). A
+    // backup from before bills kept one has none, and the server copies the record's.
+    ...(raw.party_name !== undefined ? {
+      partyName: raw.party_name || "", partyAddress: raw.party_address || "", partyGstin: raw.party_gstin || "",
+      partyState: raw.party_state || "",
+    } : {}),
     firmName: inv.businessName || biz.name || "",
     firmGSTIN: biz.gst_number || "",
     type: inv.type || "OUTWARD",
@@ -99,6 +105,11 @@ export async function restoreBackup(
         bank_name: b.bank_name || "", bank_account_number: b.bank_account_number || "",
         bank_ifsc_code: b.bank_ifsc_code || "", bank_branch_name: b.bank_branch_name || "",
         ...(prefixTaken ? { invoice_prefix: prefix } : {}),
+        // Its starting credit (C-06): restored without it, the credit chain started from nothing (review of PR 1, I4).
+        ...(b.opening_credit_month ? {
+          opening_credit_month: b.opening_credit_month, opening_credit_cgst: b.opening_credit_cgst ?? "0",
+          opening_credit_sgst: b.opening_credit_sgst ?? "0", opening_credit_igst: b.opening_credit_igst ?? "0",
+        } : {}),
       });
     } catch (e: any) {
       // A firm the server refuses is left out, the rest still restored, and the report says which firm and why: only

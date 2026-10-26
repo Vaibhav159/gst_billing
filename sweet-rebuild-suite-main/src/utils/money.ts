@@ -31,7 +31,8 @@ export function round2(value: number): number {
  * 29.005 less 0.84 is 28.16499…, which rounds to 28.16 where the return files 28.17.
  */
 export function lineTaxable(line: { amount?: number; cgst?: number; sgst?: number; igst?: number; qty?: number; rate?: number; unit?: string }): number {
-  if (line.unit === "lot" && line.qty === 1) return round2(line.rate || 0);
+  // A lot priced at nothing isn't a GSTR-2A lot: its taxable is in its amount (tax_rules.is_one_lot).
+  if (line.unit === "lot" && line.qty === 1 && (line.rate || 0) > 0) return round2(line.rate || 0);
   if (!line.amount) {
     // Thousandths times thousandths are millionths; BigInt keeps the product whole at any size.
     const millionths = BigInt(thousandths(line.qty)) * BigInt(thousandths(line.rate));

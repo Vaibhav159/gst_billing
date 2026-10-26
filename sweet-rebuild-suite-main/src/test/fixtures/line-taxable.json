@@ -110,6 +110,17 @@
       "igst": "0",
       "unit": "gms",
       "taxable": "-1.01"
+    },
+    {
+      "case": "a lot priced at nothing isn't a GSTR-2A lot: its amount less its tax (review of PR 1, M2)",
+      "quantity": "1",
+      "rate": "0",
+      "amount": "1030.00",
+      "cgst": "15.00",
+      "sgst": "15.00",
+      "igst": "0",
+      "unit": "lot",
+      "taxable": "1000.00"
     }
   ],
   "bills": [
