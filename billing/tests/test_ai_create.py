@@ -3,12 +3,13 @@
 from decimal import Decimal
 
 from django.contrib.auth.models import Group, User
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
 
 from billing.constants import INVOICE_TYPE_INWARD
 from billing.models import Business, Customer, Invoice
+from billing.services.line_items import known_unit
 
 
 def _client_as(role):
@@ -86,6 +87,68 @@ class AICreateTests(TestCase):
         })
         li = Invoice.objects.get(id=data["invoice_id"]).lineitem_set.get()
         self.assertEqual((li.gst_tax_rate, li.cgst + li.sgst + li.igst), (Decimal("0"), Decimal("0")))
+
+    def _round_off(self, number, total):
+        data = self._post(type_of_invoice="inward", invoice_data={
+            **self._payload()["invoice_data"], "invoice_number": number, "total_amount": total})
+        inv = Invoice.objects.get(id=data["invoice_id"])
+        return inv.round_off, inv.total_amount
+
+    def test_a_purchase_keeps_its_printed_total_its_rounding_the_round_off(self):
+        # A-40: a bill printed as Rs 5,73,800.00, its round-off -0.42, was stored at Rs 5,73,800.42. Here Rs 10,300.00
+        # of lines printed as Rs 10,299.60, as the inward form keeps it.
+        self.assertEqual(self._round_off("AI-RO-1", 10299.60), (Decimal("-0.40"), Decimal("10299.60")))
+
+    def test_a_purchase_total_further_off_is_left_to_the_lines(self):
+        # More than a rupee is a misread, which the review shows beside the bill's own total.
+        self.assertEqual(self._round_off("AI-RO-2", 10290), (Decimal("0"), Decimal("10300")))
+
+    def test_a_sale_rounds_to_the_rupee_whatever_total_was_read(self):
+        # Rs 10,000.39 at 3%: Rs 10,300.40 of lines, read as printed to the paisa. A sale rounds (B-42).
+        data = self._post(invoice_data={**self._payload()["invoice_data"], "invoice_number": "AI-RO-3", "total_amount": 10300.40,
+                                        "line_items": [{"product_name": "Silver", "hsn_code": "711311", "quantity": 1,
+                                                        "rate": 10000.39, "gst_tax_rate": 0.03}]})
+        inv = Invoice.objects.get(id=data["invoice_id"])
+        self.assertEqual((inv.round_off, inv.total_amount), (Decimal("-0.40"), Decimal("10300")))
+
+    def _units(self, *lines):
+        data = self._post(invoice_data={**self._payload()["invoice_data"], "invoice_number": f"AI-U-{len(lines)}",
+                                        "line_items": [{"hsn_code": "711311", "quantity": 1, "rate": 100, "gst_tax_rate": 0.03,
+                                                        **li} for li in lines]})
+        return list(Invoice.objects.get(id=data["invoice_id"]).lineitem_set.order_by("id").values_list("unit", flat=True))
+
+    def test_a_line_takes_the_unit_printed_as_the_app_spells_it(self):
+        # A-15: every AI line was stored in grams, carats and counts lost, and GSTR-1's Table 12 reads these units.
+        self.assertEqual(self._units({"product_name": "Diamond", "unit": "Cts"}, {"product_name": "Hallmarking", "unit": "Nos."},
+                                     {"product_name": "Chain", "unit": "grams"}), ["ct", "nos", "gms"])
+
+    def test_a_line_with_no_unit_takes_its_products(self):
+        from billing.models import Product
+
+        Product.objects.create(name="Diamond", hsn_code="710239", gst_tax_rate=Decimal("0.0025"), default_unit="ct")
+        self.assertEqual(self._units({"product_name": "diamond"}, {"product_name": "DIAMOND"}, {"product_name": "Unknown Thing"}),
+                         ["ct", "ct", "gms"])
+
+    def test_a_placeholder_unit_is_no_unit(self):
+        # Kept as given, a "-" or "N/A" was the line's unit, its product's lost and GSTR-1 filing it as OTH (review of
+        # P2-G1, N3).
+        from billing.models import Product
+
+        Product.objects.create(name="Diamond", hsn_code="710239", gst_tax_rate=Decimal("0.0025"), default_unit="ct")
+        placeholders = ("-", "--", "—", "–", "NA", "N/A", "n.a.", "nil", "None", "null")
+        self.assertEqual(self._units(*({"product_name": "Diamond", "unit": u} for u in placeholders)), ["ct"] * len(placeholders))
+
+    def test_a_unit_the_app_doesnt_know_is_kept_as_given(self):
+        # Turned into grams, an edit rewrote a restored line's "Pkt", and GSTR-1 filed it as GMS (review of P2-G1, M4).
+        self.assertEqual(self._units({"product_name": "Box", "unit": "Pkt"}, {"product_name": "Coin", "unit": "ozs"},
+                                     {"product_name": "Wire", "unit": "Metres"}), ["Pkt", "oz", "mtr"])
+
+    def test_the_product_named_exactly_wins_over_a_case_twin(self):
+        from billing.models import Product
+
+        Product.objects.create(name="GOLD COIN", hsn_code="711890", gst_tax_rate=Decimal("0.03"), default_unit="pcs")
+        Product.objects.create(name="gold coin", hsn_code="711890", gst_tax_rate=Decimal("0.03"), default_unit="gms")
+        self.assertEqual(self._units({"product_name": "GOLD COIN"}, {"product_name": "gold coin"}), ["pcs", "gms"])
 
     def _supplier(self, name, gstin):
         sup = Customer.objects.create(name=name, gst_number=gstin)
@@ -170,3 +233,11 @@ class AICreateTests(TestCase):
     def test_viewer_cannot_create(self):
         r = _client_as("viewer").post(reverse("ai-invoice-create"), self._payload(), format="json")
         self.assertEqual(r.status_code, 403)
+
+
+class KnownUnitTest(SimpleTestCase):
+    def test_the_spellings_bills_print_are_the_apps_units(self):
+        # As GSTR-1's Table 12 files them (A-15; review of P2-G1, M4).
+        for given, unit in (("Dzn", "dozen"), ("gr", "gms"), ("Units", "unit"), ("U", "unit"), ("Ounce", "oz"),
+                            ("ounces", "oz"), ("Meter", "mtr"), ("metre", "mtr"), ("Litres", "ltr"), ("liter", "ltr")):
+            self.assertEqual(known_unit(given), unit, given)

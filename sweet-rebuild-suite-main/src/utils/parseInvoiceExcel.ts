@@ -456,6 +456,8 @@ export interface ImportReadyInvoice {
   totalSGST: number;
   totalIGST: number;
   total: number;
+  /** Whether `total` is the sheet's own, not the lines' sum worked out here: the server rounds a sale with none (B-42). */
+  totalFromSheet: boolean;
 }
 
 /** Optional Product master used to resolve HSN + GST rate from Commodity name. */
@@ -623,6 +625,8 @@ export function toImportReadyInvoices(
         totalSGST: Math.round(totalSGST * 100) / 100,
         totalIGST: Math.round(totalIGST * 100) / 100,
         total: Math.round(total * 100) / 100,
+        // Said, or the lines' sum went to the server as if printed, and a sale stayed at the paisa (review of P2-G1, I2).
+        totalFromSheet: firstRow.totalInvoiceValue > 0,
       });
     }
   }

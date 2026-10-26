@@ -37,6 +37,8 @@ export interface EditableInvoice {
   totalSGST: number;
   totalIGST: number;
   total: number;
+  /** Whether `total` is the sheet's own; an edit works it out (parseInvoiceExcel's ImportReadyInvoice). */
+  totalFromSheet?: boolean;
 }
 
 /**
@@ -88,6 +90,8 @@ export function applyRowEdit(
     idx === 0 ? recomputeLine({ ...line, qty: edit.qty, rate: edit.rate }, interstate) : line,
   );
 
+  const first = invoice.items[0];
+  const unchanged = !!first && first.qty === edit.qty && first.rate === edit.rate;
   const subtotal = round2(items.reduce((s, i) => s + lineTaxable(i), 0));
   const totalCGST = round2(items.reduce((s, i) => s + (i.cgst || 0), 0));
   const totalSGST = round2(items.reduce((s, i) => s + (i.sgst || 0), 0));
@@ -100,6 +104,11 @@ export function applyRowEdit(
     totalCGST,
     totalSGST,
     totalIGST,
-    total: round2(subtotal + totalCGST + totalSGST + totalIGST),
+    // An edit that leaves the quantity and rate leaves the sheet's total: rebuilt from the lines, a purchase lost its
+    // supplier's rounding when only its party or date changed (review of P2-G1, S-g). Changed, the total is the lines'
+    // sum, and says so for the server to round a sale to the rupee (N1).
+    ...(unchanged
+      ? { total: invoice.total, totalFromSheet: invoice.totalFromSheet }
+      : { total: round2(subtotal + totalCGST + totalSGST + totalIGST), totalFromSheet: false }),
   };
 }

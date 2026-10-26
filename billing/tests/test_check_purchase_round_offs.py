@@ -45,8 +45,10 @@ class CheckPurchaseRoundOffsTest(BaseAPITestCase):
         self.assertIn("+17000.00", out)
         self.assertIn("credit closes 30 Nov 2026", out)
         # Keying the missing rate onto the bill kept the round-off that holds its value: the bill doubled it (re-review
-        # of PR 1, N2). Entered again from Inward Bills, one line a rate, it keeps none.
-        self.assertIn("delete it and enter it again on Inward Bills, one line for each GST rate", out)
+        # of PR 1, N2). The month's GSTR-2A file, imported again, gives it its rates (PR 2); entered again from Inward
+        # Bills, one line a rate, it keeps none.
+        self.assertIn("import its month's GSTR-2A file again (import_gstr2a --apply): it adds the rates left out", out)
+        self.assertIn("Or delete it and enter it again on Inward Bills, one line for each GST rate", out)
         # Entered again, a TCS or another charge would be dropped from the bill's total (re-review of PR 1, R3-2).
         self.assertIn("If the extra on the supplier's bill is TCS or another charge, not a second GST rate, leave the "
                       "bill as it is.", out)

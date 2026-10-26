@@ -202,3 +202,37 @@ describe("a restore gives back the bill it saved (D-05)", () => {
     expect(posts[0].body).not.toHaveProperty("default_unit");
   });
 });
+
+describe("a product the server won't take as the backup has it (review of P2-G1, I1)", () => {
+  it("is skipped with the server's reason, and the rest is restored", async () => {
+    // Saved at 0.03% by A-28, the rate is off the slab list, which the server now refuses: the restore threw there,
+    // and no customer or invoice came back.
+    const { api, posts } = fakeApi({}, { created: 1, skipped: 0, errors: [] });
+    api.post.mockImplementation(async (url: string, body: { name?: string }) => {
+      posts.push({ url, body });
+      if (url === "products/" && body.name === "Tiny Rate") throw Object.assign(new Error("Request failed with status code 400"), {
+        response: { status: 400, data: { gst_tax_rate: ["Use a GST slab: 0%, 0.1%, 0.25%, 1%, 1.5%, 3%, 5%, 12%, 18%, 28% or 40%."] } } });
+      return { data: url.includes("bulk-import") ? { created: 1, skipped: 0, errors: [] } : { id: posts.length } };
+    });
+    const report = await restoreBackup({ ...backup, products: [{ name: "Tiny Rate", hsn_code: "711311", gst_tax_rate: "0.0003" },
+      { name: "Gold Coin", hsn_code: "711890", gst_tax_rate: "0.0300" }] }, api);
+    expect(report.products).toBe(1);
+    expect(report.skipped.some((s) => s.startsWith("Tiny Rate: ") && s.includes("Use a GST slab"))).toBe(true);
+    expect(report.customers).toBeGreaterThan(0);
+    // As stored: the server reads 0.25 and 1 as their slabs, and refuses what isn't one.
+    expect(posts.find((p) => p.url === "products/" && (p.body as { name: string }).name === "Tiny Rate")!.body)
+      .toMatchObject({ gst_tax_rate: "0.0003" });
+  });
+
+  it("still stops at a failure that isn't the product's", async () => {
+    // Only a refusal is the product's: a server error, skipped as one, would restore a firm's bills without it.
+    const { api, posts } = fakeApi({});
+    api.post.mockImplementation(async (url: string, body: unknown) => {
+      posts.push({ url, body });
+      if (url === "products/") throw Object.assign(new Error("Request failed with status code 500"), { response: { status: 500, data: {} } });
+      return { data: { id: posts.length } };
+    });
+    await expect(restoreBackup({ products: [{ name: "Gold Coin", hsn_code: "711890", gst_tax_rate: "0.0300" }] }, api))
+      .rejects.toThrow("500");
+  });
+});

@@ -798,8 +798,12 @@ def gstr1_portal_json(view, request):
         r = li.gst_tax_rate or Decimal(0)
         return float(rate_as_percent(r))
 
+    # The portal's unit codes; the app's other units, tola and ounce, are OTH.
+    # A set, a pair or a dozen filed as OTH (review of P2-G1, with A-15).
     UQC = {"gms": "GMS", "gm": "GMS", "g": "GMS", "kg": "KGS", "kgs": "KGS",
-           "pcs": "PCS", "pc": "PCS", "nos": "NOS", "carat": "CTM", "ct": "CTM"}
+           "pcs": "PCS", "pc": "PCS", "nos": "NOS", "carat": "CTM", "ct": "CTM",
+           "set": "SET", "pair": "PRS", "box": "BOX", "dozen": "DOZ", "mtr": "MTR",
+           "ltr": "LTR", "ml": "MLT", "unit": "UNT"}
 
     invoices = (
         Invoice.objects.filter(

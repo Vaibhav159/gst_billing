@@ -33,6 +33,7 @@ from billing.tax_rules import (
     place_from_heads,
     place_of_supply_problem,
     rate_as_percent,
+    rounded_bill,
     split_tax,
     state_name_from_gstin,
     supply_direction_known,
@@ -84,17 +85,19 @@ def _row_place(inv_data, business, customer):
     return place_from_heads(business, customer, heads["cgst"], heads["sgst"], heads["igst"]), ""
 
 
-def _row_round_off(inv_data, lines, lots=Decimal("0")):
+def _row_round_off(inv_data, lines, lots=Decimal("0"), sale=False):
     """The row's round-off (B-42), and what's wrong with it, if anything: as
     the file gives it (a restore sends what the bill holds); else its total
     less its lines when that is a rounding, within Rs 1 (a sheet's rupee
-    totals); else none, the total following the lines as it always has here.
+    totals); else, for a sale with no total, its rounding to the rupee, as
+    the bill form rounds it; else none, the total following the lines as it
+    always has here.
     Plus `lots`: what its GSTR-2A lots held past their taxable value and tax,
     booked apart (build_lines). The round-off and the total it makes must fit
     their columns: bulk_create checks nothing, and past them the whole import
     was a 500 (review of G8, M5 and N3)."""
     booked = sum((line["amount"] for line in lines), Decimal("0"))
-    round_off, problem = _file_round_off(inv_data, booked + lots)
+    round_off, problem = _file_round_off(inv_data, booked + lots, sale)
     if problem:
         return Decimal("0"), problem
     round_off += lots
@@ -112,9 +115,10 @@ def _column_limit(model, name):
     return 10 ** (column.max_digits - column.decimal_places)
 
 
-def _file_round_off(inv_data, lines_total):
+def _file_round_off(inv_data, lines_total, sale=False):
     """The round-off the row gives, else its total's rounding within Rs 1,
-    else none; and what's wrong with a given one."""
+    else a sale's rounding when it gives no total, else none; and what's wrong
+    with a given one."""
     given = inv_data.get("roundOff")
     if given not in (None, ""):
         try:
@@ -126,6 +130,13 @@ def _file_round_off(inv_data, lines_total):
         if abs(round_off) >= _column_limit(Invoice, "round_off"):
             return Decimal("0"), f"its round-off '{given}' is too large."
         return round_off, ""
+    if inv_data.get("total") in (None, "") or inv_data.get("totalFromSheet") is False:
+        # A sale rounds to the rupee, as the bill form rounds it (B-42): a
+        # sheet's sale with no total column stayed at the paisa (review of
+        # G8, S3), and so did one whose total the app's Excel parser worked
+        # out from its lines, as it says (P2-G1, I2). A purchase keeps its
+        # supplier's total, and has none here.
+        return (rounded_bill(lines_total)[0] if sale else Decimal("0")), ""
     try:
         total = Decimal(str(inv_data.get("total")))
     except InvalidOperation:
@@ -250,7 +261,7 @@ def run_bulk_import(request):
     # exact-case wins → falls back to lowercase first-seen.
     product_by_exact = {}
     product_by_ci = {}
-    for p in Product.objects.all().only("id", "name", "hsn_code", "gst_tax_rate").order_by("name"):
+    for p in Product.objects.all().only("id", "name", "hsn_code", "gst_tax_rate", "default_unit").order_by("name"):
         if not p.name:
             continue
         if p.name not in product_by_exact:
@@ -421,7 +432,8 @@ def run_bulk_import(request):
                 continue
 
             # The line's own unit (D-05): saved without one, a backup's 2.5 ct of diamonds came back as 2.5 gms.
-            unit = str(item.get("unit") or "").strip() or "gms"
+            # A sheet's row gives none: its product's, as the product list keeps it (A-15).
+            unit = str(item.get("unit") or "").strip() or (product.default_unit if product else "") or "gms"
             if len(unit) > LineItem._meta.get_field("unit").max_length:
                 problems.append(f"Invoice {inv_data.get('invoiceNumber', '?')} item '{product_name}': its unit "
                                 f"'{unit}' is longer than {LineItem._meta.get_field('unit').max_length} characters.")
@@ -782,7 +794,8 @@ def run_bulk_import(request):
                         errors.extend(problems)
                         skipped_count += 1
                         continue
-                    invoice.round_off, problem = _row_round_off(inv_data, lines, lots)
+                    invoice.round_off, problem = _row_round_off(inv_data, lines, lots,
+                                                                sale=type_of_invoice == INVOICE_TYPE_OUTWARD)
                     if problem:
                         customer.gst_number = on_file
                         errors.append(f"Invoice {invoice_number}: {problem}")

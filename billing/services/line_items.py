@@ -63,6 +63,58 @@ def rate_for_product(product) -> Decimal:
     return normalize_rate(product.gst_tax_rate, assume="fraction")
 
 
+def known_unit(raw) -> str:
+    """A unit as the app spells it ("Cts" is "ct"), or "" for none it knows (A-15)."""
+    from billing.constants import UNIT_ALIASES
+
+    return UNIT_ALIASES.get(str(raw or "").strip().lower().rstrip("."), "")
+
+
+# What a bill or sheet writes where a line has no unit: kept as the unit, its
+# product's was lost and GSTR-1 filed the line as OTH (review of P2-G1, N3).
+_NO_UNIT = {"-", "--", "—", "–", "na", "n/a", "n.a", "nil", "none", "null"}
+
+
+def _given_unit(item) -> str:
+    """The line's unit as given, or "" for none: a placeholder is none."""
+    given = str(item.get("unit") or "").strip()
+    return "" if given.lower().rstrip(".") in _NO_UNIT else given
+
+
+def _default_units(items) -> tuple[dict, dict]:
+    """The default units of the products named on lines with no unit:
+    ``({name: unit}, {lower-cased name: unit})``, the exact name first, as bulk
+    import looks a product up (A-15): read or imported, every such line was
+    stored in grams, the product's carats and counts lost. One query, none
+    when every line has its unit."""
+    from django.db.models.functions import Lower
+
+    from billing.models import Product
+
+    names = {str(item.get("product_name") or "").strip().lower() for item in items if not _given_unit(item)}
+    names.discard("")
+    if not names:
+        return {}, {}
+    found = list(Product.objects.annotate(lname=Lower("name")).filter(lname__in=names)
+                 .order_by("name").values_list("name", "default_unit"))
+    by_lower = {}
+    for name, unit in found:
+        by_lower.setdefault(name.lower(), unit)
+    return dict(found), by_lower
+
+
+def _line_unit(item, exact_units, lower_units) -> str:
+    """A line's unit: as given, spelled the app's way ("Cts" is ct) or kept as
+    given when the app doesn't know it ("Pkt": turned into grams, an edit
+    rewrote a restored line, review of P2-G1, M4); with none, its product's,
+    else grams (A-15)."""
+    given = _given_unit(item)
+    if given:
+        return known_unit(given) or given[:20]
+    name = str(item.get("product_name") or "").strip()
+    return exact_units.get(name) or lower_units.get(name.lower()) or "gms"
+
+
 def build_line_items(
     invoice,
     items: Iterable[dict],
@@ -81,6 +133,8 @@ def build_line_items(
 
     interstate = supply_interstate(invoice)
     workspace_id = getattr(invoice, "workspace_id", None) or 1
+    items = list(items)
+    exact_units, lower_units = _default_units(items)
     lines: list = []
     total = ZERO
     for item in items:
@@ -158,7 +212,7 @@ def build_line_items(
                 sgst=sgst,
                 igst=igst,
                 amount=amount,
-                unit=item.get("unit") or "gms",
+                unit=_line_unit(item, exact_units, lower_units),
             )
         )
     return lines, total

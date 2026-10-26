@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, useId } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useBusinesses, useCustomers } from "@/hooks/useDataStore";
 import type { Customer } from "@/hooks/useDataStore";
@@ -9,11 +9,11 @@ import {
   Plus, Trash2, RefreshCw, X, ChevronDown, ChevronUp,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { cn } from "@/utils/utils";
+import { cn, pluralize } from "@/utils/utils";
 import { useToast } from "@/hooks/use-toast";
 import api from "@/utils/api";
 import { formatCurrency } from "@/utils/mockData";
-import { bookedAmount, bookedTax, fromAiReading, linesWithoutRate, rateChoice, rateFromChoice } from "@/utils/aiImportLine";
+import { bookedAmount, bookedTax, fromAiReading, gstinMisread, gstinWarning, linesWithoutRate, rateChoice, rateFromChoice, taxDiffers, totalDiffers } from "@/utils/aiImportLine";
 import { GST_SLABS } from "@/utils/gstRate";
 import { formatMoney } from "@/utils/money";
 import TaxWarningList from "@/components/TaxWarningList";
@@ -370,8 +370,18 @@ export default function AIInvoiceImport() {
   }, [updateFile]);
 
   const createAll = async () => {
-    const ready = files.filter((f) => f.status === "ready");
-    if (!ready.length) return;
+    // Not a bill whose total or tax differs from what it shows, or whose GSTIN looks misread: read at half its rate, a
+    // gold bill booked half its credit (A-01), its tax rows read as goods tripled another (A-06), a misread GSTIN
+    // claimed credit there (A-11), and this booked them unseen. Each stays, to be checked and created from its card.
+    const differs = (f: FileEntry) => !!f.extracted
+      && (taxDiffers(f.extracted, f.type) || totalDiffers(f.extracted, f.type) || gstinMisread(f.extracted));
+    const ready = files.filter((f) => f.status === "ready" && !differs(f));
+    const toCheck = files.filter((f) => f.status === "ready").length - ready.length;
+    const check = `${pluralize(toCheck, "bill")} left for you to check: ${toCheck === 1 ? "its" : "their"} total, tax or GSTIN needs a look.`;
+    if (!ready.length) {
+      if (toCheck) toast({ title: `${pluralize(toCheck, "bill")} left for you to check`, description: "Check each bill's total, tax and GSTIN, then create it from its card." });
+      return;
+    }
     setCreatingAll(true);
     // Concurrent — the create endpoint hits our Django backend (no
     // external rate limits to worry about). 4-way concurrency is a fair
@@ -398,12 +408,12 @@ export default function AIInvoiceImport() {
     if (successCount && !failCount) {
       toast({
         title: `${successCount} invoice${successCount === 1 ? "" : "s"} created`,
-        description: failCount ? `${failCount} failed — review and retry.` : "Click an invoice number below to view.",
+        description: toCheck ? check : "Click an invoice number below to view.",
       });
     } else if (successCount) {
       toast({
         title: `Created ${successCount}, ${failCount} failed`,
-        description: "Review the failed entries above.",
+        description: `Review the failed entries above.${toCheck ? ` ${check}` : ""}`,
         variant: "destructive",
       });
     } else {
@@ -815,7 +825,6 @@ function ReviewForm({
   // every AI line from quantity x rate x (1 + r) (M19).
   const lineItemsTotal = ex.line_items.reduce((s, li) => s + bookedAmount(li, entry.type), 0);
   const taxBooked = ex.line_items.reduce((s, li) => s + bookedTax(li, entry.type), 0);
-  const taxOnBill = (ex.cgst_total || 0) + (ex.sgst_total || 0) + (ex.igst_total || 0);
   const unrated = linesWithoutRate(ex.line_items);
 
   return (
@@ -897,7 +906,8 @@ function ReviewForm({
           })}
         />
         <Field label="GSTIN" value={ex.customer_gst_number}
-          onChange={(v) => onUpdateExtracted({ ...ex, customer_gst_number: v })} />
+          onChange={(v) => onUpdateExtracted({ ...ex, customer_gst_number: v })}
+          warning={gstinWarning(ex) || undefined} />
       </div>
 
       {/* Line items — compact table */}
@@ -964,9 +974,13 @@ function ReviewForm({
       <div className="flex items-center justify-between gap-3 pt-2 border-t border-border/40">
         <div className="text-[11px] text-muted-foreground">
           Total: <span className="font-semibold text-foreground tabular-nums">{formatCurrency(lineItemsTotal)}</span>
+          {/* The bill's own total where it differs (A-06). */}
+          {totalDiffers(ex, entry.type) && (
+            <span className="ml-1.5 text-warning">(bill total {formatMoney(Number(ex.total_amount))})</span>
+          )}
           {/* The tax that will be booked; the bill's own heads only where they differ. */}
           <span className="ml-3">GST: {formatCurrency(taxBooked)}</span>
-          {taxOnBill > 0 && Math.abs(taxOnBill - taxBooked) > 1 && (
+          {taxDiffers(ex, entry.type) && (
             <span className="ml-1.5 text-warning">
               (bill shows {[["CGST", ex.cgst_total], ["SGST", ex.sgst_total], ["IGST", ex.igst_total]]
                 .filter(([, v]) => Number(v) > 0).map(([k, v]) => `${k} ${formatCurrency(Number(v))}`).join(" · ")})
@@ -995,18 +1009,22 @@ function ReviewForm({
 
 // ── small editable field ────────────────────────────────────────────
 
-function Field({ label, value, onChange, type = "text" }: {
-  label: string; value: string; onChange: (v: string) => void; type?: string;
+function Field({ label, value, onChange, type = "text", warning }: {
+  label: string; value: string; onChange: (v: string) => void; type?: string; warning?: string;
 }) {
+  const id = useId();
   return (
     <div className="space-y-1">
-      <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{label}</label>
+      <label htmlFor={id} className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{label}</label>
       <input
+        id={id}
         type={type}
         value={value || ""}
         onChange={(e) => onChange(e.target.value)}
+        aria-describedby={warning ? `${id}-warning` : undefined}
         className="premium-input h-9 w-full text-[12px]"
       />
+      {warning && <p id={`${id}-warning`} className="text-[10px] text-warning">{warning}</p>}
     </div>
   );
 }
