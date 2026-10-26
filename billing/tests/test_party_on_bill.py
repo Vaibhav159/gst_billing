@@ -19,7 +19,7 @@ from unittest import mock
 from django.apps import apps as django_apps
 from django.urls import reverse
 
-from billing.models import Business, Customer, FiledPeriod, Invoice, LineItem
+from billing.models import AuditLog, Business, Customer, FiledPeriod, Invoice, LineItem
 from billing.tests.test_base import BaseAPITestCase
 
 PARTY = ("party_name", "party_address", "party_gstin", "party_state")
@@ -95,6 +95,16 @@ class PartyCopyTest(PartyBase):
         inv.customer = other
         inv.save(update_fields=["customer", "updated_at"])
         self.assertEqual(party(inv), ("OTHER BUYER", "", "27CCCCC0000C1Z5", "MAHARASHTRA"))
+
+    def test_an_undone_delete_brings_the_bill_back_with_its_own_party(self):
+        # Recreated, it took today's record over the snapshot's copy (review of PR 1, M3).
+        inv = self._bill("P-UNDO")
+        Customer.objects.filter(pk=self.customer.pk).update(address="New Road", gst_number="27DDDDD0000D1Z5")
+        self.assertEqual(self.client.delete(reverse("invoice-detail", args=[inv.pk])).status_code, 204)
+        entry = AuditLog.objects.filter(entity="invoice", action="deleted", entity_id=inv.pk).latest("timestamp")
+        r = self.client.post(reverse("auditlog-undo", args=[entry.pk]))
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(party(Invoice.objects.get(pk=r.data["new_id"])), self.ORIGINAL)
 
     def test_saving_a_bill_again_keeps_its_copy(self):
         # A repair command saves bills of filed months too: it mustn't refile them with today's record.

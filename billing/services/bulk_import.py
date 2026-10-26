@@ -168,6 +168,30 @@ def _row_eway(inv_data):
     return fields, ""
 
 
+# The bill's own copy of its party (B-27) by the names the import rows use: a restore sends what the bill kept, which
+# its record may have changed since, or a merge (review of PR 1, I4).
+ROW_PARTY = {"partyName": ("party_name", "Party name"), "partyAddress": ("party_address", "Party address"),
+             "partyGstin": ("party_gstin", "Party GSTIN"), "partyState": ("party_state", "Party State")}
+
+
+def _row_party(invoice, inv_data):
+    """Put back the party as the bill kept it, and what the columns can't
+    hold, if anything. A row without it (a sheet, a backup from before the
+    copy) keeps the record's, copied already. A GSTIN that isn't one stays the
+    record's: it would file a B2B row the portal refuses."""
+    for key, (field, label) in ROW_PARTY.items():
+        if inv_data.get(key) is None:
+            continue
+        value = str(inv_data[key]).strip()
+        longest = Invoice._meta.get_field(field).max_length
+        if len(value) > longest:
+            return f"{label} '{value[:40]}…' is longer than {longest} characters."
+        if field == "party_gstin" and value and gstin_problem(value):
+            continue
+        setattr(invoice, field, value)
+    return ""
+
+
 def _inward_identity(business_id, supplier, number, day):
     """A purchase as find_duplicate sees it (M28), or None when it can't say."""
     key, start = inward_number_key(number), fy_start(day)
@@ -409,7 +433,7 @@ def run_bulk_import(request):
             # M6). Its amount is no measure of its quantity x rate. A lot is
             # priced at its taxable value: one with no rate is worked out from
             # its amount, as any line.
-            lot = invoice.type_of_invoice != INVOICE_TYPE_OUTWARD and is_one_lot(unit, qty) and rate > 0
+            lot = invoice.type_of_invoice != INVOICE_TYPE_OUTWARD and is_one_lot(unit, qty, rate)
             if lot and user_amount > 0:
                 lot_value, user_amount = user_amount, Decimal("0")
             else:
@@ -737,8 +761,16 @@ def run_bulk_import(request):
                     # bulk_create skips save(): the bill keeps its party's details
                     # here (B-27), and its heads are worked out from them.
                     invoice.copy_party()
+                    problem = _row_party(invoice, inv_data)
+                    if problem:
+                        customer.gst_number = on_file
+                        errors.append(f"Invoice {invoice_number}: {problem}")
+                        skipped_count += 1
+                        continue
                     if type_of_invoice == INVOICE_TYPE_OUTWARD:
-                        invoice.place_of_supply, problem = _row_place(inv_data, business, customer)
+                        # By the bill's own party, put back above: read off the record, an old sale's place
+                        # moved with a State changed since (re-review of PR 1, N1).
+                        invoice.place_of_supply, problem = _row_place(inv_data, business, invoice.party)
                         if problem:
                             customer.gst_number = on_file
                             errors.append(f"Invoice {invoice_number}: {problem}")

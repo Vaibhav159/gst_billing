@@ -42,6 +42,22 @@ class LineTaxableParityTest(SimpleTestCase):
                 self.assertEqual(sum(line_taxable(li) for li in lines), D(bill["taxable"]))
 
 
+@skipUnless(connection.vendor == "postgresql", "SQLite rounds in floats, a paisa off on the ties; production is Postgres")
+class LineTaxableInSqlTest(BaseAPITestCase):
+    """The query form gives each line what line_taxable does: the returns sum it in SQL (review of PR 1, M2)."""
+
+    def test_every_line(self):
+        bill = Invoice.objects.create(workspace_id=1, business=self.business, customer=self.customer, invoice_number="SQL-1",
+                                      invoice_date="2026-07-15", type_of_invoice="inward", total_amount=D("0"))
+        for case in CASES["lines"]:
+            with self.subTest(case=case["case"]):
+                line = LineItem.objects.create(workspace_id=1, invoice=bill, customer=self.customer, product_name="Gold",
+                                               hsn_code="711319", gst_tax_rate=D("0.03"), unit=case["unit"],
+                                               **{k: D(case[k]) for k in ("quantity", "rate", "amount", "cgst", "sgst", "igst")})
+                taxable = LineItem.objects.filter(pk=line.pk).annotate(t=line_taxable_expr()).values_list("t", flat=True).get()
+                self.assertEqual(D(taxable).quantize(D("0.01")), D(case["taxable"]))
+
+
 class ReturnsReadStoredTaxableTest(BaseAPITestCase):
     """Each return figure files what the bill says."""
 

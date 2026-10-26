@@ -16,6 +16,7 @@ from django.db.models.functions import (
 from django.utils import timezone
 from simple_history.models import HistoricalRecords
 
+from billing.cache import invalidate
 from billing.constants import (
     BILLING_DECIMAL_PLACE_PRECISION,
     GST_CODE,
@@ -159,15 +160,18 @@ class Business(AbstractBaseModel):
     # (C-01, C-06). Not the ECRRS balance: credit reversed and not yet
     # reclaimed can't pay tax.
     opening_credit_cgst = models.DecimalField(
-        max_digits=14, decimal_places=2, default=Decimal("0.00"), validators=[MinValueValidator(Decimal("0"))],
+        max_digits=14, decimal_places=2, default=Decimal("0.00"), db_default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0"))],
         help_text="Electronic Credit Ledger CGST at the start of opening_credit_month.",
     )
     opening_credit_sgst = models.DecimalField(
-        max_digits=14, decimal_places=2, default=Decimal("0.00"), validators=[MinValueValidator(Decimal("0"))],
+        max_digits=14, decimal_places=2, default=Decimal("0.00"), db_default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0"))],
         help_text="Electronic Credit Ledger SGST at the start of opening_credit_month.",
     )
     opening_credit_igst = models.DecimalField(
-        max_digits=14, decimal_places=2, default=Decimal("0.00"), validators=[MinValueValidator(Decimal("0"))],
+        max_digits=14, decimal_places=2, default=Decimal("0.00"), db_default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0"))],
         help_text="Electronic Credit Ledger IGST at the start of opening_credit_month.",
     )
     opening_credit_month = models.DateField(
@@ -312,6 +316,7 @@ class Invoice(AbstractBaseModel):
         max_digits=12,
         decimal_places=BILLING_DECIMAL_PLACE_PRECISION,
         default=0,
+        db_default=Decimal("0"),
         verbose_name="Round Off",
         help_text="Added to the line amounts to make the total: a sale's rounding to the rupee, a purchase's as billed.",
     )
@@ -344,10 +349,14 @@ class Invoice(AbstractBaseModel):
     # for goods handed over at the counter, the buyer's when they are sent.
     # Blank on bills from before it was recorded, which follow the buyer's
     # State as they always did.
+    # The columns this release adds keep a default in the database too, so the
+    # image before it can still save a bill or a firm if it is rolled back to
+    # (review of PR 1, I2): Django drops a column's default once it's added.
     place_of_supply = models.CharField(
         max_length=2,
         blank=True,
         default="",
+        db_default="",
         verbose_name="Place of Supply",
         help_text="2-digit State code where a sale is supplied; blank = the buyer's State.",
     )
@@ -356,10 +365,14 @@ class Invoice(AbstractBaseModel):
     # returns read these, not the customer as it is today. An edit to the
     # customer reaches the bills of months not filed and locked (signals); a
     # filed month keeps what it was filed with.
-    party_name = models.CharField(max_length=255, blank=True, default="", help_text="The party's name, as on the bill.")
-    party_address = models.CharField(max_length=255, blank=True, default="", help_text="The party's address, as on the bill.")
-    party_gstin = models.CharField(max_length=255, blank=True, default="", help_text="The party's GSTIN, as on the bill.")
-    party_state = models.CharField(max_length=255, blank=True, default="", help_text="The party's State, as on the bill.")
+    party_name = models.CharField(max_length=255, blank=True, default="", db_default="",
+                                    help_text="The party's name, as on the bill.")
+    party_address = models.CharField(max_length=255, blank=True, default="", db_default="",
+                                    help_text="The party's address, as on the bill.")
+    party_gstin = models.CharField(max_length=255, blank=True, default="", db_default="",
+                                    help_text="The party's GSTIN, as on the bill.")
+    party_state = models.CharField(max_length=255, blank=True, default="", db_default="",
+                                    help_text="The party's State, as on the bill.")
 
     # Source image — primarily populated by AI Import (the original
     # invoice photo the user uploaded for extraction) so we have an
@@ -482,8 +495,10 @@ class Invoice(AbstractBaseModel):
             if changed:
                 li.save(update_fields=[*changed, "updated_at"])
 
+    # Past cacheops, and dropping it after: it never sees update(), so a second
+    # line edit within its 30 minutes read the old round-off (review of PR 1, M1).
     def lines_total(self):
-        return LineItem.objects.filter(invoice=self).aggregate(t=Sum("amount"))["t"] or Decimal("0")
+        return LineItem.objects.nocache().filter(invoice=self).aggregate(t=Sum("amount"))["t"] or Decimal("0")
 
     def rebill(self, before):
         """After a line is added, changed or removed on its own (the line API,
@@ -491,9 +506,10 @@ class Invoice(AbstractBaseModel):
         moved is rounded again, as the bill form's edit rounds it (B-42;
         review of G8, S1). A purchase, or a sale whose money stayed, keeps the
         round-off stored. update(), as the line signals write the total."""
-        self.round_off = Invoice.objects.filter(pk=self.pk).values_list("round_off", flat=True).first() or 0
+        self.round_off = Invoice.objects.nocache().filter(pk=self.pk).values_list("round_off", flat=True).first() or 0
         self.round_off, self.total_amount = bill_total(self, self.lines_total(), before=before)
         Invoice.objects.filter(pk=self.pk).update(round_off=self.round_off, total_amount=self.total_amount)
+        invalidate(Invoice)
 
     def book_lots(self):
         """A GSTR-2A purchase's one lot holds its taxable value and tax; the
@@ -503,8 +519,8 @@ class Invoice(AbstractBaseModel):
         back: an undo of a delete (review of G8, M6)."""
         if self.type_of_invoice == INVOICE_TYPE_OUTWARD:
             return
-        round_off = Invoice.objects.filter(pk=self.pk).values_list("round_off", flat=True).get()
-        for line in LineItem.objects.filter(invoice=self, unit="lot", quantity=1):
+        round_off = Invoice.objects.nocache().filter(pk=self.pk).values_list("round_off", flat=True).get()
+        for line in LineItem.objects.nocache().filter(invoice=self, unit="lot", quantity=1, rate__gt=0):
             amount = line.rate + line.cgst + line.sgst + line.igst
             if amount != line.amount:
                 LineItem.objects.filter(pk=line.pk).update(amount=amount)
@@ -512,6 +528,7 @@ class Invoice(AbstractBaseModel):
         # Kept in step: a later save() writes the instance's round-off back.
         Invoice.objects.filter(pk=self.pk).update(round_off=round_off)
         self.round_off = round_off
+        invalidate(Invoice, LineItem)
 
     def save(self, *args, **kwargs):
         # The post_save / post_delete signals on LineItem keep self.total_amount
@@ -536,11 +553,11 @@ class Invoice(AbstractBaseModel):
             # total of 0 beside lines of 10,300, and a rounded sale lost its
             # round-off). With no lines there is nothing to re-sum it from:
             # it keeps the total stored, as fix_invoice_totals does.
-            stored = Invoice.objects.filter(pk=self.pk).values_list(
+            stored = Invoice.objects.nocache().filter(pk=self.pk).values_list(
                 *self.DIRECTION_FIELDS, "round_off", "total_amount").first()
             if stored is not None:
                 loaded, (self.round_off, stored_total) = stored[:-2], stored[-2:]
-                amounts = list(LineItem.objects.filter(invoice=self).values_list("amount", flat=True))
+                amounts = list(LineItem.objects.nocache().filter(invoice=self).values_list("amount", flat=True))
                 self.total_amount = sum(amounts) + self.round_off if amounts else stored_total
         if self.pk and recalc:
             self.total_amount = sum(

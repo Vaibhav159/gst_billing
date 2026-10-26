@@ -3170,6 +3170,13 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                     try:
                         with transaction.atomic():
                             obj = model.objects.create(**kwargs)
+                            # Back with the party it was made out to (B-27): created, it took today's record over
+                            # the snapshot's copy (review of PR 1, M3). A snapshot from before the copy has none.
+                            kept = {f: kwargs[f] for f in Invoice.PARTY_FIELDS if f in kwargs} if model is Invoice else {}
+                            if kept:
+                                for field, value in kept.items():
+                                    setattr(obj, field, value)
+                                obj.save(update_fields=[*kept, "updated_at"])
                     except IntegrityError:
                         # Undone once already (or the number was reused since):
                         # the unique outward-number guard fires. A 409, not a 500.

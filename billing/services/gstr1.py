@@ -876,7 +876,22 @@ def gstr1_portal_json(view, request):
                 "pos": pos, "rchrg": "N", "inv_typ": "R", "itms": itms,
             })
             counts["b2b"] += 1
-            if pos == state_code(business) != cust_gstin[:2]:
+            firm = state_code(business)
+            local = any(s["camt"] or s["samt"] for s in agg.values())
+            if firm and pos != firm and local:
+                # Heads that contradict the row's place: the portal refuses
+                # CGST/SGST on an inter-state row and IGST on a local one
+                # (review of PR 1, I3). A walk-in whose GSTIN was filled in
+                # later takes an open month's bills here. Which heads are wrong
+                # depends on where the goods went, so both remedies are named.
+                issue("check", label, "an inter-state sale to a registered dealer carries CGST/SGST. If the goods "
+                      "were sent to them, run fix_tax_heads; if they bought at the counter, set its place of supply "
+                      "on the bill to the firm's State, and its tax follows.", inv)
+            elif firm and pos == firm and any(s["iamt"] for s in agg.values()):
+                issue("check", label, "a local sale to a registered dealer carries IGST. If they bought at the "
+                      "counter, run fix_tax_heads; if the goods were sent to another State, set that State as its "
+                      "place of supply on the bill, and its tax follows.", inv)
+            elif pos == firm != cust_gstin[:2]:
                 # A counter sale to a dealer registered elsewhere (review of
                 # B-05): their credit for CGST + SGST charged here is refused.
                 issue("check", label, f"{inv.party_name} is registered in another State and can't claim the "

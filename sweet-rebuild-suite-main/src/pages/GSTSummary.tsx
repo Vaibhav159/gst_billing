@@ -848,7 +848,7 @@ export default function GSTSummary() {
           Ledger tab, where the firm's starting credit is entered (C-06). */}
       <motion.div variants={stagger} initial="hidden" animate="visible" className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         {[
-          { key: "outward", label: "Outward Supply", raw: totalOutward, color: "text-chart-1", sub: "Sales + tax" },
+          { key: "outward", label: "Outward Supply", raw: totalOutward, color: "text-chart-1", sub: "Sales + tax + round-off" },
           { key: "output", label: "Output Tax", raw: totalOutwardTax, color: "text-chart-3", sub: "CGST + SGST + IGST" },
           { key: "itc", label: "Period ITC", raw: totalITC, color: "text-success", sub: "Current period only" },
           {

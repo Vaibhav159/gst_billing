@@ -160,6 +160,28 @@ class PortalIssuesTest(BaseAPITestCase):
         inv = self._sale("W-2", customer=self._party("JAIPUR WALK-IN", state_name="RAJASTHAN"), place="08")
         self.assertIn("run fix_tax_heads", self._one(self._issues(), invoice_id=inv.id)["detail"])
 
+    # A B2B row whose heads contradict its place of supply: the portal refuses CGST/SGST on an inter-state row and IGST
+    # on a local one, while the tab said there was nothing to check. A walk-in whose GSTIN is filled in later takes an
+    # open month's bills with it (review of PR 1, I3).
+    def test_a_dealer_elsewhere_billed_cgst_and_sgst_is_named(self):
+        inv = self._sale("D-1", customer=self._party("PUNE DEALER", gst_number="27AAAAA0000A1Z5", state_name="MAHARASHTRA"))
+        # Both remedies: the dealer may have bought at the counter, where CGST + SGST is right (re-review of PR 1).
+        self.assertIn("an inter-state sale to a registered dealer carries CGST/SGST. If the goods were sent to them, "
+                      "run fix_tax_heads; if they bought at the counter, set its place of supply on the bill to the "
+                      "firm's State", self._one(self._issues(), invoice_id=inv.id)["detail"])
+
+    def test_a_local_dealer_billed_igst_is_named(self):
+        inv = self._sale("D-2", customer=self._party("RAIPUR DEALER", gst_number="22BBBBB0000B1Z5", state_name="CHHATTISGARH"),
+                         cgst="0", sgst="0", igst="300")
+        self.assertIn("a local sale to a registered dealer carries IGST. If they bought at the counter, run "
+                      "fix_tax_heads; if the goods were sent to another State, set that State as its place of supply "
+                      "on the bill", self._one(self._issues(), invoice_id=inv.id)["detail"])
+
+    def test_a_dealer_elsewhere_billed_igst_is_not_named(self):
+        inv = self._sale("D-3", customer=self._party("PUNE DEALER", gst_number="27AAAAA0000A1Z5", state_name="MAHARASHTRA"),
+                         cgst="0", sgst="0", igst="300")
+        self.assertEqual([i for i in self._issues() if i.get("invoice_id") == inv.id], [])
+
     def test_a_bill_is_named_once_for_one_problem(self):
         inv = self._sale("H-1", hsn="71131")
         LineItem.objects.create(

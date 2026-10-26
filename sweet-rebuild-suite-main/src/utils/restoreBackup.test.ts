@@ -176,6 +176,26 @@ describe("a restore gives back the bill it saved (D-05)", () => {
     expect(posts.find((p) => p.url === "products/")!.body.default_unit).toBe("ct");
   });
 
+  it("puts back the firm's starting credit (review of PR 1, I4)", async () => {
+    // Restored without it, the credit chain started from nothing and the net tax was overstated.
+    const { api, posts } = fakeApi({});
+    await restoreBackup({ businesses: [fx.firm] }, api);
+    expect(posts.find((p) => p.url === "businesses/")!.body).toMatchObject({
+      opening_credit_month: "2026-04-01", opening_credit_cgst: "1200.00", opening_credit_sgst: "1200.00", opening_credit_igst: "350.50" });
+  });
+
+  it("leaves a firm's starting credit to the server when the backup has none", async () => {
+    const { api, posts } = fakeApi({});
+    await restoreBackup({ businesses: [{ name: "OLD FIRM" }] }, api);
+    expect(posts[0].body).not.toHaveProperty("opening_credit_month");
+  });
+
+  it("sends no party copy for a bill from before bills kept one", () => {
+    const { party_name: _n, party_address: _a, party_gstin: _g, party_state: _s, ...before } = fx.invoice;
+    const row = backupInvoiceToImportRow(before, new Map([[fx.firm.id, fx.firm]]), new Map([[String(fx.customer.id), fx.customer]]));
+    expect(row).not.toHaveProperty("partyName");
+  });
+
   it("leaves a product's unit to the server when the backup has none", async () => {
     const { api, posts } = fakeApi({});
     await restoreBackup({ products: [{ name: "Gold Chain", gstRate: 3 }] }, api);

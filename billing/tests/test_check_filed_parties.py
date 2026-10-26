@@ -106,3 +106,5 @@ class CheckFiledPartiesTest(BaseAPITestCase):
         # marked filed after its return was.
         for out in (self._report(), self._report("--business", str(self.business.pk))):
             self.assertIn("It can't see an edit made in the Django admin, a detail filled in by an import", out)
+            # A re-lock makes a new filed mark: an edit before it reads as before the filing (review of PR 1, M5).
+            self.assertIn("A month unlocked and locked again counts from its last locking", out)
