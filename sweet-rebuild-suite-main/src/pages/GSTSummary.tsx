@@ -18,6 +18,7 @@ import { Link as RouterLink } from "react-router-dom";
 import DateRangePicker from "@/components/DateRangePicker";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from "recharts";
 import { cn, pluralize } from "@/utils/utils";
+import { dayMonth } from "@/utils/periodName";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { motion } from "framer-motion";
 import { stagger, fadeUp } from "@/utils/animations";
@@ -515,6 +516,8 @@ export default function GSTSummary() {
       await api.post("filed-periods/", { business: Number(bizFilter), year: lockY, month: lockM });
       toast({ title: "Month locked", description: `${selectedMonth} ${lockY} is now filed & locked — edits in it will be refused.` });
       refreshFiled();
+      // Asked again: last year's credit counts months not marked filed, and the old count stayed (review of G9, I2).
+      setSummaryVersion((v) => v + 1);
     } catch (e: any) {
       toast({ title: "Lock failed", description: e?.response?.data?.detail || "Could not lock the month", variant: "destructive" });
     } finally { setLockBusy(false); }
@@ -527,6 +530,7 @@ export default function GSTSummary() {
       await api.delete(`filed-periods/${lockedPeriod.id}/`);
       toast({ title: "Month unlocked", description: "Re-lock after making the correction." });
       refreshFiled();
+      setSummaryVersion((v) => v + 1);
     } catch (e) {
       toast({ title: "Unlock failed", description: formatApiError(e, "Could not unlock the month."), variant: "destructive" });
     } finally { setLockBusy(false); }
@@ -689,6 +693,9 @@ export default function GSTSummary() {
   // GSTR-3B Table 4 + reconciliation + aging from gstData (server-side)
   const table4 = gstData?.gstr3b_table4;
   const aging = gstData?.itc_aging;
+  // Last year's purchases carrying GST in months not marked filed, from 1 Oct to 30 Nov while their credit is open
+  // (asked for on 26 Oct 2026). The other checks see the period on screen only.
+  const lastYear = gstData?.last_year_credit ?? null;
 
   // Filing-readiness scoreboard. Four signals derived from data already on
   // the page — no extra round-trip. Each check is either pass / warn / fail,
@@ -715,10 +722,14 @@ export default function GSTSummary() {
       const placeholder = (key: string, label: string) => ({
         key, ok: false, pending: true, label, detail: "Checking…",
       });
+      // From 1 Oct to 30 Nov last year's credit comes as a fourth check: its place is kept while the page loads, so on a
+      // phone the panel doesn't grow a row once it comes (review of G9, M1).
+      const creditSeason = [9, 10].includes(new Date().getMonth());
       const checks = [
         placeholder("data", "Filing data"),
         placeholder("itc", "ITC cutoff"),
         placeholder("balance", "Tax ledger"),
+        ...(creditSeason ? [placeholder("last-year", "Last year's credit")] : []),
       ];
       return { checks, passed: 0, total: checks.length, ready: false, hydrating: true };
     }
@@ -751,11 +762,22 @@ export default function GSTSummary() {
         label: "Tax ledger populated",
         detail: gstr3b.input_tax_credit.total === 0 && gstr3b.output_tax.total === 0 ? "Awaiting invoices" : "Output + ITC computed",
       },
+      ...(lastYear ? [{
+        key: "last-year",
+        ok: lastYear.purchases === 0,
+        warn: lastYear.purchases > 0,
+        // Always true, as the user asked (review of G9): a month with no purchase carrying GST may not be marked filed,
+        // and one holding old gold bought without GST counts none of it.
+        label: lastYear.purchases ? `FY ${lastYear.fy} credit closes ${dayMonth(lastYear.closes)}` : `No FY ${lastYear.fy} purchases with GST in months not marked filed`,
+        detail: lastYear.purchases
+          ? `${pluralize(lastYear.purchases, "purchase")} with GST in months not marked filed`
+          : `Their credit closes ${dayMonth(lastYear.closes, true)}`,
+      }] : []),
     ];
     const passed = checks.filter((c) => c.ok).length;
     const total = checks.length;
     return { checks, passed, total, ready: passed === total, hydrating: false };
-  }, [gstr1Rows.length, gstr3b.output_tax.total, gstr3b.input_tax_credit.total, aging, isHydrating]);
+  }, [gstr1Rows.length, gstr3b.output_tax.total, gstr3b.input_tax_credit.total, aging, lastYear, isHydrating]);
 
   return (
     <div className={cn("space-y-4", isMobile ? "p-4 pb-24" : "p-6 lg:p-8 space-y-5")}>
@@ -1410,9 +1432,9 @@ export default function GSTSummary() {
                       </table>
                     </div>
                     {table4.ecrrs_opening_balance ? (
-                      <p className="text-[11px] text-muted-foreground flex items-start gap-1.5"><Clock className="w-3 h-3 mt-0.5 shrink-0" />ECRRS opening balance — CGST {formatMoney(table4.ecrrs_opening_balance.cgst)}, SGST {formatMoney(table4.ecrrs_opening_balance.sgst)}, IGST {formatMoney(table4.ecrrs_opening_balance.igst)}{table4.ecrrs_opening_balance.as_of ? ` (as of ${table4.ecrrs_opening_balance.as_of})` : ""}. Edit on the <button onClick={() => setTab("itc-ledger")} className="text-primary underline underline-offset-2">ITC Ledger</button> tab.</p>
+                      <p className="text-[11px] text-muted-foreground flex items-start gap-1.5"><Clock className="w-3 h-3 mt-0.5 shrink-0" />ECRRS opening balance — CGST {formatMoney(table4.ecrrs_opening_balance.cgst)}, SGST {formatMoney(table4.ecrrs_opening_balance.sgst)}, IGST {formatMoney(table4.ecrrs_opening_balance.igst)}{table4.ecrrs_opening_balance.as_of ? ` (as of ${table4.ecrrs_opening_balance.as_of})` : ""}. {canDelete ? "Edit on" : "See"} the <button onClick={() => setTab("itc-ledger")} className="text-primary underline underline-offset-2">ITC Ledger</button> tab.</p>
                     ) : (
-                      <p className="text-[11px] text-muted-foreground">Select a single business above to see + edit the ECRRS opening balance for Table 4(B)(2)/(D)(1) reclaim tracking.</p>
+                      <p className="text-[11px] text-muted-foreground">Select a single business above to see{canDelete ? " + edit" : ""} the ECRRS opening balance for Table 4(B)(2)/(D)(1) reclaim tracking.</p>
                     )}
                   </div>
                 )}
@@ -1693,7 +1715,7 @@ export default function GSTSummary() {
             ) : (
               <div className="grid gap-4 lg:grid-cols-2">
                 {/* Opening balance editor */}
-                <div className="elevated-card rounded-2xl p-5 space-y-4">
+                <section aria-label="ECRRS opening balance" className="elevated-card rounded-2xl p-5 space-y-4">
                   <div className="flex items-center justify-between">
                     <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">Opening Balance</h4>
                     {itcLedger.data?.opening_as_of && (
@@ -1703,26 +1725,30 @@ export default function GSTSummary() {
                   <div className="grid grid-cols-3 gap-3">
                     {(["cgst", "sgst", "igst"] as const).map((k) => (
                       <div key={k}>
-                        <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{k}</label>
+                        <label htmlFor={`ecrrs-${k}`} className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{k.toUpperCase()}</label>
+                        {/* Told why an editor can't save: the disabled Save takes no focus (review of G9). */}
                         <input
-                          type="number" step="0.01" min="0"
+                          id={`ecrrs-${k}`} type="number" step="0.01" min="0"
                           className="premium-input mt-1 tabular-nums"
                           value={ledgerDraft[k]}
+                          aria-describedby={canDelete ? undefined : "ecrrs-locked"}
                           onChange={(e) => setLedgerDraft((d) => ({ ...d, [k]: e.target.value }))}
                         />
                       </div>
                     ))}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button onClick={saveLedger} disabled={itcLedger.saving} className="premium-btn-primary text-[12px] h-9 disabled:opacity-50">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {/* An admin's to change, as the starting credit is (D-16, decided 26 Oct). */}
+                    <button onClick={saveLedger} disabled={itcLedger.saving || !canDelete} className="premium-btn-primary text-[12px] h-9 disabled:opacity-50">
                       {itcLedger.saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save Opening Balance
                     </button>
                     {ledgerSaved && <span className="text-[11px] text-success flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Saved</span>}
+                    {!canDelete && <span id="ecrrs-locked" className="text-[11px] text-muted-foreground">Only an admin can change this.</span>}
                   </div>
                   <p className="text-[11px] text-muted-foreground">
                     GSTN portal hard-validates this — Table 4(D)(1) reclaim cannot exceed the closing ledger balance + current-period 4(B)(2). Set this once after migrating.
                   </p>
-                </div>
+                </section>
 
                 {/* Closing balance display */}
                 <div className="elevated-card rounded-2xl p-5 space-y-4">

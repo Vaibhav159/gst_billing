@@ -169,6 +169,9 @@ export interface GSTSummaryResponse {
   invoice_totals?: { outward: number; inward: number };
   hsn_summary: HSNRow[];
   gstr3b: GSTR3BData;
+  /** From 1 Oct to 30 Nov: last year's purchases carrying GST in months not marked filed, before their credit closes
+   *  (Sec 16(4)). Null the rest of the year. */
+  last_year_credit?: { fy: string; closes: string; purchases: number } | null;
 }
 
 export interface RateSlabRow {

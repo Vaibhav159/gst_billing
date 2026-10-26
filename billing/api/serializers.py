@@ -419,7 +419,8 @@ class ITCReclaimLedgerSerializer(serializers.ModelSerializer):
             "opening_as_of",
             "created_at", "updated_at",
         ]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        # The firm is the URL's: a PATCH naming another moved the row to it (review of G9).
+        read_only_fields = ["id", "business", "created_at", "updated_at"]
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):

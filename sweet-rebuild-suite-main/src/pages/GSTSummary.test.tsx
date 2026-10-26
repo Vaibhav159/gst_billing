@@ -362,6 +362,54 @@ describe("review of C-01 and C-06", () => {
     expect(within(form).getByText("Only an admin can change this.")).toBeInTheDocument();
   });
 
+  it("lets only an admin change the ECRRS opening balance", async () => {
+    // As the starting credit is (D-16, decided 26 Oct).
+    perm.admin = false;
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=itc-ledger");
+    pickFirm();
+    const card = await screen.findByRole("region", { name: "ECRRS opening balance" });
+    expect(within(card).getByRole("button", { name: "Save Opening Balance" })).toBeDisabled();
+    expect(within(card).getByText("Only an admin can change this.")).toBeInTheDocument();
+  });
+
+  it("ties the ECRRS amounts to their labels, and to why an editor can't save them", async () => {
+    // The disabled Save can't take focus: someone tabbing through typed three amounts and never heard why (review of G9).
+    perm.admin = false;
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=itc-ledger");
+    pickFirm();
+    const card = await screen.findByRole("region", { name: "ECRRS opening balance" });
+    expect(within(card).getByLabelText("CGST")).toHaveAccessibleDescription("Only an admin can change this.");
+  });
+
+  it("tells an editor on the GSTR-3B tab where to see the ECRRS opening balance, not to edit it", async () => {
+    perm.admin = false;
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=gstr3b");
+    expect(await screen.findByText(/Select a single business above to see the ECRRS opening balance/)).toBeInTheDocument();
+  });
+
+  it("tells an editor with a firm picked to see the ITC Ledger tab, not to edit there", async () => {
+    perm.admin = false;
+    const base = summary(zero, zero, zero);
+    answer({ ...base, gstr3b_table4: { ...base.gstr3b_table4,
+      ecrrs_opening_balance: { cgst: 100, sgst: 100, igst: 0, as_of: "2026-04-01" } } } as never);
+    renderPage("/billing/gst-summary?tab=gstr3b");
+    pickFirm();
+    expect(await screen.findByText((_, el) => el?.tagName === "P" && /See the ITC Ledger tab\.$/.test(el.textContent ?? "")))
+      .toBeInTheDocument();
+  });
+
+  it("lets an admin change the ECRRS opening balance", async () => {
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=itc-ledger");
+    pickFirm();
+    const card = await screen.findByRole("region", { name: "ECRRS opening balance" });
+    expect(within(card).getByRole("button", { name: "Save Opening Balance" })).toBeEnabled();
+    expect(within(card).queryByText("Only an admin can change this.")).toBeNull();
+  });
+
   it("says which balance to take from the portal", async () => {
     answer(summary(zero, zero, zero));
     renderPage("/billing/gst-summary?tab=itc-ledger");
@@ -945,6 +993,91 @@ describe("filing readiness and ITC aging (C-20)", () => {
     pickFirm();
     expect(await screen.findByText("1 purchase past the cutoff: forfeit, unless claimed already")).toBeInTheDocument();
     expect(screen.getByText("ITC past cutoff")).toHaveClass("text-destructive");
+  });
+});
+
+describe("last year's credit, from 1 Oct to 30 Nov (asked for on 26 Oct, mockup approved)", () => {
+  const lastYear = (purchases: number) => ({ ...summary(zero, zero, zero),
+    last_year_credit: { fy: "2025-26", closes: "2026-11-30", purchases } });
+
+  it("counts last year's purchases in months not marked filed, in amber, among the checks", async () => {
+    // The checks saw the period on screen only, so a purchase whose credit was never claimed went unmentioned.
+    answer(lastYear(12) as never);
+    renderPage();
+    pickFirm();
+    expect(await screen.findByText("FY 2025-26 credit closes 30 Nov")).toHaveClass("text-warning");
+    expect(screen.getByText("12 purchases with GST in months not marked filed")).toBeInTheDocument();
+    expect(screen.getByText("/4 checks passing")).toBeInTheDocument();
+  });
+
+  it("says so when none is left, in words true whether or not every month is marked filed", async () => {
+    // "Months all marked filed" was untrue for a month with no purchase carrying GST (the user's wording, review of G9).
+    answer(lastYear(0) as never);
+    renderPage();
+    pickFirm();
+    expect(await screen.findByText("No FY 2025-26 purchases with GST in months not marked filed")).toHaveClass("text-success");
+    expect(screen.getByText("Their credit closes 30 Nov 2026")).toBeInTheDocument();
+  });
+
+  it("counts again once a month is marked filed", async () => {
+    // Locking the month the card asks about left the old count on screen (review of G9, I2).
+    answer(lastYear(12) as never);
+    renderPage();
+    pickFirm();
+    expect(await screen.findByText("12 purchases with GST in months not marked filed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "May" }));
+    const lock = await screen.findByRole("button", { name: /as filed & lock/ });
+    answer(lastYear(0) as never);
+    fireEvent.click(lock);
+    expect(await screen.findByText("No FY 2025-26 purchases with GST in months not marked filed")).toBeInTheDocument();
+  });
+
+  it("counts again once a month is unlocked", async () => {
+    filed.periods = [{ id: 1, year: 2026, month: 5 }];
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    try {
+      answer(lastYear(0) as never);
+      renderPage();
+      pickFirm();
+      expect(await screen.findByText("No FY 2025-26 purchases with GST in months not marked filed")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "May" }));
+      const unlock = await screen.findByRole("button", { name: "Unlock…" });
+      answer(lastYear(3) as never);
+      fireEvent.click(unlock);
+      expect(await screen.findByText("3 purchases with GST in months not marked filed")).toBeInTheDocument();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("keeps the panel's shape while it loads, from 1 Oct to 30 Nov", async () => {
+    // On a phone the panel grew a row once the fourth check came (review of G9, M1).
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (const [day, cards] of [[new Date(2026, 9, 26), 4], [new Date(2026, 11, 1), 3]] as const) {
+        vi.setSystemTime(day);
+        get.mockImplementation(() => new Promise(() => {}));
+        const { unmount } = render(
+          <MemoryRouter initialEntries={["/billing/gst-summary"]}>
+            <Routes><Route element={<Outlet context={{ selectedFY: "2026-27" }} />}>
+              <Route path="/billing/gst-summary" element={<GSTSummary />} />
+            </Route></Routes>
+          </MemoryRouter>,
+        );
+        expect(await screen.findAllByText("Checking…")).toHaveLength(cards);
+        unmount();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("isn't there the rest of the year", async () => {
+    answer(summary(zero, zero, zero));
+    renderPage();
+    pickFirm();
+    expect(await screen.findByText("/3 checks passing")).toBeInTheDocument();
+    expect(screen.queryByText(/credit closes 30 Nov/)).toBeNull();
   });
 });
 

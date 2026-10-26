@@ -125,9 +125,16 @@ class BusinessViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
 
     # The admin's and the owner's (D-16, decided 25 Oct): the GSTIN every bill
     # files under, the bank account every sales bill asks payment into, and the
-    # credit the returns start from (C-06). An editor could change all three.
-    ADMIN_FIELDS = ("gst_number", "bank_name", "bank_account_number", "bank_ifsc_code", "bank_branch_name",
-                    "opening_credit_cgst", "opening_credit_sgst", "opening_credit_igst", "opening_credit_month")
+    # credit the returns start from (C-06); and the name, address, PAN, e-mail
+    # and signature every bill prints (decided 26 Oct). An editor could change
+    # them all. Each field, with what the refusal calls it.
+    ADMIN_FIELDS = {
+        "name": "name", "address": "address", "gst_number": "GSTIN", "pan_number": "PAN", "email": "e-mail",
+        "bank_name": "bank account", "bank_account_number": "bank account", "bank_ifsc_code": "bank account",
+        "bank_branch_name": "bank account", "signature_image": "signature",
+        "opening_credit_cgst": "starting credit", "opening_credit_sgst": "starting credit",
+        "opening_credit_igst": "starting credit", "opening_credit_month": "starting credit",
+    }
 
     def create(self, request, *args, **kwargs):
         if get_user_role(request.user) != "admin":
@@ -143,11 +150,25 @@ class BusinessViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
                 # A GSTIN stored before the form cleaned it ("22aaa…", "NA") comes back cleaned (review of G7).
                 if field == "gst_number":
                     return clean_gstin(sent or "") == clean_gstin(stored or "")
+                if field in ("name", "address"):
+                    # Its spaces and line ends as a browser sends it back: an address saved through a signature
+                    # upload comes back with other line ends.
+                    return " ".join((sent or "").split()) == " ".join((stored or "").split())
+                if field == "signature_image":
+                    # A file sent is a new one, and none sent where one is kept takes it away.
+                    return not sent and not stored
                 return (sent or None) == (stored or None)
 
             changed = [field for field in self.ADMIN_FIELDS if field in data and not same(field)]
             if changed:
-                raise PermissionDenied("Only an admin can change the firm's GSTIN, bank account or starting credit.")
+                from billing.party import listed
+
+                named = list(dict.fromkeys(self.ADMIN_FIELDS[field] for field in changed))
+                raise PermissionDenied(f"Only an admin can change the firm's {listed(named)}.")
+            # What's left of these is as stored, and stays so byte for byte: saved as sent, other spaces and all, the
+            # bills printed them and the log called them the editor's change (review of G9, I1).
+            for field in self.ADMIN_FIELDS:
+                data.pop(field, None)
         super().perform_update(serializer)
 
     def get_entity_name(self, instance):
@@ -3346,6 +3367,9 @@ class ITCReclaimLedgerView(APIView):
         return Response(ITCReclaimLedgerSerializer(ledger).data)
 
     def patch(self, request, business_id):
+        # The admin's and the owner's, as the firm's starting credit is (D-16, decided 26 Oct).
+        if get_user_role(request.user) != "admin":
+            raise PermissionDenied("Only an admin can change the ECRRS opening balance.")
         ledger, err = self._get_or_create(business_id)
         if err:
             return err

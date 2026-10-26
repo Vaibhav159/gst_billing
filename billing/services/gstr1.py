@@ -10,7 +10,7 @@ import re
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import Count, F, Q, Sum
+from django.db.models import Count, Exists, F, OuterRef, Q, Sum
 from django.db.models.functions import Coalesce, ExtractMonth, ExtractYear
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -176,6 +176,27 @@ def _credit(business_id, items, start, end):
 
 def _figures(heads):
     return {k: float(v) for k, v in heads.items()}
+
+
+def last_year_credit(business_id, today=None):
+    """From 1 October to 30 November: last year's purchases carrying GST in
+    months not marked filed, before their input credit closes on 30 November
+    (Sec 16(4)). A month marked filed is taken as claimed. None the rest of the
+    year. The readiness checks saw the period on screen only (asked for on 26
+    Oct 2026). Past the cache: it doesn't see a month marked filed."""
+    today = today or timezone.localdate()
+    if today.month not in (10, 11):
+        return None
+    start, end = date(today.year - 1, 4, 1), date(today.year, 3, 31)
+    taxed = LineItem.objects.filter(invoice=OuterRef("pk")).filter(Q(cgst__gt=0) | Q(sgst__gt=0) | Q(igst__gt=0))
+    filed = FiledPeriod.objects.filter(business_id=OuterRef("business_id"), year=OuterRef("_year"), month=OuterRef("_month"))
+    bills = (Invoice.objects.nocache().filter(type_of_invoice="inward", invoice_date__range=(start, end))
+             .annotate(_year=ExtractYear("invoice_date"), _month=ExtractMonth("invoice_date"))
+             .filter(Exists(taxed)).exclude(Exists(filed)))
+    if business_id:
+        bills = bills.filter(business_id=business_id)
+    return {"fy": f"{start.year}-{end.year % 100:02d}", "closes": date(today.year, 11, 30).isoformat(),
+            "purchases": bills.count()}
 
 
 def gst_summary(view, request):
@@ -511,6 +532,7 @@ def gst_summary(view, request):
         "credit_brought_forward": brought,
         "opening_applied": applied,
         "effective": effective,
+        "last_year_credit": last_year_credit(business_id),
     })
 
 
