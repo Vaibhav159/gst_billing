@@ -36,6 +36,11 @@ const gstStateMap: Record<string, string> = {
   "36": "Telangana", "37": "Andhra Pradesh",
 };
 
+// The firm's details only an admin changes (D-16; decided 25 and 26 Oct), as the server lists them in
+// BusinessViewSet.ADMIN_FIELDS. The signature goes only as an upload, which an editor isn't offered.
+const ADMIN_FIELDS = ["name", "address", "gst_number", "pan_number", "email", "bank_name", "bank_account_number",
+  "bank_ifsc_code", "bank_branch_name"] as const;
+
 export default function BusinessForm() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -43,7 +48,8 @@ export default function BusinessForm() {
   const { create: createBusiness, update: updateBusiness } = useBusinesses();
   const isEdit = !!id;
   const { item: existing } = useBusiness(isEdit ? id : undefined);
-  // The GSTIN every bill files under and the bank account sales bills ask payment into are the admin's (D-16).
+  // The GSTIN every bill files under and the bank account sales bills ask payment into are the admin's (D-16), and so
+  // are the name, address, PAN, e-mail and signature every bill prints (decided 26 Oct).
   const { isAdmin } = usePermission();
   const locked = !isAdmin;
 
@@ -111,12 +117,14 @@ export default function BusinessForm() {
   useEffect(() => {
     if (gstinState.status !== "done" || !gstinState.data.valid) return;
     const d = gstinState.data;
+    // Not the address or PAN for an editor: filled in here, they showed in fields locked "Only an admin can change
+    // this", holding what the firm doesn't (review of G9). (A saved firm always has a name.)
     setForm((p) => ({
       ...p,
       name: p.name || d.trade_name || d.legal_name || p.name,
-      pan_number: p.pan_number || d.pan || "",
+      pan_number: locked ? p.pan_number : p.pan_number || d.pan || "",
       state_name: p.state_name || d.state_name || "",
-      address: p.address || d.address || "",
+      address: locked ? p.address : p.address || d.address || "",
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gstinState]);
@@ -135,10 +143,11 @@ export default function BusinessForm() {
     if (!form.name.trim()) errs.name = "Business name is required";
     const mobile = mobileProblem(form.mobile_number, existing?.mobile_number || "");
     if (mobile) errs.mobile_number = mobile;
-    if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
-    // Not what this person can't change (review of G7): a GSTIN or IFSC stored before these checks is an admin's to fix.
+    // Not what this person can't change (review of G7): a GSTIN, IFSC, PAN or e-mail stored before these checks is an
+    // admin's to fix.
+    if (form.email && !locked && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
     if (form.gst_number && !locked) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
-    if (form.pan_number && !/^[A-Z]{5}\d{4}[A-Z]$/.test(form.pan_number)) errs.pan_number = "Invalid PAN format (e.g. AAKPL4741M)";
+    if (form.pan_number && !locked && !/^[A-Z]{5}\d{4}[A-Z]$/.test(form.pan_number)) errs.pan_number = "Invalid PAN format (e.g. AAKPL4741M)";
     if (form.bank_ifsc_code && !locked && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(form.bank_ifsc_code)) errs.bank_ifsc_code = "Enter valid IFSC code";
     return errs;
   };
@@ -152,6 +161,9 @@ export default function BusinessForm() {
       return;
     }
     const payload: any = { ...form, state_name: form.state_name ? form.state_name.toUpperCase() : "" };
+    // An editor's save leaves out what's the admin's: sent back, a detail an admin changed meanwhile was refused, for a
+    // field the editor never touched (review of G9). Before the lock it quietly undid the admin's change.
+    if (locked) ADMIN_FIELDS.forEach((field) => delete payload[field]);
     // Use FormData if there's a signature file to upload
     let data: any;
     if (signatureFile || removeSignature) {
@@ -231,9 +243,9 @@ export default function BusinessForm() {
                 <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Basic Information</h2>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <FormField label="Business Name" icon={Building2} required error={errors.name}>
-                  <input type="text" value={form.name} onChange={(e) => handleChange("name", e.target.value)}
-                    placeholder="e.g. Sharma Gold Pvt Ltd" className={cn("premium-input", errors.name && "border-destructive/50 focus:ring-destructive/30")} />
+                <FormField label="Business Name" icon={Building2} required error={errors.name} locked={locked}>
+                  <input type="text" value={form.name} onChange={(e) => handleChange("name", e.target.value)} readOnly={locked}
+                    placeholder="e.g. Sharma Gold Pvt Ltd" className={cn("premium-input read-only:opacity-70", errors.name && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
                 <FormField label="Mobile Number" icon={Phone} error={errors.mobile_number}>
@@ -241,9 +253,9 @@ export default function BusinessForm() {
                     placeholder="10-digit number" className={cn("premium-input tabular-nums", errors.mobile_number && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
-                <FormField label="Email Address" icon={Mail} error={errors.email}>
-                  <input type="email" value={form.email} onChange={(e) => handleChange("email", e.target.value)}
-                    placeholder="info@business.com" className={cn("premium-input", errors.email && "border-destructive/50 focus:ring-destructive/30")} />
+                <FormField label="Email Address" icon={Mail} error={errors.email} locked={locked}>
+                  <input type="email" value={form.email} onChange={(e) => handleChange("email", e.target.value)} readOnly={locked}
+                    placeholder="info@business.com" className={cn("premium-input read-only:opacity-70", errors.email && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
                 <FormField label="Invoice Prefix" icon={FileText} hint={form.invoice_prefix ? `Preview: ${form.invoice_prefix}/2026-27/1` : "Plain numbers (1, 2, 3...)"}>
@@ -262,10 +274,10 @@ export default function BusinessForm() {
                 </FormField>
 
                 <div className="md:col-span-2">
-                  <FormField label="Address" icon={MapPin}>
-                    <textarea value={form.address} onChange={(e) => handleChange("address", e.target.value)}
+                  <FormField label="Address" icon={MapPin} locked={locked}>
+                    <textarea value={form.address} onChange={(e) => handleChange("address", e.target.value)} readOnly={locked}
                       placeholder="Full address with pin code..." rows={3}
-                      className="premium-input h-auto py-3 resize-none" />
+                      className="premium-input h-auto py-3 resize-none read-only:opacity-70" />
                   </FormField>
                 </div>
               </div>
@@ -287,10 +299,10 @@ export default function BusinessForm() {
                   <GstinStatus state={gstinState} />
                 </FormField>
 
-                <FormField label="PAN Number" icon={CreditCard} error={errors.pan_number}>
-                  <input type="text" value={form.pan_number} onChange={(e) => handleChange("pan_number", e.target.value)}
+                <FormField label="PAN Number" icon={CreditCard} error={errors.pan_number} locked={locked}>
+                  <input type="text" value={form.pan_number} onChange={(e) => handleChange("pan_number", e.target.value)} readOnly={locked}
                     placeholder="e.g. AABCS1429B" maxLength={10}
-                    className={cn("premium-input font-mono uppercase tracking-wider", errors.pan_number && "border-destructive/50 focus:ring-destructive/30")} />
+                    className={cn("premium-input font-mono uppercase tracking-wider read-only:opacity-70", errors.pan_number && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
               </div>
             </div>
@@ -328,15 +340,30 @@ export default function BusinessForm() {
             </div>
 
             {/* Signature Upload */}
-            <div className="elevated-card rounded-2xl p-6 lg:p-7 space-y-6">
+            <section aria-labelledby="signature-title" className="elevated-card rounded-2xl p-6 lg:p-7 space-y-6">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-chart-1/10 flex items-center justify-center">
                   <Image className="w-4 h-4 text-chart-1" />
                 </div>
-                <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Authorised Signatory</h2>
+                <h2 id="signature-title" className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Authorised Signatory</h2>
               </div>
-              <p className="text-[11px] text-muted-foreground">Upload a signature image to appear on invoices above "Authorised Signatory".</p>
-              {signaturePreview && !removeSignature ? (
+              <p className="text-[11px] text-muted-foreground">
+                {locked ? "Printed on invoices above \"Authorised Signatory\"." : "Upload a signature image to appear on invoices above \"Authorised Signatory\"."}
+              </p>
+              {locked ? (
+                <div className="space-y-3">
+                  {signaturePreview ? (
+                    <div className="relative border border-border/50 rounded-xl p-4 bg-secondary/10 flex items-center justify-center">
+                      <img src={signaturePreview} alt="Signature" className="max-h-24 object-contain" />
+                    </div>
+                  ) : (
+                    <p className="text-[12px] text-muted-foreground">No signature yet.</p>
+                  )}
+                  <p className="text-[11px] text-muted-foreground flex items-center gap-1">
+                    <Lock className="w-3 h-3" /> Only an admin can change this.
+                  </p>
+                </div>
+              ) : signaturePreview && !removeSignature ? (
                 <div className="space-y-3">
                   <div className="relative border border-border/50 rounded-xl p-4 bg-secondary/10 flex items-center justify-center">
                     <img src={signaturePreview} alt="Signature" className="max-h-24 object-contain" />
@@ -376,7 +403,7 @@ export default function BusinessForm() {
                   }} />
                 </label>
               )}
-            </div>
+            </section>
           </motion.div>
 
           {/* ── Sidebar ── */}

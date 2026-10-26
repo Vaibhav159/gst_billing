@@ -142,8 +142,19 @@ class ProfileRoleTest(TestCase):
         self.assertTrue(_client(_user("owner", owner=True)).get(reverse("profile")).data["is_owner"])
 
 
+def _png():
+    from io import BytesIO
+
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (1, 1)).save(buf, format="PNG")
+    return SimpleUploadedFile("sig.png", buf.getvalue(), content_type="image/png")
+
+
 class FirmAdminFieldsTest(TestCase):
-    """D-16, decided 25 Oct: the firm's GSTIN and bank are the admin's and the owner's; and the starting credit (C-06)."""
+    """D-16, decided 25 Oct: the firm's GSTIN and bank are the admin's and the owner's; and the starting credit (C-06).
+    Its name, address and signature, and the ECRRS opening balance, too (decided 26 Oct)."""
 
     def setUp(self):
         self.firm = Business.objects.create(name="KIRAN GOLD HOUSE", gst_number="22AAAAA0000A1Z5", state_name="CHHATTISGARH",
@@ -162,19 +173,100 @@ class FirmAdminFieldsTest(TestCase):
                          ("22AAAAA0000A1Z5", "50100123456789", 0))
 
     def test_an_editor_changes_the_rest_and_sends_these_back_unchanged(self):
-        # As the firm form saves: every field, these as they were.
-        r = self.editor.patch(self.url, {"address": "12 Bazaar", "gst_number": "22AAAAA0000A1Z5",
-                                         "bank_account_number": "50100123456789", "bank_name": ""}, format="json")
+        # As the firm form saves: every field, these as they were. An address saved through a signature upload comes
+        # back with other line ends, and is still no change.
+        Business.objects.filter(pk=self.firm.pk).update(address="12 Bazaar,\r\nRaipur")
+        r = self.editor.patch(self.url, {"invoice_prefix": "KGH", "name": "KIRAN GOLD HOUSE", "address": "12 Bazaar,\nRaipur ",
+                                         "gst_number": "22AAAAA0000A1Z5", "bank_account_number": "50100123456789",
+                                         "bank_name": ""}, format="json")
         self.assertEqual(r.status_code, 200, r.data)
         self.firm.refresh_from_db()
-        self.assertEqual(self.firm.address, "12 Bazaar")
+        self.assertEqual(self.firm.invoice_prefix, "KGH")
 
     def test_an_editor_sends_back_a_gstin_stored_another_way_unchanged(self):
         # Stored before the form cleaned it: sent back as the form shows it, it is no change (review of G7).
         for stored, shown in (("22aaaaa0000a1z5", "22AAAAA0000A1Z5"), ("NA", "NA")):
             Business.objects.filter(pk=self.firm.pk).update(gst_number=stored)
-            r = self.editor.patch(self.url, {"address": "12 Bazaar", "gst_number": shown}, format="json")
+            r = self.editor.patch(self.url, {"invoice_prefix": "KGH", "gst_number": shown}, format="json")
             self.assertEqual(r.status_code, 200, (stored, r.data))
+            # Left as stored, byte for byte, and not logged as the editor's change (review of G9, round 2).
+            self.assertEqual(Business.objects.get(pk=self.firm.pk).gst_number, stored)
+            entry = AuditLog.objects.filter(entity="business", entity_id=self.firm.pk).latest("id")
+            self.assertNotIn("gst_number", entry.changes)
+
+    def test_an_editor_cant_change_the_name_the_address_or_the_signature(self):
+        # Every bill prints them (decided 26 Oct).
+        self.firm.signature_image.save("sig.png", _png(), save=True)
+        for change, kind in (({"name": "OTHER NAME"}, "json"), ({"address": "12 Bazaar"}, "json"),
+                             ({"signature_image": _png()}, "multipart"), ({"signature_image": ""}, "multipart")):
+            r = self.editor.patch(self.url, change, format=kind)
+            self.assertEqual(r.status_code, 403, (change, r.data))
+        self.firm.refresh_from_db()
+        self.assertEqual((self.firm.name, self.firm.address), ("KIRAN GOLD HOUSE", ""))
+        self.assertTrue(self.firm.signature_image.name.startswith("signatures/sig"))
+
+    def test_an_editors_spaces_change_nothing(self):
+        # Sent back with other spaces, the name and address were saved as sent and logged as the editor's change: every
+        # bill's address block grew by the blank lines (review of G9, I1). An unchanged field is now left as stored.
+        Business.objects.filter(pk=self.firm.pk).update(address="12 Bazaar, Raipur")
+        r = self.editor.patch(self.url, {"name": "KIRAN\u2028GOLD  HOUSE", "address": "12\n\n\nBazaar, Raipur",
+                                         "invoice_prefix": "KGH"}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.firm.refresh_from_db()
+        self.assertEqual((self.firm.name, self.firm.address, self.firm.invoice_prefix), ("KIRAN GOLD HOUSE", "12 Bazaar, Raipur", "KGH"))
+        entry = AuditLog.objects.filter(entity="business", entity_id=self.firm.pk).latest("id")
+        self.assertEqual(set(entry.changes), {"invoice_prefix"})
+
+    def test_an_editor_cant_change_the_pan_or_the_email(self):
+        # They print on every bill too (decided 26 Oct, in the review of G9).
+        for change in ({"pan_number": "AAKPL4741M"}, {"email": "shop@example.com"}):
+            r = self.editor.patch(self.url, change, format="json")
+            self.assertEqual(r.status_code, 403, (change, r.data))
+        self.firm.refresh_from_db()
+        self.assertEqual((self.firm.pan_number, self.firm.email), (None, None))
+
+    def test_an_editor_cant_give_a_firm_its_first_signature(self):
+        r = self.editor.patch(self.url, {"signature_image": _png()}, format="multipart")
+        self.assertEqual(r.status_code, 403, r.data)
+        self.firm.refresh_from_db()
+        self.assertFalse(self.firm.signature_image)
+
+    def test_the_owner_changes_them_and_the_ecrrs_opening_balance(self):
+        # The owner counts as an admin (D-16).
+        owner = _client(_user("the_owner", owner=True))
+        self.assertEqual(owner.patch(self.url, {"name": "KIRAN JEWELLERS"}, format="json").status_code, 200)
+        ledger = reverse("itc-reclaim-ledger", args=[self.firm.pk])
+        self.assertEqual(owner.patch(ledger, {"opening_cgst": "100.00"}, format="json").status_code, 200)
+
+    def test_a_firms_ecrrs_ledger_stays_its_own(self):
+        # Its business was writable: a PATCH to firm A's ledger naming firm B moved the row to B (review of G9).
+        from billing.models import ITCReclaimLedger
+
+        other = Business.objects.create(name="OTHER FIRM", gst_number="22CCCCC0000C1Z5", state_name="CHHATTISGARH")
+        url = reverse("itc-reclaim-ledger", args=[self.firm.pk])
+        r = self.admin.patch(url, {"opening_cgst": "100.00", "business": other.pk}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(ITCReclaimLedger.objects.get().business_id, self.firm.pk)
+
+    def test_the_refusal_names_what_was_refused(self):
+        r = self.editor.patch(self.url, {"name": "OTHER NAME", "bank_account_number": "99999999"}, format="json")
+        self.assertEqual(r.data["detail"], "Only an admin can change the firm's name and bank account.")
+
+    def test_an_editor_cant_change_the_ecrrs_opening_balance(self):
+        from billing.models import ITCReclaimLedger
+
+        url = reverse("itc-reclaim-ledger", args=[self.firm.pk])
+        r = self.editor.patch(url, {"opening_cgst": "100.00"}, format="json")
+        self.assertEqual(r.status_code, 403, r.data)
+        self.assertFalse(ITCReclaimLedger.objects.filter(business=self.firm).exists())
+        self.assertEqual(self.admin.patch(url, {"opening_cgst": "100.00"}, format="json").status_code, 200)
+
+    def test_an_admin_changes_the_name_the_address_and_the_signature(self):
+        r = self.admin.patch(self.url, {"name": "KIRAN JEWELLERS", "address": "12 Bazaar", "signature_image": _png()},
+                             format="multipart")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.firm.refresh_from_db()
+        self.assertEqual((self.firm.name, self.firm.address), ("KIRAN JEWELLERS", "12 Bazaar"))
 
     def test_an_editor_cant_add_a_firm(self):
         r = self.editor.post(reverse("business-list"), {"name": "NEW FIRM", "gst_number": "22DDDDD0000D1Z5"}, format="json")

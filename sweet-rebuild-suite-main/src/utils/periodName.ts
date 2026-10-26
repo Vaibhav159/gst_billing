@@ -28,3 +28,9 @@ export function narrowPeriod(f: { fyFilter?: string; monthFilter?: string; start
   }
   return null;
 }
+
+/** A "YYYY-MM-DD" day as "30 Nov", or "30 Nov 2026" with its year, read off the string, never through a timezone. */
+export function dayMonth(iso: string, withYear = false): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  return `${d} ${MONTHS[m - 1]}${withYear ? ` ${y}` : ""}`;
+}
