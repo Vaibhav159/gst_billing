@@ -41,9 +41,97 @@ export function lineTaxable(line: { amount?: number; cgst?: number; sgst?: numbe
   return round2((thousandths(line.amount) - thousandths(line.cgst) - thousandths(line.sgst) - thousandths(line.igst)) / 1000);
 }
 
+/**
+ * A sale's total: its lines' amounts to the rupee, 50 paise or more going up, away from zero for a credit (B-42), and
+ * the round-off added to them. Summed in whole thousandths, as the server's Decimals: rounded to paise first, 999.495
+ * came out 999.50, then ₹1,000 where the server stores ₹999. Mirrors billing/tax_rules.rounded_bill.
+ */
+export function roundedBill(amounts: number[]): { roundOff: number; total: number } {
+  const lines = amounts.reduce((sum, amount) => sum + thousandths(amount), 0);
+  const rupees = lines < 0 ? -Math.floor((-lines + 500) / 1000) : Math.floor((lines + 500) / 1000);
+  return { roundOff: (rupees * 1000 - lines) / 1000 || 0, total: rupees || 0 };
+}
+
+/**
+ * The bill's total as the server will store it (B-42): a sale rounds to the rupee when it's made, and again when an
+ * edit changes its lines' money. `before` is their sum as stored: the same sum keeps the round-off stored, so a bill
+ * from before round-off, edited for its payment mode, keeps the total it was filed with. A purchase keeps its own.
+ * Mirrors billing/tax_rules.bill_total.
+ */
+export function billTotal(
+  amounts: number[], bill: { sale: boolean; before?: number; roundOff?: number },
+): { roundOff: number; total: number } {
+  const lines = amounts.reduce((sum, amount) => sum + thousandths(amount), 0);
+  if (bill.sale && (bill.before === undefined || thousandths(bill.before) !== lines)) return roundedBill(amounts);
+  const roundOff = bill.roundOff || 0;
+  return { roundOff, total: (lines + thousandths(roundOff)) / 1000 };
+}
+
+/**
+ * Whether a bill's round-off is rounding: past a rupee it isn't. A GSTR-2A purchase keeps the rest of the portal's
+ * value there, unchecked: its supplier's TCS or cess (B-42; review of G8, S2).
+ */
+export function isRounding(n: number): boolean {
+  return Math.abs(n) <= 1;
+}
+
+/** What a bill's round-off is called on its page. */
+export function roundOffLabel(n: number): string {
+  return isRounding(n) ? "Round off" : "Other charges";
+}
+
+/** A round-off for people to read, signed as the PDF's (+) and (−) are: "−₹0.32", "+₹0.50". */
+export function formatRoundOff(n: number): string {
+  return `${n > 0 ? "+" : n < 0 ? "−" : ""}${formatMoney(Math.abs(n))}`;
+}
+
 /** A stored figure in whole thousandths: 29.005 is 29005, though 29.005 × 1000 is 29004.99… as floats. */
 function thousandths(n?: number): number {
   return Math.round((n || 0) * 1000);
+}
+
+/** n ÷ d to the nearest whole, a half away from zero, as the server's ROUND_HALF_UP. */
+function roundedDiv(n: bigint, d: bigint): bigint {
+  const whole = ((n < 0n ? -n : n) * 2n + d) / (2n * d);
+  return n < 0n ? -whole : whole;
+}
+
+/**
+ * A typed figure as a whole number and its decimals: "85.9255" is 859255 at 4. Text that isn't a plain number is read
+ * as parseFloat reads it, as the form's preview always did ("1,000" is 1).
+ */
+function typedDecimal(value: string | number): { units: bigint; decimals: number } {
+  const read = (text: string) => /^(-?)(\d*)(?:\.(\d*))?$/.exec(text.trim());
+  let m = read(String(value ?? ""));
+  if (!m || !(m[2] || m[3])) m = read(String(parseFloat(String(value)) || 0));
+  if (!m || !(m[2] || m[3])) return { units: 0n, decimals: 0 };
+  const fraction = m[3] || "";
+  const units = BigInt(`${m[2] || "0"}${fraction}`);
+  return { units: m[1] ? -units : units, decimals: fraction.length };
+}
+
+/**
+ * A purchase line as the server books it (billing/api/inward_bills_service.compute_lines): its taxable value
+ * quantity × rate as typed, to every decimal; CGST and SGST each half its tax, or IGST the whole, to the paisa, half
+ * up; its amount the taxable value and tax to the paisa. In whole numbers, as the server's Decimals: ₹15 at 3% is
+ * ₹0.225 a head, which floats make 0.22 (review of G8, I5), and a 4-decimal weight was rounded first, ₹4.63 off the
+ * stored line (re-review, N1). Shared fixture: src/test/fixtures/purchase-lines.json.
+ */
+export function purchaseLine(
+  qty: string | number, rate: string | number, gstRate: number, intra: boolean,
+): { taxable: number; cgst: number; sgst: number; igst: number; amount: number } {
+  const q = typedDecimal(qty), r = typedDecimal(rate);
+  const decimals = q.decimals + r.decimals;
+  const taxable = q.units * r.units; // at `decimals` places
+  const tax = taxable * BigInt(Math.round(gstRate * 10000)); // the rate in hundredths of a percent: 4 places more
+  const half = intra ? roundedDiv(tax, 2n * 10n ** BigInt(decimals + 2)) : 0n; // paise
+  const igst = intra ? 0n : roundedDiv(tax, 10n ** BigInt(decimals + 2));
+  const taxablePaise = decimals >= 2 ? roundedDiv(taxable, 10n ** BigInt(decimals - 2)) : taxable * 10n ** BigInt(2 - decimals);
+  const rupees = (paise: bigint) => Number(paise) / 100;
+  return {
+    taxable: rupees(taxablePaise), cgst: rupees(half), sgst: rupees(half), igst: rupees(igst),
+    amount: rupees(taxablePaise + 2n * half + igst),
+  };
 }
 
 /**

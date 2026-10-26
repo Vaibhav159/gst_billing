@@ -1,4 +1,3 @@
-import math
 from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -30,6 +29,7 @@ from billing.constants import (
 )
 from billing.party import PARTY_FIELDS
 from billing.tax_rules import (
+    bill_total,
     line_taxable,
     line_taxable_expr,
     normalize_state_name,
@@ -305,6 +305,16 @@ class Invoice(AbstractBaseModel):
         verbose_name="Total Amount",
         help_text="Total Amount of the invoice.",
     )
+    # What is added to the lines' amounts to make the total (B-42): a sale's
+    # rounding to the rupee, a purchase's as its supplier billed it. The lines'
+    # taxable value and tax stay exact.
+    round_off = models.DecimalField(
+        max_digits=12,
+        decimal_places=BILLING_DECIMAL_PLACE_PRECISION,
+        default=0,
+        verbose_name="Round Off",
+        help_text="Added to the line amounts to make the total: a sale's rounding to the rupee, a purchase's as billed.",
+    )
     invoice_date = models.DateField(help_text="Date at which invoice was raised.")
     type_of_invoice = models.CharField(
         max_length=255,
@@ -472,6 +482,37 @@ class Invoice(AbstractBaseModel):
             if changed:
                 li.save(update_fields=[*changed, "updated_at"])
 
+    def lines_total(self):
+        return LineItem.objects.filter(invoice=self).aggregate(t=Sum("amount"))["t"] or Decimal("0")
+
+    def rebill(self, before):
+        """After a line is added, changed or removed on its own (the line API,
+        the admin), given the lines' total before: a sale whose lines' money
+        moved is rounded again, as the bill form's edit rounds it (B-42;
+        review of G8, S1). A purchase, or a sale whose money stayed, keeps the
+        round-off stored. update(), as the line signals write the total."""
+        self.round_off = Invoice.objects.filter(pk=self.pk).values_list("round_off", flat=True).first() or 0
+        self.round_off, self.total_amount = bill_total(self, self.lines_total(), before=before)
+        Invoice.objects.filter(pk=self.pk).update(round_off=self.round_off, total_amount=self.total_amount)
+
+    def book_lots(self):
+        """A GSTR-2A purchase's one lot holds its taxable value and tax; the
+        rest of the portal's invoice value (the supplier's rounding, TCS or
+        cess) is the bill's round-off, its total unchanged (B-42; migration
+        0046 repaired those stored before). For a lot from before that comes
+        back: an undo of a delete (review of G8, M6)."""
+        if self.type_of_invoice == INVOICE_TYPE_OUTWARD:
+            return
+        round_off = Invoice.objects.filter(pk=self.pk).values_list("round_off", flat=True).get()
+        for line in LineItem.objects.filter(invoice=self, unit="lot", quantity=1):
+            amount = line.rate + line.cgst + line.sgst + line.igst
+            if amount != line.amount:
+                LineItem.objects.filter(pk=line.pk).update(amount=amount)
+                round_off += line.amount - amount
+        # Kept in step: a later save() writes the instance's round-off back.
+        Invoice.objects.filter(pk=self.pk).update(round_off=round_off)
+        self.round_off = round_off
+
     def save(self, *args, **kwargs):
         # The post_save / post_delete signals on LineItem keep self.total_amount
         # in sync (see billing/signals.py). Re-summing on every Invoice.save()
@@ -482,10 +523,6 @@ class Invoice(AbstractBaseModel):
         # fresh-create (self.pk falsy), short-circuit eval skips the pop and
         # the unknown kwarg leaks into super().save() → TypeError.
         recalc = kwargs.pop("recalc_total", False)
-        if self.pk and recalc:
-            self.total_amount = sum(
-                LineItem.objects.filter(invoice=self).values_list("amount", flat=True)
-            )
         # A purchase has no place of supply: the supplier's State decides (B-05).
         if self.type_of_invoice != INVOICE_TYPE_OUTWARD:
             self.place_of_supply = ""
@@ -493,8 +530,22 @@ class Invoice(AbstractBaseModel):
         loaded = getattr(self, "_loaded_direction", None)
         if loaded is None and self.pk:
             # Built without a load, as the admin's history Revert builds a
-            # version: it moves from what is stored now.
-            loaded = Invoice.objects.filter(pk=self.pk).values_list(*self.DIRECTION_FIELDS).first()
+            # version: it moves from what is stored now, and its total is the
+            # lines' and the round-off stored with them, which a version
+            # doesn't bring back (reverted to its creation, a bill kept a
+            # total of 0 beside lines of 10,300, and a rounded sale lost its
+            # round-off). With no lines there is nothing to re-sum it from:
+            # it keeps the total stored, as fix_invoice_totals does.
+            stored = Invoice.objects.filter(pk=self.pk).values_list(
+                *self.DIRECTION_FIELDS, "round_off", "total_amount").first()
+            if stored is not None:
+                loaded, (self.round_off, stored_total) = stored[:-2], stored[-2:]
+                amounts = list(LineItem.objects.filter(invoice=self).values_list("amount", flat=True))
+                self.total_amount = sum(amounts) + self.round_off if amounts else stored_total
+        if self.pk and recalc:
+            self.total_amount = sum(
+                LineItem.objects.filter(invoice=self).values_list("amount", flat=True)
+            ) + (self.round_off or 0)
         # As text: an id assigned from a request ("5") is the 5 loaded, not a move.
         moved = loaded is not None and tuple(map(str, loaded)) != tuple(map(str, direction))
         # A new bill, or one moved to another party, takes the party's details
@@ -709,22 +760,6 @@ class LineItem(AbstractBaseModel):
         line_item = lines[0]
         line_item.save()
         return line_item
-    @staticmethod
-    def custom_round(num: Decimal):
-        if num - int(num) < 0.5:
-            return math.floor(num)
-        else:
-            return math.ceil(num)
-
-    @staticmethod
-    def custom_round_off(num: Decimal):
-        rounding = num - int(num)
-
-        if rounding < 0.5:
-            return f"-{rounding}"
-        else:
-            return f"+{1 - rounding}"
-
     @classmethod
     def get_invoice_summary(cls, invoice_id):
         invoice_summary_data = cls.objects.filter(invoice_id=invoice_id).aggregate(
@@ -737,13 +772,11 @@ class LineItem(AbstractBaseModel):
             amount_without_tax=Sum(line_taxable_expr()),
         )
 
-        invoice_summary_data["round_off"] = cls.custom_round_off(
-            invoice_summary_data["total_amount"]
-        )
-
-        invoice_summary_data["total_amount"] = cls.custom_round(
-            invoice_summary_data["total_amount"]
-        )
+        # The bill's own total and round-off: worked out here from the lines,
+        # a bill filed at Rs 64,173.32 printed as Rs 64,173 (review of G8, M10).
+        round_off, total = Invoice.objects.filter(pk=invoice_id).values_list("round_off", "total_amount").first()
+        invoice_summary_data["round_off"] = f"{round_off:+.2f}"
+        invoice_summary_data["total_amount"] = total
 
         return invoice_summary_data
 

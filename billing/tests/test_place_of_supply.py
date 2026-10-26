@@ -174,6 +174,65 @@ class PlaceOfSupplyTest(BaseAPITestCase):
         self._sell(self.walk_in, "P-10", pos="22")
         self.assertIn("No mis-filed tax heads found.", self._command("fix_tax_heads"))
 
+    def test_the_head_repair_lists_an_old_walk_in_sale_it_cant_settle_and_moves_nothing(self):
+        # From before the place was recorded: CGST + SGST to a walk-in from another State is right at the counter
+        # (B-05) and wrong if it was sent, and the bill doesn't say which. It's listed to check, never moved.
+        old = Invoice.objects.create(workspace_id=1, business=self.business, customer=self.walk_in, invoice_number="P-30",
+                                     invoice_date="2026-06-15", type_of_invoice=INVOICE_TYPE_OUTWARD, total_amount=D("10300"))
+        LineItem.objects.create(workspace_id=1, invoice=old, customer=self.walk_in, product_name="Silver", hsn_code="711311",
+                                gst_tax_rate=D("0.03"), quantity=D("100"), rate=D("100"), amount=D("10300"),
+                                cgst=D("150"), sgst=D("150"), igst=D("0"), unit="gms")
+        Invoice.objects.filter(pk=old.pk).update(place_of_supply="")
+        out = StringIO()
+        call_command("fix_tax_heads", "--apply", stdout=out)
+        self.assertIn("can't tell", out.getvalue())
+        self.assertIn("P-30", out.getvalue())
+        self.assertEqual(self._heads("P-30"), (D("150"), D("150"), D("0")))
+
+    def _old_local_heads(self, customer, number, pos=""):
+        bill = Invoice.objects.create(workspace_id=1, business=self.business, customer=customer, invoice_number=number,
+                                      invoice_date="2026-06-15", type_of_invoice=INVOICE_TYPE_OUTWARD, total_amount=D("10300"))
+        LineItem.objects.create(workspace_id=1, invoice=bill, customer=customer, product_name="Silver", hsn_code="711311",
+                                gst_tax_rate=D("0.03"), quantity=D("100"), rate=D("100"), amount=D("10300"),
+                                cgst=D("150"), sgst=D("150"), igst=D("0"), unit="gms")
+        Invoice.objects.filter(pk=bill.pk).update(place_of_supply=pos)
+
+    def test_the_head_repair_still_moves_an_old_sale_to_a_dealer_from_another_state(self):
+        # The command's own case: a registered buyer elsewhere, billed CGST + SGST by the old id bug.
+        far = Customer.objects.create(workspace_id=1, name="KERALA DEALER", gst_number="32AAAAA0000A1Z5", state_name="KERALA")
+        self._old_local_heads(far, "P-31")
+        call_command("fix_tax_heads", "--apply", stdout=StringIO())
+        self.assertEqual(self._heads("P-31"), (D("0"), D("0"), D("300")))
+
+    def test_the_head_repair_moves_a_sale_its_place_says_was_sent(self):
+        self._old_local_heads(self.walk_in, "P-32", pos="32")
+        call_command("fix_tax_heads", "--apply", stdout=StringIO())
+        self.assertEqual(self._heads("P-32"), (D("0"), D("0"), D("300")))
+
+    def _edit_sending_no_place(self, number):
+        # As a script edits: the stored line kept, no place of supply sent.
+        inv = Invoice.objects.get(invoice_number=number)
+        line = {**self._line(False), "stored_line_id": inv.lineitem_set.get().pk}
+        r = self.client.post(reverse("invoice-update-line-items", args=[inv.id]),
+                             {"invoice": {"payment_mode": "cash"}, "line_items": [line]}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        return Invoice.objects.get(pk=inv.pk).place_of_supply
+
+    def test_an_edit_sending_no_place_keeps_an_old_walk_in_sales_heads(self):
+        # The bill can't say where the goods went, but its heads say how it was billed: at the counter, as the form
+        # reads them. Re-filed IGST by the buyer's State, an unrelated edit changed what the bill had filed (G2's N2).
+        self._old_local_heads(self.walk_in, "P-40")
+        self.assertEqual(self._edit_sending_no_place("P-40"), "22")
+        self.assertEqual(self._heads("P-40"), (D("150"), D("150"), D("0")))
+
+    def test_an_edit_sending_no_place_still_refiles_an_old_sale_to_a_dealer_elsewhere(self):
+        # The repair's own case, which it moves: the edit files it as the repair would.
+        far = Customer.objects.create(workspace_id=1, name="KERALA DEALER", gst_number="32AAAAA0000A1Z5", state_name="KERALA")
+        far.businesses.add(self.business)
+        self._old_local_heads(far, "P-41")
+        self.assertEqual(self._edit_sending_no_place("P-41"), "")
+        self.assertEqual(self._heads("P-41"), (D("0"), D("0"), D("300")))
+
     def test_the_placeholder_report_goes_by_the_place(self):
         na = Customer.objects.create(workspace_id=1, name="KERALA NA", gst_number="NA", state_name="KERALA")
         na.businesses.add(self.business)

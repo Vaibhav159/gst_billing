@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { toLocalDateString, todayLocal, fyBounds, fyMonthBounds, invoiceDateWarning } from "./localDate";
+import { toLocalDateString, todayLocal, fyBounds, fyMonthBounds, invoiceDateWarning, itcCutoff } from "./localDate";
 
 // The bug these replace: a local-midnight Date serialized through UTC.
 const viaUtc = (d: Date) => d.toISOString().split("T")[0];
@@ -122,5 +122,17 @@ describe("invoiceDateWarning — calendar dates, not instants (M20)", () => {
   it("says today is today, and tomorrow is in the future", () => {
     expect(invoiceDateWarning("2026-10-07", "2026-27", "2026-10-07")).toBe("");
     expect(invoiceDateWarning("2026-10-08", "2026-27", "2026-10-07")).toBe("Date is in the future");
+  });
+});
+
+describe("itcCutoff — the Sec 16(4) date (C-35)", () => {
+  it("is 30 November after the bill's FY ends", () => {
+    expect(itcCutoff("2025-03-15")).toBe("2025-11-30");
+    expect(itcCutoff("2025-03-31")).toBe("2025-11-30");
+    expect(itcCutoff("2025-04-01")).toBe("2026-11-30");
+  });
+
+  it("is empty with no date", () => {
+    expect(itcCutoff("")).toBe("");
   });
 });

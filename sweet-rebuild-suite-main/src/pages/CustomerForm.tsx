@@ -21,6 +21,7 @@ import { formatApiError, errorTag } from "@/utils/apiError";
 import MergeReview from "@/components/MergeReview";
 import ReachBillsDialog, { type ReachAsk } from "@/components/ReachBillsDialog";
 import { mergeAsks } from "@/utils/mergeParties";
+import { mobileProblem, phoneDigits } from "@/utils/phone";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
@@ -161,8 +162,8 @@ export default function CustomerForm() {
   const validate = () => {
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = "Name is required";
-    if (form.mobile_number && form.mobile_number.length !== 10) errs.mobile_number = "Enter 10-digit number";
-    if (form.mobile_number && !/^\d+$/.test(form.mobile_number)) errs.mobile_number = "Enter 10-digit number";
+    const mobile = mobileProblem(form.mobile_number, existing?.mobile_number || "");
+    if (mobile) errs.mobile_number = mobile;
     if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
     // The old regex here demanded a digit in position 15 and rejected REAL
     // GSTINs (the firm's own ends in "...1ZO"). Checksum validation instead.
@@ -378,8 +379,8 @@ export default function CustomerForm() {
 
                 {/* Mobile */}
                 <FormField label="Mobile Number" icon={Phone} error={errors.mobile_number}>
-                  <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile_number} onChange={(e) => handleChange("mobile_number", e.target.value.replace(/\D/g, "").slice(0, 10))}
-                    placeholder="10-digit number" maxLength={10} className={cn("premium-input tabular-nums", errors.mobile_number && "border-destructive/50 focus:ring-destructive/30")} />
+                  <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile_number} onChange={(e) => handleChange("mobile_number", phoneDigits(e.target.value))}
+                    placeholder="10-digit number" className={cn("premium-input tabular-nums", errors.mobile_number && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
                 {/* Email */}

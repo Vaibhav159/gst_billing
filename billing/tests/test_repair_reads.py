@@ -14,7 +14,7 @@ from unittest import mock
 from django.core.management import call_command
 from django.db.models import QuerySet
 
-from billing.models import Business, Customer, Invoice, LineItem, Product
+from billing.models import Business, Customer, FiledPeriod, Invoice, LineItem, Product
 from billing.tests.test_base import BaseAPITestCase
 
 READS = {
@@ -28,6 +28,7 @@ READS = {
     "check_inward_duplicates": {Invoice},
     "fix_amount_only_lines": {LineItem},
     "check_line_tax": {LineItem},
+    "check_filed_parties": {Invoice},
 }
 
 
@@ -37,6 +38,8 @@ class RepairReadsBypassTheCacheTest(BaseAPITestCase):
         # Something for every report to read: a placeholder GSTIN on a party
         # with an invoice, so fix_placeholder_gstins reads its lines too.
         Customer.objects.filter(pk=self.customer.pk).update(gst_number="NA")
+        # A filed month, for check_filed_parties to read its bills.
+        FiledPeriod.objects.create(business=self.business, year=2023, month=1)  # the base invoice's month
 
     def test_every_report_reads_past_the_cache(self):
         for command, models in READS.items():

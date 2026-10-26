@@ -23,6 +23,8 @@ export interface DjangoInvoice {
   business_name?: string;
   type_of_invoice: string;
   total_amount: string;
+  // Added to the lines' amounts to make the total (B-42).
+  round_off?: string;
   is_igst_applicable?: boolean;
   payment_mode?: string | null;
   place_of_supply?: string;
@@ -163,6 +165,8 @@ export interface GSTSummaryResponse {
     outward: RateSlabRow[];
     inward: RateSlabRow[];
   };
+  /** The period's bills' totals, round-off and all (B-42): a slab's total is its lines'. */
+  invoice_totals?: { outward: number; inward: number };
   hsn_summary: HSNRow[];
   gstr3b: GSTR3BData;
 }

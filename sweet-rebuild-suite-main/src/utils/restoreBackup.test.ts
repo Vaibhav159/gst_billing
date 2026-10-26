@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { restoreBackup, backupInvoiceToImportRow } from "./restoreBackup";
+import fx from "@/test/fixtures/backup-restore.json";
 
 function fakeApi(existing: Record<string, string[]>, bulk = { created: 0, skipped: 0, errors: [] as string[] }) {
   const posts: { url: string; body: any }[] = [];
@@ -111,7 +112,6 @@ describe("a backup's sale and its place of supply (review of B-05)", () => {
   });
 });
 
-
 describe("a restore by someone who may not add firms (D-16, review of G7)", () => {
   it("skips the firm the server refuses, says why, and restores the rest", async () => {
     const { api, posts } = fakeApi({}, { created: 1, skipped: 0, errors: [] });
@@ -126,5 +126,59 @@ describe("a restore by someone who may not add firms (D-16, review of G7)", () =
     expect(report.skipped).toEqual(["LODHA JEWELLERS", "Existing Biz"].map((firm) =>
       `${firm}: Only an admin can add a firm: its GSTIN and bank account go on every bill.`));
     expect([report.products, report.customers, report.invoices.created]).toEqual([2, 2, 1]);
+  });
+});
+
+describe("a firm the server won't take as the backup has it (review of G8, I3)", () => {
+  function refusing(status: number, data: object) {
+    const { api, posts } = fakeApi({}, { created: 1, skipped: 0, errors: [] });
+    api.post.mockImplementation(async (url: string, body: unknown) => {
+      posts.push({ url, body });
+      if (url === "businesses/") throw Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data } });
+      return { data: url.includes("bulk-import") ? { created: 1, skipped: 0, errors: [] } : { id: posts.length } };
+    });
+    return { api, posts };
+  }
+
+  it("restores a firm whose prefix predates the prefix check without it, and says so", async () => {
+    // "SGJ/" was refused with a 400, and the restore stopped there: no later firm, product, customer or bill.
+    const { api, posts } = fakeApi({});
+    const report = await restoreBackup({ businesses: [{ name: "OLD FIRM", invoice_prefix: "SGJ/" }] }, api);
+    expect(posts.find((p) => p.url === "businesses/")!.body).not.toHaveProperty("invoice_prefix");
+    expect(report.businesses).toBe(1);
+    expect(report.skipped).toEqual(['OLD FIRM: its invoice prefix "SGJ/" wasn\'t restored (letters, digits and dashes only). Set a new one on the firm.']);
+  });
+
+  it("skips any firm the server refuses, says why, and restores the rest", async () => {
+    const { api } = refusing(400, { gst_number: ["Enter a valid GSTIN."] });
+    const report = await restoreBackup(backup, api);
+    expect(report.skipped).toEqual(["LODHA JEWELLERS", "Existing Biz"].map((firm) => `${firm}: gst_number: Enter a valid GSTIN.`));
+    expect([report.businesses, report.products, report.customers, report.invoices.created]).toEqual([0, 2, 2, 1]);
+  });
+
+  it("still stops at a failure that isn't the firm's", async () => {
+    const { api } = refusing(500, {});
+    await expect(restoreBackup(backup, api)).rejects.toThrow("500");
+  });
+});
+
+describe("a restore gives back the bill it saved (D-05)", () => {
+  // billing/tests/test_backup_restore.py imports fx.row and reads back fx.invoice.
+  it("sends the lines' units, the payment mode and the e-way details", () => {
+    const row = backupInvoiceToImportRow(fx.invoice, new Map([[fx.firm.id, fx.firm]]), new Map([[String(fx.customer.id), fx.customer]]));
+    expect(row).toEqual(fx.row);
+  });
+
+  it("puts back the firm's invoice prefix and the product's unit", async () => {
+    const { api, posts } = fakeApi({});
+    await restoreBackup({ businesses: [fx.firm], products: [fx.product] }, api);
+    expect(posts.find((p) => p.url === "businesses/")!.body.invoice_prefix).toBe("LJ");
+    expect(posts.find((p) => p.url === "products/")!.body.default_unit).toBe("ct");
+  });
+
+  it("leaves a product's unit to the server when the backup has none", async () => {
+    const { api, posts } = fakeApi({});
+    await restoreBackup({ products: [{ name: "Gold Chain", gstRate: 3 }] }, api);
+    expect(posts[0].body).not.toHaveProperty("default_unit");
   });
 });

@@ -52,3 +52,37 @@ describe("InvoiceDetail's line amounts (B-28)", () => {
     expect(screen.getByText("incl. GST")).toBeInTheDocument();
   });
 });
+
+describe("InvoiceDetail's round-off (B-42)", () => {
+  it("shows it between the tax and the rupee total, so the summary adds up", () => {
+    phone.on = false;
+    Object.assign(invoice, { roundedOff: -0.32, total: 64173 });
+    try {
+      open();
+      const summary = screen.getByRole("heading", { name: "Financial Summary" }).parentElement!;
+      expect(summary).toHaveTextContent("Total Tax₹1,869.13Round off−₹0.32Grand Total₹64,173.00");
+    } finally {
+      Object.assign(invoice, { roundedOff: undefined, total: 64173.32 });
+    }
+  });
+
+  it("shows none on a bill without one", () => {
+    phone.on = false;
+    open();
+    expect(screen.getByRole("heading", { name: "Financial Summary" }).parentElement!).not.toHaveTextContent("Round off");
+    expect(screen.getByText("Grand Total", { selector: "p" }).closest(".stat-card")).not.toHaveTextContent("incl.");
+  });
+
+  it("says on the Grand Total card what it holds past the subtotal and tax (review of G8, S4)", () => {
+    // Subtotal Rs 62,304.19 + tax Rs 1,869.13 is Rs 64,173.32 beside a Grand Total of Rs 64,173.
+    phone.on = false;
+    Object.assign(invoice, { roundedOff: -0.32, total: 64173 });
+    try {
+      open();
+      const card = screen.getByText("Grand Total", { selector: "p" }).closest(".stat-card") as HTMLElement;
+      expect(card).toHaveTextContent("₹64,173.00incl. round off −₹0.32");
+    } finally {
+      Object.assign(invoice, { roundedOff: undefined, total: 64173.32 });
+    }
+  });
+});

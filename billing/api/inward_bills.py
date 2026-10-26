@@ -225,23 +225,25 @@ class InwardBillListCreateView(APIView):
         bill_total = Decimal(str(bill_total)) if bill_total not in (None, "") else None
         # The supplier's rounding is all a total may add: a script stored a
         # Rs 10,300 bill at Rs 99,999, ITC and all (C-34).
-        _lines, lines_total = compute_lines(service_lines, intra=intra)
+        computed, lines_total = compute_lines(service_lines, intra=intra)
         if bill_total is not None and abs(bill_total - lines_total) > 1:
             transaction.set_rollback(True)
             return Response({"error": f"The bill's total Rs {bill_total:.2f} is more than Rs 1 from its lines' "
                                       f"Rs {lines_total:.2f}. Check the lines or the total."},
                             status=status.HTTP_400_BAD_REQUEST)
-        computed, total = compute_lines(service_lines, intra=intra, bill_total=bill_total)
+        # The supplier's rounding is the bill's round-off; the lines stay exact (B-42).
+        round_off = bill_total - lines_total if bill_total is not None else Decimal("0")
+        total = lines_total + round_off
 
         assert_period_unlocked(business.id, invoice_date, "create")
         invoice = Invoice.objects.create(
             workspace_id=WORKSPACE_ID, business=business, customer=supplier,
             invoice_number=invoice_number, invoice_date=invoice_date,
-            type_of_invoice=INVOICE_TYPE_INWARD, total_amount=Decimal("0"),
+            type_of_invoice=INVOICE_TYPE_INWARD, total_amount=Decimal("0"), round_off=round_off,
             payment_mode=normalize_payment_mode(request.data.get("payment_mode")),
         )
-        # bulk_create skips the per-line signal; compute_lines already returned
-        # the round-off-adjusted total, so store that instead of re-summing.
+        # bulk_create skips the per-line signal; the total is the lines and the
+        # round-off, so store that instead of re-summing.
         LineItem.objects.bulk_create(
             [
                 LineItem(

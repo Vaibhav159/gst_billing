@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { buildInvoiceParams, mapDjangoInvoice } from "./useDataStore";
+import { round2 } from "@/utils/money";
 
 describe("mapDjangoInvoice — the server's total, to the paisa (A15)", () => {
   const base: any = { id: 1, invoice_number: "7", invoice_date: "2026-04-01", customer_name: "A BUYER", line_items: [], total_tax: "0" };
@@ -7,7 +8,8 @@ describe("mapDjangoInvoice — the server's total, to the paisa (A15)", () => {
   it("does not round 566.05 to 566 and invent a round-off", () => {
     const inv = mapDjangoInvoice({ ...base, total_amount: "566.05" });
     expect(inv.total).toBe(566.05);
-    expect(inv.roundedOff).toBeUndefined();
+    // Only the server's round-off (B-42), and this bill has none.
+    expect(inv.roundedOff).toBe(0);
   });
 
   it("does not round 566.50 up to 567", () => {
@@ -150,5 +152,31 @@ describe("mapDjangoInvoice — each line's taxable as stored (B-28)", () => {
   it("splits a tax known only in total into paise halves that add up", () => {
     const inv = bill([], "1016.49", "16.49");
     expect([inv.totalCGST, inv.totalSGST, inv.subtotal]).toEqual([8.25, 8.24, 1000]);
+  });
+});
+
+describe("a bill's round-off, as the server stores it (B-42)", () => {
+  // 10.125 g at Rs 6,153.50 and 3%: Rs 64,173.32 of lines, billed Rs 64,173.
+  const sale: any = {
+    id: 9, invoice_number: "RO-1", invoice_date: "2026-07-15", customer: 5, business: 1, type_of_invoice: "outward",
+    total_amount: "64173.000",
+    round_off: "-0.320",
+    line_items: [{ id: 1, product_name: "Gold Chain", hsn_code: "711319", gst_tax_rate: "0.0300", quantity: "10.125",
+                   rate: "6153.500", amount: "64173.320", cgst: "934.570", sgst: "934.560", igst: "0.000", unit: "gms" }],
+  };
+
+  it("carries it, so the bill adds up to its total", () => {
+    const inv = mapDjangoInvoice(sale);
+    expect([inv.subtotal, inv.totalTax, inv.roundedOff, inv.total]).toEqual([62304.19, 1869.13, -0.32, 64173]);
+    expect(round2(inv.subtotal + inv.totalTax + (inv.roundedOff || 0))).toBe(inv.total);
+  });
+
+  it("works a bill kept without its lines out of the total less the round-off", () => {
+    const inv = mapDjangoInvoice({ ...sale, line_items: undefined, total_tax: "1869.130" });
+    expect(inv.subtotal).toBe(62304.19);
+  });
+
+  it("has none on a bill from before round-off", () => {
+    expect(mapDjangoInvoice({ ...sale, round_off: undefined, total_amount: "64173.320" }).roundedOff).toBe(0);
   });
 });

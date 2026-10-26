@@ -255,11 +255,20 @@ class B2CGapTest(GSTRExportTest):
 
 class ExportWarnsOnPreRepairRowsTest(GSTRExportTest):
     def test_inter_state_row_carrying_cgst_sgst_is_flagged(self):
-        """gstr1_portal_json already said "run fix_tax_heads"; the export
-        handed the same row over silently."""
+        """gstr1_portal_json already flagged it; the export handed the same row
+        over silently. A walk-in with no place of supply recorded is settled by
+        its place, set on the bill: fix_tax_heads moves nothing there (review of
+        G8, M7)."""
         self._invoice(self.b2c_other_state, "PRE-REPAIR", "50000", igst=False)
         data = self._export()
-        self.assertTrue(any("fix_tax_heads" in w for w in data["warnings"]), data["warnings"])
+        self.assertTrue(any("PRE-REPAIR" in w and "set its place of supply on the bill" in w for w in data["warnings"]),
+                        data["warnings"])
+
+    def test_a_sale_sent_to_another_state_carrying_cgst_sgst_is_for_the_repair(self):
+        inv = self._invoice(self.b2c_other_state, "SENT", "50000", igst=False)
+        Invoice.objects.filter(pk=inv.pk).update(place_of_supply="32")  # sent to Kerala
+        data = self._export()
+        self.assertTrue(any("SENT" in w and "run fix_tax_heads" in w for w in data["warnings"]), data["warnings"])
 
     def test_a_clean_book_has_no_warnings(self):
         self._invoice(self.b2c_other_state, "CLEAN", "50000", igst=True)

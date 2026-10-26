@@ -24,7 +24,7 @@ from django.db import transaction
 
 from billing.management.commands._repair import fresh_lines, invalidate, log_repair
 from billing.models import Invoice, LineItem
-from billing.tax_rules import normalize_tax_heads, supply_interstate
+from billing.tax_rules import normalize_tax_heads, place_unsettled, supply_interstate
 
 
 class Command(BaseCommand):
@@ -47,17 +47,29 @@ class Command(BaseCommand):
         if opts["date_to"]:
             qs = qs.filter(invoice_date__lte=opts["date_to"])
 
-        wrong = []
+        wrong, unsure = [], []
         for inv in qs:
             # The sale's own place of supply when it records one (B-05).
             interstate = supply_interstate(inv)
+            # A walk-in from another State with no place recorded: the bill can't say. Listed to check, never moved.
+            open_question = place_unsettled(inv)
             for li in inv.lineitem_set.all():
                 total = (li.cgst or 0) + (li.sgst or 0) + (li.igst or 0)
                 if total == 0:
                     continue
                 filed_interstate = (li.igst or 0) > 0 and (li.cgst or 0) == 0 and (li.sgst or 0) == 0
                 if filed_interstate != interstate:
-                    wrong.append((inv, li, interstate, Decimal(total)))
+                    (unsure if open_question else wrong).append((inv, li, interstate, Decimal(total)))
+
+        if unsure:
+            self.stdout.write(self.style.WARNING(
+                f"{len(unsure)} line item(s) the bill can't tell about: CGST + SGST to a buyer from another State, with "
+                "no place of supply recorded. Right if they bought at the counter, IGST if the goods were sent to them. "
+                "Set the place of supply on the bill; its tax follows. Never changed here:\n"))
+            for inv, _li, _interstate, total in unsure:
+                self.stdout.write(f"  #{inv.invoice_number:<18} {inv.invoice_date}  {inv.party_name[:24]:<24} "
+                                  f"{(inv.party_state or '--')[:16]:<16} tax {total:>10}")
+            self.stdout.write("")
 
         if not wrong:
             self.stdout.write(self.style.SUCCESS("No mis-filed tax heads found."))

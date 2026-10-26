@@ -177,8 +177,9 @@ export default function Reports() {
       const results = await fetchAllPages<any>(`invoices/?${params.toString()}`);
       const invoices = results.map(mapDjangoInvoice);
 
-      const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Subtotal", "Tax", "Total"];
-      const rows = invoices.map((i: any) => [i.invoiceNumber, i.invoice_date, i.customerName, i.businessName, i.type, i.subtotal, i.totalTax, i.total]);
+      // A total is its subtotal, tax and round-off (B-42): without the round-off no row added up (review of G8, M3).
+      const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Subtotal", "Tax", "Round off", "Total"];
+      const rows = invoices.map((i) => [i.invoiceNumber, i.invoice_date, i.customerName, i.businessName, i.type, i.subtotal, i.totalTax, i.roundedOff || 0, i.total]);
       // A raw join(",") shifts every money column one cell right the moment a
       // party name contains a comma ("RAMLAL & SONS, JAIPUR"). InvoiceList
       // already exports through these helpers.

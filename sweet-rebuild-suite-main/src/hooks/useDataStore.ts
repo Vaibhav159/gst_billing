@@ -208,17 +208,17 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
 
   // Prefer the API-provided total_amount (always accurate), fall back to calculated
   const apiTotal = parseFloat(inv.total_amount) || 0;
-  const calculatedTotal = subtotal + totalTax;
-  // The server's figure, to the paisa. This used to round every total to the
-  // rupee and invent a "round-off" the server never stored: printed bills and
-  // statements showed Rs 566 where the books held 566.05, statement sums
-  // drifted by up to 50p per invoice, and re-importing an export adopted the
-  // rounded figure as truth — permanent paise drift on every round trip.
+  // The bill's round-off as the server stores it (B-42): a sale's rounding to the rupee, a purchase's as billed. This
+  // used to round every total here and invent a round-off the server never stored: printed bills showed Rs 566 where
+  // the books held 566.05, and re-importing an export adopted the rounded figure as truth.
+  const roundedOff = round2(parseFloat(inv.round_off ?? "0") || 0);
+  const calculatedTotal = subtotal + totalTax + roundedOff;
+  // The server's figure, to the paisa.
   const rawTotal = Math.round((apiTotal > 0 ? apiTotal : calculatedTotal) * 100) / 100;
 
-  // Also fix subtotal: if line items are missing, derive from total - tax
+  // Also fix subtotal: if line items are missing, derive from total - tax - round-off
   if (subtotal === 0 && apiTotal > 0) {
-    subtotal = round2(apiTotal - totalTax);
+    subtotal = round2(apiTotal - totalTax - roundedOff);
   }
 
   return {
@@ -238,7 +238,7 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     totalIGST,
     totalTax,
     total: rawTotal,
-    roundedOff: undefined,
+    roundedOff,
     paymentMode: inv.payment_mode || "",
     placeOfSupply: inv.place_of_supply || "",
     party: inv.party_name === undefined ? undefined : {

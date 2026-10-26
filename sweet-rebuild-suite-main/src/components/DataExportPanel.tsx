@@ -115,6 +115,8 @@ export default function DataExportPanel({ defaultEntity = "all", onFile, invoice
         Type: i.type,
         Subtotal: i.subtotal,
         "Total Tax": i.totalTax,
+        // A total is its subtotal, tax and round-off (B-42): without it no row added up (review of G8, M3).
+        "Round Off": i.roundedOff || 0,
         Total: i.total,
         "GST Type": gstTypeOf(i),
         "Financial Year": i.financialYear,

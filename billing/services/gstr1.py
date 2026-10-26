@@ -26,12 +26,19 @@ from billing.tax_rules import (
     hsn_problem,
     line_taxable,
     line_taxable_expr,
+    place_unsettled,
     rate_as_percent,
     recorded_place_of_supply,
     state_code,
 )
 
 TWO_PLACES = Decimal("0.01")
+
+
+def _heads_fix(inv):
+    """What settles a sale's heads filed the wrong way: the repair, unless the
+    bill can't say where the goods went (review of G8, M7)."""
+    return "set its place of supply on the bill, and its tax follows" if place_unsettled(inv) else "run fix_tax_heads"
 
 
 # A filed month's bill keeps the party it was filed with, and an edit to the
@@ -473,8 +480,18 @@ def gst_summary(view, request):
         "effective_carry_forward": gstr3b["itc_carry_forward"],
     }
 
+    # The period's invoice values, round-off and all (B-42): the GST page's
+    # Outward Supply card for a month, as the stats give it for the year. The
+    # slabs' totals are their lines', so the months didn't add up to the year
+    # (review of G8, M4).
+    values = Invoice.objects.filter(id__in=invoice_ids).aggregate(
+        outward=Coalesce(Sum("total_amount", filter=Q(type_of_invoice="outward")), Decimal("0")),
+        inward=Coalesce(Sum("total_amount", filter=Q(type_of_invoice="inward")), Decimal("0")),
+    )
+
     return Response({
         "rate_slabs": rate_slabs,
+        "invoice_totals": _figures(values),
         "hsn_summary": hsn_summary,
         "gstr3b": gstr3b,
         "gstr3b_table4": gstr3b_table4,
@@ -624,7 +641,7 @@ def gstr_export(view, request):
                 flagged.add(inv.id)
                 heads = "CGST/SGST" if sply == "INTER" else "IGST"
                 warnings.append(
-                    f"{inv.invoice_number}: {sply.lower()}-state supply carries {heads} — run fix_tax_heads"
+                    f"{inv.invoice_number}: {sply.lower()}-state supply carries {heads} — {_heads_fix(inv)}"
                 )
 
     b2cs = [
@@ -888,7 +905,7 @@ def gstr1_portal_json(view, request):
             if any(s["camt"] or s["samt"] for s in agg.values()):
                 # B2CL files IGST only: the rest dropped out in silence (review of C-03).
                 issue("check", label, "a sale to another State over ₹1 lakh carries CGST/SGST, which B2CL can't "
-                      "file: run fix_tax_heads", inv)
+                      f"file: {_heads_fix(inv)}", inv)
             continue
 
         # Consolidated B2C: intra-state at any value, inter-state <= threshold.
@@ -906,7 +923,7 @@ def gstr1_portal_json(view, request):
             if sply == "INTRA" and s["iamt"]:
                 issue("check", label, "a local sale carries IGST: run fix_tax_heads", inv)
             if sply == "INTER" and (s["camt"] or s["samt"]):
-                issue("check", label, "an inter-state sale carries CGST/SGST: run fix_tax_heads", inv)
+                issue("check", label, f"an inter-state sale carries CGST/SGST: {_heads_fix(inv)}", inv)
         counts["b2cs"] += 1
 
     # HSN summary (table 12) over everything that made it into the file, in

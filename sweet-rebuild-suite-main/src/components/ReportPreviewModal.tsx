@@ -31,7 +31,7 @@ function fd(d: string) {
 }
 
 interface SectionSums {
-  count: number; taxable: number; cgst: number; sgst: number; igst: number; total: number;
+  count: number; taxable: number; cgst: number; sgst: number; igst: number; roundOff: number; total: number;
 }
 
 /* Money cell used by both the summary ledger and the invoice table: right
@@ -58,6 +58,8 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
       cgst: arr.reduce((s, i) => s + i.totalCGST, 0),
       sgst: arr.reduce((s, i) => s + i.totalSGST, 0),
       igst: arr.reduce((s, i) => s + i.totalIGST, 0),
+      // A total is its taxable, tax and round-off (B-42): without it, no row added up (review of G8, M3).
+      roundOff: arr.reduce((s, i) => s + (i.roundedOff || 0), 0),
       total: arr.reduce((s, i) => s + i.total, 0),
     });
     const o = sum(invoices.filter(i => i.type === "OUTWARD"));
@@ -70,6 +72,7 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
         cgst: o.cgst - inw.cgst,
         sgst: o.sgst - inw.sgst,
         igst: o.igst - inw.igst,
+        roundOff: o.roundOff - inw.roundOff,
         total: o.total - inw.total,
       },
     };
@@ -143,7 +146,7 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                 they share real columns. */}
             <div className="shrink-0 px-4 sm:px-6 py-4">
               <div className="rounded-xl border border-border/60 bg-card overflow-x-auto">
-                <table className="w-full min-w-[40rem] text-[12.5px]">
+                <table className="w-full min-w-[44rem] text-[12.5px]">
                   <thead>
                     <tr className="text-[11px] uppercase tracking-wider text-muted-foreground border-b border-border/40">
                       <th className="px-3 py-2 text-left font-semibold">Section</th>
@@ -152,6 +155,7 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                       <th className="px-3 py-2 text-right font-semibold">CGST</th>
                       <th className="px-3 py-2 text-right font-semibold">SGST</th>
                       <th className="px-3 py-2 text-right font-semibold">IGST</th>
+                      <th className="px-3 py-2 text-right font-semibold">Round off</th>
                       <th className="px-3 py-2 text-right font-semibold">Total</th>
                     </tr>
                   </thead>
@@ -165,6 +169,7 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                       <td className={NUM}>{fmt(net.cgst)}</td>
                       <td className={NUM}>{fmt(net.sgst)}</td>
                       <td className={NUM}>{fmt(net.igst)}</td>
+                      <td className={NUM}>{fmt(net.roundOff)}</td>
                       <td className={`${NUM} text-primary`}>{fmt(net.total)}</td>
                     </tr>
                   </tbody>
@@ -183,7 +188,7 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                 {/* No bottom padding on this scroller: the sticky TOTAL row
                     must sit flush on the scrollport edge — padding leaves a
                     strip where rows show through beneath it. */}
-                <table className="w-full min-w-[64rem] text-[12px] border-collapse">
+                <table className="w-full min-w-[68rem] text-[12px] border-collapse">
                   {/* Sticky surfaces are opaque (bg-card on every th/td):
                       anything translucent here lets scrolled rows ghost
                       through the header and the pinned TOTAL row. */}
@@ -200,6 +205,7 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                       <th className="bg-card border-b border-border/60 px-3 py-2.5 text-right font-semibold">CGST</th>
                       <th className="bg-card border-b border-border/60 px-3 py-2.5 text-right font-semibold">SGST</th>
                       <th className="bg-card border-b border-border/60 px-3 py-2.5 text-right font-semibold">IGST</th>
+                      <th className="bg-card border-b border-border/60 px-3 py-2.5 text-right font-semibold whitespace-nowrap">Round off</th>
                       <th className="bg-card border-b border-border/60 px-3 py-2.5 text-right font-semibold">Total</th>
                     </tr>
                   </thead>
@@ -211,7 +217,7 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                           <td className="px-3 py-2 text-muted-foreground">{idx + 1}</td>
                           <td className="px-3 py-2 font-medium whitespace-nowrap">{inv.invoiceNumber}</td>
                           <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{fd(inv.invoice_date)}</td>
-                          <td className="px-3 py-2 max-w-[16rem] truncate" title={inv.customerName}>{inv.customerName}</td>
+                          <td className="px-3 py-2 max-w-[13rem] truncate" title={inv.customerName}>{inv.customerName}</td>
                           <td className="px-3 py-2 text-muted-foreground text-[11px] max-w-[11rem] truncate" title={biz?.name || undefined}>{biz?.name || "-"}</td>
                           <td className="px-3 py-2 text-center">
                             <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
@@ -227,6 +233,7 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                           <td className={NUM}>{fmt(inv.totalCGST)}</td>
                           <td className={NUM}>{fmt(inv.totalSGST)}</td>
                           <td className={NUM}>{fmt(inv.totalIGST)}</td>
+                          <td className={NUM}>{fmt(inv.roundedOff || 0)}</td>
                           <td className={`${NUM} font-semibold`}>{fmt(inv.total)}</td>
                         </tr>
                       );
@@ -239,6 +246,7 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                       <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(net.cgst)}</td>
                       <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(net.sgst)}</td>
                       <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(net.igst)}</td>
+                      <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5`}>{fmt(net.roundOff)}</td>
                       <td className={`bg-card border-t-2 border-primary/40 ${NUM} py-2.5 text-primary`}>{fmt(net.total)}</td>
                     </tr>
                   </tfoot>
@@ -264,6 +272,7 @@ function SummaryRow({ label, dotClass, data }: { label: string; dotClass: string
       <td className={NUM}>{fmt(data.cgst)}</td>
       <td className={NUM}>{fmt(data.sgst)}</td>
       <td className={NUM}>{fmt(data.igst)}</td>
+      <td className={NUM}>{fmt(data.roundOff)}</td>
       <td className={`${NUM} font-semibold`}>{fmt(data.total)}</td>
     </tr>
   );

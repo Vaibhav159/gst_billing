@@ -41,19 +41,6 @@ class InwardBillsServiceTest(SimpleTestCase):
         self.assertEqual(out[0]["amount"], D("4000.00"))
         self.assertEqual(total, D("4000.00"))
 
-    def test_compute_lines_absorbs_roundoff_to_bill_total(self):
-        # printed total 31533.00; natural sum 31533.24 -> last line absorbs -0.24
-        lines = [
-            {"taxable": D("5368.80"), "rate": D("0.03")},
-            {"taxable": D("25246.00"), "rate": D("0.03")},
-        ]
-        out, total = compute_lines(lines, intra=True, bill_total=D("31533.00"))
-        self.assertEqual(total, D("31533.00"))
-        self.assertEqual(sum(line["amount"] for line in out), D("31533.00"))
-        self.assertEqual(out[0]["cgst"], D("80.53"))
-        self.assertEqual(out[1]["cgst"], D("378.69"))
-        self.assertEqual(out[1]["amount"], D("26003.14"))
-
     def test_compute_lines_inter_sets_igst_only(self):
         lines = [{"taxable": D("76889.09"), "rate": D("0.03")}]
         out, _ = compute_lines(lines, intra=False)

@@ -49,6 +49,16 @@ export function fyMonthBounds(
 }
 
 /**
+ * The last day a purchase's input credit can be claimed, as YYYY-MM-DD, or "" with no date (C-35): 30 November after
+ * the bill's FY ends (Sec 16(4)), the day the ITC Aging tab counts down to. Read off the string, like fyOf.
+ */
+export function itcCutoff(date: string): string {
+  const [y, m] = date.split("-").map(Number);
+  if (!y || !m) return "";
+  return `${(m >= 4 ? y : y - 1) + 1}-11-30`;
+}
+
+/**
  * The invoice form's warning for a date, or "" (M20). Compares calendar dates
  * as strings: the form parsed "2027-03-31" as UTC midnight (05:30 in IST) and
  * compared it with an FY end at local midnight, so 31 March, the busiest day

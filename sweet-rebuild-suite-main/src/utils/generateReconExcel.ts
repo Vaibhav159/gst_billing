@@ -13,7 +13,7 @@ export interface ReconPayload {
   fy: string;
   quarters: QuarterRow[];
   total: { gstr3b: Cell4; b2b: Cell4; b2c: Cell4 };
-  payment_split: { mode: string; gross: string; taxable: string; cgst: string; sgst: string; igst: string; share_pct: string }[];
+  payment_split: { mode: string; gross: string; taxable: string; cgst: string; sgst: string; igst: string; round_off?: string; share_pct: string }[];
   checks: { id: string; label: string; period: string; expected: string; actual: string; difference: string; status: string }[];
 }
 
@@ -73,10 +73,11 @@ export function buildReconWorkbook(data: ReconPayload, includePayment: boolean) 
 
   if (includePayment && data.payment_split.length) {
     sc(ws, r, 0, "PAYMENT SPLIT (cash / bank)", block());
-    for (let c = 1; c < 7; c++) sc(ws, r, c, "", block());
-    merges.push({ s: { r, c: 0 }, e: { r, c: 6 } });
+    for (let c = 1; c < 8; c++) sc(ws, r, c, "", block());
+    merges.push({ s: { r, c: 0 }, e: { r, c: 7 } });
     r++;
-    ["MODE", "GROSS", "TAXABLE", "CGST", "SGST", "IGST", "SHARE %"].forEach((h, c) => sc(ws, r, c, h, hdr()));
+    // Gross is the taxable, the tax and the round-off (B-42): without it, nothing cross-footed (review of G8, M3).
+    ["MODE", "GROSS", "TAXABLE", "CGST", "SGST", "IGST", "ROUND OFF", "SHARE %"].forEach((h, c) => sc(ws, r, c, h, hdr()));
     r++;
     data.payment_split.forEach((m) => {
       sc(ws, r, 0, m.mode, dataS(false));
@@ -85,7 +86,8 @@ export function buildReconWorkbook(data: ReconPayload, includePayment: boolean) 
       sc(ws, r, 3, n(m.cgst), dataS(), NF);
       sc(ws, r, 4, n(m.sgst), dataS(), NF);
       sc(ws, r, 5, n(m.igst), dataS(), NF);
-      sc(ws, r, 6, n(m.share_pct), dataS(), "0.0000");
+      sc(ws, r, 6, n(m.round_off ?? "0"), dataS(), NF);
+      sc(ws, r, 7, n(m.share_pct), dataS(), "0.0000");
       r++;
     });
     r += 2;
