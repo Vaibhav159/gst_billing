@@ -94,7 +94,8 @@ export default function InvoicePrintTally() {
       <select
         value={copyChoice}
         onChange={(e) => setCopyChoice(e.target.value as CopyChoice)}
-        className={cn("premium-select w-auto", isMobile ? "h-8 text-[11px]" : "h-9 text-[13px]")}
+        // A phone keeps a 40 px box to tap (review of D-07).
+        className={cn("premium-select w-auto text-[13px]", isMobile ? "h-10" : "h-9")}
       >
         {COPY_CHOICES.map((c) => <option key={c.value} value={c.value}>{isMobile ? c.short : c.label}</option>)}
       </select>

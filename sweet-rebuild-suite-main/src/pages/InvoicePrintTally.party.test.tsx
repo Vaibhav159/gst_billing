@@ -85,3 +85,16 @@ describe("InvoicePrintTally's buyer (B-27)", () => {
     expect(screen.queryByText(/New Road, Surat/)).toBeNull();
   });
 });
+
+// Once a box's own classes applied (D-07), the phone's copy picker shrank to 32 px with 11 px text, under a comfortable
+// tap (review of D-07, M1). jsdom has no layout, so this checks its classes.
+describe("the copy picker on a phone (D-07)", () => {
+  it("keeps a 40 px box with 13 px text", async () => {
+    phone.on = true;
+    renderPrint();
+    const picker = await screen.findByLabelText("Print copy");
+    expect(picker).toHaveClass("h-10", "text-[13px]");
+    expect(picker).not.toHaveClass("h-8");
+    expect(picker).not.toHaveClass("text-[11px]");
+  });
+});

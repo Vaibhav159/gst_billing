@@ -1682,7 +1682,8 @@ export default function GSTSummary() {
                         : `${filedAfter[0]} and ${filedAfter.length - 1} later month${filedAfter.length > 2 ? "s" : ""} are filed. Their figures here will change; the returns you filed won't.`}
                     </p>
                   )}
-                  <div className="grid grid-cols-3 gap-3">
+                  {/* One under another on a phone: three in a row left 49 px for 1234567.89 (D-08). */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {(["cgst", "sgst", "igst"] as const).map((k) => (
                       <div key={k} className="space-y-1.5">
                         <label htmlFor={`opening-credit-${k}`} className="text-[11px] text-muted-foreground">{k.toUpperCase()}</label>
@@ -1722,7 +1723,8 @@ export default function GSTSummary() {
                       <span className="text-[10px] text-muted-foreground">As of {itcLedger.data.opening_as_of}</span>
                     )}
                   </div>
-                  <div className="grid grid-cols-3 gap-3">
+                  {/* As the starting credit's boxes: one under another on a phone (D-08). */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {(["cgst", "sgst", "igst"] as const).map((k) => (
                       <div key={k}>
                         <label htmlFor={`ecrrs-${k}`} className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{k.toUpperCase()}</label>

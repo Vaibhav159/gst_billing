@@ -42,6 +42,13 @@ interface InvoiceFormProps { mode: "create" | "edit" }
 // The Payment box's choices; blank is "Not recorded". The review names the payment the same way (B-09).
 const PAYMENT_MODES: [string, string][] = [["bank", "Bank"], ["cash", "Cash"], ["credit", "Credit (udhaar)"], ["mixed", "Mixed"]];
 
+// The lines table's tighter cells, headings with them (table-premium's are 20 px a side): Qty, Unit and Rate 8 px, so
+// they show what was typed (B-06); Tax 12; GST% 8 and Amount 12 on the left, so a 0.25% badge clears the Qty box and an
+// amount keeps the room before the tax it had (review of B-06).
+const LINE_CELL_PAD: Record<string, string> = {
+  "GST%": "!px-2", Qty: "!px-2", Unit: "!px-2", "Rate (₹/unit)": "!px-2", Amount: "!pl-3", Tax: "!px-3",
+};
+
 export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -885,10 +892,11 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                           options={localProducts.map((p) => ({ value: String(p.id), label: p.name, sublabel: p.hsn }))}
                           placeholder="Search Product"
                         />
-                        <div className="grid grid-cols-3 gap-2">
-                          <div><label className="text-[10px] text-muted-foreground uppercase">Qty</label><input type="text" inputMode="decimal" aria-label={`Quantity, line ${i + 1}`} aria-invalid={!!figureProblem(item.qty)} placeholder="1" value={item.qty} onChange={(e) => typeFigure(i, "qty", e.target.value)} className={cn("premium-input h-11 w-full text-center tabular-nums", figureProblem(item.qty) && "border-destructive/60")} /></div>
-                          <div><label className="text-[10px] text-muted-foreground uppercase">Unit</label><select value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-11 w-full text-[11px]">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></div>
-                          <div><label className="text-[10px] text-muted-foreground uppercase">Rate (₹)</label><input type="text" inputMode="decimal" aria-label={`Rate, line ${i + 1}`} aria-invalid={!!figureProblem(item.rate)} placeholder="0.00" value={item.rate} onChange={(e) => typeFigure(i, "rate", e.target.value)} className={cn("premium-input h-11 w-full tabular-nums", figureProblem(item.rate) && "border-destructive/60")} /></div>
+                        {/* A narrow Unit box, so Qty and Rate share the rest, padded 8 px: 1234.567 fits at 320 px (D-08). */}
+                        <div className="grid grid-cols-[minmax(0,1fr)_4.5rem_minmax(0,1fr)] gap-2">
+                          <div><label className="text-[10px] text-muted-foreground uppercase">Qty</label><input type="text" inputMode="decimal" aria-label={`Quantity, line ${i + 1}`} aria-invalid={!!figureProblem(item.qty)} placeholder="1" value={item.qty} onChange={(e) => typeFigure(i, "qty", e.target.value)} className={cn("premium-input h-11 w-full px-2 text-center tabular-nums", figureProblem(item.qty) && "border-destructive/60")} /></div>
+                          <div><label className="text-[10px] text-muted-foreground uppercase">Unit</label><select value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-11 w-full px-2.5 text-[11px]">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></div>
+                          <div><label className="text-[10px] text-muted-foreground uppercase">Rate (₹)</label><input type="text" inputMode="decimal" aria-label={`Rate, line ${i + 1}`} aria-invalid={!!figureProblem(item.rate)} placeholder="0.00" value={item.rate} onChange={(e) => typeFigure(i, "rate", e.target.value)} className={cn("premium-input h-11 w-full px-2 tabular-nums", figureProblem(item.rate) && "border-destructive/60")} /></div>
                         </div>
                         {/* The calculator, absorbed: the exact math, live, before saving. */}
                         {lineQty(item) > 0 && lineRate(item) > 0 && (
@@ -912,27 +920,27 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                       <col style={{ width: "3%" }} />
                       <col style={{ width: "21%" }} />
                       <col style={{ width: "7%" }} />
+                      <col style={{ width: "15%" }} />
+                      <col style={{ width: "9%" }} />
+                      <col style={{ width: "16%" }} />
                       <col style={{ width: "13%" }} />
-                      <col style={{ width: "12%" }} />
-                      <col style={{ width: "13%" }} />
-                      <col style={{ width: "13%" }} />
-                      <col style={{ width: "12%" }} />
+                      <col style={{ width: "10%" }} />
                       <col style={{ width: "6%" }} />
                     </colgroup>
-                    <thead><tr>{["#", "Product", "GST%", "Qty", "Unit", "Rate (₹/unit)", "Amount", "Tax", ""].map((h) => <th key={h}>{h}</th>)}</tr></thead>
+                    <thead><tr>{["#", "Product", "GST%", "Qty", "Unit", "Rate (₹/unit)", "Amount", "Tax", ""].map((h) => <th key={h} className={LINE_CELL_PAD[h]}>{h}</th>)}</tr></thead>
                     <tbody>
                       {items.map((item, i) => {
                         const { amount, tax, gstRate } = calcItem(item);
                         return (
                           <motion.tr key={item._key} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}>
                             <td className="text-muted-foreground font-mono text-[12px]">{i + 1}</td>
-                            <td><SearchableSelect value={item.productId} onChange={(val) => handleProductChange(i, val)} options={localProducts.map((p) => ({ value: String(p.id), label: p.name, sublabel: p.hsn }))} placeholder="Search Product" /></td>
-                            <td><span className="premium-badge bg-success/12 text-success">{gstRate}%</span></td>
-                            <td><input type="text" inputMode="decimal" aria-label={`Quantity, line ${i + 1}`} aria-invalid={!!figureProblem(item.qty)} placeholder="1" value={item.qty} onChange={(e) => typeFigure(i, "qty", e.target.value)} className={cn("premium-input h-9 w-full text-center tabular-nums", figureProblem(item.qty) && "border-destructive/60")} /></td>
-                            <td><select value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-9 w-full text-[12px] !px-2">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></td>
-                            <td><input type="text" inputMode="decimal" aria-label={`Rate, line ${i + 1}`} aria-invalid={!!figureProblem(item.rate)} placeholder="0.00" value={item.rate} onChange={(e) => typeFigure(i, "rate", e.target.value)} className={cn("premium-input h-9 w-full tabular-nums", figureProblem(item.rate) && "border-destructive/60")} /></td>
-                            <td className="font-bold text-foreground whitespace-nowrap">{formatMoney(amount)}</td>
-                            <td className="text-muted-foreground whitespace-nowrap text-[12px]">{formatMoney(tax)}</td>
+                            <td><SearchableSelect value={item.productId} onChange={(val) => handleProductChange(i, val)} options={localProducts.map((p) => ({ value: String(p.id), label: p.name, sublabel: p.hsn }))} placeholder="Search Product" triggerClassName="h-9" /></td>
+                            <td className={LINE_CELL_PAD["GST%"]}><span className="premium-badge bg-success/12 text-success">{gstRate}%</span></td>
+                            <td className={LINE_CELL_PAD.Qty}><input type="text" inputMode="decimal" aria-label={`Quantity, line ${i + 1}`} aria-invalid={!!figureProblem(item.qty)} placeholder="1" value={item.qty} onChange={(e) => typeFigure(i, "qty", e.target.value)} className={cn("premium-input h-9 w-full px-2 text-center tabular-nums", figureProblem(item.qty) && "border-destructive/60")} /></td>
+                            <td className={LINE_CELL_PAD.Unit}><select value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-9 w-full text-[12px] px-2">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></td>
+                            <td className={LINE_CELL_PAD["Rate (₹/unit)"]}><input type="text" inputMode="decimal" aria-label={`Rate, line ${i + 1}`} aria-invalid={!!figureProblem(item.rate)} placeholder="0.00" value={item.rate} onChange={(e) => typeFigure(i, "rate", e.target.value)} className={cn("premium-input h-9 w-full px-2 tabular-nums", figureProblem(item.rate) && "border-destructive/60")} /></td>
+                            <td className={cn("font-bold text-foreground whitespace-nowrap", LINE_CELL_PAD.Amount)}>{formatMoney(amount)}</td>
+                            <td className={cn("text-muted-foreground whitespace-nowrap text-[12px]", LINE_CELL_PAD.Tax)}>{formatMoney(tax)}</td>
                             <td><button type="button" onClick={() => removeItem(i)} disabled={items.length === 1} className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive disabled:opacity-30"><Trash2 className="w-4 h-4" /></button></td>
                           </motion.tr>
                         );

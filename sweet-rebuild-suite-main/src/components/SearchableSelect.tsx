@@ -13,7 +13,9 @@ interface SearchableSelectProps {
   onChange: (value: string) => void;
   options: Option[];
   placeholder?: string;
+  // Sizes the wrapper; triggerClassName styles the box itself, as the bill form's line picker sets its height (B-06).
   className?: string;
+  triggerClassName?: string;
   // Told what is typed, for a page whose options are only some of them to ask its server for more (B-08).
   onSearch?: (text: string) => void;
   // What an empty list says, while that page asks or when it couldn't (review of G6).
@@ -26,6 +28,7 @@ export default function SearchableSelect({
   options,
   placeholder = "Search...",
   className,
+  triggerClassName,
   onSearch,
   emptyText = "No results found",
 }: SearchableSelectProps) {
@@ -126,7 +129,8 @@ export default function SearchableSelect({
         }}
         className={cn(
           "premium-select w-full text-left flex items-center justify-between gap-2",
-          !selectedOption && "text-muted-foreground"
+          !selectedOption && "text-muted-foreground",
+          triggerClassName
         )}
       >
         <span className="truncate text-[13px]" title={selectedOption ? selectedOption.label : placeholder}>
