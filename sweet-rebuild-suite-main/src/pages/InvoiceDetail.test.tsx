@@ -2,13 +2,14 @@
  * The invoice page itself.
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { phone, perm, remove, toast, invoice, lookup } = vi.hoisted(() => ({
   lookup: { found: true },
   phone: { on: false },
-  perm: { admin: true },
+  // create: may make bills (an editor's or an admin's right).
+  perm: { admin: true, create: false },
   remove: vi.fn(),
   toast: vi.fn(),
   invoice: {
@@ -29,7 +30,7 @@ vi.mock("@/hooks/useDataStore", () => ({
   businessSlug: (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
 }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin }) }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin, canCreate: perm.create }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 
 import InvoiceDetail from "./InvoiceDetail";
@@ -169,5 +170,72 @@ describe("InvoiceDetail's place of supply (B-05)", () => {
     Object.assign(invoice, { placeOfSupply: "08", type: "INWARD" });
     renderDetail();
     expect(screen.queryByText("Place of supply")).toBeNull();
+  });
+});
+
+describe("the bill page's ⋯ on a phone (B-22)", () => {
+  // The next bill was 3-4 taps away (dismiss the share sheet → Back → Invoices → +), and a copy of a bill couldn't be
+  // made on a phone at all.
+  beforeEach(() => {
+    phone.on = true;
+    perm.admin = true;
+    perm.create = true;
+    toast.mockReset();
+  });
+  afterEach(() => { perm.create = false; });
+
+  function NewBill() {
+    const from = (useLocation().state as { duplicateFrom?: { invoiceNumber: string } } | null)?.duplicateFrom;
+    return <p>NEW BILL{from ? ` copying ${from.invoiceNumber}` : ""}</p>;
+  }
+  const renderWithNewBill = () => render(
+    <MemoryRouter initialEntries={["/billing/invoice/1734"]}>
+      <Routes>
+        <Route path="/billing/invoice/add" element={<NewBill />} />
+        <Route path="/billing/invoice/:id" element={<InvoiceDetail />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const openMenu = async () => {
+    fireEvent.keyDown(screen.getByRole("button", { name: "More actions" }), { key: "Enter" });
+    await screen.findByRole("menu");
+    return screen.getAllByRole("menuitem");
+  };
+
+  it("holds New bill and Duplicate above Delete", async () => {
+    renderWithNewBill();
+    expect((await openMenu()).map((item) => item.textContent?.trim())).toEqual(["New bill", "Duplicate", "Delete invoice"]);
+  });
+
+  it("holds New bill and Duplicate for one who can't delete", async () => {
+    perm.admin = false;
+    renderWithNewBill();
+    expect((await openMenu()).map((item) => item.textContent?.trim())).toEqual(["New bill", "Duplicate"]);
+  });
+
+  it("opens a new bill from New bill", async () => {
+    renderWithNewBill();
+    fireEvent.click((await openMenu())[0]);
+    expect(await screen.findByText("NEW BILL")).toBeInTheDocument();
+  });
+
+  it("copies this bill from Duplicate, as the desktop's Duplicate does", async () => {
+    renderWithNewBill();
+    fireEvent.click((await openMenu())[1]);
+    expect(await screen.findByText("NEW BILL copying 30")).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Duplicating", description: "Creating copy of 30" }));
+  });
+
+  it("keeps the bar to Edit, Print, E-way, WhatsApp and ⋯", () => {
+    renderWithNewBill();
+    const bar = screen.getByRole("link", { name: /Edit/ }).parentElement!;
+    expect([...bar.children].map((el) => el.textContent?.trim() || el.getAttribute("title") || el.getAttribute("aria-label")))
+      .toEqual(["Edit", "Print", "E-way Bill", "WhatsApp", "More actions"]);
+  });
+
+  it("leaves the desktop's ⋯ to Delete: its header has New and Duplicate as buttons", async () => {
+    phone.on = false;
+    renderWithNewBill();
+    expect((await openMenu()).map((item) => item.textContent?.trim())).toEqual(["Delete invoice"]);
   });
 });

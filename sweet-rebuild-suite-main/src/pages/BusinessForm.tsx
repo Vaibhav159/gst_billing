@@ -1,6 +1,7 @@
 import { Children, cloneElement, isValidElement, useEffect, useId, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { indianStates } from "@/utils/mockData";
+import { stateChoices, stateOfGstin } from "@/utils/stateOptions";
+import { gstStateName } from "@/utils/taxRules";
 import { useBusinesses, useBusiness } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
@@ -24,17 +25,6 @@ const fadeUp = {
   visible: { opacity: 1, y: 0, transition: { duration: 0.4, ease: "easeOut" as const } },
 };
 const stagger = { hidden: {}, visible: { transition: { staggerChildren: 0.06 } } };
-
-const gstStateMap: Record<string, string> = {
-  "01": "Jammu & Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
-  "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan",
-  "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh",
-  "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura",
-  "17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand",
-  "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
-  "27": "Maharashtra", "29": "Karnataka", "32": "Kerala", "33": "Tamil Nadu",
-  "36": "Telangana", "37": "Andhra Pradesh",
-};
 
 // The firm's details only an admin changes (D-16; decided 25 and 26 Oct), as the server lists them in
 // BusinessViewSet.ADMIN_FIELDS. The signature goes only as an upload, which an editor isn't offered.
@@ -71,7 +61,8 @@ export default function BusinessForm() {
   useEffect(() => {
     if (isEdit && existing) {
       const apiState = existing.state_name || "";
-      const matchedState = indianStates.find(s => s.toLowerCase() === apiState.toLowerCase()) || apiState;
+      // As the State box holds it, the server's spelling (D-29); one the GST list doesn't know shows as it is.
+      const matchedState = gstStateName(apiState) || apiState;
       setForm({
         name: existing.name || "",
         gst_number: existing.gst_number || "",
@@ -132,10 +123,8 @@ export default function BusinessForm() {
   const handleGSTChange = (val: string) => {
     const upper = val.toUpperCase();
     handleChange("gst_number", upper);
-    if (upper.length >= 2 && !form.state_name) {
-      const prefix = upper.substring(0, 2);
-      if (gstStateMap[prefix]) setForm((p) => ({ ...p, state_name: gstStateMap[prefix] }));
-    }
+    const state = !form.state_name && stateOfGstin(upper)?.value;
+    if (state) setForm((p) => ({ ...p, state_name: state }));
   };
 
   const validate = () => {
@@ -160,7 +149,8 @@ export default function BusinessForm() {
       toast({ title: "Validation Error", description: "Please fix the highlighted fields.", variant: "destructive" });
       return;
     }
-    const payload: any = { ...form, state_name: form.state_name ? form.state_name.toUpperCase() : "" };
+    // The State box holds the server's spelling (D-29): upper-cased, "Jammu & Kashmir" was refused.
+    const payload: any = { ...form };
     // An editor's save leaves out what's the admin's: sent back, a detail an admin changed meanwhile was refused, for a
     // field the editor never touched (review of G9). Before the lock it quietly undid the admin's change.
     if (locked) ADMIN_FIELDS.forEach((field) => delete payload[field]);
@@ -204,9 +194,7 @@ export default function BusinessForm() {
   const filledCount = completionFields.filter((f) => (form as any)[f]?.trim()).length;
   const completionPct = Math.round((filledCount / completionFields.length) * 100);
 
-  const gstHint = form.gst_number.length >= 2 && gstStateMap[form.gst_number.substring(0, 2)]
-    ? `State: ${gstStateMap[form.gst_number.substring(0, 2)]}`
-    : undefined;
+  const gstHint = stateOfGstin(form.gst_number) && `State: ${stateOfGstin(form.gst_number)!.label}`;
 
   return (
     <div className="p-6 lg:p-10 space-y-7 max-w-[1440px] mx-auto">
@@ -275,10 +263,8 @@ export default function BusinessForm() {
                 <FormField label="State" icon={MapPin}>
                   <select value={form.state_name} onChange={(e) => handleChange("state_name", e.target.value)} className="premium-select w-full">
                     <option value="">Select State</option>
-                    {indianStates.map((s) => <option key={s} value={s}>{s}</option>)}
-                    {form.state_name && !indianStates.includes(form.state_name) && (
-                      <option value={form.state_name}>{form.state_name}</option>
-                    )}
+                    {/* With the State held, if the list hasn't it, as a choice of its own (review of D-29). */}
+                    {stateChoices(form.state_name).map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
                   </select>
                 </FormField>
 

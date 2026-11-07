@@ -87,11 +87,12 @@ const sent = (place: string) => screen.getByRole("radio", { name: `Sent to the b
 const HINT = "Goods handed over here are taxed in the shop's State.";
 const DEALER_HINT = "A registered buyer from another State can't claim CGST + SGST charged here.";
 // The firm and buyer pickers show the one picked; another is picked from the list that opens.
-const pickFirm = (from: string, to: string) => {
-  fireEvent.click(screen.getByRole("button", { name: from }));
+const picker = (field: string) => (from: string, to: string) => {
+  fireEvent.click(screen.getByRole("button", { name: `${field}: ${from}` }));
   fireEvent.click(screen.getByText(to));
 };
-const pickBuyer = pickFirm;
+const pickFirm = picker("Business");
+const pickBuyer = picker("Customer");
 
 async function openReview(button: RegExp) {
   fireEvent.click(screen.getAllByRole("button", { name: button })[0]);
@@ -180,11 +181,11 @@ describe("a new sale's place of supply", () => {
 
   it("starts another buyer on its own place", async () => {
     await renderNew(sale("7"));
-    fireEvent.click(screen.getByRole("button", { name: "GUJARAT DEALER" }));
+    fireEvent.click(screen.getByRole("button", { name: "Customer: GUJARAT DEALER" }));
     fireEvent.click(screen.getByText("KERALA WALK-IN"));
     expect(counter()).toBeChecked();
     fireEvent.click(sent("Kerala (32)"));
-    fireEvent.click(screen.getByRole("button", { name: "KERALA WALK-IN" }));
+    fireEvent.click(screen.getByRole("button", { name: "Customer: KERALA WALK-IN" }));
     fireEvent.click(screen.getByText("GUJARAT DEALER"));
     expect(sent("Gujarat (24)")).toBeChecked();
   });
@@ -368,5 +369,25 @@ describe("a saved sale's place of supply", () => {
     const sheet = await openReview(/Update Invoice/);
     expect(heads(sheet)).toEqual(["IGST"]);
     expect(await confirm(sheet, update)).toEqual(expect.objectContaining({ placeOfSupply: "" }));
+  });
+});
+
+describe("a buyer of State 99, the Centre's jurisdiction (review of D-29)", () => {
+  // 99 is no place goods are supplied in: the server refuses it as a sale's place (tax_rules.place_of_supply_problem),
+  // and a walk-in given that State was offered "Sent to the buyer · Centre Jurisdiction (99)".
+  it("offers a walk-in of it no place to send to: the sale is at the counter", async () => {
+    data.customers = [...data.customers, { id: "9", name: "CENTRE WALK-IN", gst_number: "", state_name: "CENTRE JURISDICTION" }];
+    await renderNew(sale("9"));
+    expect(screen.queryByRole("radio", { name: /Sent to the buyer/ })).toBeNull();
+    expect(screen.getByText("Rajasthan (08)")).toBeInTheDocument();
+    expect(await confirm(await openReview(/Create Invoice/), create)).toEqual(expect.objectContaining({ placeOfSupply: "08" }));
+  });
+
+  it("starts a registered one on no place rather than 99, leaving the server to go by the parties", async () => {
+    data.customers = [...data.customers, { id: "9", name: "CENTRE DEALER", gst_number: "99AAAAA0000A1Z5", state_name: "CENTRE JURISDICTION" }];
+    await renderNew(sale("9"));
+    expect(screen.queryByRole("radio", { name: /Sent to the buyer/ })).toBeNull();
+    expect(screen.getByText("GST Type")).toBeInTheDocument();
+    expect(await confirm(await openReview(/Create Invoice/), create)).toEqual(expect.objectContaining({ placeOfSupply: "" }));
   });
 });

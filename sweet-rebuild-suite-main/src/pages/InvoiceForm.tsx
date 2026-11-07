@@ -3,7 +3,7 @@ import { rateToPercent } from "@/utils/gstRate";
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useNavigate, Link, useLocation } from "react-router-dom";
-import { formatDate, itemUnits, currentFY } from "@/utils/mockData";
+import { formatDate, itemUnits } from "@/utils/mockData";
 import DraftRestoreBanner from "@/components/DraftRestoreBanner";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
@@ -11,8 +11,9 @@ import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
 import type { BilledParty, ItemUnit } from "@/utils/mockData";
 import { billedTo } from "@/utils/billedTo";
-import { useInvoices, useBusinesses, useCustomers, useProducts, generateId } from "@/hooks/useDataStore";
+import { useInvoices, useBusinesses, useCustomers, useProducts, generateId, mapDjangoInvoice } from "@/hooks/useDataStore";
 import api from "@/utils/api";
+import type { DjangoInvoice } from "@/types/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import {
   Plus, Trash2, Save, X, Info, AlertTriangle, Building2, User,
@@ -36,6 +37,7 @@ import { round2, formatMoney, formatRate, billTotal, formatRoundOff, roundOffLab
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
 import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
 import { usePermission } from "@/hooks/usePermission";
+import { phoneDigits } from "@/utils/phone";
 
 interface InvoiceFormProps { mode: "create" | "edit" }
 
@@ -56,8 +58,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const { toast } = useToast();
   const isMobile = useIsMobile();
   const duplicateFrom = (location.state as any)?.duplicateFrom;
-  const { create: createInvoice, update: updateInvoice } = useInvoices();
-  const { items: businesses } = useBusinesses();
+  // Only to save: the form shows no list of bills, and loaded 50 for nothing (B-24).
+  const { create: createInvoice, update: updateInvoice } = useInvoices(undefined, false);
+  const { items: businesses, isLoading: firmsLoading } = useBusinesses();
   const { items: allCustomers, hasMore: moreCustomers } = useCustomers();
   const { items: allProducts } = useProducts();
 
@@ -72,7 +75,6 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     // A sale's place of supply, a State's 2-digit code (B-05): the shop's for goods handed over at the counter, the
     // buyer's for goods sent to them. "" until the firm and buyer are known.
     placeOfSupply: "",
-    financialYear: "",
   });
   // The firm and buyer the place of supply was set for: another firm or buyer starts again on its default.
   const placeFor = useRef("");
@@ -96,7 +98,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // typed (UX7): typing into a field that already said "1" gave "10.51".
   const blankItem = (): LineItemDraft => ({ _key: newItemKey(), productId: "", productName: "", hsn: "", gstRate: 0, qty: "", rate: "", unit: "gms" as ItemUnit });
   const [items, setItems] = useState<LineItemDraft[]>([blankItem()]);
-  const [isLoadingInvoice, setIsLoadingInvoice] = useState(mode === "edit");
+  // A bill duplicated from the invoice list comes as its list row, with no lines, only their count (B-13): its lines are
+  // fetched, as the bill page's Duplicate has them. The copy had the firm and buyer and one empty line.
+  const linesToFetch = mode === "create" && !duplicateFrom?.items?.length && duplicateFrom?.lineItemCount > 0 ? String(duplicateFrom.id) : "";
+  const [isLoadingInvoice, setIsLoadingInvoice] = useState(mode === "edit" || !!linesToFetch);
 
   // Pre-fill from duplicate source
   useEffect(() => {
@@ -110,20 +115,31 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       paymentMode: duplicateFrom.paymentMode || "",
       isIGST: duplicateFrom.isIGST || false,
       placeOfSupply: duplicateFrom.placeOfSupply || "",
-      financialYear: "",
     });
     placeFor.current = `${duplicateFrom.businessId || ""}|${duplicateFrom.customerId || ""}`;
     // Not the copied lines' heads: a counter sale saved before B-05 holds IGST, and its copy would bill it again.
     loaded.current = { parties: placeFor.current, place: duplicateFrom.placeOfSupply || "", heads: [] };
-    if (duplicateFrom.items?.length > 0) {
-      const drafts: DraftLine[] = duplicateFrom.items.map((it: any) => draftFromDuplicate(it, newItemKey()));
+    const copyLines = (lines: Parameters<typeof draftFromDuplicate>[0][]) => {
+      const drafts: DraftLine[] = lines.map((it) => draftFromDuplicate(it, newItemKey()));
       setItems(drafts);
       // The dropdown shows each copied line under its own name.
       setFallbackEntities((prev) => ({
         ...prev,
         products: [...prev.products, ...drafts.map((d) => ({ id: d.productId, name: d.productName, hsn: d.hsn, gstRate: d.gstRate }))],
       }));
-    }
+    };
+    if (duplicateFrom.items?.length > 0) copyLines(duplicateFrom.items);
+    if (!linesToFetch) return;
+    let alive = true;
+    api.get<DjangoInvoice>(`invoices/${linesToFetch}/`)
+      .then((res) => { if (alive && res.data?.line_items?.length) copyLines(mapDjangoInvoice(res.data).items); })
+      .catch((err) => {
+        logger.error("Failed to fetch the invoice to duplicate", err);
+        if (alive) toast({ title: "Items not copied", description: formatApiError(err, "Could not load the bill's items."), variant: "destructive" });
+      })
+      .finally(() => { if (alive) setIsLoadingInvoice(false); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, duplicateFrom]);
 
   // Fallback names from the invoice API for entities not in the loaded list
@@ -157,7 +173,6 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           paymentMode: inv.payment_mode || "",
           isIGST: inv.is_igst_applicable || false,
           placeOfSupply: inv.place_of_supply || "",
-          financialYear: inv.financial_year || currentFY,
         });
         placeFor.current = `${inv.business || ""}|${inv.customer || ""}`;
         loaded.current = { parties: placeFor.current, place: inv.place_of_supply || "", heads: inv.line_items || [] };
@@ -259,13 +274,15 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     return () => clearTimeout(t);
   }, [form.invoiceNumber, form.businessId, form.type, form.date, form.customerId, mode, id]);
 
-  // Date validation, on calendar dates (M20): as Date objects 31 March read as
-  // outside the FY in IST, and today before 05:30 as in the future.
+  // Date validation, on calendar dates (M20): as a Date object today before
+  // 05:30 read as in the future. No FY check (B-30): the API sends no FY, so
+  // every date was checked against today's, and a paper bill from last year
+  // warned "outside FY".
   useEffect(() => {
     if (!form.date) return;
-    const warning = invoiceDateWarning(form.date, form.financialYear || currentFY);
+    const warning = invoiceDateWarning(form.date);
     setWarnings(w => { const n = { ...w }; delete n.date; return warning ? { ...n, date: warning } : n; });
-  }, [form.date, form.financialYear]);
+  }, [form.date]);
 
   const [dirty, setDirty] = useState(false);
   const [showQuickCustomer, setShowQuickCustomer] = useState(false);
@@ -371,7 +388,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const customerSearch = useRef(0);
   const searchCustomers = (text: string) => {
     const turn = ++customerSearch.current;
-    const q = text.trim();
+    // A mobile as it's written, "98290 12345", "98290-12345" or "+91 98290 12345", is asked for as stored, its 10
+    // digits (review of B-41).
+    const q = /^[\d\s()+.-]+$/.test(text.trim()) ? phoneDigits(text) : text.trim();
     if (!moreCustomers || q.length < 2) {
       setCustomerSearchState("idle");
       return;
@@ -520,14 +539,18 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // and buyer it came with; else the one its stored heads give, so a bill saved before the place was recorded keeps the
   // tax it was filed with; else the default. A firm of no known State gives none, and the server keeps the old rule.
   const parties = `${form.businessId}|${form.customerId}`;
+  // 99, the Centre's jurisdiction, is no place goods are supplied in, and the server refuses it as a sale's place
+  // (tax_rules.place_of_supply_problem): the form neither sets nor offers it, and a registered buyer of it gets none,
+  // the server going by the parties (review of D-29).
+  const placeable = (code: string) => (code === "99" ? "" : code);
   useEffect(() => {
     if (!partiesKnown) return;
     if (placeFor.current === parties && form.placeOfSupply) return;
     const own = parties === loaded.current.parties;
     let place = "";
     if (firmCode) {
-      place = (own && (loaded.current.place || placeFromHeads(loaded.current.heads, firmCode, buyerCode)))
-        || defaultPlaceOfSupply(selectedCustomer?.gst_number, buyerCode, firmCode);
+      place = placeable((own && (loaded.current.place || placeFromHeads(loaded.current.heads, firmCode, buyerCode)))
+        || defaultPlaceOfSupply(selectedCustomer?.gst_number, buyerCode, firmCode));
     }
     placeFor.current = parties;
     // Not set(): a place worked out for the firm and buyer is no change of the user's.
@@ -537,7 +560,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // The two places a sale can have, when they differ: the shop's State, for the counter, and the State the goods are
   // sent to: the one the bill is on or came with, when that isn't the shop's, else the buyer's.
   const keptPlace = parties === loaded.current.parties ? loaded.current.place : "";
-  const sentCode = [form.placeOfSupply, keptPlace].find((code) => code && code !== firmCode) || buyerCode;
+  const sentCode = placeable([form.placeOfSupply, keptPlace].find((code) => code && code !== firmCode) || buyerCode);
   const placeChoice = isSale && partiesKnown && !!firmCode && !!sentCode && sentCode !== firmCode;
   const gstBadge = (
     <span className={cn("premium-badge text-[10px]", form.isIGST ? "bg-warning/12 text-warning" : "bg-success/12 text-success")}>
@@ -572,6 +595,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   })();
 
   const [isSaving, setIsSaving] = useState(false);
+  // Which of the review's saves was pressed, for its "Saving…" (review of B-21).
+  const [savingNext, setSavingNext] = useState(false);
   // Review-before-save: the calculator, absorbed. Submit opens the sheet;
   // the actual save runs only from its Confirm button.
   const [showReview, setShowReview] = useState(false);
@@ -583,6 +608,24 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const reviewRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   useDialogFocus(showReview, reviewRef, confirmRef);
+  // After Save & next bill the cursor goes to the next bill's number (B-21), once the review has closed and handed
+  // the focus back.
+  const focusNumber = useRef(false);
+  useEffect(() => {
+    if (showReview || !focusNumber.current) return;
+    focusNumber.current = false;
+    document.getElementById("invoice-number")?.focus();
+  }, [showReview]);
+  // The suggestion then lands in that box, selected unless a number has been typed there, so a paper number typed
+  // there takes its place: typed on its end, "KGH/2026-27/23111" was saved (review of B-21). A number typed before it
+  // comes stays (B-01); a key that typed nothing, or a digit typed and erased, isn't one (round-3 review of B-21).
+  const selectNumber = useRef(false);
+  useEffect(() => {
+    if (!selectNumber.current || !form.invoiceNumber || numberTyped.current) return;
+    selectNumber.current = false;
+    const box = document.getElementById("invoice-number");
+    if (box instanceof HTMLInputElement && document.activeElement === box) box.select();
+  }, [form.invoiceNumber]);
   useEscapeKey(showReview && !isSaving, () => setShowReview(false));
   // Back with the review or a quick-add pop-up open closes it, as Back closes
   // a sheet on a phone. The Unsaved Changes dialog used to open behind the
@@ -608,12 +651,35 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     setShowReview(true);
   };
 
-  const performSave = async () => {
+  // Save & next bill (B-21), for paper bills typed in one after another: the next keeps the firm, date, type and
+  // payment; its buyer, lines and number start again, and the number box gets the server's next number, as a fresh
+  // bill's does, unless one is typed first (B-01). A desktop save landed on the list, and the next bill began empty.
+  const saveAndNext = mode === "create" && !isMobile;
+  const startNextBill = () => {
+    numberTyped.current = false;
+    placeFor.current = "";
+    loaded.current = { parties: "", place: "", heads: [] };
+    setForm((p) => ({ ...p, customerId: "", invoiceNumber: "", isIGST: false, placeOfSupply: "" }));
+    setItems([blankItem()]);
+    setSuggestAgain((n) => n + 1);
+    // An old draft offered on opening is gone with the save: its banner went on over the next bill (review of B-21).
+    setShowDraftBanner(false);
+    // A bill copied with Duplicate stayed in the history entry: a reload opened the copy again, over the next bill's
+    // draft (review of B-21). The same page, the same address; nothing is asked or reloaded.
+    if (duplicateFrom) navigate(location.pathname, { replace: true });
+    focusNumber.current = true;
+    selectNumber.current = true;
+    setShowReview(false);
+    setIsSaving(false);
+  };
+
+  const performSave = async (next = false) => {
     // Guard against rapid double-clicks creating duplicate invoices.
     // setIsSaving is reset only inside the create/update branches below
     // (since they each navigate or set their own error state).
     if (isSaving) return;
     setIsSaving(true);
+    setSavingNext(next);
     setDirty(false);
 
     const selectedBiz = effectiveBusinesses.find(b => String(b.id) === String(form.businessId));
@@ -650,14 +716,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         totalIGST,
         totalTax,
         total,
-        financialYear: form.financialYear,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
       try {
         const created = await createInvoice(newInvoice);
         clearDraft();
-        toast({ title: "Invoice Created", description: `${invoiceNumber} — ${formatMoney(total)}` });
+        toast(next ? { title: `Bill ${invoiceNumber} saved` } : { title: "Invoice Created", description: `${invoiceNumber} — ${formatMoney(total)}` });
         // Persist a notification so it's discoverable from the bell after the
         // toast dismisses — handy for audit ("did I save invoice 108 today?").
         pushNotification({
@@ -666,10 +731,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           message: `${invoiceNumber} · ${selectedCust?.name || "Customer"} · ${formatMoney(total)}`,
         });
         const navId = created?.id ? String(created.id) : newId;
-        if (isMobile) {
-          // Phone flow: land on the printable bill with the native share
-          // sheet already opening — save → WhatsApp in one motion.
-          leave(`/billing/invoice/${navId}/print?share=1`);
+        if (next) {
+          startNextBill();
+        } else if (isMobile) {
+          // Phone flow: land on the printable bill. A bill dated today opens
+          // the native share sheet at once, save → WhatsApp in one motion; a
+          // paper bill typed in later doesn't (B-22): it was pushed out too.
+          leave(`/billing/invoice/${navId}/print${form.date === todayLocal() ? "?share=1" : ""}`);
         } else {
           leave("/billing/invoice/list");
         }
@@ -711,6 +779,15 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   };
 
   if (mode === "create" && businesses.length === 0) {
+    // Not while the firms load (B-36): on a slow line "Create a Business First" showed until they came.
+    if (firmsLoading) {
+      return (
+        <div role="status" className="flex flex-col items-center justify-center min-h-[60vh] gap-4 p-8">
+          <div className="w-8 h-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+          <p className="text-sm font-medium text-muted-foreground animate-pulse">Loading businesses…</p>
+        </div>
+      );
+    }
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] gap-5 p-8">
         <div className="w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center">
@@ -762,8 +839,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
               </div>
               <div className={cn("grid gap-4", isMobile ? "grid-cols-1" : "grid-cols-2")}>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider flex items-center gap-1"><Building2 className="w-3 h-3 text-muted-foreground" /> Business<span className="text-destructive">*</span></label>
+                  <label htmlFor="invoice-business" className="text-[11px] font-semibold text-foreground uppercase tracking-wider flex items-center gap-1"><Building2 className="w-3 h-3 text-muted-foreground" /> Business<span className="text-destructive">*</span></label>
                   <SearchableSelect
+                    id="invoice-business"
+                    label="Business"
                     value={form.businessId}
                     onChange={(val) => set("businessId", val)}
                     options={effectiveBusinesses.map((b) => ({ value: String(b.id), label: b.name, sublabel: b.gst_number }))}
@@ -772,11 +851,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   {selectedBusiness && <p className="text-[10px] text-muted-foreground font-mono">{selectedBusiness.gst_number}</p>}
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider flex items-center gap-1"><User className="w-3 h-3 text-muted-foreground" /> Customer<span className="text-destructive">*</span></label>
+                  <label htmlFor="invoice-customer" className="text-[11px] font-semibold text-foreground uppercase tracking-wider flex items-center gap-1"><User className="w-3 h-3 text-muted-foreground" /> Customer<span className="text-destructive">*</span></label>
                   <SearchableSelect
+                    id="invoice-customer"
+                    label="Customer"
                     value={form.customerId}
                     onChange={(val) => set("customerId", val)}
-                    options={localCustomers.map((c) => ({ value: String(c.id), label: c.name, sublabel: c.gst_number ?? undefined }))}
+                    options={localCustomers.map((c) => ({ value: String(c.id), label: c.name, sublabel: c.gst_number ?? undefined, keywords: c.mobile_number ?? undefined }))}
                     onSearch={searchCustomers}
                     emptyText={{ idle: undefined, searching: "Searching all customers…",
                       failed: "Couldn't search all customers. Check the connection and type again." }[customerSearchState]}
@@ -788,18 +869,18 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   </div>
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Invoice Number</label>
-                  <input type="text" value={form.invoiceNumber} onChange={(e) => { numberTyped.current = e.target.value.trim() !== ""; set("invoiceNumber", e.target.value); }} className={cn("premium-input", warnings.invoiceNumber && "border-amber-500")} />
+                  <label htmlFor="invoice-number" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Invoice Number</label>
+                  <input id="invoice-number" type="text" value={form.invoiceNumber} onChange={(e) => { numberTyped.current = e.target.value.trim() !== ""; set("invoiceNumber", e.target.value); }} className={cn("premium-input", warnings.invoiceNumber && "border-amber-500")} />
                   {warnings.invoiceNumber && <p className="text-[10px] text-amber-500 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{warnings.invoiceNumber}</p>}
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Date</label>
-                  <input type="date" value={form.date} onChange={(e) => set("date", e.target.value)} className={cn("premium-input", warnings.date && "border-amber-500")} />
+                  <label htmlFor="invoice-date" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Date</label>
+                  <input id="invoice-date" type="date" value={form.date} onChange={(e) => set("date", e.target.value)} className={cn("premium-input", warnings.date && "border-amber-500")} />
                   {warnings.date && <p className="text-[10px] text-amber-500 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{warnings.date}</p>}
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Type</label>
-                  <select value={form.type} onChange={(e) => set("type", e.target.value)} className="premium-select w-full">
+                  <label htmlFor="invoice-type" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Type</label>
+                  <select id="invoice-type" value={form.type} onChange={(e) => set("type", e.target.value)} className="premium-select w-full">
                     <option value="OUTWARD">Outward (Sales)</option>
                     <option value="INWARD">Inward (Purchase)</option>
                   </select>
@@ -813,8 +894,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   </div>
                 )}
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Payment</label>
-                  <select value={form.paymentMode} onChange={(e) => set("paymentMode", e.target.value)} className="premium-select w-full">
+                  <label htmlFor="invoice-payment" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Payment</label>
+                  <select id="invoice-payment" value={form.paymentMode} onChange={(e) => set("paymentMode", e.target.value)} className="premium-select w-full">
                     <option value="">— Not recorded</option>
                     {PAYMENT_MODES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                   </select>
@@ -884,9 +965,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                       <div key={item._key} className="p-4 space-y-3">
                         <div className="flex items-center justify-between">
                           <span className="text-[11px] text-muted-foreground font-mono">#{i + 1}</span>
-                          <button type="button" onClick={() => removeItem(i)} disabled={items.length === 1} className="p-1 rounded text-muted-foreground hover:text-destructive disabled:opacity-30"><Trash2 className="w-3.5 h-3.5" /></button>
+                          <button type="button" onClick={() => removeItem(i)} disabled={items.length === 1} aria-label={`Remove line ${i + 1}`} className="p-1 rounded text-muted-foreground hover:text-destructive disabled:opacity-30"><Trash2 className="w-3.5 h-3.5" /></button>
                         </div>
                         <SearchableSelect
+                          label={`Product, line ${i + 1}`}
                           value={item.productId}
                           onChange={(val) => handleProductChange(i, val)}
                           options={localProducts.map((p) => ({ value: String(p.id), label: p.name, sublabel: p.hsn }))}
@@ -895,7 +977,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                         {/* A narrow Unit box, so Qty and Rate share the rest, padded 8 px: 1234.567 fits at 320 px (D-08). */}
                         <div className="grid grid-cols-[minmax(0,1fr)_4.5rem_minmax(0,1fr)] gap-2">
                           <div><label className="text-[10px] text-muted-foreground uppercase">Qty</label><input type="text" inputMode="decimal" aria-label={`Quantity, line ${i + 1}`} aria-invalid={!!figureProblem(item.qty)} placeholder="1" value={item.qty} onChange={(e) => typeFigure(i, "qty", e.target.value)} className={cn("premium-input h-11 w-full px-2 text-center tabular-nums", figureProblem(item.qty) && "border-destructive/60")} /></div>
-                          <div><label className="text-[10px] text-muted-foreground uppercase">Unit</label><select value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-11 w-full px-2.5 text-[11px]">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></div>
+                          <div><label className="text-[10px] text-muted-foreground uppercase">Unit</label><select aria-label={`Unit, line ${i + 1}`} value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-11 w-full px-2.5 text-[11px]">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></div>
                           <div><label className="text-[10px] text-muted-foreground uppercase">Rate (₹)</label><input type="text" inputMode="decimal" aria-label={`Rate, line ${i + 1}`} aria-invalid={!!figureProblem(item.rate)} placeholder="0.00" value={item.rate} onChange={(e) => typeFigure(i, "rate", e.target.value)} className={cn("premium-input h-11 w-full px-2 tabular-nums", figureProblem(item.rate) && "border-destructive/60")} /></div>
                         </div>
                         {/* The calculator, absorbed: the exact math, live, before saving. */}
@@ -934,14 +1016,14 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                         return (
                           <motion.tr key={item._key} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}>
                             <td className="text-muted-foreground font-mono text-[12px]">{i + 1}</td>
-                            <td><SearchableSelect value={item.productId} onChange={(val) => handleProductChange(i, val)} options={localProducts.map((p) => ({ value: String(p.id), label: p.name, sublabel: p.hsn }))} placeholder="Search Product" triggerClassName="h-9" /></td>
+                            <td><SearchableSelect label={`Product, line ${i + 1}`} value={item.productId} onChange={(val) => handleProductChange(i, val)} options={localProducts.map((p) => ({ value: String(p.id), label: p.name, sublabel: p.hsn }))} placeholder="Search Product" triggerClassName="h-9" /></td>
                             <td className={LINE_CELL_PAD["GST%"]}><span className="premium-badge bg-success/12 text-success">{gstRate}%</span></td>
                             <td className={LINE_CELL_PAD.Qty}><input type="text" inputMode="decimal" aria-label={`Quantity, line ${i + 1}`} aria-invalid={!!figureProblem(item.qty)} placeholder="1" value={item.qty} onChange={(e) => typeFigure(i, "qty", e.target.value)} className={cn("premium-input h-9 w-full px-2 text-center tabular-nums", figureProblem(item.qty) && "border-destructive/60")} /></td>
-                            <td className={LINE_CELL_PAD.Unit}><select value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-9 w-full text-[12px] px-2">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></td>
+                            <td className={LINE_CELL_PAD.Unit}><select aria-label={`Unit, line ${i + 1}`} value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-9 w-full text-[12px] px-2">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></td>
                             <td className={LINE_CELL_PAD["Rate (₹/unit)"]}><input type="text" inputMode="decimal" aria-label={`Rate, line ${i + 1}`} aria-invalid={!!figureProblem(item.rate)} placeholder="0.00" value={item.rate} onChange={(e) => typeFigure(i, "rate", e.target.value)} className={cn("premium-input h-9 w-full px-2 tabular-nums", figureProblem(item.rate) && "border-destructive/60")} /></td>
                             <td className={cn("font-bold text-foreground whitespace-nowrap", LINE_CELL_PAD.Amount)}>{formatMoney(amount)}</td>
                             <td className={cn("text-muted-foreground whitespace-nowrap text-[12px]", LINE_CELL_PAD.Tax)}>{formatMoney(tax)}</td>
-                            <td><button type="button" onClick={() => removeItem(i)} disabled={items.length === 1} className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive disabled:opacity-30"><Trash2 className="w-4 h-4" /></button></td>
+                            <td><button type="button" onClick={() => removeItem(i)} disabled={items.length === 1} aria-label={`Remove line ${i + 1}`} className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive disabled:opacity-30"><Trash2 className="w-4 h-4" /></button></td>
                           </motion.tr>
                         );
                       })}
@@ -1037,7 +1119,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       </form>
       )}
 
-      <QuickCustomerModal open={showQuickCustomer} onClose={() => setShowQuickCustomer(false)}
+      <QuickCustomerModal open={showQuickCustomer} onClose={() => setShowQuickCustomer(false)} businessIds={businesses.map((b) => b.id)}
         onCreated={(newCust) => {
           // The modal creates through its own useCustomers() instance, so this
           // form's list has never heard of the new party: selectedCustomer
@@ -1148,9 +1230,15 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
             {taxNotes.length > 0 && <div className="px-5 pt-4"><TaxWarningList warnings={taxNotes} /></div>}
 
             <div className="px-5 py-4 flex items-center gap-2">
-              <button onClick={() => setShowReview(false)} disabled={isSaving} className="premium-btn-ghost flex-1 h-11 text-[13px] disabled:opacity-50">
+              <button onClick={() => setShowReview(false)} disabled={isSaving} className={cn("premium-btn-ghost h-11 text-[13px] disabled:opacity-50", !saveAndNext && "flex-1")}>
                 Go back
               </button>
+              {saveAndNext && (
+                <button onClick={() => performSave(true)} disabled={isSaving}
+                  className="premium-btn-outline flex-1 h-11 text-[13px] !font-semibold !border-primary/50 !text-primary disabled:opacity-50 disabled:cursor-not-allowed">
+                  {isSaving && savingNext ? "Saving…" : "Save & next bill"}
+                </button>
+              )}
               <button
                 ref={confirmRef}
                 onClick={() => performSave()}
@@ -1159,7 +1247,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 disabled={isSaving}
                 className="premium-btn-primary flex-1 h-11 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <Save className="w-4 h-4" /> {isSaving ? "Saving…" : "Confirm & Save"}
+                <Save className="w-4 h-4" /> {isSaving && !savingNext ? "Saving…" : "Confirm & Save"}
               </button>
             </div>
           </div>

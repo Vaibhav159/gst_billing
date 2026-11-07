@@ -38,6 +38,8 @@ vi.mock("@react-pdf/renderer", async (importOriginal) => ({
   },
 }));
 vi.mock("qrcode", () => ({ default: { toDataURL: () => new Promise<string>(() => {}) } }));
+// The page offers New bill to those who may make bills (B-22).
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: true }) }));
 vi.mock("@/hooks/useDataStore", () => ({
   useInvoice: () => data.invoice,
   useBusinesses: () => data.businesses,

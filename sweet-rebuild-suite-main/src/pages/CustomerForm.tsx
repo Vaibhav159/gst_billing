@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
-import { indianStates, formatCurrency } from "@/utils/mockData";
+import { formatCurrency } from "@/utils/mockData";
+import { stateChoices, stateOfGstin } from "@/utils/stateOptions";
+import { gstStateName } from "@/utils/taxRules";
 import { useCustomers, useCustomer, useBusinesses, useInvoices } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
@@ -22,6 +24,7 @@ import MergeReview from "@/components/MergeReview";
 import ReachBillsDialog, { type ReachAsk } from "@/components/ReachBillsDialog";
 import { mergeAsks } from "@/utils/mergeParties";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
+import { findByName, isNameTaken, nameTakenText } from "@/utils/nameClash";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
@@ -53,7 +56,8 @@ export default function CustomerForm() {
   useEffect(() => {
     if (isEdit && existing) {
       const apiState = existing.state_name || "";
-      const matchedState = indianStates.find(s => s.toLowerCase() === apiState.toLowerCase()) || apiState;
+      // As the State box holds it, the server's spelling (D-29); one the GST list doesn't know shows as it is.
+      const matchedState = gstStateName(apiState) || apiState;
       setForm({
         name: existing.name || "",
         gst_number: existing.gst_number || "",
@@ -119,21 +123,6 @@ export default function CustomerForm() {
 
   const duplicate = !isEdit && form.gst_number.length > 5 && customers.find((c) => c.gst_number === form.gst_number);
 
-  // Complete 36-state GST code → state name map (previously only 7 states
-  // were mapped, so users in West Bengal / Bihar / Odisha etc. got no
-  // autofill from GSTIN). Mirrored from BusinessForm so the two forms
-  // stay in sync — if a new union territory gets a code, update both.
-  const gstStateMap: Record<string, string> = {
-    "01": "Jammu & Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
-    "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan",
-    "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh",
-    "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura",
-    "17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand",
-    "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
-    "27": "Maharashtra", "29": "Karnataka", "32": "Kerala", "33": "Tamil Nadu",
-    "36": "Telangana", "37": "Andhra Pradesh",
-  };
-
   const gstinState = useGstinLookup(form.gst_number);
   useEffect(() => {
     if (gstinState.status !== "done" || !gstinState.data.valid) return;
@@ -153,10 +142,8 @@ export default function CustomerForm() {
   const handleGSTChange = (val: string) => {
     const upper = val.toUpperCase();
     handleChange("gst_number", upper);
-    if (upper.length >= 2 && !form.state_name) {
-      const prefix = upper.substring(0, 2);
-      if (gstStateMap[prefix]) setForm((p) => ({ ...p, state_name: gstStateMap[prefix] }));
-    }
+    const state = !form.state_name && stateOfGstin(upper)?.value;
+    if (state) setForm((p) => ({ ...p, state_name: state }));
   };
 
   const validate = () => {
@@ -186,8 +173,8 @@ export default function CustomerForm() {
   // While the server asks whether the edit reaches the bills not yet filed that carry the old details.
   const [reachAsk, setReachAsk] = useState<ReachAsk | null>(null);
   const save = async (answer: { reach_bills?: boolean } = {}) => {
-    // Uppercase state_name for backend compatibility
-    const payload = { ...form, state_name: form.state_name ? form.state_name.toUpperCase() : "" };
+    // The State box holds the server's spelling (D-29): upper-cased, "Jammu & Kashmir" was refused.
+    const payload = form;
     try {
       if (isEdit) {
         await updateCustomer(id!, { ...payload, ...answer });
@@ -203,6 +190,16 @@ export default function CustomerForm() {
       if (err?.response?.data?.needs_choice) {
         const { bills, changes, fills } = err.response.data;
         setReachAsk({ bills: Number(bills) || 0, changes: changes || {}, fills: fills || {} });
+        return;
+      }
+      // A name already on file (B-17), said as Quick Add says it: the server's words were "name: customer with this
+      // Customer Name already exists".
+      if (isNameTaken(err)) {
+        // The very name before one of it in another case, as Quick Add asks (round-3 review of B-17).
+        const onFile = findByName(customers.filter((c) => String(c.id) !== String(id)), form.name);
+        const said = nameTakenText(onFile ?? { name: form.name.trim() }, form, false);
+        setErrors((p) => ({ ...p, name: said }));
+        toast({ title: `Save Failed ${errorTag(err)}`, description: said, variant: "destructive", duration: 12000 });
         return;
       }
       toast({ title: `Save Failed ${errorTag(err)}`, description: formatApiError(err, "Could not save customer."), variant: "destructive", duration: 12000 });
@@ -393,11 +390,8 @@ export default function CustomerForm() {
                 <FormField label="State" icon={MapPin}>
                   <select value={form.state_name} onChange={(e) => handleChange("state_name", e.target.value)} className="premium-select w-full">
                     <option value="">Select State</option>
-                    {indianStates.map((s) => <option key={s} value={s}>{s}</option>)}
-                    {/* Include the API value if it doesn't match any option */}
-                    {form.state_name && !indianStates.includes(form.state_name) && (
-                      <option value={form.state_name}>{form.state_name}</option>
-                    )}
+                    {/* With the State held, if the list hasn't it, as a choice of its own (review of D-29). */}
+                    {stateChoices(form.state_name).map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
                   </select>
                 </FormField>
 
@@ -423,7 +417,7 @@ export default function CustomerForm() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <FormField label="GST Number" icon={Hash} error={errors.gst_number}
-                  hint={form.gst_number.length >= 2 && gstStateMap[form.gst_number.substring(0, 2)] ? `State: ${gstStateMap[form.gst_number.substring(0, 2)]}` : undefined}>
+                  hint={stateOfGstin(form.gst_number) && `State: ${stateOfGstin(form.gst_number)!.label}`}>
                   <input type="text" value={form.gst_number} onChange={(e) => handleGSTChange(e.target.value)}
                     placeholder="e.g. 27AABCK5461H1ZO" maxLength={15}
                     className={cn("premium-input font-mono uppercase tracking-wider", errors.gst_number && "border-destructive/50 focus:ring-destructive/30")} />

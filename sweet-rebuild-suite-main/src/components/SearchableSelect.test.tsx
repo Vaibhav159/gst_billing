@@ -100,6 +100,44 @@ describe("a SearchableSelect", () => {
     expect(await screen.findByRole("button", { name: "Gold Coin 24K" })).toHaveFocus();
   });
 
+  it("finds an option by its keywords, which it doesn't show (B-41)", async () => {
+    const onChange = vi.fn();
+    render(<SearchableSelect value="" onChange={onChange} placeholder="Search Customer" options={[
+      { value: "5", label: "LOCAL BUYER", keywords: "9414012345" },
+      { value: "6", label: "SHREE TRADERS", sublabel: "08AABCS1429B1Z5", keywords: "9829012345" },
+    ]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Search Customer" }));
+    const search = await screen.findByPlaceholderText("Search Customer");
+    fireEvent.change(search, { target: { value: "98290" } });
+    expect(screen.getByText("SHREE TRADERS")).toBeInTheDocument();
+    expect(screen.queryByText("LOCAL BUYER")).toBeNull();
+    expect(screen.queryByText(/9829012345/)).toBeNull();
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith("6");
+  });
+
+  it("finds them by keywords typed with spaces, as mobiles are written on paper (review of B-41)", async () => {
+    render(<SearchableSelect value="" onChange={() => {}} placeholder="Search Customer" options={[
+      { value: "5", label: "LOCAL BUYER", keywords: "9414012345" },
+      { value: "6", label: "SHREE TRADERS", keywords: "9829012345" },
+    ]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Search Customer" }));
+    fireEvent.change(await screen.findByPlaceholderText("Search Customer"), { target: { value: "98290 12345" } });
+    expect(screen.getByText("SHREE TRADERS")).toBeInTheDocument();
+    expect(screen.queryByText("LOCAL BUYER")).toBeNull();
+  });
+
+  it.each(["98290-12345", "+91 98290 12345"])("finds them by a mobile written %s (review of B-41)", async (written) => {
+    render(<SearchableSelect value="" onChange={() => {}} placeholder="Search Customer" options={[
+      { value: "5", label: "LOCAL BUYER", keywords: "9414012345" },
+      { value: "6", label: "SHREE TRADERS", keywords: "9829012345" },
+    ]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Search Customer" }));
+    fireEvent.change(await screen.findByPlaceholderText("Search Customer"), { target: { value: written } });
+    expect(screen.getByText("SHREE TRADERS")).toBeInTheDocument();
+    expect(screen.queryByText("LOCAL BUYER")).toBeNull();
+  });
+
   it("puts the focus back on itself when Escape closes it", async () => {
     render(<Picker />);
     const search = await openAndType("go");

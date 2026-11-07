@@ -17,7 +17,9 @@ interface QuickProductModalProps {
 
 export default function QuickProductModal({ open, onClose, onCreated }: QuickProductModalProps) {
   const { toast } = useToast();
-  const { create: createProduct } = useProducts();
+  // Only to create: the list is never shown, and loaded 1,000 products with the form (B-24); onCreated hands the
+  // form the new one.
+  const { create: createProduct } = useProducts(undefined, undefined, false);
   const [form, setForm] = useState({ name: "", hsn: "", gstRate: "3", description: "" });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);

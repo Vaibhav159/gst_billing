@@ -11,8 +11,11 @@ import InvoicePrintTally from "./InvoicePrintTally";
 // Rendering a real PDF is slow, so pdf() stands in: each document becomes a blob that remembers the copies it asked
 // for. TallyInvoicePDF's own test checks the pages those copies make, and the .render test runs the real renderer.
 // The data hooks hold what they fetched in state, so their stand-ins hand back the same objects on every render.
-const { copiesOf, data } = vi.hoisted(() => ({
+const { copiesOf, data, phone, perm } = vi.hoisted(() => ({
   copiesOf: new WeakMap<Blob, unknown>(),
+  phone: { on: false },
+  // canCreate: may make bills (an editor's or an admin's right).
+  perm: { canCreate: true },
   data: {
     invoice: { item: {} as Record<string, unknown>, isLoading: false },
     businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }], isLoading: false },
@@ -31,6 +34,8 @@ vi.mock("@react-pdf/renderer", async (importOriginal) => ({
   }),
 }));
 vi.mock("qrcode", () => ({ default: { toDataURL: () => new Promise<string>(() => {}) } }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => perm }));
 vi.mock("@/hooks/useDataStore", () => ({
   useInvoice: () => data.invoice,
   useBusinesses: () => data.businesses,
@@ -42,15 +47,18 @@ const bill = (type: string) => ({
   id: "9", invoiceNumber: "31", invoice_date: "2026-10-12", type, businessId: "1", customerId: "5", total: 143149, items: [],
 });
 
-// Which copies each object URL holds, what Print opened, and what the download link (PDF, WhatsApp, Share) saved.
+// Which copies each object URL holds, what Print opened, what the download link (PDF, WhatsApp, Share) saved, and
+// every address opened.
 const urls = new Map<string, unknown>();
 let printed: unknown[] = [];
 let sent: unknown[] = [];
+let opened: string[] = [];
 
 beforeEach(() => {
   urls.clear();
   printed = [];
   sent = [];
+  opened = [];
   data.invoice = { item: bill("OUTWARD"), isLoading: false };
   URL.createObjectURL = vi.fn((blob: Blob) => {
     const url = `blob:${urls.size + 1}`;
@@ -59,6 +67,7 @@ beforeEach(() => {
   });
   URL.revokeObjectURL = vi.fn();
   vi.spyOn(window, "open").mockImplementation((url?: string | URL) => {
+    opened.push(String(url));
     if (String(url).startsWith("blob:")) printed.push(urls.get(String(url)));
     return { addEventListener: vi.fn() } as unknown as Window;
   });
@@ -143,5 +152,89 @@ describe("InvoicePrintTally's copies", () => {
     data.invoice = { item: bill("INWARD"), isLoading: false };
     await renderPrint();
     expect(screen.queryByLabelText("Print copy")).toBeNull();
+  });
+});
+
+describe("the print page on a phone (B-22)", () => {
+  // A back-dated paper bill lands here with no share sheet (B-22, part 1), and the next bill was 3-4 taps away.
+  afterEach(() => { phone.on = false; perm.canCreate = true; });
+  const renderWithNewBill = () => render(
+    <MemoryRouter initialEntries={["/billing/invoice/9/print"]}>
+      <Routes>
+        <Route path="/billing/invoice/:id/print" element={<InvoicePrintTally />} />
+        <Route path="/billing/invoice/add" element={<p>NEW BILL</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  it("has + New bill, in gold, beside PDF, Print and Share, opening a new bill", async () => {
+    phone.on = true;
+    renderWithNewBill();
+    const next = await screen.findByRole("link", { name: "New bill" });
+    expect(next).toHaveClass("premium-btn-primary");
+    expect(next.parentElement).toContainElement(screen.getByRole("button", { name: /PDF/ }));
+    expect(next.parentElement).toContainElement(screen.getByRole("button", { name: /Print/ }));
+    fireEvent.click(next);
+    expect(await screen.findByText("NEW BILL")).toBeInTheDocument();
+  });
+
+  it("hasn't it for one who can't make bills, nor on a desktop", async () => {
+    phone.on = true;
+    perm.canCreate = false;
+    const { unmount } = renderWithNewBill();
+    await screen.findByRole("button", { name: /PDF/ });
+    expect(screen.queryByRole("link", { name: "New bill" })).toBeNull();
+    unmount();
+    phone.on = false;
+    perm.canCreate = true;
+    await renderPrint();
+    expect(screen.queryByRole("link", { name: "New bill" })).toBeNull();
+  });
+
+  // From the round-3 review of B-22: the row a phone has of its own (board 6), where no test pressed a button.
+  const phoneRow = async () => (await screen.findByRole("button", { name: "PDF" })).parentElement!;
+
+  it("names each button by its word, the + left out, in the board's order, with no icon", async () => {
+    phone.on = true;
+    renderWithNewBill();
+    const buttons = [...(await phoneRow()).children];
+    expect(buttons).toHaveLength(5);
+    ["PDF", "Print", "Share", "WhatsApp", "New bill"].forEach((name, i) => expect(buttons[i]).toHaveAccessibleName(name));
+    expect(screen.getByRole("link", { name: "New bill" })).toHaveAttribute("href", "/billing/invoice/add");
+    for (const button of buttons) expect(button.querySelector("svg")).toBeNull();
+  });
+
+  it("does what each does on a desktop: PDF saves the Original, Print the copies picked, Share shares, WhatsApp opens the buyer's chat", async () => {
+    phone.on = true;
+    const share = vi.fn((_data: { files: File[] }) => Promise.resolve());
+    Object.defineProperty(navigator, "share", { configurable: true, value: share });
+    try {
+      renderWithNewBill();
+      await phoneRow();
+      fireEvent.change(screen.getByLabelText("Print copy"), { target: { value: "all" } });
+      await waitFor(() => expect(screen.getByRole("button", { name: "Print" })).toBeEnabled());
+      await waitFor(() => expect(screen.getByRole("button", { name: "PDF" })).toBeEnabled());
+      click("PDF");
+      expect(sent).toEqual([["original"]]);
+      click("Print");
+      expect(printed).toEqual([ALL_THREE]);
+      click("Share");
+      await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+      expect(await text(share.mock.calls[0][0].files[0])).toBe("%PDF original");
+      click("WhatsApp");
+      expect(opened).toContainEqual(expect.stringMatching(/^https:\/\/wa\.me\/919829012345\?text=/));
+      expect(sent).toEqual([["original"], ["original"]]);
+    } finally {
+      delete (navigator as unknown as { share?: unknown }).share;
+    }
+  });
+
+  it("keeps the other four for one who can't make bills", async () => {
+    phone.on = true;
+    perm.canCreate = false;
+    renderWithNewBill();
+    const buttons = [...(await phoneRow()).children];
+    expect(buttons).toHaveLength(4);
+    ["PDF", "Print", "Share", "WhatsApp"].forEach((name, i) => expect(buttons[i]).toHaveAccessibleName(name));
   });
 });

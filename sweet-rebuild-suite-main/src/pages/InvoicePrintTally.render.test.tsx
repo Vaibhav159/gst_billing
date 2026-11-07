@@ -44,6 +44,8 @@ vi.mock("@/hooks/useDataStore", () => ({
 }));
 // jsdom has no canvas for the QR code; a bill without one prints the same.
 vi.mock("qrcode", () => ({ default: { toDataURL: () => new Promise<string>(() => {}) } }));
+// The page offers New bill to those who may make bills (B-22).
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: true }) }));
 
 let made = 0;
 beforeEach(() => {
