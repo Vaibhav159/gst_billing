@@ -108,3 +108,17 @@ describe("a SearchableSelect", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Search Product" })).toHaveFocus());
   });
 });
+
+// The bill form's line picker is as tall as the line's Qty, Unit and Rate boxes (review of B-06, M6): a class for the
+// box itself, as className sizes the picker's wrapper.
+describe("a SearchableSelect's box", () => {
+  it("takes a class of its own, and keeps its look without one", () => {
+    const { rerender } = render(<SearchableSelect value="" onChange={() => {}} options={OPTIONS} placeholder="Search Product" triggerClassName="h-9" />);
+    const box = screen.getByRole("button", { name: "Search Product" });
+    expect(box).toHaveClass("premium-select", "h-9");
+    // The box's class, not its wrapper's: the dropdown is placed against the wrapper (second review).
+    expect(box.parentElement).not.toHaveClass("h-9");
+    rerender(<SearchableSelect value="" onChange={() => {}} options={OPTIONS} placeholder="Search Product" />);
+    expect(screen.getByRole("button", { name: "Search Product" })).not.toHaveClass("h-9");
+  });
+});

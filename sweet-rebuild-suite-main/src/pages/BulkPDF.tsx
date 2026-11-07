@@ -303,10 +303,11 @@ export default function BulkPDF() {
       </div>
 
       {/* Filter row — horizontal grid that wraps. Previously 6 stacked
-          form rows in a sidebar card; now ~2 rows on desktop, all
-          one-click access. */}
+          form rows in a sidebar card; now one row from 1280 px and two
+          full rows from 1024, all one-click access: seven cells in one
+          row at 1024 cut the selects' labels ("All businesse", D-08). */}
       <div className="elevated-card rounded-2xl p-4">
-        <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
           <div>
             <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1 mb-1"><Calendar className="w-3 h-3" /> Month</label>
             <select value={month} onChange={(e) => setMonth(e.target.value)} className="premium-select w-full text-[12px]">
@@ -335,7 +336,9 @@ export default function BulkPDF() {
               <option value="INWARD">Inward (Purchases)</option>
             </select>
           </div>
-          <div>
+          {/* Two cells at every width, a phone's whole row: in one, From and To had 49 px of text each at 1280 and 29 on a
+              phone (D-08). */}
+          <div className="col-span-2">
             <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1 mb-1"><FileText className="w-3 h-3" /> Invoice # range</label>
             <div className="flex items-center gap-1.5">
               <input type="number" value={invoiceFrom} onChange={(e) => setInvoiceFrom(e.target.value)} placeholder="From" className="premium-input w-full text-[12px]" min="1" />
@@ -343,7 +346,8 @@ export default function BulkPDF() {
               <input type="number" value={invoiceTo} onChange={(e) => setInvoiceTo(e.target.value)} placeholder="To" className="premium-input w-full text-[12px]" min="1" />
             </div>
           </div>
-          <div>
+          {/* The rest of its row below xl, so no row is left part-filled. */}
+          <div className="col-span-2 sm:col-span-3 lg:col-span-2 xl:col-span-1">
             <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1 mb-1"><Search className="w-3 h-3" /> Find</label>
             <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="# or customer…" className="premium-input w-full text-[12px]" />
           </div>

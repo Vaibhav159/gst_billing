@@ -213,6 +213,18 @@ describe("the credit on the GST portal when the firm started (C-06)", () => {
     expect(screen.getByRole("heading", { name: "ITC reversed, not yet reclaimed (ECRRS)" })).toBeInTheDocument();
     expect(screen.getByText(/Never counted as credit you can use/)).toBeInTheDocument();
   });
+
+  // Three in a row left a phone 49 px of text for 1234567.89 (D-08); jsdom has no layout, so this checks the classes.
+  it("puts the three boxes one under another on a phone, and both rows of them three in a row from sm up (D-08)", async () => {
+    answer(summary(zero, zero, zero));
+    const form = await openLedger();
+    const ecrrs = await screen.findByRole("region", { name: "ECRRS opening balance" });
+    for (const box of [within(form).getByLabelText("CGST"), within(ecrrs).getByLabelText("CGST")]) {
+      const row = box.closest(".grid") as HTMLElement;
+      expect(row).toHaveClass("grid-cols-1", "sm:grid-cols-3");
+      expect(row).not.toHaveClass("grid-cols-3");
+    }
+  });
 });
 
 describe("the monthly tax trend (C-13)", () => {

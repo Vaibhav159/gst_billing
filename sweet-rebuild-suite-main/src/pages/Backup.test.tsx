@@ -137,3 +137,15 @@ describe("Backup's restore question (the scoped re-check's RR-7)", () => {
     }
   });
 });
+
+// With their 11 px text (D-07) the dates fit from 1280 px, but at 1024 the 16 px padding cut "11/07/2026" to
+// "11/07/202" (review of D-08, M5). jsdom has no layout, so this checks the boxes' padding.
+describe("Backup's date range (D-08)", () => {
+  it("pads both date boxes 8 px", async () => {
+    get.mockImplementation(async (url: string) => answer(url));
+    renderPage();
+    const dates = [...document.querySelectorAll<HTMLInputElement>('input[type="date"]')];
+    expect(dates).toHaveLength(2);
+    for (const box of dates) expect(box).toHaveClass("px-2", "text-[11px]");
+  });
+});

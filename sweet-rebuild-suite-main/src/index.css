@@ -393,6 +393,43 @@
   ::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground)); }
 }
 
+/* Text boxes and selects: a default each box's own classes can change.
+   Tailwind writes components before its utilities, so a box's pl-10, h-9 or
+   text-[12px] wins. In @layer utilities these came after them and won (D-07):
+   search icons covered the first letters and size classes did nothing. */
+@layer components {
+  .premium-input {
+    @apply w-full h-10 px-4 rounded-xl border border-border bg-input/50 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary/50 transition-all;
+  }
+
+  /* Hide number input spinners */
+  .premium-input[type="number"]::-webkit-inner-spin-button,
+  .premium-input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  .premium-input[type="number"] {
+    -moz-appearance: textfield;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .premium-select {
+    /* No backdrop-blur here: the background below is opaque (blur would be
+       invisible), and backdrop-filter layers make WKWebView skip text
+       repaints — selected labels froze on iOS. */
+    @apply h-10 px-4 rounded-xl border border-border bg-input/50 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary/50 transition-all;
+  }
+
+  /* Pearl's boxes, for contrast: its page colour and a darker border. The theme sits in :where(), which adds no
+     specificity, so in Pearl too a box's own classes win (review of D-07). A focused box takes the :focus border
+     above, which outranks this one. */
+  :where([data-theme="pearl"]) .premium-input,
+  :where([data-theme="pearl"]) .premium-select {
+    background: hsl(var(--background));
+    border-color: hsl(250 12% 82%);
+  }
+}
+
 /* Premium Glass Utilities */
 @layer utilities {
   .glass-panel {
@@ -456,28 +493,6 @@
   .stat-card:hover {
     transform: translateY(-2px);
     box-shadow: var(--elevated-shadow), 0 8px 32px -8px hsl(var(--primary) / 0.15);
-  }
-
-  .premium-input {
-    @apply w-full h-10 px-4 rounded-xl border border-border bg-input/50 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary/50 transition-all;
-  }
-
-  /* Hide number input spinners */
-  .premium-input[type="number"]::-webkit-inner-spin-button,
-  .premium-input[type="number"]::-webkit-outer-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-  }
-  .premium-input[type="number"] {
-    -moz-appearance: textfield;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .premium-select {
-    /* No backdrop-blur here: the background below is opaque (blur would be
-       invisible), and backdrop-filter layers make WKWebView skip text
-       repaints — selected labels froze on iOS. */
-    @apply h-10 px-4 rounded-xl border border-border bg-input/50 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary/50 transition-all;
   }
 
   .premium-btn-primary {
@@ -574,13 +589,6 @@
   }
   .glass-nav {
     box-shadow: 0 2px 16px -2px rgba(0,0,0,0.1);
-  }
-  .premium-input, .premium-select {
-    background: hsl(var(--background));
-    border-color: hsl(250 12% 82%);
-  }
-  .premium-input:focus, .premium-select:focus {
-    border-color: hsl(var(--primary) / 0.5);
   }
 }
 
