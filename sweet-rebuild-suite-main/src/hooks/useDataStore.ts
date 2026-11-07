@@ -360,7 +360,8 @@ export async function fetchAllInvoices(filters?: InvoiceFilters, opts: { withIte
   return rows.map(mapDjangoInvoice);
 }
 
-export function useInvoices(filters?: InvoiceFilters, enabled = true) {
+// pageSize: how many the first page holds. A page showing five asks for few (B-24): the bill page read 50 to show 5.
+export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize = 50) {
   const [items, setItems] = useState<Invoice[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -377,8 +378,7 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
     setError(null);
     try {
       const params = buildInvoiceParams(filters || {});
-      // Increase page size to get more results
-      params.set("page_size", "50");
+      params.set("page_size", String(pageSize));
 
       const qs = params.toString();
       const url = `invoices/${qs ? `?${qs}` : ""}`;
@@ -395,7 +395,7 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
       setIsLoading(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterKey, enabled]);
+  }, [filterKey, enabled, pageSize]);
 
   const loadMore = useCallback(async () => {
     if (!nextUrl || isLoadingMore) return;

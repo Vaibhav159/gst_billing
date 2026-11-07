@@ -60,16 +60,11 @@ export function itcCutoff(date: string): string {
 
 /**
  * The invoice form's warning for a date, or "" (M20). Compares calendar dates
- * as strings: the form parsed "2027-03-31" as UTC midnight (05:30 in IST) and
- * compared it with an FY end at local midnight, so 31 March, the busiest day
- * of the year, came out "outside the FY", and today before 05:30 "in the
- * future". `fy` is "2026-27"; `today` is todayLocal().
+ * as strings: the form parsed "2027-03-31" as UTC midnight (05:30 in IST), so
+ * today before 05:30 came out "in the future". A date in an earlier FY gets no
+ * warning (B-30): paper bills are typed in later, and the form checked every
+ * date against today's FY, as the API sends none. `today` is todayLocal().
  */
-export function invoiceDateWarning(date: string, fy: string, today: string = todayLocal()): string {
-  const startYear = parseInt(fy.split("-")[0], 10);
-  if (startYear) {
-    const { start, end } = fyBounds(startYear);
-    if (date < start || date > end) return `Date is outside FY ${fy}`;
-  }
+export function invoiceDateWarning(date: string, today: string = todayLocal()): string {
   return date > today ? "Date is in the future" : "";
 }

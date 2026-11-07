@@ -2,6 +2,7 @@ import { useParams, Link, useSearchParams } from "react-router-dom";
 import { useInvoice, useBusinesses, useCustomer } from "@/hooks/useDataStore";
 import { ArrowLeft, Download, Loader2, Printer, Share2, MessageCircle } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { usePermission } from "@/hooks/usePermission";
 import { cn } from "@/utils/utils";
 import { pdf, type DocumentProps } from "@react-pdf/renderer";
 import TallyInvoicePDF from "@/components/TallyInvoicePDF";
@@ -27,6 +28,7 @@ const COPY_CHOICES: Array<{ value: CopyChoice; label: string; short: string }> =
 export default function InvoicePrintTally() {
   const { id } = useParams<{ id: string }>();
   const isMobile = useIsMobile();
+  const { canCreate } = usePermission();
   // ?share=1 — arriving straight from "Confirm & Save" on the phone. All three
   // "Share PDF" buttons navigate to /print?share=1, but /print serves THIS
   // page, which never read the param; the auto-share lived on the classic print
@@ -151,6 +153,39 @@ export default function InvoicePrintTally() {
     );
   };
   const { blob, loading } = originalPdf;
+  const printBill = () => {
+    if (!printPdf.blob) return;
+    const url = URL.createObjectURL(printPdf.blob);
+    const printWindow = window.open(url);
+    if (printWindow) {
+      printWindow.addEventListener("load", () => {
+        printWindow.print();
+      });
+    }
+  };
+  const sendWhatsApp = async () => {
+    if (!blob) return;
+    handleDownload(blob);
+    const phone = whatsappNumber(customer?.mobile_number);
+    const msg = encodeURIComponent(`Invoice ${inv.invoiceNumber} - ₹${inv.total.toLocaleString("en-IN")} — Please find the PDF attached.`);
+    const waUrl = phone ? `https://wa.me/${phone}?text=${msg}` : `https://wa.me/?text=${msg}`;
+    window.open(waUrl, "_blank");
+    toast({ title: "PDF downloaded", description: "Attach the PDF in WhatsApp" });
+  };
+  const share = async () => {
+    if (!blob) return;
+    try {
+      const file = new File([blob], fileName, { type: "application/pdf" });
+      if (navigator.share) {
+        await navigator.share({ files: [file], title: inv.invoiceNumber });
+      } else {
+        handleDownload(blob);
+      }
+    } catch { handleDownload(blob); }
+  };
+  // A phone's action buttons as board 6 draws them: 44 px tall, 12 px words, in a row (review of B-22). The `!`s: the
+  // .premium-btn-* sizes sit in @layer utilities, after the plain size classes.
+  const PHONE_BUTTON = "flex-1 whitespace-nowrap !h-11 !px-2 !gap-1 !text-[12px] !rounded-xl";
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
@@ -168,83 +203,41 @@ export default function InvoicePrintTally() {
               title={inv.invoiceNumber}
               onDone={() => setSearchParams({}, { replace: true })}
             />
-            <button
-              onClick={() => {
-                if (!printPdf.blob) return;
-                const url = URL.createObjectURL(printPdf.blob);
-                const printWindow = window.open(url);
-                if (printWindow) {
-                  printWindow.addEventListener("load", () => {
-                    printWindow.print();
-                  });
-                }
-              }}
-              className={cn("premium-btn-primary", isMobile ? "text-[11px] h-8 px-3" : "text-[13px]")}
-              disabled={printPdf.loading || downloading}
-            >
-              <Printer className="w-4 h-4" /> Print
-            </button>
-            <button
-              onClick={() => handleDownload(blob)}
-              className={cn("premium-btn-ghost", isMobile ? "text-[11px] h-8 px-3" : "text-[13px]")}
-              disabled={loading || downloading}
-            >
-              <Download className="w-4 h-4" /> PDF
-            </button>
-            <button
-              onClick={async () => {
-                if (!blob) return;
-                handleDownload(blob);
-                const phone = whatsappNumber(customer?.mobile_number);
-                const msg = encodeURIComponent(`Invoice ${inv.invoiceNumber} - ₹${inv.total.toLocaleString("en-IN")} — Please find the PDF attached.`);
-                const waUrl = phone ? `https://wa.me/${phone}?text=${msg}` : `https://wa.me/?text=${msg}`;
-                window.open(waUrl, "_blank");
-                toast({ title: "PDF downloaded", description: "Attach the PDF in WhatsApp" });
-              }}
-              className={cn("premium-btn-outline border-success/30 text-success", isMobile ? "text-[11px] h-8 px-3" : "text-[13px]")}
-              disabled={loading || downloading}
-            >
-              <MessageCircle className="w-4 h-4" /> {!isMobile && "WhatsApp"}
-            </button>
-            {isMobile ? (
-              <button
-                onClick={async () => {
-                  if (!blob) return;
-                  try {
-                    const file = new File([blob], fileName, { type: "application/pdf" });
-                    if (navigator.share) {
-                      await navigator.share({ files: [file], title: inv.invoiceNumber });
-                    } else {
-                      handleDownload(blob);
-                    }
-                  } catch { handleDownload(blob); }
-                }}
-                className={cn("premium-btn-outline border-border text-muted-foreground", "text-[11px] h-8 px-2.5")}
-                disabled={loading || downloading}
-              >
-                <Share2 className="w-4 h-4" />
-              </button>
-            ) : (
-              <button
-                onClick={async () => {
-                  if (!blob) return;
-                  try {
-                    const file = new File([blob], fileName, { type: "application/pdf" });
-                    if (navigator.share) {
-                      await navigator.share({ files: [file], title: inv.invoiceNumber });
-                    } else {
-                      handleDownload(blob);
-                    }
-                  } catch { handleDownload(blob); }
-                }}
-                className="premium-btn-ghost text-[13px]"
-                disabled={loading || downloading}
-              >
-                <Share2 className="w-4 h-4" /> Share
-              </button>
+            {!isMobile && (
+              <>
+                <button onClick={printBill} className="premium-btn-primary text-[13px]" disabled={printPdf.loading || downloading}>
+                  <Printer className="w-4 h-4" /> Print
+                </button>
+                <button onClick={() => handleDownload(blob)} className="premium-btn-ghost text-[13px]" disabled={loading || downloading}>
+                  <Download className="w-4 h-4" /> PDF
+                </button>
+                <button onClick={sendWhatsApp} className="premium-btn-outline border-success/30 text-success text-[13px]" disabled={loading || downloading}>
+                  <MessageCircle className="w-4 h-4" /> WhatsApp
+                </button>
+                <button onClick={share} className="premium-btn-ghost text-[13px]" disabled={loading || downloading}>
+                  <Share2 className="w-4 h-4" /> Share
+                </button>
+              </>
             )}
           </div>
         </div>
+        {/* On a phone the actions have a row of their own under the title, as board 6 draws it: Print outlined, only
+            "+ New bill" gold, WhatsApp kept (review of B-22). They take a second line only where they can't fit. */}
+        {isMobile && (
+          <div className="flex flex-wrap gap-1.5 px-4 pb-3">
+            <button onClick={() => handleDownload(blob)} className={cn("premium-btn-outline", PHONE_BUTTON)} disabled={loading || downloading}>PDF</button>
+            <button onClick={printBill} className={cn("premium-btn-outline", PHONE_BUTTON)} disabled={printPdf.loading || downloading}>Print</button>
+            <button onClick={share} className={cn("premium-btn-outline", PHONE_BUTTON)} disabled={loading || downloading}>Share</button>
+            <button onClick={sendWhatsApp} className={cn("premium-btn-outline !border-success/30 !text-success", PHONE_BUTTON)} disabled={loading || downloading}>WhatsApp</button>
+            {/* The next bill from here (B-22): a paper bill typed in later lands here with no share sheet, and the next
+                bill was 3-4 taps away. */}
+            {canCreate && (
+              <Link to="/billing/invoice/add" className={cn("premium-btn-primary", PHONE_BUTTON)}>
+                <span aria-hidden="true">+</span> New bill
+              </Link>
+            )}
+          </div>
+        )}
         {/* The picker has a row of its own under the buttons at every width: beside them, it pushed Share off a tablet. */}
         {picker && (
           <div className={cn("flex items-center gap-3 border-t border-border/60 text-[11px] text-muted-foreground", isMobile ? "px-4 py-2" : "px-8 py-2")}>

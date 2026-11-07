@@ -43,9 +43,10 @@ export default function InvoiceDetail() {
   const [showEway, setShowEway] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const { canDelete } = usePermission();
+  const { canDelete, canCreate } = usePermission();
   const { item: inv, isLoading, candidates, refetch: refetchInvoice } = useInvoice(slug, bizSlug, fy);
-  const { items: invoices, remove: removeInvoice } = useInvoices(inv ? { customerId: inv.customerId } : undefined, !!inv);
+  // Six of the buyer's bills, for the five others listed below: one may be this bill (B-24). It read 50.
+  const { items: invoices, remove: removeInvoice } = useInvoices(inv ? { customerId: inv.customerId } : undefined, !!inv, 6);
   const { item: biz } = useBusiness(inv?.businessId);
   const { item: customer } = useCustomer(inv?.customerId);
 
@@ -286,7 +287,14 @@ export default function InvoiceDetail() {
     }
   };
   // ⋯ holds Delete, so only those who may delete (admins) get it.
-  const moreMenu = (className: string) => canDelete && (
+  const duplicate = () => {
+    navigate("/billing/invoice/add", { state: { duplicateFrom: inv } });
+    toast({ title: "Duplicating", description: `Creating copy of ${inv.invoiceNumber}` });
+  };
+  // On a phone the ⋯ menu also starts the next bill, or a copy of this one (B-22): the next bill was 3-4 taps away.
+  // The desktop header has both as buttons.
+  const phoneNew = isMobile && canCreate;
+  const moreMenu = (className: string) => (canDelete || phoneNew) && (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button type="button" aria-label="More actions" title="More actions" className={className}>
@@ -294,9 +302,17 @@ export default function InvoiceDetail() {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-44">
-        <DropdownMenuItem onClick={() => setConfirmDelete(true)} className="text-destructive focus:text-destructive">
-          <Trash2 className="w-4 h-4 mr-2" /> Delete invoice
-        </DropdownMenuItem>
+        {phoneNew && (
+          <>
+            <DropdownMenuItem onClick={() => navigate("/billing/invoice/add")}><Plus className="w-4 h-4 mr-2" /> New bill</DropdownMenuItem>
+            <DropdownMenuItem onClick={duplicate}><Copy className="w-4 h-4 mr-2" /> Duplicate</DropdownMenuItem>
+          </>
+        )}
+        {canDelete && (
+          <DropdownMenuItem onClick={() => setConfirmDelete(true)} className="text-destructive focus:text-destructive">
+            <Trash2 className="w-4 h-4 mr-2" /> Delete invoice
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -337,7 +353,7 @@ export default function InvoiceDetail() {
               {linkCopied ? <Check className="w-4 h-4 text-success" /> : <LinkIcon className="w-4 h-4" />} {linkCopied ? "Copied" : "Copy link"}
             </button>
             <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline text-[13px] border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>
-            <button onClick={() => { navigate("/billing/invoice/add", { state: { duplicateFrom: inv } }); toast({ title: "Duplicating", description: `Creating copy of ${inv.invoiceNumber}` }); }} className="premium-btn-ghost text-[13px]"><Copy className="w-4 h-4" /> Duplicate</button>
+            <button onClick={duplicate} className="premium-btn-ghost text-[13px]"><Copy className="w-4 h-4" /> Duplicate</button>
             <button onClick={() => setShowEway(!showEway)} className="premium-btn-ghost text-[13px]"><Truck className="w-4 h-4" /> E-way Bill</button>
             <Link to={printUrl} className="premium-btn-primary text-[13px] bg-success"><Printer className="w-4 h-4" /> View Bill</Link>
             <Link to="/billing/invoice/add" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> New</Link>
