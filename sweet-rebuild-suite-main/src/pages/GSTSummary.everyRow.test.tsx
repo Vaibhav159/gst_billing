@@ -115,7 +115,7 @@ describe("every row the phone reorders (C-27, review m6)", () => {
   });
 
   it("is its desktop row permuted as the heads are: the purchases tab (review, m9)", async () => {
-    const tables = ["GSTR-2B — Inward Supply Matching"];
+    const tables = ["Purchase register"];
     const desk = await grab(false, "/billing/gst-summary?tab=gstr2b", "JAIPUR BULLION", tables);
     const ph = await grab(true, "/billing/gst-summary?tab=gstr2b", "JAIPUR BULLION", tables);
     expect(ph[tables[0]].heads).toEqual(["Invoice #", "Total", "Date", "Supplier", "GSTIN", "Taxable", "Tax"]);

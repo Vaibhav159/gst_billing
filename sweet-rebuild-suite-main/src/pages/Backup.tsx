@@ -18,6 +18,7 @@ import { downloadReportExcel } from "@/utils/generateReportExcel";
 import { everyCustomer } from "@/utils/everyCustomer";
 import api from "@/utils/api";
 import { todayLocal } from "@/utils/localDate";
+import { narrowPeriod } from "@/utils/periodName";
 import { usePermission } from "@/hooks/usePermission";
 
 const LAST_BACKUP_KEY = "gst_last_backup";
@@ -146,7 +147,9 @@ export default function Backup() {
       const includeSplit = (() => { try { return localStorage.getItem("gst_export_split_pref") === "1"; } catch { return false; } })();
       // Every buyer named, past the first 1,000 too (review of G6).
       const everyone = await everyCustomer(customers, !!moreCustomers);
-      downloadReportExcel({ invoices: fullInvoices, businesses, customers: everyone }, `gst-backup-${todayLocal()}.xlsx`, { includePayment: includeSplit });
+      // Its Summary names the firm and the period picked (C-39).
+      const period = narrowPeriod({ startDate: fyStartDate, endDate: fyEndDate }) ?? undefined;
+      downloadReportExcel({ invoices: fullInvoices, businesses, customers: everyone, firm: bizName || null, period }, `gst-backup-${todayLocal()}.xlsx`, { includePayment: includeSplit });
       toast({ title: "Excel Downloaded", description: `${scopeLabel} · ${fullInvoices.length.toLocaleString("en-IN")} invoices exported.` });
     } catch (err) {
       logger.error("Excel export failed", err);

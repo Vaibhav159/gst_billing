@@ -177,6 +177,44 @@ describe("TallyInvoicePDF's amounts (B-28)", () => {
   });
 });
 
+describe("TallyInvoicePDF's CGST and SGST rates (B-11)", () => {
+  // A diamond at the 0.25% slab and a cut stone at 1.5%, sold in Rajasthan: CGST and SGST at 0.125% and 0.75% each.
+  const intra = {
+    ...props,
+    invoice: {
+      ...props.invoice,
+      items: [
+        { productId: "line:1", productName: "Diamond", hsn: "710239", qty: 1.641, unit: "ct", rate: 50000, amount: 82255.13, gstRate: 0.25, cgst: 102.57, sgst: 102.56, igst: 0 },
+        { productId: "line:2", productName: "Cut Stone", hsn: "710391", qty: 10, unit: "ct", rate: 1000, amount: 10150, gstRate: 1.5, cgst: 75, sgst: 75, igst: 0 },
+      ],
+      totalCGST: 177.57, totalSGST: 177.56, totalIGST: 0, roundedOff: -0.13, total: 92405,
+    },
+    customer: { ...props.customer, gst_number: "08AAACK1234A1Z5", state_name: "RAJASTHAN" },
+  } as Props;
+
+  it("prints 0.125% and 0.75% whole, each on one line, never hyphenated", async () => {
+    const text = pageTexts(await render(intra))[0];
+    expect(text).toContain("CGST");
+    expect(text.match(/0\.(125|75)-?%/g)).toEqual(["0.125%", "0.125%", "0.75%", "0.75%"]);
+  });
+});
+
+describe("TallyInvoicePDF's payment mode (B-29)", () => {
+  const paidBy = (paymentMode: string) =>
+    render({ ...props, invoice: { ...props.invoice, paymentMode } } as Props).then((pdf) => pageTexts(pdf)[0]);
+
+  it("prints the bill's payment mode in Mode/Terms of Payment, named as the bill form and the Excel name it", async () => {
+    expect(await paidBy("cash")).toContain("Mode/Terms of PaymentCashReference No.");
+    expect(await paidBy("bank")).toContain("Mode/Terms of PaymentBankReference No.");
+    expect(await paidBy("credit")).toContain("Mode/Terms of PaymentCreditReference No.");
+    expect(await paidBy("mixed")).toContain("Mode/Terms of PaymentMixedReference No.");
+  });
+
+  it("leaves the box blank when the payment wasn't recorded", async () => {
+    expect(await paidBy("")).toContain("Mode/Terms of PaymentReference No.");
+  });
+});
+
 describe("TallyInvoicePDF's round-off (B-42)", () => {
   const rounded = (roundedOff: number, total: number) =>
     render({ ...props, invoice: { ...props.invoice, roundedOff, total } } as Props).then((pdf) => pageTexts(pdf)[0]);

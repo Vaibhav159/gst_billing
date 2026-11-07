@@ -1,3 +1,5 @@
+import { fyBounds, fyMonthBounds } from "./localDate";
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** A month's last day: day 0 of the next month. */
@@ -27,6 +29,17 @@ export function narrowPeriod(f: { fyFilter?: string; monthFilter?: string; start
     return `${MONTHS[month - 1]} ${month >= 4 ? start : start + 1}`;
   }
   return null;
+}
+
+/**
+ * The days an invoice list's filters cover, for its downloads' names (P1-b): a drill-down's dates, a month picked within
+ * the FY, or the FY, as the list asks the server for them (buildInvoiceParams); null for every year.
+ */
+export function periodDates(f: { fyFilter?: string; monthFilter?: string; startDate?: string; endDate?: string }): { start: string; end: string } | null {
+  if (f.startDate && f.endDate) return { start: f.startDate, end: f.endDate };
+  const startYear = Number((f.fyFilter || "").slice(0, 4));
+  if (!startYear) return null;
+  return f.monthFilter && f.monthFilter !== "all" ? fyMonthBounds(startYear, Number(f.monthFilter)) : fyBounds(startYear);
 }
 
 /** A "YYYY-MM-DD" day as "30 Nov", or "30 Nov 2026" with its year, read off the string, never through a timezone. */

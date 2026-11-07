@@ -13,7 +13,7 @@ import {
 } from "@react-pdf/renderer";
 import type { Invoice } from "@/utils/mockData";
 import type { Business, Customer } from "@/hooks/useDataStore";
-import { amountToWords } from "@/utils/mockData";
+import { amountToWords, paymentModeLabel } from "@/utils/mockData";
 import { isRounding, lineTaxable, round2 } from "@/utils/money";
 import { storedShowsIGST } from "@/utils/taxRules";
 import { STATE_CODES, stateInfo } from "@/utils/taxRules";
@@ -66,6 +66,9 @@ function formatDate(dateStr: string): string {
 
 const B = "1pt solid #000";
 const B_THIN = "0.5pt solid #999";
+// The tax table's CGST and SGST rate cells, headings, rows and total alike, so their borders line up (review S-4).
+// "0.125%", half the 0.25% diamond slab, is 28 pt of 9 pt Times; in 30 it printed "0.125-" over "%" (B-11).
+const HALF_RATE_W = 36;
 
 const s = StyleSheet.create({
   page: {
@@ -256,7 +259,7 @@ function InfoBlock({ invoice, business, customer, bizState, custState, shipState
           </View>
           <View style={s.metaCellRight}>
             <Text style={s.metaLabel}>Mode/Terms of Payment</Text>
-            <Text>{invoice.modeOfPayment || ""}</Text>
+            <Text>{paymentModeLabel(invoice.paymentMode)}</Text>
           </View>
         </View>
         <View style={s.metaRow}>
@@ -538,12 +541,13 @@ export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl
               </>
             ) : (
               <>
+                {/* The rate cells are HALF_RATE_W wide (B-11); the Taxable Value column gives up the room. */}
                 <View style={s.taxHeader}>
                   <Text style={[s.taxCell, { width: 55, textAlign: "center" }]}>HSN/SAC</Text>
                   <Text style={[s.taxCell, { flex: 1, textAlign: "center" }]}>Taxable{"\n"}Value</Text>
-                  <Text style={[s.taxCell, { width: 30, textAlign: "center", fontSize: 7 }]}>Rate</Text>
+                  <Text style={[s.taxCell, { width: HALF_RATE_W, textAlign: "center", fontSize: 7 }]}>Rate</Text>
                   <Text style={[s.taxCell, { width: 55, textAlign: "center", fontSize: 7 }]}>CGST{"\n"}Amount</Text>
-                  <Text style={[s.taxCell, { width: 30, textAlign: "center", fontSize: 7 }]}>Rate</Text>
+                  <Text style={[s.taxCell, { width: HALF_RATE_W, textAlign: "center", fontSize: 7 }]}>Rate</Text>
                   <Text style={[s.taxCell, { width: 55, textAlign: "center", fontSize: 7 }]}>SGST{"\n"}Amount</Text>
                   <Text style={[s.taxCellLast, { width: 60, textAlign: "center", fontSize: 7 }]}>Total{"\n"}Tax Amount</Text>
                 </View>
@@ -551,9 +555,9 @@ export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl
                   <View key={i} style={s.taxRow}>
                     <Text style={[s.taxCell, { width: 55, textAlign: "left" }]}>{h.hsn}</Text>
                     <Text style={[s.taxCell, { flex: 1 }]}>{formatINR(h.taxableValue)}</Text>
-                    <Text style={[s.taxCell, { width: 30, textAlign: "center" }]}>{h.gstRate / 2}%</Text>
+                    <Text style={[s.taxCell, { width: HALF_RATE_W, textAlign: "center" }]} hyphenationCallback={(word) => [word]}>{h.gstRate / 2}%</Text>
                     <Text style={[s.taxCell, { width: 55 }]}>{formatINR(h.cgst)}</Text>
-                    <Text style={[s.taxCell, { width: 30, textAlign: "center" }]}>{h.gstRate / 2}%</Text>
+                    <Text style={[s.taxCell, { width: HALF_RATE_W, textAlign: "center" }]} hyphenationCallback={(word) => [word]}>{h.gstRate / 2}%</Text>
                     <Text style={[s.taxCell, { width: 55 }]}>{formatINR(h.sgst)}</Text>
                     <Text style={[s.taxCellLast, { width: 60 }]}>{formatINR(h.totalTax)}</Text>
                   </View>
@@ -561,9 +565,9 @@ export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl
                 <View style={s.taxRowBold}>
                   <Text style={[s.taxCell, { width: 55, textAlign: "right" }, s.bold]}>Total</Text>
                   <Text style={[s.taxCell, { flex: 1 }, s.bold]}>{formatINR(totalHSNTaxable)}</Text>
-                  <Text style={[s.taxCell, { width: 30 }]}></Text>
+                  <Text style={[s.taxCell, { width: HALF_RATE_W }]}></Text>
                   <Text style={[s.taxCell, { width: 55 }, s.bold]}>{formatINR(invoice.totalCGST)}</Text>
-                  <Text style={[s.taxCell, { width: 30 }]}></Text>
+                  <Text style={[s.taxCell, { width: HALF_RATE_W }]}></Text>
                   <Text style={[s.taxCell, { width: 55 }, s.bold]}>{formatINR(invoice.totalSGST)}</Text>
                   <Text style={[s.taxCellLast, { width: 60 }, s.bold]}>{formatINR(totalHSNTax)}</Text>
                 </View>

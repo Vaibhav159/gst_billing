@@ -94,6 +94,18 @@ export const itemUnitLabels: Record<ItemUnit, string> = {
   dozen: "Dozen",
 };
 
+/**
+ * A bill's payment modes as the server stores them (Invoice.payment_mode's choices), with their names; blank is "not
+ * recorded". The bill form, the PDF's Mode/Terms of Payment and the Excel all name them from this list (B-29).
+ */
+export const paymentModes: Array<[string, string]> = [["bank", "Bank"], ["cash", "Cash"], ["credit", "Credit"], ["mixed", "Mixed"]];
+
+/** A stored payment mode's name, "cash" as "Cash"; "" when it was never recorded. */
+export function paymentModeLabel(mode?: string | null): string {
+  if (!mode) return "";
+  return paymentModes.find(([value]) => value === mode)?.[1] ?? mode.charAt(0).toUpperCase() + mode.slice(1);
+}
+
 export interface InvoiceItem {
   productId: string;
   productName: string;
@@ -119,7 +131,6 @@ export interface TallyInvoiceMeta {
   shippingGst?: string;
   deliveryNote?: string;
   deliveryNoteDate?: string;
-  modeOfPayment?: string;
   referenceNo?: string;
   referenceDate?: string;
   buyersOrderNo?: string;

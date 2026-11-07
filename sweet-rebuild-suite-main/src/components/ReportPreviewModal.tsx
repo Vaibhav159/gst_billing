@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { X, Download, FileSpreadsheet } from "lucide-react";
 import type { Invoice, Business, Customer } from "@/hooks/useDataStore";
+import { isRounding, OTHER_CHARGES_NOTE } from "@/utils/money";
 
 interface Props {
   isOpen: boolean;
@@ -239,7 +240,8 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                           <td className={NUM}>{fmt(inv.totalCGST)}</td>
                           <td className={NUM}>{fmt(inv.totalSGST)}</td>
                           <td className={NUM}>{fmt(inv.totalIGST)}</td>
-                          <td className={NUM}>{fmt(inv.roundedOff || 0)}</td>
+                          {/* Past a rupee it's a purchase's TCS or cess, as the Excel's note says (P1-e). */}
+                          <td className={NUM} title={isRounding(inv.roundedOff || 0) ? undefined : OTHER_CHARGES_NOTE}>{fmt(inv.roundedOff || 0)}</td>
                           <td className={`${NUM} font-semibold`}>{fmt(inv.total)}</td>
                         </tr>
                       );

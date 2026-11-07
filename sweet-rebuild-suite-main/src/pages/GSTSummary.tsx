@@ -2,9 +2,10 @@ import { logger } from "@/utils/logger";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 import { format } from "date-fns";
-import { formatCompactCurrency, formatChartK, formatDate } from "@/utils/mockData";
+import { formatCompactCurrency, formatChartK, formatDate, paymentModeLabel } from "@/utils/mockData";
 import { fetchAllPages, useBusinesses } from "@/hooks/useDataStore";
 import { exportFileName } from "@/utils/pdfFileName";
+import { loadPart } from "@/utils/loadPart";
 import { fyMonthBounds } from "@/utils/localDate";
 import { STATE_CODES } from "@/utils/taxRules";
 import { useToast } from "@/hooks/use-toast";
@@ -437,7 +438,8 @@ export default function GSTSummary() {
         // Gross is the taxable, the tax and the round-off (B-42): without it, nothing cross-footed (review of G8, M3).
         rows.push(["Mode", "Invoices", "Gross", "Taxable", "CGST", "SGST", "IGST", "Round off", "Share %"]);
         rd.payment_split.forEach((m) => {
-          rows.push([m.mode, String(m.invoice_count), m.gross, m.taxable, m.cgst, m.sgst, m.igst, m.round_off ?? "0.00", m.share_pct]);
+          // The mode as the CA Excel, the PDF and the bill list name it (B-29, review S-1); "(not set)" as sent.
+          rows.push([paymentModeLabel(m.mode) || m.mode, String(m.invoice_count), m.gross, m.taxable, m.cgst, m.sgst, m.igst, m.round_off ?? "0.00", m.share_pct]);
         });
       } catch { /* split unavailable — export the plain report */ }
     }
@@ -452,9 +454,11 @@ export default function GSTSummary() {
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url; a.download = exportFileName(firmName, startDate, endDate, `${section.toUpperCase()}-raw-data`, "json"); a.click();
+    // The purchases tab's is the purchase register, not a GSTR-2B file (C-37).
+    const [part, words] = section === "gstr2b" ? ["purchase-register", "Purchase register"] : [section.toUpperCase(), section.toUpperCase()];
+    a.href = url; a.download = exportFileName(firmName, startDate, endDate, `${part}-raw-data`, "json"); a.click();
     URL.revokeObjectURL(url);
-    toast({ title: "Downloaded", description: `${section.toUpperCase()} JSON exported` });
+    toast({ title: "Downloaded", description: `${words} JSON exported` });
   };
 
   // Portal JSON files one (business, month) — exactly what the GSTN offline
@@ -599,7 +603,8 @@ export default function GSTSummary() {
     { key: "summary", label: "Summary" },
     { key: "gstr1", label: "GSTR-1 (Outward)" },
     { key: "gstr3b", label: "GSTR-3B (Tax)" },
-    { key: "gstr2b", label: "GSTR-2B (Inward)" },
+    // The purchase register: the app reads no 2B file to match it against (C-37). The key stays, for ?tab=gstr2b links.
+    { key: "gstr2b", label: "Purchases (Inward)" },
     { key: "recon", label: "Reconciliation" },
     { key: "itc-ledger", label: "ITC Ledger" },
     { key: "aging", label: "ITC Aging" },
@@ -1477,18 +1482,18 @@ export default function GSTSummary() {
           </div>
         )}
 
-        {/* GSTR-2B filing tab */}
+        {/* The purchase register (the gstr2b tab) */}
         {activeTab === "gstr2b" && (
           <div className="p-5">
             {exportLoading || !exGstr2b ? (
-              <div className="p-8 text-center text-muted-foreground text-sm flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading GSTR-2B…</div>
+              <div className="p-8 text-center text-muted-foreground text-sm flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading purchases…</div>
             ) : (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-[14px] font-semibold">GSTR-2B — Inward Supply Matching</h3>
+                  <h3 className="text-[14px] font-semibold">Purchase register</h3>
                   <button onClick={() => handleDownloadJSON("gstr2b")} className="premium-btn-ghost text-[12px] h-9"><FileJson className="w-3.5 h-3.5" /> Raw data (not for upload)</button>
                 </div>
-                <p className="text-[12px] text-muted-foreground">{exGstr2b.inward_invoices?.length || 0} inward invoices for matching</p>
+                <p className="text-[12px] text-muted-foreground">Check these against GSTR-2B on the portal: the app doesn't read a 2B file.</p>
                 {(exGstr2b.inward_invoices || []).length > 0 ? (
                   // On a phone the Total comes second (C-27, review m9), and B2B's cells: with a 22-character bill number
                   // 20 px a side put it 3-12 px past a 320 px phone's edge (review 2, Minor 1). The number wraps already.
@@ -1572,9 +1577,16 @@ export default function GSTSummary() {
                     </label>
                     <button
                       onClick={async () => {
-                        const { downloadReconExcel } = await import("@/utils/generateReconExcel");
-                        downloadReconExcel(reconData, includeSplit, exportFileName(firmName, `${fyStart}-04-01`, `${fyStart + 1}-03-31`,
-                          includeSplit ? "reconciliation-with-split" : "reconciliation", "xlsx"));
+                        // Its generator loads now; one that can't load says to reload, and any failure says so (review I-1, S-6).
+                        try {
+                          const { downloadReconExcel } = await loadPart(() => import("@/utils/generateReconExcel"));
+                          downloadReconExcel(reconData, includeSplit, exportFileName(firmName, `${fyStart}-04-01`, `${fyStart + 1}-03-31`,
+                            includeSplit ? "reconciliation-with-split" : "reconciliation", "xlsx"));
+                        } catch (e) {
+                          logger.error("Reconciliation export failed", e);
+                          toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
+                          return;
+                        }
                         toast({ title: "Reconciliation exported", description: includeSplit ? "With the payment split." : "Plain, as the CA's sheet." });
                       }}
                       className="premium-btn-primary h-9 text-[12px]"

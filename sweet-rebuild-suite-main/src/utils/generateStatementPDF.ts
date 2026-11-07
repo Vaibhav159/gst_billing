@@ -16,6 +16,8 @@ interface StatementOptions {
   dateRange: { from: string; to: string };
   invoices: StatementInvoice[];
   totals: { outward: number; inward: number; net: number };
+  /** The firm it is from, or null for a statement of every firm's bills (C-29). */
+  firm: { name: string; gstin?: string } | null;
 }
 
 function fmt(n: number): string {
@@ -34,7 +36,14 @@ export function generateStatementPDF(opts: StatementOptions): Blob {
   pdf.setFontSize(16);
   pdf.setFont("helvetica", "bold");
   pdf.text("CUSTOMER STATEMENT", w / 2, y, { align: "center" });
-  y += 10;
+  y += 6;
+
+  // Whose statement it is, under the title (C-29): it named the customer and no firm.
+  pdf.setFontSize(9);
+  pdf.setFont("helvetica", "normal");
+  const from = opts.firm ? `From: ${opts.firm.name}${opts.firm.gstin ? ` · GSTIN ${opts.firm.gstin}` : ""}` : "All firms";
+  pdf.text(from, w / 2, y, { align: "center" });
+  y += 8;
 
   // Customer info
   pdf.setFontSize(11);

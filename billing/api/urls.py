@@ -30,7 +30,6 @@ from .views import (
     LineItemViewSet,
     ProductViewSet,
     ProfileView,
-    ReportView,
     UserManagementView,
 )
 
@@ -46,7 +45,6 @@ router.register(r"filed-periods", FiledPeriodViewSet)
 urlpatterns = [
     # Explicit paths BEFORE router to avoid router's <pk> catching them
     path("invoices/bulk-import/", BulkInvoiceImportView.as_view(), name="bulk-invoice-import"),
-    path("reports/generate/", ReportView.as_view(), name="generate-report"),
     path("csv/import/", CSVImportView.as_view(), name="csv-import"),
     # Inward Bills module (explicit paths BEFORE router)
     path("inward-bills/", InwardBillListCreateView.as_view(), name="inward-bill-list"),

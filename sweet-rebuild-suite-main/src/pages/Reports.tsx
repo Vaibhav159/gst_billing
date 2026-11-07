@@ -6,7 +6,7 @@ import { useBusinesses, useCustomers, useDashboardStats, mapDjangoInvoice, fetch
 import { everyCustomer } from "@/utils/everyCustomer";
 import type { InvoiceFilters } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
-import { Download, FileSpreadsheet, ExternalLink, TrendingUp, Receipt, ArrowUpRight, ArrowDownLeft, BarChart3, PieChart, FileText, Database, FileDown, Loader2, Package, Clock, Users } from "lucide-react";
+import { FileSpreadsheet, ExternalLink, TrendingUp, Receipt, ArrowRight, ArrowUpRight, ArrowDownLeft, BarChart3, PieChart, FileText, Database, FileDown, Loader2, Package, Clock, Users } from "lucide-react";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
 import ReportPreviewModal from "@/components/ReportPreviewModal";
 import type { Invoice } from "@/hooks/useDataStore";
@@ -20,7 +20,8 @@ import { motion } from "framer-motion";
 import { stagger, fadeUp } from "@/utils/animations";
 import api from "@/utils/api";
 import { toCSV, downloadCSV } from "@/utils/csv";
-import { exportFileName } from "@/utils/pdfFileName";
+import { exportFileName, exportKind } from "@/utils/pdfFileName";
+import { narrowPeriod } from "@/utils/periodName";
 import { useToast } from "@/hooks/use-toast";
 
 interface OutletCtx { selectedFY: string }
@@ -44,11 +45,10 @@ export default function Reports() {
   const { items: businesses } = useBusinesses();
   const { items: customers, hasMore: moreCustomers } = useCustomers();
   // Each download names the firm, the period and what it holds (C-17), sales or purchases only included: the two
-  // had one name (review of G6).
+  // had one name (review of G6). The Excel's Summary names the same firm and period (C-39).
+  const firmName = bizFilter === "all" ? null : businesses.find((b) => String(b.id) === bizFilter)?.name;
   const fileName = (kind: string, ext: string) => exportFileName(
-    bizFilter === "all" ? null : businesses.find((b) => String(b.id) === bizFilter)?.name,
-    format(startDate, "yyyy-MM-dd"), format(endDate, "yyyy-MM-dd"),
-    ({ OUTWARD: `${kind}-sales`, INWARD: `${kind}-purchases` } as Record<string, string>)[typeFilter] ?? kind, ext);
+    firmName, format(startDate, "yyyy-MM-dd"), format(endDate, "yyyy-MM-dd"), exportKind(kind, typeFilter), ext);
 
   // ─── Server-side stats for accurate totals ───
   const statsFilters: InvoiceFilters = useMemo(() => ({
@@ -151,6 +151,7 @@ export default function Reports() {
       total: Number(p.total),
       qty: Number(p.qty || 0),
       hsn: p.hsn || "",
+      unit: p.unit || "",
     }));
     const denom = list.reduce((s, p) => s + p.total, 0) || 1;
     return list.map((p) => ({ ...p, pct: (p.total / denom) * 100 }));
@@ -232,7 +233,8 @@ export default function Reports() {
     setPreparingExcel(true);
     try {
       const all = await everyCustomer(customers, !!moreCustomers);
-      downloadReportExcel({ invoices: previewInvoices, businesses, customers: all }, filename, { includePayment: includeSplit });
+      const period = narrowPeriod({ startDate: format(startDate, "yyyy-MM-dd"), endDate: format(endDate, "yyyy-MM-dd") }) ?? undefined;
+      downloadReportExcel({ invoices: previewInvoices, businesses, customers: all, firm: firmName, period }, filename, { includePayment: includeSplit });
     } catch (e) {
       // It made no file and no message (C-10).
       logger.error("Excel export failed", e);
@@ -252,10 +254,16 @@ export default function Reports() {
     }).catch(() => {});
   };
 
+  // The Sales and Purchase tiles open their own bills of the period, the firm's when one is picked (C-36), through the
+  // bill list's drill-down address (InvoiceList reads type, start_date, end_date and business_id).
+  const billsOf = (type: "outward" | "inward") => `/billing/invoice/list?${new URLSearchParams({
+    type, start_date: format(startDate, "yyyy-MM-dd"), end_date: format(endDate, "yyyy-MM-dd"),
+    ...(bizFilter === "all" ? {} : { business_id: bizFilter }),
+  })}`;
   const quickLinks = [
     { label: "GST Summary", href: "/billing/gst-summary", desc: "GSTR-1 & 3B rate-wise breakdown", icon: PieChart, color: "text-chart-1", bg: "bg-chart-1/10" },
-    { label: "Sales Invoices", href: "/billing/invoice/list", desc: `${outwardCount} outward invoices this period`, icon: ArrowUpRight, color: "text-success", bg: "bg-success/10" },
-    { label: "Purchase Invoices", href: "/billing/invoice/list", desc: `${inwardCount} inward invoices this period`, icon: ArrowDownLeft, color: "text-warning", bg: "bg-warning/10" },
+    { label: "Sales Invoices", href: billsOf("outward"), desc: `${outwardCount} outward invoices this period`, icon: ArrowUpRight, color: "text-success", bg: "bg-success/10" },
+    { label: "Purchase Invoices", href: billsOf("inward"), desc: `${inwardCount} inward invoices this period`, icon: ArrowDownLeft, color: "text-warning", bg: "bg-warning/10" },
     { label: "Bulk PDF", href: "/billing/bulk-pdf", desc: "Download all PDFs as ZIP", icon: FileText, color: "text-chart-2", bg: "bg-chart-2/10" },
     { label: "Backup", href: "/billing/backup", desc: "Export full database", icon: Database, color: "text-chart-3", bg: "bg-chart-3/10" },
   ];
@@ -285,7 +293,8 @@ export default function Reports() {
               className="flex items-center gap-2.5">
               <button onClick={handlePreviewExcel} disabled={exporting} className="premium-btn-outline text-[13px] border-success/30 text-success">{exporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />} {exporting ? "Loading..." : "Excel Report"}</button>
               <button onClick={handleExportCSV} className="premium-btn-outline text-[13px]"><FileSpreadsheet className="w-4 h-4" /> CSV</button>
-              <Link to="/billing/gst-summary" className="premium-btn-outline text-[13px] border-success/30 text-success"><Download className="w-4 h-4" /> GSTR-1</Link>
+              {/* It opens the GSTR-1 tab, it doesn't download (C-36). */}
+              <Link to="/billing/gst-summary?tab=gstr1" className="premium-btn-outline text-[13px] border-success/30 text-success"><ArrowRight className="w-4 h-4" /> Open GSTR-1</Link>
             </motion.div>
           ) : (
             <div className="grid grid-cols-2 gap-2">
@@ -480,7 +489,8 @@ export default function Reports() {
                         <div className="flex-1 min-w-0">
                           <p className="text-[13px] font-medium text-foreground truncate">{p.name}</p>
                           <p className="text-[10px] text-muted-foreground">
-                            {p.qty > 0 && <>{p.qty.toFixed(p.qty < 10 ? 2 : 0)} units · </>}
+                            {/* The line's own unit, grams or carats (C-36); "units" only for a line kept without one. */}
+                            {p.qty > 0 && <>{p.qty.toFixed(p.qty < 10 ? 2 : 0)} {p.unit || "units"} · </>}
                             {p.hsn && <>HSN {p.hsn} · </>}
                             {p.pct.toFixed(1)}% of top-5
                           </p>

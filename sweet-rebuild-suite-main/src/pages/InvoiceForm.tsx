@@ -3,7 +3,7 @@ import { rateToPercent } from "@/utils/gstRate";
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useNavigate, Link, useLocation } from "react-router-dom";
-import { formatDate, itemUnits } from "@/utils/mockData";
+import { formatDate, itemUnits, paymentModes } from "@/utils/mockData";
 import DraftRestoreBanner from "@/components/DraftRestoreBanner";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
@@ -41,8 +41,9 @@ import { phoneDigits } from "@/utils/phone";
 
 interface InvoiceFormProps { mode: "create" | "edit" }
 
-// The Payment box's choices; blank is "Not recorded". The review names the payment the same way (B-09).
-const PAYMENT_MODES: [string, string][] = [["bank", "Bank"], ["cash", "Cash"], ["credit", "Credit (udhaar)"], ["mixed", "Mixed"]];
+// The Payment box's choices, named as the PDF and the Excel name them (B-29), credit with the shop's word for it; blank
+// is "Not recorded". The review names the payment the same way (B-09).
+const PAYMENT_MODES = paymentModes.map(([value, label]): [string, string] => [value, value === "credit" ? `${label} (udhaar)` : label]);
 
 // The lines table's tighter cells, headings with them (table-premium's are 20 px a side): Qty, Unit and Rate 8 px, so
 // they show what was typed (B-06); Tax 12; GST% 8 and Amount 12 on the left, so a 0.25% badge clears the Qty box and an

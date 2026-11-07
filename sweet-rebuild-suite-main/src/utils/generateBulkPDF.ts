@@ -3,7 +3,8 @@ import { createElement, type ReactElement } from "react";
 import { pdf, type DocumentProps } from "@react-pdf/renderer";
 import TallyInvoicePDF from "@/components/TallyInvoicePDF";
 import { invoiceQrText, withSignatureForPdf } from "@/utils/printDocument";
-import { invoicePdfName, zipPdfs } from "@/utils/pdfFileName";
+import { invoicePdfName } from "@/utils/pdfFileName";
+import { zipPdfs } from "@/utils/zipPdfs";
 import { billedTo } from "@/utils/billedTo";
 import type { Invoice } from "./mockData";
 

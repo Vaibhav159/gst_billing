@@ -42,7 +42,12 @@ vi.mock("@/hooks/useDataStore", () => ({
 vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
-const { reconFiles } = vi.hoisted(() => ({ reconFiles: [] as string[] }));
+const { reconFiles, partLoads } = vi.hoisted(() => ({ reconFiles: [] as string[], partLoads: { fail: false } }));
+// A part of the app the page loads when it's needed: a test may make it one that can't load (review I-1).
+vi.mock("@/utils/loadPart", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/utils/loadPart")>();
+  return { ...real, loadPart: <T,>(load: () => Promise<T>) => (partLoads.fail ? Promise.reject(new real.PartLoadError()) : real.loadPart(load)) };
+});
 vi.mock("@/utils/generateReconExcel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/utils/generateReconExcel")>()),
   downloadReconExcel: (_data: unknown, _split: boolean, name: string) => { reconFiles.push(name); },
@@ -292,7 +297,8 @@ describe("the summary CSV's cash/bank split (C-22)", () => {
     });
     // The gross is the taxable, the tax and the round-off: without it, nothing cross-footed (review of G8, M3).
     expect(csv).toContain("Mode,Invoices,Gross,Taxable,CGST,SGST,IGST,Round off,Share %");
-    expect(csv).toContain("bank,1,10300.00,10000.39,0.00,0.00,300.01,-0.40,100.0000");
+    // The mode as the CA Excel, the PDF and the bill list name it (B-29, review S-1): it wrote the stored "bank".
+    expect(csv).toContain("Bank,1,10300.00,10000.39,0.00,0.00,300.01,-0.40,100.0000");
     expect(csv).toContain("'=1+2,1.000,100.00");
     // Through the guarded writer, marked UTF-8 (B-43, review of G7).
     const bytes = new Uint8Array(await new Promise<ArrayBuffer>((resolve) => {
@@ -694,7 +700,7 @@ describe("the GSTR-1 tab (C-03, C-04, C-18)", () => {
     expect(screen.getByRole("button", { name: /Raw data \(not for upload\)/ })).not.toHaveClass("premium-btn-primary");
     expect(screen.queryByRole("button", { name: /^Download JSON$/ })).toBeNull();
     expect(screen.queryByText("Pick one firm and one month for the portal file.")).toBeNull();
-    for (const tab of ["GSTR-3B (Tax)", "GSTR-2B (Inward)"]) {
+    for (const tab of ["GSTR-3B (Tax)", "Purchases (Inward)"]) {
       fireEvent.click(screen.getByRole("button", { name: tab }));
       expect(await screen.findByRole("button", { name: /Raw data \(not for upload\)/ }), tab).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /Download JSON/ }), tab).toBeNull();
@@ -1166,5 +1172,52 @@ describe("the reconciliation Excel's name (C-17)", () => {
     pickFirm();
     fireEvent.click(await screen.findByRole("button", { name: /Export Excel/ }));
     await waitFor(() => expect(reconFiles).toEqual(["AARAV-JEWELLERS_FY2026-27_reconciliation.xlsx"]));
+  });
+});
+
+// C-37: the tab listed the purchase register as "GSTR-2B — Inward Supply Matching", though the app reads no 2B file.
+describe("the GST page's purchases tab (C-37)", () => {
+  it("is the purchase register, says to check it against GSTR-2B on the portal, and still opens at ?tab=gstr2b", async () => {
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=gstr2b");
+    expect(screen.getByRole("button", { name: "Purchases (Inward)" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Purchase register" })).toBeInTheDocument();
+    expect(screen.getByText("Check these against GSTR-2B on the portal: the app doesn't read a 2B file.")).toBeInTheDocument();
+    expect(screen.queryByText(/GSTR-2B \(Inward\)|Inward Supply Matching|for matching/)).toBeNull();
+  });
+
+  it("names its raw data the purchase register's, not a GSTR-2B file", async () => {
+    const names: string[] = [];
+    URL.createObjectURL = vi.fn(() => "blob:file") as never;
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=gstr2b");
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Raw data \(not for upload\)/ }));
+    await waitFor(() => expect(names).toEqual(["AARAV-JEWELLERS_Sep-2026_purchase-register-raw-data.json"]));
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: "Purchase register JSON exported" }));
+  });
+});
+
+// Review I-1, S-6: the reconciliation Excel's generator loads when it's asked for; one that couldn't load gave no word.
+describe("the reconciliation Excel when its part can't load (review I-1, S-6)", () => {
+  it("says to reload the page, and saves nothing", async () => {
+    reconFiles.length = 0;
+    partLoads.fail = true;
+    try {
+      answer(summary(zero, zero, zero));
+      renderPage("/billing/gst-summary?tab=recon");
+      pickFirm();
+      fireEvent.click(await screen.findByRole("button", { name: /Export Excel/ }));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+        title: "Couldn't make the Excel", variant: "destructive",
+        description: "Couldn't load part of the app (no connection, or it was just updated). Reload the page, then try again.",
+      })));
+      expect(reconFiles).toEqual([]);
+    } finally {
+      partLoads.fail = false;
+    }
   });
 });
