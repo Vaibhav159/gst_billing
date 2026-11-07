@@ -1,14 +1,19 @@
 import * as XLSX from "xlsx-js-style";
-import type { Invoice, Business } from "./mockData";
+import { paymentModeLabel, type Invoice, type Business } from "./mockData";
 import type { Customer } from "@/hooks/useDataStore";
 import { billedTo } from "./billedTo";
 import { gstr1Of, STATE_CODES, stateInfo } from "./taxRules";
 import { format } from "date-fns";
+import { isRounding, OTHER_CHARGES_NOTE } from "./money";
 
 interface ReportOptions {
   invoices: Invoice[];
   businesses: Business[];
   customers: Customer[];
+  /** What the file holds, for the Summary's title (C-39): the firm picked (none for every firm) and the period, in the
+   *  words the page names it by ("Sep 2026", "FY 2026-27"). */
+  firm?: string | null;
+  period?: string;
 }
 
 const DARK_BLUE = "1F3864";
@@ -33,13 +38,23 @@ function sheetName(name: string, used: Set<string>): string {
   return candidate;
 }
 function r2(n: number) { return Math.round(n * 100) / 100; }
-/** Payment mode label for a detail row; "" when never recorded. */
-function pm(inv: Invoice) { const v = (inv as any).paymentMode || ""; return v ? v.charAt(0).toUpperCase() + v.slice(1) : ""; }
+/** Payment mode label for a detail row, as the bill form and the PDF name it (B-29); "" when never recorded. */
+function pm(inv: Invoice) { return paymentModeLabel(inv.paymentMode); }
 // Per-invoice round-off (rounded total - raw total, from the adapter).
 // Written next to Total Invoice Value so every row cross-foots exactly:
 // Taxable + CGST + SGST + IGST + Round Off = Total Invoice Value.
 function ro(i: Invoice) { return i.roundedOff || 0; }
+// Past a rupee it's a purchase's TCS or cess, not a rounding (B-42): the CA is told so in the cell's note (P1-e).
+function roNote(i: Invoice) { return isRounding(ro(i)) ? undefined : OTHER_CHARGES_NOTE; }
 function fd(d: string) { try { return format(new Date(d), "dd-MM-yyyy"); } catch { return d; } }
+/**
+ * A quantity's number format, its line's unit after it (B-26): 1.641 carats shows "1.641 ct" and stays a number, which
+ * the importer reads back as one. A quote or backslash in a unit would end the format's text early, so it goes.
+ */
+function qtyFormat(unit?: string) {
+  const u = (unit || "").replace(/["\\]/g, "").trim();
+  return u ? `#,##0.000 "${u}"` : "#,##0.000";
+}
 
 function bdr() {
   const s = { style: "thin", color: { rgb: "B4C6E7" } };
@@ -59,10 +74,12 @@ let PAY = false;
 const posCol = () => (PAY ? 17 : 16);
 const tc = () => posCol() + 2;
 
-function sc(ws: any, r: number, c: number, v: string|number, s: any, z?: string) {
+function sc(ws: any, r: number, c: number, v: string|number, s: any, z?: string, note?: string) {
   const addr = XLSX.utils.encode_cell({ r, c });
   const cell: any = { v, s };
   if (typeof v === "number") { cell.t = "n"; if (z) cell.z = z; } else { cell.t = "s"; }
+  // Hidden, so it shows on hover as Excel's notes do: without it this writer shows the note open on the sheet.
+  if (note) cell.c = Object.assign([{ a: "GST Billing", t: note }], { hidden: true });
   ws[addr] = cell;
 }
 
@@ -72,7 +89,8 @@ function fillR(ws: any, r: number, n: number, s: any) {
 
 const COL_HDRS = [
   "S.No.", "Bill No.", "Invoice Date", "Party Name", "GST Number",
-  "Commodity", "HSN Code", "GST Rate", "Qty (gm)", "Rate (\u20b9/gm)",
+  // Carats, pieces and numbers too, not only grams (B-26): each quantity shows its own unit.
+  "Commodity", "HSN Code", "GST Rate", "Qty", "Rate (\u20b9/unit)",
   "Taxable Value (\u20b9)", "CGST (\u20b9)", "SGST (\u20b9)", "IGST (\u20b9)", "Round Off (\u20b9)", "Total Invoice Value (\u20b9)",
 ];
 const PAY_HDR = "Payment";
@@ -81,7 +99,7 @@ const hdrs = () => [...COL_HDRS, ...(PAY ? [PAY_HDR] : []), ...POS_HDRS];
 
 const COL_W = [
   { wch: 6 }, { wch: 12 }, { wch: 13 }, { wch: 30 }, { wch: 20 },
-  { wch: 26 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 14 },
+  { wch: 26 }, { wch: 10 }, { wch: 10 }, { wch: 16 }, { wch: 14 },
   { wch: 18 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 11 }, { wch: 22 },
 ];
 const widths = () => [...COL_W, ...(PAY ? [{ wch: 10 }] : []), { wch: 18 }, { wch: 12 }];
@@ -183,13 +201,13 @@ function writeInvoices(ws: XLSX.WorkSheet, r: number, invs: Invoice[], custMap: 
       sc(ws, r, 5, item?.productName || "", dS(ev, "left"));
       sc(ws, r, 6, item?.hsn || "", dS(ev, "center"));
       sc(ws, r, 7, item ? `${item.gstRate}%` : "", dS(ev, "center"));
-      sc(ws, r, 8, item ? item.qty : 0, dS(ev, "right"), "#,##0.000");
+      sc(ws, r, 8, item ? item.qty : 0, dS(ev, "right"), qtyFormat(item?.unit));
       sc(ws, r, 9, item ? r2(item.rate) : 0, dS(ev, "right"), NF);
       sc(ws, r, 10, r2(inv.subtotal), dS(ev, "right"), NF);
       sc(ws, r, 11, r2(inv.totalCGST), dS(ev, "right"), NF);
       sc(ws, r, 12, r2(inv.totalSGST), dS(ev, "right"), NF);
       sc(ws, r, 13, inv.totalIGST > 0 ? r2(inv.totalIGST) : 0, dS(ev, "right"), NF);
-      sc(ws, r, 14, r2(ro(inv)), dS(ev, "right"), NF);
+      sc(ws, r, 14, r2(ro(inv)), dS(ev, "right"), NF, roNote(inv));
       sc(ws, r, 15, r2(inv.total), dS(ev, "right"), NF);
       if (PAY) sc(ws, r, 16, pm(inv), dS(ev, "center"));
       sc(ws, r, posCol(), placeOf(inv, cust, firm), dS(ev, "left"));
@@ -206,7 +224,7 @@ function writeInvoices(ws: XLSX.WorkSheet, r: number, invs: Invoice[], custMap: 
         sc(ws, r, 5, item.productName, dS(re, "left"));
         sc(ws, r, 6, item.hsn, dS(re, "center"));
         sc(ws, r, 7, `${item.gstRate}%`, dS(re, "center"));
-        sc(ws, r, 8, item.qty, dS(re, "right"), "#,##0.000");
+        sc(ws, r, 8, item.qty, dS(re, "right"), qtyFormat(item.unit));
         sc(ws, r, 9, r2(item.rate), dS(re, "right"), NF);
         // Taxable value, not the gross. item.amount is tax-inclusive by design,
         // so writing it here put GROSS in the "Taxable Value" column: the column
@@ -219,7 +237,7 @@ function writeInvoices(ws: XLSX.WorkSheet, r: number, invs: Invoice[], custMap: 
         sc(ws, r, 12, r2(item.sgst), dS(re, "right"), NF);
         sc(ws, r, 13, item.igst > 0 ? r2(item.igst) : 0, dS(re, "right"), NF);
         // Round Off + Total Invoice Value only on first item row
-        sc(ws, r, 14, idx === 0 ? r2(ro(inv)) : "", dS(re, "right"), idx === 0 ? NF : undefined);
+        sc(ws, r, 14, idx === 0 ? r2(ro(inv)) : "", dS(re, "right"), idx === 0 ? NF : undefined, idx === 0 ? roNote(inv) : undefined);
         sc(ws, r, 15, idx === 0 ? r2(inv.total) : "", dS(re, "right"), idx === 0 ? NF : undefined);
         if (PAY) sc(ws, r, 16, idx === 0 ? pm(inv) : "", dS(re, "center"));
         sc(ws, r, posCol(), idx === 0 ? placeOf(inv, cust, firm) : "", dS(re, "left"));
@@ -253,7 +271,7 @@ function writeGrandTotal(ws: any, merges: any[], r: number, invs: Invoice[]): nu
 function writePaymentSplit(ws: any, merges: any[], r: number, invs: Invoice[]): number {
   const buckets = new Map<string, { gross: number; taxable: number; tax: number; roundOff: number; n: number }>();
   invs.forEach((inv) => {
-    const mode = ((inv as any).paymentMode || "(not set)") as string;
+    const mode = inv.paymentMode || "";
     const b = buckets.get(mode) || { gross: 0, taxable: 0, tax: 0, roundOff: 0, n: 0 };
     b.gross += inv.total; b.taxable += inv.subtotal; b.tax += inv.totalTax; b.roundOff += ro(inv); b.n += 1;
     buckets.set(mode, b);
@@ -273,7 +291,7 @@ function writePaymentSplit(ws: any, merges: any[], r: number, invs: Invoice[]): 
     const last = i === all.length - 1;
     const pct = last ? Math.round((100 - accPct) * 10000) / 10000 : Math.round((b.gross / totalGross) * 1000000) / 10000;
     if (!last) accPct += pct;
-    sc(ws, r, 0, mode.charAt(0).toUpperCase() + mode.slice(1), dS(false, "left"));
+    sc(ws, r, 0, paymentModeLabel(mode) || "(not set)", dS(false, "left"));
     sc(ws, r, 1, b.n, dS(false, "right"));
     sc(ws, r, 2, r2(b.gross), dS(false, "right"), NF);
     sc(ws, r, 3, r2(b.taxable), dS(false, "right"), NF);
@@ -285,7 +303,7 @@ function writePaymentSplit(ws: any, merges: any[], r: number, invs: Invoice[]): 
   return r + 1;
 }
 
-export function generateReportExcel({ invoices, businesses, customers, includePayment = false }: ReportOptions & { includePayment?: boolean }) {
+export function generateReportExcel({ invoices, businesses, customers, firm, period, includePayment = false }: ReportOptions & { includePayment?: boolean }) {
   PAY = includePayment;
   const wb = XLSX.utils.book_new();
 
@@ -315,8 +333,8 @@ export function generateReportExcel({ invoices, businesses, customers, includePa
   const SC = 16;
   const sMerges: any[] = [];
 
-  // Title row
-  sc(ws, 0, 0, "GST INVOICE SUMMARY \u2013 ALL FIRMS", titleS(14));
+  // Title row: the firm, or all of them, and the period (C-39). It said "ALL FIRMS", and no period, whatever was picked.
+  sc(ws, 0, 0, ["GST INVOICE SUMMARY", firm || "ALL FIRMS", period].filter(Boolean).join(" \u2013 ").toUpperCase(), titleS(14));
   for (let c = 1; c < SC; c++) sc(ws, 0, c, "", titleS(14));
   sMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: SC - 1 } });
 

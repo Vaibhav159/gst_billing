@@ -10,7 +10,7 @@ import Reports from "./Reports";
 const { excel, csv, toast, post, more } = vi.hoisted(() => ({
   // gate: a pending answer for every customer, to hold the download while it gathers them.
   more: { customers: false, gate: null as Promise<unknown[]> | null },
-  excel: { names: [] as string[], customers: [] as unknown[], fails: false },
+  excel: { names: [] as string[], customers: [] as unknown[], fails: false, titles: [] as Array<{ firm?: string | null; period?: string }> },
   csv: { names: [] as string[], texts: [] as string[] },
   toast: vi.fn(),
   post: vi.fn(() => Promise.resolve({})),
@@ -27,10 +27,11 @@ vi.mock("@/hooks/useDataStore", () => ({
 }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: {} })), post } }));
 vi.mock("@/utils/generateReportExcel", () => ({
-  downloadReportExcel: (data: { customers: unknown[] }, name: string) => {
+  downloadReportExcel: (data: { customers: unknown[]; firm?: string | null; period?: string }, name: string) => {
     if (excel.fails) throw new Error("Sheet name cannot contain : \\\\ / ? * [ ]");
     excel.names.push(name);
     excel.customers = data.customers;
+    excel.titles.push({ firm: data.firm, period: data.period });
   },
 }));
 vi.mock("@/utils/csv", async (importOriginal) => ({
@@ -43,7 +44,7 @@ beforeAll(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as never;
 });
 beforeEach(() => localStorage.setItem("gst_access_token", "token"));
-afterEach(() => { excel.names = []; excel.customers = []; excel.fails = false; more.customers = false; more.gate = null; csv.names = []; csv.texts = []; toast.mockClear(); post.mockClear(); localStorage.clear(); });
+afterEach(() => { excel.names = []; excel.customers = []; excel.titles = []; excel.fails = false; more.customers = false; more.gate = null; csv.names = []; csv.texts = []; toast.mockClear(); post.mockClear(); localStorage.clear(); });
 
 function renderReports() {
   render(
@@ -125,5 +126,22 @@ describe("Reports' downloads (C-17, C-10)", () => {
     renderReports();
     await downloadExcel();
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Couldn't make the Excel", variant: "destructive" })));
+  });
+});
+
+// C-39: the Excel's Summary is titled with the firm and the period, as the file is named; it said "ALL FIRMS" and no period.
+describe("Reports' Excel title", () => {
+  it("names the firm picked and the period", async () => {
+    renderReports();
+    const firmPicker = screen.getAllByDisplayValue(/./).find((select) => within(select).queryByText("AARAV JEWELLERS"));
+    fireEvent.change(firmPicker as HTMLElement, { target: { value: "1" } });
+    await downloadExcel();
+    await waitFor(() => expect(excel.titles).toEqual([{ firm: "AARAV JEWELLERS", period: "FY 2026-27" }]));
+  });
+
+  it("names no firm when all are picked", async () => {
+    renderReports();
+    await downloadExcel();
+    await waitFor(() => expect(excel.titles).toEqual([{ firm: null, period: "FY 2026-27" }]));
   });
 });

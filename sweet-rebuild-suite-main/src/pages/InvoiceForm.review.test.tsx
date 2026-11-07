@@ -88,4 +88,11 @@ describe("the review sheet", () => {
     const sheet = await openReview();
     expect(within(sheet).getByText("Payment").nextSibling).toHaveTextContent("Cash");
   });
+
+  // The form names the modes from the PDF's and the Excel's list (B-29), credit still with the shop's word for it.
+  it("offers the four payment modes, credit as udhaar", async () => {
+    await renderEdit();
+    const options = within(screen.getByDisplayValue("— Not recorded")).getAllByRole("option").map((o) => o.textContent);
+    expect(options).toEqual(["— Not recorded", "Bank", "Cash", "Credit (udhaar)", "Mixed"]);
+  });
 });

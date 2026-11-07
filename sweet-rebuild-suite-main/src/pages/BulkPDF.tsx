@@ -1,6 +1,6 @@
 import { logger } from "@/utils/logger";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import { formatCurrency, formatCompactCurrency, formatDate, financialYears, currentFY } from "@/utils/mockData";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import {
@@ -20,7 +20,9 @@ import TallyInvoicePDF from "@/components/TallyInvoicePDF";
 import { PDFDocument } from "pdf-lib";
 import QRCode from "qrcode";
 import { invoiceQrText, withSignatureForPdf } from "@/utils/printDocument";
-import { invoicePdfName, zipPdfs, zipResultToast } from "@/utils/pdfFileName";
+import { exportFileName, exportKind, invoicePdfName, zipResultToast } from "@/utils/pdfFileName";
+import { zipPdfs } from "@/utils/zipPdfs";
+import { periodDates } from "@/utils/periodName";
 import { billedTo } from "@/utils/billedTo";
 
 export default function BulkPDF() {
@@ -29,7 +31,10 @@ export default function BulkPDF() {
   const MONTHS = ["April", "May", "June", "July", "August", "September", "October", "November", "December", "January", "February", "March"];
   // Default to "all" so the page lands with results visible instead of an empty current month.
   const [month, setMonth] = useState("all");
-  const [selectedFY, setSelectedFY] = useState(currentFY);
+  // It starts from the year picked at the top and follows it, as Reports does (C-07); its own FY box picks another (P1-b).
+  const topFY = useOutletContext<{ selectedFY?: string } | undefined>()?.selectedFY || currentFY;
+  const [selectedFY, setSelectedFY] = useState(topFY);
+  useEffect(() => setSelectedFY(topFY), [topFY]);
   const [bizFilter, setBizFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const { items: businesses } = useBusinesses();
@@ -72,6 +77,13 @@ export default function BulkPDF() {
   // Filter invoices based on selections
   const monthIndex = MONTHS.indexOf(month);
   const actualMonth = monthIndex < 9 ? monthIndex + 4 : monthIndex - 8;
+  // The ZIP and the merged print are named as the app's other downloads (C-17): the firm, the period and what they
+  // hold (P1-b). The ZIP was "invoices_FY2026-27_September.zip"; the print opened with no name.
+  const fileName = (kind: string, ext: string) => {
+    const dates = periodDates({ fyFilter: selectedFY, monthFilter: month === "all" ? "all" : String(actualMonth) });
+    const firm = bizFilter === "all" ? null : businesses.find((b) => String(b.id) === bizFilter)?.name;
+    return exportFileName(firm, dates?.start, dates?.end, exportKind(kind, typeFilter), ext);
+  };
   const matchingInvoices = invoices.filter((inv) => {
     const d = new Date(inv.invoice_date || "");
     const monthMatch = month === "all" || d.getMonth() + 1 === actualMonth;
@@ -159,6 +171,7 @@ export default function BulkPDF() {
         if (downloadMode === "print") {
           // Merge all PDFs into one and open for printing
           const merged = await PDFDocument.create();
+          merged.setTitle(fileName("invoices", "pdf"), { showInWindowTitleBar: true });
           for (const inv of pdfQueue) {
             const blob = pdfBlobs.get(inv.id);
             if (!blob) continue;
@@ -197,7 +210,7 @@ export default function BulkPDF() {
           const url = window.URL.createObjectURL(zipBlob);
           const a = document.createElement("a");
           a.href = url;
-          a.download = `invoices_FY${selectedFY}${month !== "all" ? `_${month}` : ""}.zip`;
+          a.download = fileName("invoice-PDFs", "zip");
           document.body.appendChild(a);
           a.click();
           window.URL.revokeObjectURL(url);

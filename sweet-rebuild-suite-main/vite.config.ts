@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react-swc";
 import path from "path";
+import { vendorChunk } from "./vendorChunks";
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
@@ -47,19 +48,8 @@ export default defineConfig(({ mode }) => {
   build: {
     rollupOptions: {
       output: {
-        // Group heavy vendor libs into separate chunks so the user only
-        // pays for them when they visit a page that uses them.
-        // recharts is on every dashboard/reports page, framer-motion is
-        // everywhere — keep them in the main chunk. The PDF stack
-        // (pdf-lib, @react-pdf/renderer, jszip) is only used by
-        // BatchPrint/BulkPDF; QR by InvoiceDetail + QRScanner; xlsx by
-        // import/export paths. Splitting these saves ~1.5 MB from the
-        // initial bundle on most page loads.
-        manualChunks: {
-          "vendor-pdf": ["pdf-lib", "@react-pdf/renderer", "jszip"],
-          "vendor-qr": ["qrcode", "html5-qrcode"],
-          "vendor-charts": ["recharts"],
-        },
+        // Heavy libraries in chunks of their own, and what every page uses in vendor-react: see vendorChunks.ts (D-21).
+        manualChunks: vendorChunk,
       },
     },
     // Existing chunk size warning at 500 kB was firing on the single

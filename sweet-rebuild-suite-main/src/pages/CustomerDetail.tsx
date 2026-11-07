@@ -20,7 +20,8 @@ import DeleteConfirmDialog from "@/components/DeleteConfirmDialog";
 import { useState } from "react";
 import api from "@/utils/api";
 import { customerInvoicesForPdf } from "@/utils/pdfInvoices";
-import { zipResultToast } from "@/utils/pdfFileName";
+import { exportFileName, zipResultToast } from "@/utils/pdfFileName";
+import { loadPart, PartLoadError } from "@/utils/loadPart";
 import { useIsMobile } from "@/hooks/use-mobile";
 
 
@@ -90,12 +91,13 @@ export default function CustomerDetail() {
     if (custInvoices.length === 0) return;
     setDownloading(true);
     try {
+      // The PDF and ZIP part loads now, before any work; one that can't load says to reload (review I-1).
+      const { generateBulkPDFZip } = await loadPart(() => import("@/utils/generateBulkPDF"));
       // Every invoice, with its lines: page 1 of the list had at most 50 and
       // no line items, so each PDF printed an empty item table (H18).
       const all = await customerInvoicesForPdf(String(id));
       setDlProgress({ current: 0, total: all.length });
       toast({ title: "Generating PDFs", description: `Creating ${all.length} invoice PDFs...` });
-      const { generateBulkPDFZip } = await import("@/utils/generateBulkPDF");
       const { blob: zipBlob, written, failed } = await generateBulkPDFZip(
         all,
         businesses,
@@ -105,7 +107,8 @@ export default function CustomerDetail() {
       const url = window.URL.createObjectURL(zipBlob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${customer.name.replace(/[^a-zA-Z0-9]/g, "_")}_invoices.zip`;
+      // The customer, every year, and what it holds, as the app's other downloads (P1-b, review S-2).
+      a.download = exportFileName(customer.name, undefined, undefined, "invoice-PDFs", "zip");
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(url);
@@ -113,7 +116,7 @@ export default function CustomerDetail() {
       toast(zipResultToast(written, all.length, failed));
     } catch (err) {
       logger.error("Bulk PDF failed", err);
-      toast({ title: "Download Failed", description: "Could not generate PDFs.", variant: "destructive" });
+      toast({ title: "Download Failed", description: err instanceof PartLoadError ? err.message : "Could not generate PDFs.", variant: "destructive" });
     }
     setDownloading(false);
   };

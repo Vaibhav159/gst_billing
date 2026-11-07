@@ -23,7 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { motion } from "framer-motion";
-import { financialYears, formatCurrency, formatCompactCurrency, formatDate } from "@/utils/mockData";
+import { financialYears, formatCurrency, formatCompactCurrency, formatDate, paymentModeLabel } from "@/utils/mockData";
 import { useInvoices, useBusinesses, useCustomers, useDashboardStats } from "@/hooks/useDataStore";
 import type { InvoiceFilters } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -37,7 +37,8 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import MobileFilterSheet from "@/components/mobile/MobileFilterSheet";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
 import { everyCustomer } from "@/utils/everyCustomer";
-import { narrowPeriod } from "@/utils/periodName";
+import { narrowPeriod, periodDates } from "@/utils/periodName";
+import { exportFileName, exportKind } from "@/utils/pdfFileName";
 
 interface OutletCtx { selectedFY: string }
 
@@ -197,6 +198,14 @@ export default function InvoiceList() {
   const toggleAll = useCallback(() => selected.size === filtered.length ? setSelected(new Set()) : setSelected(new Set(filtered.map((i) => i.id))), [selected.size, filtered]);
   const toggle = useCallback((id: string) => { setSelected(prev => { const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next; }); }, []);
 
+  // Its downloads name the firm, the period and what they hold, as Reports' do (C-17), "All-years" when the list shows
+  // every year (P1-b); they were "invoices-export.csv" and "selected-invoices.csv". The Excel's Summary names them too.
+  const exportFirm = businesses.find((b) => String(b.id) === apiFilters.businessId)?.name;
+  const exportName = (kind: string, ext: string) => {
+    const dates = periodDates(apiFilters);
+    return exportFileName(exportFirm, dates?.start, dates?.end, exportKind(kind, apiFilters.typeFilter), ext);
+  };
+
   const handleExportCSV = async () => {
     // Every page that matches the filters, not the 50 currently loaded (A16).
     let all: Invoice[];
@@ -207,8 +216,9 @@ export default function InvoiceList() {
     }
     // A total is its subtotal, tax and round-off (B-42): without the round-off no row added up (review of G8, M3).
     const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Payment", "Subtotal", "Tax", "Round off", "Total", "GST Type"];
-    const rows = all.map((inv) => [inv.invoiceNumber, inv.invoice_date, inv.customerName, inv.businessName, inv.type, inv.paymentMode || "", inv.subtotal, inv.totalTax, inv.roundedOff || 0, inv.total, gstTypeOf(inv)]);
-    downloadCSV(toCSV([headers, ...rows]), "invoices-export.csv");
+    // The payment named as the Excel and the PDF name it (B-29, review S-1); an import reads either.
+    const rows = all.map((inv) => [inv.invoiceNumber, inv.invoice_date, inv.customerName, inv.businessName, inv.type, paymentModeLabel(inv.paymentMode), inv.subtotal, inv.totalTax, inv.roundedOff || 0, inv.total, gstTypeOf(inv)]);
+    downloadCSV(toCSV([headers, ...rows]), exportName("invoices", "csv"));
     toast({ title: "Exported", description: `${pluralize(all.length, "invoice")} exported to CSV` });
   };
 
@@ -460,7 +470,7 @@ export default function InvoiceList() {
                 const selectedInvs = filtered.filter(i => selected.has(i.id));
                 const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Total"];
                 const rows = selectedInvs.map(inv => [inv.invoiceNumber, inv.invoice_date, inv.customerName, inv.businessName, inv.type, inv.total]);
-                downloadCSV(toCSV([headers, ...rows]), "selected-invoices.csv");
+                downloadCSV(toCSV([headers, ...rows]), exportName("selected-invoices", "csv"));
                 toast({ title: "Exported", description: `${pluralize(selectedInvs.length, "invoice")} exported` });
               }} className="premium-btn-ghost text-[13px]">
                 <Download className="w-4 h-4" /> Export
@@ -525,7 +535,9 @@ export default function InvoiceList() {
                 try {
                   // Every buyer named, past the first 1,000 too (review of G6).
                   const everyone = await everyCustomer(customers, !!moreCustomers);
-                  downloadReportExcel({ invoices: all, businesses, customers: everyone }, `GST Invoices ${narrowPeriod(apiFilters) ?? apiFilters.fyFilter}.xlsx`, { includePayment: includeSplit });
+                  // Its Summary names the firm and the period the list shows (C-39).
+                  const period = narrowPeriod(apiFilters) ?? (apiFilters.fyFilter === "all" ? "All years" : `FY ${apiFilters.fyFilter}`);
+                  downloadReportExcel({ invoices: all, businesses, customers: everyone, firm: exportFirm, period }, exportName("GST-invoices", "xlsx"), { includePayment: includeSplit });
                 } catch (e) {
                   // It made no file, said nothing, and toasted "Excel Exported" (C-10).
                   toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });

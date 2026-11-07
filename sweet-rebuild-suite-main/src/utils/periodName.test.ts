@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayMonth, narrowPeriod } from "./periodName";
+import { dayMonth, narrowPeriod, periodDates } from "./periodName";
 
 describe("narrowPeriod: the period an invoice list shows, when it is narrower than a financial year", () => {
   it("names a drill-down of one whole month by the month", () => {
@@ -40,5 +40,24 @@ describe("dayMonth: a day as the readiness checks name it", () => {
     expect(dayMonth("2026-11-30")).toBe("30 Nov");
     expect(dayMonth("2026-11-30", true)).toBe("30 Nov 2026");
     expect(dayMonth("2027-04-01", true)).toBe("1 Apr 2027");
+  });
+});
+
+describe("periodDates: the days an invoice list covers, for its downloads' names (P1-b)", () => {
+  it("takes a drill-down's dates over the year and month", () => {
+    expect(periodDates({ fyFilter: "all", monthFilter: "all", startDate: "2026-09-01", endDate: "2026-09-15" })).toEqual({ start: "2026-09-01", end: "2026-09-15" });
+  });
+
+  it("takes a month picked within a financial year, in that year's calendar", () => {
+    expect(periodDates({ fyFilter: "2026-27", monthFilter: "9" })).toEqual({ start: "2026-09-01", end: "2026-09-30" });
+    expect(periodDates({ fyFilter: "2027-28", monthFilter: "2" })).toEqual({ start: "2028-02-01", end: "2028-02-29" });
+  });
+
+  it("takes the whole financial year, 31 March included", () => {
+    expect(periodDates({ fyFilter: "2026-27", monthFilter: "all" })).toEqual({ start: "2026-04-01", end: "2027-03-31" });
+  });
+
+  it("has none for a list of every year", () => {
+    expect(periodDates({ fyFilter: "all", monthFilter: "all" })).toBeNull();
   });
 });

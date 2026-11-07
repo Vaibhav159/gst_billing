@@ -218,3 +218,13 @@ describe("review of H10 — a rate under 1% survives export and re-import", () =
     expect(back.items[0]).toMatchObject({ gstRate: 0.8, cgst: 400, sgst: 400 });
   });
 });
+
+describe("B-26 — a quantity shown with its unit still reads back as a number", () => {
+  it("brings back 1.641 carats and 6 pieces, and their rates, under the Qty and Rate (₹/unit) headings", async () => {
+    const inv = multiLine("9", 2, 1000);
+    inv.items[0] = { ...inv.items[0], productName: "Diamond", qty: 1.641, rate: 609.38, unit: "ct" };
+    inv.items[1] = { ...inv.items[1], productName: "Imitation Jewellery", qty: 6, rate: 166.67, unit: "pcs" };
+    const rows = (await roundTrip([inv])).firms.flatMap((f) => f.invoices).filter((r) => r.billNo === "9");
+    expect(rows.map((r) => [r.commodity, r.qty, r.rate])).toEqual([["Diamond", 1.641, 609.38], ["Imitation Jewellery", 6, 166.67]]);
+  });
+});

@@ -54,4 +54,22 @@ describe("InvoiceList's CSV (B-39)", () => {
     expect(csvs[0]).toContain("Subtotal,Tax,Round off,Total,GST Type");
     expect(csvs[0].trim().split("\n")[1]).toContain("10000.39,300.01,-0.4,10300,IGST");
   });
+
+  // Review S-1: the Excel and the PDF say "Bank"; the CSV said "bank".
+  it("names each bill's payment as the Excel and the PDF name it (B-29)", async () => {
+    csvs.length = 0;
+    render(
+      <MemoryRouter initialEntries={["/billing/invoice/list"]}>
+        <Routes>
+          <Route element={<Outlet context={{ selectedFY: "2026-27" }} />}>
+            <Route path="/billing/invoice/list" element={<InvoiceList />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.keyDown(screen.getByTitle("Export the filtered list"), { key: "Enter" });
+    fireEvent.click(await screen.findByText("Export to CSV"));
+    await waitFor(() => expect(csvs).toHaveLength(1));
+    expect(csvs[0].trim().split("\n")[1]).toContain(",OUTWARD,Bank,10000.39,");
+  });
 });
