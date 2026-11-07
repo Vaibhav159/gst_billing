@@ -22,8 +22,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: nginx -t against the shipped conf.d
+        # nginx -t looks up every proxy_pass host. "web" is the compose service,
+        # which exists only on the compose network; here it would have to come
+        # from public DNS, where ".web" is now a real top-level domain with no
+        # address, so the check failed without any change to the config.
+        # --add-host keeps the check about the config alone.
         run: |
-          docker run --rm -v "$PWD/nginx/conf.d":/etc/nginx/conf.d:ro nginx:alpine \
+          docker run --rm --add-host web:127.0.0.1 \
+            -v "$PWD/nginx/conf.d":/etc/nginx/conf.d:ro nginx:alpine \
             sh -c "mkdir -p /var/www/static /var/www/media /usr/share/nginx/html && nginx -t"
 
       # nginx -t only proves the syntax parses; it says nothing about a
