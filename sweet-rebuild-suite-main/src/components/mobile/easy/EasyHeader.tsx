@@ -127,7 +127,7 @@ export default function EasyHeader({ selectedFY, onFYChange }: EasyHeaderProps) 
           </button>
 
           {/* Avatar */}
-          <Link to="/billing/profile" className="relative after:absolute after:-inset-y-2 after:-left-[3px] after:-right-[13px] w-7 h-7 rounded-lg bg-gradient-to-br from-primary/80 to-primary flex items-center justify-center text-primary-foreground text-[10px] font-bold">
+          <Link to="/billing/profile" aria-label="Profile" className="relative after:absolute after:-inset-y-2 after:-left-[3px] after:-right-[13px] w-7 h-7 rounded-lg bg-gradient-to-br from-primary/80 to-primary flex items-center justify-center text-primary-foreground text-[10px] font-bold">
             {userInitial}
           </Link>
         </div>

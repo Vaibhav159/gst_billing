@@ -4,8 +4,8 @@ import { logger } from "@/utils/logger";
 
 export interface AuditLogEntry {
   id: string;
-  action: "created" | "updated" | "deleted" | "imported" | "printed" | "exported" | "merged";
-  entity: "invoice" | "customer" | "product" | "business" | "itc_ledger" | "inward_capture";
+  action: "created" | "updated" | "deleted" | "imported" | "printed" | "exported" | "merged" | "locked" | "unlocked";
+  entity: "invoice" | "customer" | "product" | "business" | "itc_ledger" | "inward_capture" | "period";
   entityId: string;
   entityName: string;
   user: string;

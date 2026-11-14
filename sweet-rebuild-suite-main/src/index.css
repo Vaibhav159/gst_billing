@@ -33,7 +33,8 @@
     --secondary-foreground: 45 10% 75%;
 
     --muted: 240 6% 9%;
-    --muted-foreground: 240 5% 45%;
+    /* 56% on the four dark themes: 4.5:1 or better on the page, cards and panels (D-34). */
+    --muted-foreground: 240 5% 56%;
 
     --accent: 42 92% 56%;
     --accent-foreground: 240 10% 4%;
@@ -175,7 +176,7 @@
     --secondary-foreground: 210 30% 75%;
 
     --muted: 222 30% 10%;
-    --muted-foreground: 215 15% 48%;
+    --muted-foreground: 215 15% 56%;
 
     --accent: 199 89% 48%;
     --accent-foreground: 222 47% 4%;
@@ -243,7 +244,7 @@
     --secondary-foreground: 30 10% 72%;
 
     --muted: 0 4% 10%;
-    --muted-foreground: 0 3% 46%;
+    --muted-foreground: 0 3% 56%;
 
     --accent: 12 76% 58%;
     --accent-foreground: 0 5% 4%;
@@ -311,7 +312,7 @@
     --secondary-foreground: 145 20% 70%;
 
     --muted: 155 20% 10%;
-    --muted-foreground: 155 10% 45%;
+    --muted-foreground: 155 10% 56%;
 
     --accent: 145 60% 50%;
     --accent-foreground: 155 30% 5%;
@@ -614,7 +615,10 @@
   body { background: white !important; color: black !important; }
   /* Paper is white whatever the screen theme: the dark palette put near-white
      text on the page (audit B10). Chrome that survives the .no-print sweep —
-     nav, drawers, floating buttons — goes too. */
-  html.dark, html.dark * { color: #000 !important; background-color: #fff !important; border-color: #bbb !important; }
+     nav, drawers, floating buttons — goes too. The dark themes are named by
+     data-theme (ThemeContext); an html.dark selector matched nothing (review
+     of D-34). What is paper already (data-paper: the phone's invoice
+     facsimile) keeps its own black ink. */
+  html[data-theme]:not([data-theme="pearl"]), html[data-theme]:not([data-theme="pearl"]) *:not([data-paper], [data-paper] *) { color: #000 !important; background-color: #fff !important; border-color: #bbb !important; }
   nav, aside, header.sticky, .safe-area-top, [data-mobile-nav], .fixed { display: none !important; }
 }

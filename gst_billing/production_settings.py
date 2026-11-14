@@ -115,6 +115,8 @@ AUTH_PASSWORD_VALIDATORS = [
     {
         "NAME": "django.contrib.auth.password_validation.NumericPasswordValidator",
     },
+    # Checks nothing: when a new password is saved, every refresh token the person holds is blacklisted (D-24).
+    {"NAME": "billing.api.password_sessions.SignOutOtherSessions"},
 ]
 
 # Internationalization
@@ -147,6 +149,7 @@ MEDIA_ACCEL_REDIRECT = True
 SENTRY_DSN = os.environ.get("SENTRY_DSN", "")
 if SENTRY_DSN:
     import sentry_sdk
+    from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
 
     sentry_sdk.init(
         dsn=SENTRY_DSN,
@@ -154,8 +157,22 @@ if SENTRY_DSN:
         # Error tracking only by default — tracing costs quota and this app
         # has ~3 users. Turn on with SENTRY_TRACES=0.1 style values if wanted.
         traces_sample_rate=float(os.environ.get("SENTRY_TRACES", "0") or 0),
-        # Books data: never ship request bodies / user PII with events.
+        # Keeps out users' IPs, cookies and the signed-in user; not request
+        # bodies or frame variables, which the next two options are for.
         send_default_pii=False,
+        # Books data and passwords: no request body goes with an event (a
+        # password change sent both passwords, review of D-24).
+        max_request_body_size="never",
+        # No frame variables at all (review of D-24, I-1): below a password
+        # change, a sign-in or a renewal, Django's and SimpleJWT's frames hold
+        # the new hash, the typed password and live tokens under names no
+        # denylist knows, or inside a repr. The stack, lines and messages stay.
+        include_local_variables=False,
+        # Kept for what still carries names (request headers, extra data):
+        # "password" already was, a password change's own names weren't.
+        event_scrubber=EventScrubber(
+            denylist=DEFAULT_DENYLIST + ["current_password", "new_password", "raw_password"]
+        ),
     )
 
 # Media files
@@ -185,8 +202,9 @@ EXPLORER_PERMISSION_CHANGE = lambda r: r.user.is_superuser  # noqa: E731
 
 # REST Framework settings
 REST_FRAMEWORK = {
+    # SimpleJWT's, refusing tokens issued under an earlier password (D-24).
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "billing.api.password_sessions.PasswordBoundJWTAuthentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",

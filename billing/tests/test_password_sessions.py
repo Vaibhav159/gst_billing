@@ -1,0 +1,403 @@
+"""A password change signs the person out on their other devices (D-24, the owner's ruling of 7 Nov).
+
+Whoever changes it (the person on Profile, an admin on the users page, the Django admin), the person's other sessions
+stop at their next request, since their tokens carry the password they were issued under, and none of them can renew:
+every refresh token the person holds is blacklisted. A session from before this change has tokens without that mark:
+it is let through, so the deploy signs nobody out, and its next renewal comes back marked (review, M-1); a change
+before then stops it at that renewal, 12 h at most.
+The device that made the change keeps going: with the new pair the answer carries when it was the person's own change;
+an admin's own session isn't touched when they set someone else's.
+"""
+
+import base64
+import json
+from datetime import timedelta
+from unittest import mock
+
+from django.conf import settings
+from django.contrib.auth.hashers import PBKDF2PasswordHasher
+from django.contrib.auth.models import Group, User
+from django.core.cache import cache
+from django.db import connection
+from django.db.backends.utils import CursorWrapper
+from django.db.utils import OperationalError
+from django.test import TestCase, TransactionTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
+from django.utils import timezone
+from rest_framework.test import APIClient
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from billing.api.password_sessions import PasswordBoundJWTAuthentication
+from billing.tests.test_base import load_production_settings
+
+OLD, NEW = "Ledger-Lamp-42", "Teak-Drawer-77"
+
+
+def sign_in(username, password=OLD):
+    """A device: the pair the sign-in page is given."""
+    r = APIClient().post(reverse("token_obtain_pair"), {"username": username, "password": password}, format="json")
+    assert r.status_code == 200, getattr(r, "data", None)
+    return r.data
+
+
+def device(access):
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
+    return client
+
+
+def works(access):
+    return device(access).get(reverse("profile")).status_code == 200
+
+
+def renew(refresh):
+    return APIClient().post(reverse("token_refresh"), {"refresh": refresh}, format="json")
+
+
+def renews(refresh):
+    return renew(refresh).status_code == 200
+
+
+def marked(token):
+    """Whether a token carries the password it was issued under."""
+    part = token.split(".")[1]
+    return "hash_password" in json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+
+
+def dropping_at(table, verb="INSERT"):
+    """The database refuses the first `verb` statement on `table`, as a dropped connection does (Django's own cursor
+    wrapper, so SQLite and Postgres alike)."""
+    execute, dropped = CursorWrapper._execute, []
+
+    def dropping(cursor, sql, params, *rest):
+        if not dropped and sql.lstrip().upper().startswith(verb) and f'"{table}"' in sql:
+            dropped.append(sql)
+            raise OperationalError("server closed the connection unexpectedly")
+        return execute(cursor, sql, params, *rest)
+
+    return mock.patch.object(CursorWrapper, "_execute", dropping)
+
+
+def from_before_the_mark(user):
+    """A session signed in before the deploy: SimpleJWT's own pair, with no mark."""
+    refresh = RefreshToken.for_user(user)
+    return {"access": str(refresh.access_token), "refresh": str(refresh)}
+
+
+class PasswordChangeEndsOtherSessionsTests(TestCase):
+    def setUp(self):
+        # These sign in through the real sign-in page, which CI's Postgres settings throttle at 10 a minute; the
+        # history lives in the cache.
+        cache.clear()
+        self.addCleanup(cache.clear)
+        for name in ("admin", "editor", "viewer"):
+            Group.objects.get_or_create(name=name)
+        self.asha = User.objects.create_user(username="asha", password=OLD)
+        self.asha.groups.add(Group.objects.get(name="editor"))
+        self.boss = User.objects.create_user(username="boss", password=OLD)
+        self.boss.groups.add(Group.objects.get(name="admin"))
+
+    def test_your_own_change_ends_your_other_devices_and_this_one_goes_on_with_a_new_pair(self):
+        phone, laptop = sign_in("asha"), sign_in("asha")
+        r = device(laptop["access"]).patch(reverse("profile"), {"current_password": OLD, "new_password": NEW}, format="json")
+        self.assertEqual(r.status_code, 200, getattr(r, "data", None))
+        # The phone stops at its next request, and can't renew.
+        self.assertFalse(works(phone["access"]))
+        self.assertFalse(renews(phone["refresh"]))
+        # The laptop goes on with the pair the answer carries; the one it had is over too.
+        self.assertTrue(works(r.data["access"]))
+        self.assertFalse(works(laptop["access"]))
+        self.assertFalse(renews(laptop["refresh"]))
+        self.assertTrue(renews(r.data["refresh"]))
+
+    def test_an_admin_setting_a_password_ends_that_persons_sessions_and_not_the_admins(self):
+        boss_laptop, asha_phone = sign_in("boss"), sign_in("asha")
+        r = device(boss_laptop["access"]).patch(
+            reverse("user-management"), {"user_id": self.asha.id, "password": NEW}, format="json"
+        )
+        self.assertEqual(r.status_code, 200, getattr(r, "data", None))
+        self.assertNotIn("access", r.data)
+        self.assertFalse(works(asha_phone["access"]))
+        self.assertFalse(renews(asha_phone["refresh"]))
+        self.assertTrue(works(boss_laptop["access"]))
+        self.assertTrue(renews(boss_laptop["refresh"]))
+        self.assertTrue(works(sign_in("asha", NEW)["access"]))
+
+    def test_an_admins_own_password_isnt_set_on_the_users_page_and_nothing_ends(self):
+        # Your own goes through Profile, with the current one (review of D-24).
+        boss_laptop, boss_phone = sign_in("boss"), sign_in("boss")
+        r = device(boss_laptop["access"]).patch(
+            reverse("user-management"), {"user_id": self.boss.id, "password": NEW}, format="json"
+        )
+        self.assertEqual(r.status_code, 400, getattr(r, "data", None))
+        for pair in (boss_laptop, boss_phone):
+            self.assertTrue(works(pair["access"]))
+            self.assertTrue(renews(pair["refresh"]))
+
+    def test_a_change_made_anywhere_else_ends_the_sessions_too(self):
+        # The Django admin's password form and manage.py changepassword do just this.
+        phone = sign_in("asha")
+        self.asha.set_password(NEW)
+        self.asha.save()
+        self.assertFalse(works(phone["access"]))
+        self.assertFalse(renews(phone["refresh"]))
+
+    def test_a_session_from_before_this_change_is_let_through_until_its_next_renewal(self):
+        old = RefreshToken.for_user(self.asha)
+        self.assertNotIn("hash_password", old.payload)
+        self.assertTrue(works(str(old.access_token)))
+        self.asha.set_password(NEW)
+        self.asha.save()
+        # No mark to check: it works until it runs out (12 h at most), then it can't renew.
+        self.assertTrue(works(str(old.access_token)))
+        self.assertFalse(renews(str(old)))
+
+    def test_a_refused_change_ends_nothing(self):
+        owner = User.objects.create_user(username="owner", password=OLD, is_superuser=True, is_staff=True)
+        asha_phone, boss_laptop, owner_phone = sign_in("asha"), sign_in("boss"), sign_in("owner")
+        refused = (
+            (asha_phone, "profile", {"current_password": "Wrong-Lamp-42", "new_password": NEW}, 400),
+            (asha_phone, "profile", {"current_password": OLD, "new_password": "12345678"}, 400),
+            (boss_laptop, "user-management", {"user_id": self.asha.id, "password": "12345678"}, 400),
+            # Only the owner changes the owner's password (D-03).
+            (boss_laptop, "user-management", {"user_id": owner.id, "password": NEW}, 403),
+        )
+        for by, url, data, status in refused:
+            r = device(by["access"]).patch(reverse(url), data, format="json")
+            self.assertEqual(r.status_code, status, (url, data, getattr(r, "data", None)))
+        for pair in (asha_phone, owner_phone):
+            self.assertTrue(works(pair["access"]))
+            self.assertTrue(renews(pair["refresh"]))
+
+    def test_production_checks_the_same(self):
+        prod = load_production_settings()
+        self.assertEqual(
+            list(prod.REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"]),
+            list(settings.REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"]),
+        )
+        self.assertIn(
+            "billing.api.password_sessions.PasswordBoundJWTAuthentication",
+            settings.REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"],
+        )
+        for validators in (prod.AUTH_PASSWORD_VALIDATORS, settings.AUTH_PASSWORD_VALIDATORS):
+            self.assertIn({"NAME": "billing.api.password_sessions.SignOutOtherSessions"}, validators)
+
+
+class SessionsFromBeforeTheMarkTests(TestCase):
+    """Review of D-24, M-1: an unmarked session renewed unmarked, so the 12 hours never drained; turning a person's
+    password sign-in off (the Django admin's "Disabled") ended none of them; and a renewal racing a change kept one going.
+    """
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.asha = User.objects.create_user(username="asha", password=OLD)
+        self.asha.groups.add(Group.objects.get_or_create(name="editor")[0])
+
+    def change(self):
+        self.asha.set_password(NEW)
+        self.asha.save()
+
+    def test_an_unmarked_sessions_renewal_comes_back_marked_and_then_dies_with_a_change(self):
+        renewed = renew(from_before_the_mark(self.asha)["refresh"]).data
+        self.assertTrue(marked(renewed["refresh"]))
+        self.assertTrue(marked(renewed["access"]))
+        self.assertTrue(works(renewed["access"]))
+        self.change()
+        self.assertFalse(works(renewed["access"]))
+        self.assertFalse(renews(renewed["refresh"]))
+
+    def test_a_renewal_racing_a_change_cant_outlive_it(self):
+        # The change lands while the renewal is between its checks and storing the new token.
+        for where in ("blacklist", "outstand"):
+            self.asha.set_password(OLD)
+            self.asha.save()
+            raced = []
+            original = getattr(RefreshToken, where)
+
+            def change_lands_first(token, *a, original=original, raced=raced, where=where, **kw):
+                if not raced:
+                    raced.append(where)
+                    self.change()
+                return original(token, *a, **kw)
+
+            with mock.patch.object(RefreshToken, where, change_lands_first):
+                r = renew(from_before_the_mark(self.asha)["refresh"])
+            self.assertEqual((r.status_code, raced), (200, [where]))
+            self.assertFalse(works(r.data["access"]), where)
+            self.assertFalse(renews(r.data["refresh"]), where)
+
+    def test_turning_password_sign_in_off_ends_marked_and_unmarked_sessions(self):
+        # What the Django admin's "Password-based authentication: Disabled" does: no new password, so no sweep.
+        signed_in, before = sign_in("asha"), from_before_the_mark(self.asha)
+        self.asha.set_unusable_password()
+        self.asha.save()
+        for pair in (signed_in, before):
+            self.assertFalse(works(pair["access"]))
+            self.assertFalse(renews(pair["refresh"]))
+
+    def test_the_stored_copy_of_a_sign_in_token_renews_into_a_marked_pair(self):
+        # SimpleJWT stores each token before the sign-in adds its claims: the table holds an unmarked copy.
+        row = OutstandingToken.objects.get(user=self.asha, jti=RefreshToken(sign_in("asha")["refresh"])["jti"])
+        self.assertFalse(marked(row.token))
+        renewed = renew(row.token).data
+        self.assertTrue(marked(renewed["refresh"]))
+        self.change()
+        self.assertFalse(works(renewed["access"]))
+        self.assertFalse(renews(renewed["refresh"]))
+
+
+class AllOrNothingTests(TransactionTestCase):
+    """Review of D-24, S-1: a failure after the save left the password changed and every session ended, this device's
+    included, while the page said "Could not change the password". In autocommit, as production runs."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        for name in ("admin", "editor", "viewer"):
+            Group.objects.get_or_create(name=name)
+        self.asha = User.objects.create_user(username="asha", password=OLD)
+        self.asha.groups.add(Group.objects.get(name="editor"))
+        self.boss = User.objects.create_user(username="boss", password=OLD)
+        self.boss.groups.add(Group.objects.get(name="admin"))
+
+    def assertNothingChanged(self, *pairs, role="editor"):
+        asha = User.objects.get(pk=self.asha.pk)
+        self.assertTrue(asha.check_password(OLD))
+        self.assertEqual([g.name for g in asha.groups.all()], [role])
+        for pair in pairs:
+            self.assertTrue(works(pair["access"]))
+            self.assertTrue(renews(pair["refresh"]))
+
+    def test_a_failure_making_the_fresh_pair_leaves_the_old_password_and_every_session(self):
+        phone, laptop = sign_in("asha"), sign_in("asha")
+        with dropping_at("token_blacklist_outstandingtoken"), self.assertRaises(OperationalError):
+            device(laptop["access"]).patch(reverse("profile"), {"current_password": OLD, "new_password": NEW},
+                                           format="json")
+        self.assertNothingChanged(phone, laptop)
+
+    def test_a_failure_ending_the_sessions_on_the_users_page_sets_nothing(self):
+        phone, boss = sign_in("asha"), sign_in("boss")
+        with dropping_at("token_blacklist_blacklistedtoken"), self.assertRaises(OperationalError):
+            device(boss["access"]).patch(reverse("user-management"),
+                                         {"user_id": self.asha.pk, "role": "viewer", "password": NEW}, format="json")
+        self.assertNothingChanged(phone)
+
+
+class SavesOnlyWhatChangedTests(TestCase):
+    """Review of D-24, S-2: Profile's save wrote every column as loaded when the request was signed in, so a name saved
+    on the phone across the laptop's password change wrote the old password back, and the laptop, told it stays signed
+    in, was refused at its next request; the same save could undo a deactivation made meanwhile."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.asha = User.objects.create_user(username="asha", password=OLD, first_name="Asha")
+        self.asha.groups.add(Group.objects.get_or_create(name="editor")[0])
+
+    def name_save_while(self, meanwhile):
+        """The phone saves a name; `meanwhile` lands just after its request is signed in."""
+        phone = sign_in("asha")
+        original, landed = PasswordBoundJWTAuthentication.get_user, []
+
+        def signed_in_then_meanwhile(auth, token):
+            user = original(auth, token)
+            if not landed:
+                landed.append(None)  # once: a request `meanwhile` makes is signed in as usual
+                landed[0] = meanwhile()
+            return user
+
+        with mock.patch.object(PasswordBoundJWTAuthentication, "get_user", signed_in_then_meanwhile):
+            r = device(phone["access"]).patch(reverse("profile"), {"first_name": "Asha R"}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.asha.refresh_from_db()
+        self.assertEqual(self.asha.first_name, "Asha R")
+        return landed[0]
+
+    def test_a_name_saved_across_a_password_change_keeps_the_new_password(self):
+        laptop = sign_in("asha")
+
+        def laptop_changes_it():
+            r = device(laptop["access"]).patch(reverse("profile"), {"current_password": OLD, "new_password": NEW},
+                                               format="json")
+            self.assertEqual(r.status_code, 200)
+            return r.data
+
+        fresh = self.name_save_while(laptop_changes_it)
+        self.assertTrue(self.asha.check_password(NEW))
+        self.assertFalse(self.asha.check_password(OLD))
+        self.assertTrue(works(fresh["access"]))
+
+    def test_a_name_saved_across_a_deactivation_keeps_the_person_deactivated(self):
+        self.name_save_while(lambda: User.objects.filter(pk=self.asha.pk).update(is_active=False))
+        self.assertFalse(self.asha.is_active)
+
+
+class TheDjangoAdminsWordsTests(TestCase):
+    def test_its_password_forms_say_what_saving_a_new_one_does(self):
+        # Review of D-24, S-4: the help text shows only in the Django admin's password forms, where an owner sets
+        # someone else's: "Changing your password signs you out on your other devices" was wrong there.
+        from django.contrib.auth.forms import AdminPasswordChangeForm, AdminUserCreationForm
+
+        asha = User.objects.create_user(username="asha", password=OLD)
+        words = "Saving a new password signs the person out of the app on every device."
+        self.assertIn(words, str(AdminPasswordChangeForm(asha).fields["password1"].help_text))
+        self.assertIn(words, str(AdminUserCreationForm().fields["password1"].help_text))
+
+
+class TheSweepTests(TestCase):
+    """Review of D-24, S-5: the sweep read every token the person ever held, the JWT text included (nothing flushes
+    expired ones), and blacklisted long-dead ones."""
+
+    def test_a_change_blacklists_the_live_tokens_in_one_read_of_their_ids_and_one_insert(self):
+        asha = User.objects.create_user(username="asha", password=OLD)
+        live = RefreshToken.for_user(asha)
+        dead = RefreshToken.for_user(asha)
+        OutstandingToken.objects.filter(jti=dead["jti"]).update(expires_at=timezone.now() - timedelta(days=1))
+        with CaptureQueriesContext(connection) as queries:
+            asha.set_password(NEW)
+            asha.save()
+        sweep = [q["sql"] for q in queries.captured_queries if "token_blacklist_" in q["sql"]]
+        self.assertEqual(len(sweep), 2, sweep)
+        read, insert = sweep
+        self.assertTrue(read.upper().startswith("SELECT"), read)
+        self.assertIn('"expires_at" >', read.split("WHERE", 1)[1], "only tokens still live")
+        self.assertNotIn('"token_blacklist_outstandingtoken"."token"', read, "only the ids are read")
+        self.assertIn("token_blacklist_blacklistedtoken", insert)
+        blacklisted = set(BlacklistedToken.objects.values_list("token__jti", flat=True))
+        self.assertEqual(blacklisted, {live["jti"]})
+
+
+class LighterPBKDF2(PBKDF2PasswordHasher):
+    """What a Django upgrade raising its hashing work does: the next sign-in hashes the stored password again."""
+
+    iterations = 1000
+
+
+class EachCheckOnItsOwnTests(TestCase):
+    """Review of D-24, S-6: two of the sign-out's parts had no test of their own, the other part masking them."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.asha = User.objects.create_user(username="asha", password=OLD)
+        self.asha.groups.add(Group.objects.get_or_create(name="editor")[0])
+
+    def test_a_renewal_is_refused_by_its_mark_alone_when_nothing_was_swept(self):
+        # A rehash at another sign-in changes the stored hash but saves no new password: nothing is swept, and only
+        # the renewal's own check of the mark stops the phone.
+        phone = sign_in("asha")
+        with override_settings(PASSWORD_HASHERS=["billing.tests.test_password_sessions.LighterPBKDF2",
+                                                 "django.contrib.auth.hashers.MD5PasswordHasher"]):
+            sign_in("asha")
+            self.assertEqual(OutstandingToken.objects.filter(blacklistedtoken__isnull=False).count(), 0)
+            self.assertEqual(renew(phone["refresh"]).status_code, 401)
+
+    def test_the_sweep_reaches_every_session_from_before_the_mark(self):
+        # Without a mark only the sweep can stop a session: every one of them, not the first.
+        before = [from_before_the_mark(self.asha) for _ in range(3)]
+        self.asha.set_password(NEW)
+        self.asha.save()
+        self.assertEqual([renews(pair["refresh"]) for pair in before], [False, False, False])

@@ -342,6 +342,8 @@ export default function TopNavbar({ selectedFY, onFYChange }: TopNavbarProps) {
           <button
             className="xl:hidden p-2 rounded-xl text-muted-foreground hover:bg-secondary/50"
             onClick={() => setMobileOpen(!mobileOpen)}
+            aria-label={mobileOpen ? "Close menu" : "Open menu"}
+            aria-expanded={mobileOpen}
           >
             {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>

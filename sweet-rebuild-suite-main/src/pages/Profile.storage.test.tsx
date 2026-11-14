@@ -1,6 +1,7 @@
 /**
- * The profile kept on this browser is its person's own: a save that comes back after someone else signed in from
- * another tab keeps nothing for them (D-17, review of G7, round 3).
+ * What the profile page keeps on this browser is its person's own: a save that comes back after someone else signed in
+ * from another tab keeps nothing for them (D-17, review of G7, round 3). Since D-35 that is the notification choices
+ * only: the profile itself is the account's.
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -17,26 +18,26 @@ import Profile from "./Profile";
 
 afterEach(() => { localStorage.clear(); patch.mockReset(); });
 
-const save = async (phone: string) => {
+const save = async (name: string) => {
   render(<MemoryRouter><Profile /></MemoryRouter>);
-  fireEvent.change(screen.getByPlaceholderText("Enter phone"), { target: { value: phone } });
+  fireEvent.change(screen.getByPlaceholderText("Enter your name"), { target: { value: name } });
   fireEvent.click(screen.getByRole("button", { name: /Save Profile/ }));
   await waitFor(() => expect(patch).toHaveBeenCalled());
   await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-describe("the profile kept on this browser", () => {
-  it("is saved for the person who saved it", async () => {
+describe("what the profile page keeps on this browser", () => {
+  it("is kept for the person who saved it", async () => {
     localStorage.setItem("gst_last_user", "7");
     patch.mockResolvedValue({ data: {} });
-    await save("9876543210");
-    expect(JSON.parse(localStorage.getItem("gst_app_profile") ?? "{}").phone).toBe("9876543210");
+    await save("Asha Mehta");
+    expect(localStorage.getItem("gst_app_notifications")).not.toBeNull();
   });
 
   it("isn't, once someone else signed in while it was out", async () => {
     localStorage.setItem("gst_last_user", "7");
     patch.mockImplementation(async () => { localStorage.setItem("gst_last_user", "9"); return { data: {} }; });
-    await save("9876543210");
+    await save("Asha Mehta");
     expect(localStorage.getItem("gst_app_profile")).toBeNull();
     expect(localStorage.getItem("gst_app_notifications")).toBeNull();
   });

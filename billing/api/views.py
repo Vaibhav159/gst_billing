@@ -7,6 +7,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 from django.conf import settings
+from django.contrib.auth.hashers import check_password
 from django.db import IntegrityError, transaction
 from django.db.models import (
     CharField,
@@ -69,6 +70,7 @@ from billing.utils import (
     process_product_csv,
 )
 
+from .auth import fresh_tokens
 from .inward_bills_service import find_duplicate, fy_start, lock_firms
 from .mixins import AuditLogMixin, ProtectedDeleteMixin
 from .permissions import AdminOnlyPermission, RoleBasedPermission, get_user_role
@@ -3210,13 +3212,31 @@ class ProfileView(APIView):
         problem = next(filter(None, (_name_problem(request.data.get(f), user.username) for f in ("first_name", "last_name"))), "")
         if problem:
             return Response({"error": problem}, status=400)
-        if "first_name" in request.data:
-            user.first_name = request.data["first_name"]
-        if "last_name" in request.data:
-            user.last_name = request.data["last_name"]
-        if "email" in request.data:
-            user.email = request.data["email"]
-        user.save()
+        # Your own password, with the current one (D-24): only an admin could set it before. A session left open on the
+        # shop counter isn't enough to take the account. Checked before anything is saved.
+        new_password = str(request.data.get("new_password") or "") if "new_password" in request.data else None
+        if new_password is not None:
+            # hashers.check_password, not user.check_password: that one rehashes and saves a hash Django wants redone,
+            # which changed the mark and signed this device out even when the new password was refused (review).
+            if not check_password(str(request.data.get("current_password") or ""), user.password):
+                return Response({"error": "Your current password isn't right."}, status=400)
+            if problem := _password_problem(new_password, user):
+                return Response({"error": problem}, status=400)
+        # Only what this request changes (review of D-24): a full save wrote every column as loaded when the request
+        # was signed in, so a name saved across a password change on another device wrote the old password back, and
+        # could undo a deactivation made meanwhile.
+        changed = [field for field in ("first_name", "last_name", "email") if field in request.data]
+        for field in changed:
+            setattr(user, field, request.data[field])
+        if new_password is not None:
+            user.set_password(new_password)
+            changed.append("password")
+        # Saving a new password ends every session the person has (password_sessions); this device goes on with the
+        # fresh pair the answer carries. All or nothing (review of D-24): a failure making the pair left the password
+        # changed and every session ended, this one's too, while the page said it couldn't change it.
+        with transaction.atomic():
+            user.save(update_fields=changed)
+            tokens = fresh_tokens(user) if new_password is not None else {}
         return Response({
             "id": user.id,
             "username": user.username,
@@ -3224,6 +3244,7 @@ class ProfileView(APIView):
             "first_name": user.first_name,
             "last_name": user.last_name,
             "full_name": user.get_full_name() or user.username,
+            **tokens,
         })
 
 
@@ -3327,7 +3348,7 @@ class UserManagementView(APIView):
         if user.is_superuser and not request.user.is_superuser:
             return Response({"error": "Only the owner can change the owner's account."}, status=403)
         # Deactivating yourself, or demoting yourself as the last admin, left
-        # the shop with no one to manage it (D-03). Your password stays yours.
+        # the shop with no one to manage it (D-03).
         new_role = request.data.get("role")
         # Read as it will be saved: bool("False") is True, so the guard took a string for no change (review of G7).
         active = None
@@ -3341,26 +3362,34 @@ class UserManagementView(APIView):
             or (active is not None and active != user.is_active)
         ):
             return Response({"error": "Another admin has to change your own role or status."}, status=400)
+        # Nor your own password: here it needs no current password, so anyone at an admin's or the owner's open session
+        # could set it and lock them out. Profile asks for the current one (review of D-24; PR 1 allowed it before
+        # Profile could change a password).
+        if user.pk == request.user.pk and request.data.get("password"):
+            return Response({"error": "Change your own password on Profile."}, status=400)
 
         # Before any change, so a refused password leaves the role and status as they were.
         problem = request.data.get("password") and _password_problem(request.data["password"], user)
         if problem:
             return Response({"error": problem}, status=400)
 
-        # Update role
-        if new_role and new_role in ("admin", "editor", "viewer"):
-            user.groups.clear()
-            user.groups.add(Group.objects.get(name=new_role))
+        # All or nothing (review of D-24): a failure ending the person's sessions left their new password set.
+        with transaction.atomic():
+            # Update role
+            if new_role and new_role in ("admin", "editor", "viewer"):
+                user.groups.clear()
+                user.groups.add(Group.objects.get(name=new_role))
 
-        # Update active status
-        if active is not None:
-            user.is_active = active
-            user.save(update_fields=["is_active"])
+            # Update active status
+            if active is not None:
+                user.is_active = active
+                user.save(update_fields=["is_active"])
 
-        # Update password
-        if request.data.get("password"):
-            user.set_password(request.data["password"])
-            user.save()
+            # Update password: it ends every session the person has (D-24, password_sessions); the admin's own is
+            # untouched.
+            if request.data.get("password"):
+                user.set_password(request.data["password"])
+                user.save(update_fields=["password"])
 
         return Response({
             "id": user.id,

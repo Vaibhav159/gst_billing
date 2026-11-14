@@ -148,7 +148,3 @@ export default function OnboardingWizard({ onDismiss, businessCount = 0, product
 export function shouldShowOnboarding(businessCount: number): boolean {
   return businessCount === 0 && !localStorage.getItem(ONBOARDING_KEY);
 }
-
-export function resetOnboarding() {
-  localStorage.removeItem(ONBOARDING_KEY);
-}

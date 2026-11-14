@@ -1,4 +1,12 @@
 import axios from "axios";
+import { jwtDecode } from "jwt-decode";
+
+const ACCESS_KEY = "gst_access_token";
+const REFRESH_KEY = "gst_refresh_token";
+// The page's failing requests all wait on one renewal: one that hangs mustn't hold them for ever (review of D-09).
+const REFRESH_TIMEOUT_MS = 20_000;
+// How long a refused renewal waits for another tab's new pair before it ends the session (review of D-09).
+const OTHER_TAB_GRACE_MS = 1_500;
 
 // Create an Axios instance for API requests
 const api = axios.create({
@@ -11,7 +19,7 @@ const api = axios.create({
 // Request interceptor to attach JWT token
 api.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem("gst_access_token");
+    const token = localStorage.getItem(ACCESS_KEY);
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -24,44 +32,115 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Response interceptor to handle token expiration/refresh (basic implementation)
+/** Whose a token is (its `user_id` claim, as SimpleJWT writes it), or null when it can't be read. */
+function accountOf(token: string | null): string | null {
+  if (!token) return null;
+  try {
+    const id = jwtDecode<{ user_id?: string | number }>(token).user_id;
+    return id === undefined || id === null ? null : String(id);
+  } catch {
+    return null;
+  }
+}
+
+/** Both tokens read, and one account's: the token says whose it is, not the order another tab writes its keys in. */
+function samePerson(token: string | null, other: string | null): boolean {
+  const id = accountOf(token);
+  return id !== null && id === accountOf(other);
+}
+
+/**
+ * Keep the fresh pair a password change hands back to the device that made it (D-24): the server ends every session
+ * the person has, this one's old tokens included. Kept only while the same person is still signed in here.
+ */
+export function keepTokens(access: string, refresh: string) {
+  if (!samePerson(localStorage.getItem(ACCESS_KEY), access)) return;
+  localStorage.setItem(ACCESS_KEY, access);
+  localStorage.setItem(REFRESH_KEY, refresh);
+  api.defaults.headers.common["Authorization"] = `Bearer ${access}`;
+}
+
+/**
+ * The one refresh that every request failing with a 401 meanwhile waits on (D-09). Rotation is ON server-side: each
+ * refresh returns a NEW refresh token and blacklists the one it was sent. When each of a page's requests refreshed on
+ * its own, all but the first were refused, and a refusal that came back first signed the person out.
+ */
+let refreshing: Promise<string | null> | null = null;
+
+/** A new access token for the person signed in here, or null when their session has ended. */
+async function refreshAccess(): Promise<string | null> {
+  const sent = localStorage.getItem(REFRESH_KEY);
+  // The person the failing requests went out as (review of D-09: not gst_last_user, which another tab's sign-in
+  // writes after its tokens).
+  const startedAs = localStorage.getItem(ACCESS_KEY);
+  let data: { access: string; refresh?: string } | null = null;
+  // Only the server's "no" to this token ends the session: the refresh view says it with a 400 or a 401 (spent,
+  // expired, an account turned off, a password changed). No answer (a dropped connection, the time limit) and any other
+  // answer (a proxy's 408, the throttle's 429, a 5xx) keep both tokens, and the next request tries again (review).
+  let refused = false;
+  try {
+    ({ data } = await axios.post("/api/token/refresh/", { refresh: sent }, { timeout: REFRESH_TIMEOUT_MS }));
+  } catch (e) {
+    const status = (e as { response?: { status?: number } }).response?.status;
+    refused = status === 400 || status === 401;
+  }
+  // Refused while the tokens here are still the ones it sent: another tab of this person's may have spent the same
+  // token a moment earlier, and not have stored its new pair yet. Give it time to land before ending the session.
+  if (refused && localStorage.getItem(REFRESH_KEY) === sent) {
+    await new Promise((resolve) => setTimeout(resolve, OTHER_TAB_GRACE_MS));
+  }
+  if (localStorage.getItem(REFRESH_KEY) !== sent) {
+    // The tokens here changed while it was out: another tab refreshed them (its refresh with the same token got there
+    // first, so this one was refused), or someone signed in or out (review of G7, round 2). This answer keeps nothing;
+    // the requests go on with the stored token only while it is still this person's.
+    const stored = localStorage.getItem(ACCESS_KEY);
+    return stored && localStorage.getItem(REFRESH_KEY) && samePerson(stored, startedAs) ? stored : null;
+  }
+  if (!data) {
+    if (!refused) return null;
+    // Refused, and still this session's tokens: it has ended.
+    localStorage.removeItem(ACCESS_KEY);
+    localStorage.removeItem(REFRESH_KEY);
+    if (window.location.pathname !== "/login") {
+      window.location.href = "/login";
+    }
+    return null;
+  }
+  localStorage.setItem(ACCESS_KEY, data.access);
+  // Not storing the new refresh token would log the user out on the second refresh of every session.
+  if (data.refresh) {
+    localStorage.setItem(REFRESH_KEY, data.refresh);
+  }
+  api.defaults.headers.common["Authorization"] = `Bearer ${data.access}`;
+  return data.access;
+}
+
+// Response interceptor: an expired access token is refreshed once, and the request sent again with the new one.
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config;
-    // If unauthorized, you might want to try refreshing the token here.
-    // For now, we'll just log out or bounce to login on 401s if it's not the login request itself.
     if (error.response?.status === 401 && !originalRequest._retry && originalRequest.url !== "token/") {
       originalRequest._retry = true;
-      const refreshToken = localStorage.getItem("gst_refresh_token");
-      if (refreshToken) {
-        try {
-          const response = await axios.post("/api/token/refresh/", { refresh: refreshToken });
-          // Only for the session that asked: someone else may have signed in from another tab while it was out, or
-          // this person signed out, and their tokens were stored over (review of G7, round 2).
-          if (localStorage.getItem("gst_refresh_token") !== refreshToken) return Promise.reject(error);
-          localStorage.setItem("gst_access_token", response.data.access);
-          // Rotation is ON server-side: each refresh returns a NEW refresh
-          // token and blacklists the old one. Not storing it would log the
-          // user out on the second refresh of every session.
-          if (response.data.refresh) {
-            localStorage.setItem("gst_refresh_token", response.data.refresh);
-          }
-          api.defaults.headers.common["Authorization"] = `Bearer ${response.data.access}`;
-          originalRequest.headers["Authorization"] = `Bearer ${response.data.access}`;
+      // Renewed since this request went out (a renewal that finished just before its 401 came back, or another tab):
+      // it goes again with the newer token when that is the same person's, without spending the refresh token again;
+      // someone else's token isn't this request's to use (review of D-09).
+      const sentWith = String(originalRequest.headers?.Authorization ?? "").replace(/^Bearer /, "") || null;
+      const stored = localStorage.getItem(ACCESS_KEY);
+      if (stored && stored !== sentWith) {
+        if (!samePerson(stored, sentWith)) return Promise.reject(error);
+        originalRequest.headers["Authorization"] = `Bearer ${stored}`;
+        return api(originalRequest);
+      }
+      if (localStorage.getItem(REFRESH_KEY)) {
+        refreshing ??= refreshAccess().finally(() => { refreshing = null; });
+        const access = await refreshing;
+        if (access) {
+          originalRequest.headers["Authorization"] = `Bearer ${access}`;
           return api(originalRequest);
-        } catch (refreshError) {
-          // Refresh token failed, force logout: only if they're still this session's tokens.
-          if (localStorage.getItem("gst_refresh_token") === refreshToken) {
-            localStorage.removeItem("gst_access_token");
-            localStorage.removeItem("gst_refresh_token");
-            if (window.location.pathname !== "/login") {
-              window.location.href = "/login";
-            }
-          }
         }
       } else {
-        localStorage.removeItem("gst_access_token");
+        localStorage.removeItem(ACCESS_KEY);
         if (window.location.pathname !== "/login") {
            window.location.href = "/login";
         }

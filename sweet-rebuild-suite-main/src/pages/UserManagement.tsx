@@ -1,6 +1,7 @@
-import { useState, useEffect, useMemo } from "react";
+import { Fragment, useState, useEffect, useMemo } from "react";
 import { Users, Plus, Shield, Pencil, UserCheck, UserX, Loader2, X, Search } from "lucide-react";
 import Breadcrumbs from "@/components/Breadcrumbs";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { motion } from "framer-motion";
 import { cn, pluralize } from "@/utils/utils";
 import { useToast } from "@/hooks/use-toast";
@@ -113,6 +114,82 @@ function UserCard({ u, lockedAs, onRole, onToggle }: {
   );
 }
 
+/**
+ * An email that may wrap only after its "@" and its dots (review of D-24, M-3): wrapping anywhere broke even short ones
+ * mid-word ("vlodha98@g / mail.com"). A <wbr> adds nothing to the text, so a copy is the email as typed.
+ */
+function wrappableEmail(email: string) {
+  return email.split(/([@.])/).map((part, i) => (part === "@" || part === "." ? <Fragment key={i}>{part}<wbr /></Fragment> : part));
+}
+
+/**
+ * An admin sets a person's password, typed twice (D-24): nobody could reset a forgotten one in the app. The server runs
+ * Django's password checks and its words are shown as they come.
+ */
+function SetPasswordDialog({ person, onClose }: { person: UserData | null; onClose: () => void }) {
+  const { toast } = useToast();
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [problem, setProblem] = useState("");
+  const [saving, setSaving] = useState(false);
+  // A fresh pair of boxes for each person.
+  useEffect(() => { setPassword(""); setAgain(""); setProblem(""); }, [person]);
+  // The last person shown, so the title still names them while the dialog closes (review of D-24).
+  const [last, setLast] = useState(person);
+  if (person && person !== last) setLast(person);
+  const shown = person ?? last;
+  // Not while it saves: an answer that came back after it closed landed in the next person's dialog (review).
+  const close = () => { if (!saving) onClose(); };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!person) return;
+    if (password !== again) { setProblem("The two passwords don't match."); return; }
+    setProblem("");
+    setSaving(true);
+    try {
+      await api.patch("users/", { user_id: person.id, password });
+      toast({
+        title: "Password set",
+        description: `${person.first_name || person.full_name || person.username} is signed out on every device, and signs in with the new password.`,
+      });
+      onClose();
+    } catch (err) {
+      setProblem(formatApiError(err, "Could not set the password."));
+    }
+    setSaving(false);
+  };
+
+  return (
+    <Dialog open={!!person} onOpenChange={(next) => { if (!next) close(); }}>
+      <DialogContent aria-describedby={undefined} className="glass-panel rounded-2xl sm:rounded-2xl w-full max-w-sm p-6">
+        <DialogTitle className="text-base font-display font-bold text-foreground">
+          Set {shown?.first_name || shown?.full_name || shown?.username}'s password
+        </DialogTitle>
+        <form onSubmit={submit} className="space-y-3">
+          {/* Whose password it is, for the browser: Chrome offered to save it as the admin's own (review of D-24). */}
+          <input type="text" autoComplete="username" value={shown?.username ?? ""} readOnly hidden />
+          <div className="space-y-1.5">
+            <label htmlFor="set-password-new" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">New password</label>
+            <input id="set-password-new" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className="premium-input text-[13px]" />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="set-password-again" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Again</label>
+            <input id="set-password-again" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} className="premium-input text-[13px]" />
+          </div>
+          {problem && <p role="alert" className="text-[12px] text-destructive">{problem}</p>}
+          <div className="flex gap-2 justify-end pt-1">
+            <button type="button" onClick={close} disabled={saving} className="premium-btn-ghost text-[12px] disabled:opacity-40">Cancel</button>
+            <button type="submit" disabled={!password || !again || saving} className="premium-btn-primary text-[12px] disabled:opacity-40">
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Set password
+            </button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function UserManagement() {
   const { toast } = useToast();
   const { canManageUsers } = usePermission();
@@ -122,6 +199,9 @@ export default function UserManagement() {
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [createForm, setCreateForm] = useState({ username: "", password: "", email: "", first_name: "", last_name: "", role: "editor" });
+  // Typed twice, so a typo can't lock a new person out (D-24); never sent.
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [settingPasswordFor, setSettingPasswordFor] = useState<UserData | null>(null);
   const [creating, setCreating] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
@@ -175,12 +255,17 @@ export default function UserManagement() {
       toast({ title: "Missing Fields", description: "Username and password required.", variant: "destructive" });
       return;
     }
+    if (createForm.password !== confirmPassword) {
+      toast({ title: "Passwords don't match", description: "Type the same password in both boxes.", variant: "destructive" });
+      return;
+    }
     setCreating(true);
     try {
       await api.post("users/", createForm);
       toast({ title: "User Created", description: `${createForm.username} added as ${createForm.role}` });
       setShowCreate(false);
       setCreateForm({ username: "", password: "", email: "", first_name: "", last_name: "", role: "editor" });
+      setConfirmPassword("");
       fetchUsers();
     } catch (err: any) {
       toast({ title: `Failed ${errorTag(err)}`, description: formatApiError(err, "Could not create user."), variant: "destructive", duration: 12000 });
@@ -296,8 +381,10 @@ export default function UserManagement() {
         <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} className="elevated-card rounded-2xl p-5 space-y-4">
           <h3 className="text-[13px] font-display font-semibold">Create New User</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <input value={createForm.username} onChange={(e) => setCreateForm(p => ({ ...p, username: e.target.value }))} placeholder="Username *" className="premium-input text-[13px]" />
-            <input value={createForm.password} onChange={(e) => setCreateForm(p => ({ ...p, password: e.target.value }))} placeholder="Password *" type="password" className="premium-input text-[13px]" />
+            {/* The whole first row, so Password and Confirm password pair on the second (review of D-24). */}
+            <input value={createForm.username} onChange={(e) => setCreateForm(p => ({ ...p, username: e.target.value }))} placeholder="Username *" className="premium-input text-[13px] sm:col-span-2" />
+            <input value={createForm.password} onChange={(e) => setCreateForm(p => ({ ...p, password: e.target.value }))} placeholder="Password *" type="password" autoComplete="new-password" className="premium-input text-[13px]" />
+            <input value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} placeholder="Confirm password *" type="password" autoComplete="new-password" className="premium-input text-[13px]" />
             <input value={createForm.first_name} onChange={(e) => setCreateForm(p => ({ ...p, first_name: e.target.value }))} placeholder="First Name" className="premium-input text-[13px]" />
             <input value={createForm.last_name} onChange={(e) => setCreateForm(p => ({ ...p, last_name: e.target.value }))} placeholder="Last Name" className="premium-input text-[13px]" />
             <input value={createForm.email} onChange={(e) => setCreateForm(p => ({ ...p, email: e.target.value }))} placeholder="Email" className="premium-input text-[13px]" />
@@ -353,7 +440,8 @@ export default function UserManagement() {
                         </div>
                       </div>
                     </td>
-                    <td className="text-muted-foreground">{u.email || "-"}</td>
+                    {/* A long email wraps: with Set password the table outgrew an 832 px card (review of D-24). */}
+                    <td className="text-muted-foreground">{u.email ? wrappableEmail(u.email) : "-"}</td>
                     <td>
                       {editingId === u.id ? (
                         <select defaultValue={u.role} onChange={(e) => handleRoleChange(u.id, e.target.value)} onBlur={() => setEditingId(null)} autoFocus
@@ -387,6 +475,9 @@ export default function UserManagement() {
                         <button onClick={() => setEditingId(u.id)} className="relative after:absolute after:-inset-y-[9px] after:-left-4 after:-right-0.5 p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Change role">
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
+                        <button onClick={() => setSettingPasswordFor(u)} className="h-8 px-2.5 rounded-[10px] border border-primary/50 text-primary text-[12px] font-medium whitespace-nowrap hover:bg-primary/10 transition-colors">
+                          Set password
+                        </button>
                         <button onClick={() => handleToggleActive(u.id, u.is_active, u.username)} className="relative after:absolute after:-inset-y-[9px] after:-left-0.5 after:-right-4 p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground transition-colors" title={u.is_active ? "Deactivate" : "Activate"}>
                           {u.is_active ? <UserX className="w-3.5 h-3.5 hover:text-destructive" /> : <UserCheck className="w-3.5 h-3.5 hover:text-success" />}
                         </button>
@@ -407,6 +498,8 @@ export default function UserManagement() {
         )}
       </div>
       )}
+
+      <SetPasswordDialog person={settingPasswordFor} onClose={() => setSettingPasswordFor(null)} />
 
       {/* Role legend — collapsed by default. Reference info that's
           mostly read once and then ignored; folding it saves ~180px on
