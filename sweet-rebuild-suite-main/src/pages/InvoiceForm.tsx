@@ -576,6 +576,11 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Any way off the page asks while the bill has unsaved changes: the menu,
   // the phone's tabs, Back, a shortcut key, Cancel (B-03). After a save, leave().
   const { blocker, leave } = useUnsavedChanges(dirty);
+  // Where Save and Cancel go: the Invoices list, or for an edit opened from a purchase's own page that page (C-24,
+  // review S-6), where both landed on the list. Not once a save has made it a sale, which that page doesn't show.
+  const fromPurchase = mode === "edit" && (location.state as { fromPurchase?: boolean } | null)?.fromPurchase === true;
+  const backTo = (saved = false) =>
+    fromPurchase && (!saved || form.type === "INWARD") ? `/billing/inward-bills/${id}` : "/billing/invoice/list";
 
   const completionFields = [
     !!form.businessId, !!form.customerId, !!form.invoiceNumber, !!form.date,
@@ -774,7 +779,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           updatedAt: new Date().toISOString(),
         });
         toast({ title: "Invoice Updated", description: `${invoiceNumber} — ${formatMoney(total)}` });
-        leave("/billing/invoice/list");
+        leave(backTo(true));
       } catch (err: any) {
         toast({ title: `Update Failed ${errorTag(err)}`, description: formatApiError(err, "Update failed."), variant: "destructive", duration: 12000 });
         setDirty(true);
@@ -1105,7 +1110,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   <Save className="w-4 h-4" />
                   {isSaving ? (mode === "create" ? "Creating…" : "Updating…") : (mode === "create" ? "Create Invoice" : "Update Invoice")}
                 </button>
-                <button type="button" disabled={isSaving} onClick={() => navigate("/billing/invoice/list")} className="premium-btn-ghost w-full disabled:opacity-50"><X className="w-4 h-4" /> Cancel</button>
+                <button type="button" disabled={isSaving} onClick={() => navigate(backTo())} className="premium-btn-ghost w-full disabled:opacity-50"><X className="w-4 h-4" /> Cancel</button>
               </div>
             )}
           </div>
@@ -1117,7 +1122,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         {isMobile && createPortal(
           <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
             <div className="flex items-center gap-2">
-              <button type="button" disabled={isSaving} onClick={() => navigate("/billing/invoice/list")} className="premium-btn-ghost flex-1 h-10 text-[13px] disabled:opacity-50"><X className="w-4 h-4" /> Cancel</button>
+              <button type="button" disabled={isSaving} onClick={() => navigate(backTo())} className="premium-btn-ghost flex-1 h-10 text-[13px] disabled:opacity-50"><X className="w-4 h-4" /> Cancel</button>
               <button type="submit" form="invoice-form" disabled={isSaving} className="premium-btn-primary flex-1 h-10 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed">
                 <Save className="w-4 h-4" /> {isSaving ? (mode === "create" ? "Creating…" : "Updating…") : (mode === "create" ? "Create" : "Update")}
               </button>
