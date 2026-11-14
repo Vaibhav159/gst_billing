@@ -115,3 +115,27 @@ describe("Quick Add's look-up of a name on file (B-17)", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 });
+
+describe("Quick Add's e-mail (D-28, review of G6, M-5)", () => {
+  // The customer and firm forms check an e-mail as Django does; Quick Add sent any, and "a@b.c" came back refused.
+  const fill = (email: string) => {
+    render(<QuickCustomerModal open onClose={() => {}} businessIds={["1"]} onCreated={() => {}} />);
+    fireEvent.change(screen.getByPlaceholderText("Customer name"), { target: { value: "Asha Verma" } });
+    fireEvent.change(screen.getByPlaceholderText("email@example.com"), { target: { value: email } });
+    fireEvent.click(screen.getByRole("button", { name: /Create Customer/ }));
+  };
+
+  it("refuses one the server would refuse, by its box, before sending", async () => {
+    fill("a@b.c");
+    expect(await screen.findByText("Enter valid email")).toBeInTheDocument();
+    expect(screen.getByLabelText(/Email/)).toHaveClass("border-destructive/50");
+    expect(createCustomer).not.toHaveBeenCalled();
+  });
+
+  it("sends one the server takes", async () => {
+    createCustomer.mockResolvedValue({ ...RAMESH, id: 50, name: "Asha Verma", email: "asha@kirangold.in" });
+    fill("asha@kirangold.in");
+    await waitFor(() => expect(createCustomer).toHaveBeenCalledWith(expect.objectContaining({ email: "asha@kirangold.in" })));
+    expect(screen.queryByText("Enter valid email")).toBeNull();
+  });
+});
