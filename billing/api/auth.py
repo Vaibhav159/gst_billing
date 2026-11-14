@@ -11,10 +11,15 @@ single runserver).
 import hashlib
 import logging
 
+from django.contrib.auth import get_user_model
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.settings import api_settings
 from rest_framework.throttling import ScopedRateThrottle
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
+from .password_sessions import PASSWORD_CHANGED, issued_under_current_password, stamp
 from .serializers import CustomTokenObtainPairSerializer
 
 logger = logging.getLogger(__name__)
@@ -73,6 +78,32 @@ class ThrottledTokenObtainPairView(TokenObtainPairView):
     throttle_scope = "login"
 
 
+class PasswordBoundTokenRefreshSerializer(TokenRefreshSerializer):
+    """A refresh token issued under an earlier password renews nothing (D-24), however the password was changed."""
+
+    def validate(self, attrs):
+        refresh = self.token_class(attrs["refresh"])
+        user_id = refresh.payload.get(jwt_settings.USER_ID_CLAIM)
+        user = get_user_model().objects.filter(**{jwt_settings.USER_ID_FIELD: user_id}).first()
+        if user is not None and not issued_under_current_password(refresh, user):
+            raise AuthenticationFailed(PASSWORD_CHANGED, code="password_changed")
+        data = super().validate(attrs)
+        if user is not None and refresh.get(jwt_settings.REVOKE_TOKEN_CLAIM) is None and "refresh" in data:
+            # A session from before the mark leaves its renewal marked (review of D-24, M-1): unmarked, it renewed
+            # unmarked for as long as it was used. The mark is the password as read before the checks, so a change
+            # landing during this renewal still ends the pair it gets.
+            renewed = stamp(self.token_class(data["refresh"], verify=False), user)
+            data = {"access": str(renewed.access_token), "refresh": str(renewed)}
+        return data
+
+
 class ThrottledTokenRefreshView(TokenRefreshView):
+    serializer_class = PasswordBoundTokenRefreshSerializer
     throttle_classes = [DynamicScopedRateThrottle]
     throttle_scope = "token_refresh"
+
+
+def fresh_tokens(user):
+    """A new pair, as a sign-in gives, for the device that changed the person's password: the others are over (D-24)."""
+    refresh = CustomTokenObtainPairSerializer.get_token(user)
+    return {"access": str(refresh.access_token), "refresh": str(refresh)}

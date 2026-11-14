@@ -1,0 +1,200 @@
+/**
+ * Passwords on the users page (D-24): an admin sets a person's password from their row, typed twice, and Create User
+ * asks for the password twice, so a typo can't lock a new person out. Nobody could reset a forgotten password in the
+ * app; the server already took one (PATCH users/) and runs Django's password checks on it.
+ */
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { me, api, toast } = vi.hoisted(() => ({
+  me: { id: "2", username: "staff_admin", role: "admin", isOwner: false },
+  api: { get: vi.fn(), patch: vi.fn(), post: vi.fn() },
+  toast: vi.fn(),
+}));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: me }) }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canManageUsers: true, isAdmin: true, role: "admin" }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
+vi.mock("@/utils/api", () => ({ default: api }));
+
+import UserManagement from "./UserManagement";
+
+const person = (id: number, username: string, first: string, last: string, extra = {}) => ({
+  id, username, first_name: first, last_name: last, full_name: `${first} ${last}`, email: "", role: "editor",
+  is_active: true, is_owner: false, date_joined: "2026-10-12T10:00:00+05:30", last_login: null, ...extra,
+});
+
+beforeEach(() => {
+  api.get.mockResolvedValue({ data: [
+    person(1, "owner", "The", "Owner", { role: "admin", is_owner: true }),
+    person(2, "staff_admin", "Staff", "Admin", { role: "admin" }),
+    person(3, "ravi", "Ravi", "Sharma", { email: "lakshya.jain@kirangold.in" }),
+    person(4, "meera", "Meera", "Joshi"),
+  ] });
+});
+afterEach(() => { vi.clearAllMocks(); });
+
+const open = () => render(<MemoryRouter><UserManagement /></MemoryRouter>);
+const row = async (name: string) => (await screen.findByText(name)).closest("tr")!;
+const setFor = async (name: string) => {
+  fireEvent.click(within(await row(name)).getByRole("button", { name: "Set password" }));
+  return screen.getByRole("dialog", { name: "Set Ravi's password" });
+};
+const type = (box: HTMLElement, label: string, value: string) => fireEvent.change(within(box).getByLabelText(label), { target: { value } });
+
+describe("setting a person's password (D-24)", () => {
+  it("sets it from their row, the new one typed twice", async () => {
+    api.patch.mockResolvedValue({ data: { message: "User updated" } });
+    open();
+    const dialog = await setFor("Ravi Sharma");
+    type(dialog, "New password", "Teak-Drawer-77");
+    type(dialog, "Again", "Teak-Drawer-77");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set password" }));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith("users/", { user_id: 3, password: "Teak-Drawer-77" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // It says what happened to Ravi's devices (review of D-24).
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Password set", description: "Ravi is signed out on every device, and signs in with the new password.",
+    }));
+  });
+
+  it("catches two passwords that don't match before sending", async () => {
+    open();
+    const dialog = await setFor("Ravi Sharma");
+    type(dialog, "New password", "Teak-Drawer-77");
+    type(dialog, "Again", "Teak-Drawer-78");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set password" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("The two passwords don't match.");
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's refusal in its own words, and stays open", async () => {
+    api.patch.mockRejectedValue({ response: { status: 400, data: { error: "This password is entirely numeric." } } });
+    open();
+    const dialog = await setFor("Ravi Sharma");
+    type(dialog, "New password", "12345678");
+    type(dialog, "Again", "12345678");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set password" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("This password is entirely numeric.");
+    expect(screen.getByRole("dialog", { name: "Set Ravi's password" })).toBeInTheDocument();
+  });
+
+  it("keeps Set password off until both boxes have something (review of D-24)", async () => {
+    open();
+    const dialog = await setFor("Ravi Sharma");
+    const button = within(dialog).getByRole("button", { name: "Set password" });
+    expect(button).toBeDisabled();
+    type(dialog, "New password", "Teak-Drawer-77");
+    expect(button).toBeDisabled();
+    type(dialog, "Again", "Teak-Drawer-77");
+    expect(button).toBeEnabled();
+  });
+
+  it("opens with empty boxes for each person (review of D-24)", async () => {
+    open();
+    const ravis = await setFor("Ravi Sharma");
+    type(ravis, "New password", "Teak-Drawer-77");
+    fireEvent.click(within(ravis).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(within(await row("Meera Joshi")).getByRole("button", { name: "Set password" }));
+    const meeras = screen.getByRole("dialog", { name: "Set Meera's password" });
+    expect(within(meeras).getByLabelText("New password")).toHaveValue("");
+  });
+
+  it("doesn't close while it saves: Cancel waits, and Esc does nothing (review of D-24)", async () => {
+    let answer!: (value: unknown) => void;
+    api.patch.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    open();
+    const dialog = await setFor("Ravi Sharma");
+    type(dialog, "New password", "Teak-Drawer-77");
+    type(dialog, "Again", "Teak-Drawer-77");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set password" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled());
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Set Ravi's password" })).toBeInTheDocument();
+    await act(async () => { answer({ data: {} }); });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("names the account the password is for, hidden, so a browser doesn't save it as the admin's own (review)", async () => {
+    open();
+    const dialog = await setFor("Ravi Sharma");
+    const account = dialog.querySelector<HTMLInputElement>('input[autocomplete="username"]');
+    expect(account?.value).toBe("ravi");
+    expect(account).not.toBeVisible();
+  });
+
+  it("isn't offered on your own row or the owner's, as their other buttons aren't", async () => {
+    open();
+    expect(within(await row("Staff Admin")).queryByRole("button", { name: "Set password" })).toBeNull();
+    expect(within(await row("The Owner")).queryByRole("button", { name: "Set password" })).toBeNull();
+  });
+});
+
+describe("the users table on a laptop (review of D-24)", () => {
+  it("lets a long email wrap, so Set password and Deactivate stay inside an 832 px card", async () => {
+    open();
+    const email = within(await row("Ravi Sharma")).getByText("lakshya.jain@kirangold.in");
+    // Only after "@" and "." (review of D-24, M-3): wrapping anywhere broke even short ones mid-word,
+    // "vlodha98@g / mail.com". The text stays as typed: no hidden character rides along on a copy.
+    expect(email.innerHTML).toBe("lakshya.<wbr>jain@<wbr>kirangold.<wbr>in");
+    expect(email.textContent).toBe("lakshya.jain@kirangold.in");
+    expect(email).not.toHaveClass("[overflow-wrap:anywhere]");
+  });
+});
+
+describe("creating a user (D-24)", () => {
+  const fill = (password: string, confirm: string) => {
+    fireEvent.change(screen.getByPlaceholderText("Username *"), { target: { value: "meera" } });
+    fireEvent.change(screen.getByPlaceholderText("Password *"), { target: { value: password } });
+    fireEvent.change(screen.getByPlaceholderText("Confirm password *"), { target: { value: confirm } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  };
+
+  it("asks for the password twice, and catches a mismatch before sending", async () => {
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: /Add User/ }));
+    fill("Teak-Drawer-77", "Teak-Drawer-78");
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Passwords don't match" }));
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("marks both password boxes as a new password, not the admin's own (review of D-24)", async () => {
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: /Add User/ }));
+    for (const box of ["Password *", "Confirm password *"]) {
+      expect(screen.getByPlaceholderText(box)).toHaveAttribute("autocomplete", "new-password");
+    }
+  });
+
+  it("puts Confirm password beside Password (review of D-24)", async () => {
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: /Add User/ }));
+    // Username takes the whole first row, so the two passwords share the second.
+    expect(screen.getByPlaceholderText("Username *")).toHaveClass("sm:col-span-2");
+    const form = screen.getByRole("heading", { name: "Create New User" }).closest(".elevated-card")!;
+    const order = [...form.querySelectorAll("input[placeholder]")].map((i) => i.getAttribute("placeholder"));
+    expect(order.slice(0, 3)).toEqual(["Username *", "Password *", "Confirm password *"]);
+  });
+
+  it("empties the Confirm box after a create, with the others (review of D-24)", async () => {
+    api.post.mockResolvedValue({ data: {} });
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: /Add User/ }));
+    fill("Teak-Drawer-77", "Teak-Drawer-77");
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole("button", { name: /Add User/ }));
+    expect(screen.getByPlaceholderText("Confirm password *")).toHaveValue("");
+    expect(screen.getByPlaceholderText("Password *")).toHaveValue("");
+  });
+
+  it("sends the password once when both match", async () => {
+    api.post.mockResolvedValue({ data: {} });
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: /Add User/ }));
+    fill("Teak-Drawer-77", "Teak-Drawer-77");
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("users/", {
+      username: "meera", password: "Teak-Drawer-77", email: "", first_name: "", last_name: "", role: "editor",
+    }));
+  });
+});

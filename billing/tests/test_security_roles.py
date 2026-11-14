@@ -73,10 +73,22 @@ class UserManagementGuardTest(TestCase):
         self.assertTrue(self.admin.is_active)
         self.assertEqual(list(self.admin.groups.values_list("name", flat=True)), ["admin"])
 
-    def test_your_own_password_stays_yours_to_change(self):
-        # Sent with the role and status as they are, as a form may send them.
-        r = self._patch(self.admin, user_id=self.admin.id, password="N3w-pass-45678", role="admin", is_active=True)
-        self.assertEqual(r.status_code, 200, r.data)
+    def test_your_own_password_is_changed_on_profile_not_here(self):
+        # Reverses PR 1's "your own password stays yours to change", decided when Profile had no way to change one:
+        # here it needs no current password, so anyone at an admin's or the owner's open session could set it and lock
+        # them out (review of D-24). Profile asks for the current one. Sent with the role and status as they are, as a
+        # form may send them.
+        for me in (self.admin, self.owner):
+            r = self._patch(me, user_id=me.id, password="N3w-pass-45678", role="admin", is_active=True)
+            self.assertEqual(r.status_code, 400, r.data)
+            self.assertEqual(r.data["error"], "Change your own password on Profile.")
+            me.refresh_from_db()
+            self.assertTrue(me.check_password(PASSWORD))
+
+    def test_your_own_password_is_refused_before_it_is_judged(self):
+        # The refusal comes first (review of D-24, S-6): a weak one gets the same answer, not the validators' verdict.
+        r = self._patch(self.admin, user_id=self.admin.id, password="12345678")
+        self.assertEqual((r.status_code, r.data["error"]), (400, "Change your own password on Profile."))
 
     def test_the_list_says_who_is_an_owner(self):
         rows = {u["username"]: u for u in _client(self.admin).get(self.url).data}

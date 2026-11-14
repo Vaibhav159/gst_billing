@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { patchPreferences, businesses, mobile } = vi.hoisted(() => ({
   patchPreferences: vi.fn(),
-  businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE" }] },
+  businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE" }, { id: "2", name: "SHREE JEWELLERS" }] },
   mobile: { mobileMode: "expert", setMobileMode: () => {} },
 }));
 vi.mock("@/hooks/usePreferences", () => ({
@@ -25,7 +25,8 @@ afterEach(() => { localStorage.clear(); patchPreferences.mockReset(); });
 
 const saveOffline = async () => {
   render(<MemoryRouter><Settings /></MemoryRouter>);
-  fireEvent.click(screen.getByRole("checkbox", { name: /Show HSN codes/ }));
+  // A change to save: the Default Business (Show HSN codes, used here before, went with D-13).
+  fireEvent.change(screen.getByDisplayValue("KIRAN GOLD HOUSE"), { target: { value: "2" } });
   fireEvent.click(screen.getByRole("button", { name: /Save Settings/ }));
   await waitFor(() => expect(patchPreferences).toHaveBeenCalled());
   await new Promise((resolve) => setTimeout(resolve, 0));

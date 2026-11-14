@@ -92,6 +92,7 @@ export default function MobileHeader({ selectedFY, onFYChange }: MobileHeaderPro
             <button
               onClick={() => { setThemeOpen(!themeOpen); setFyOpen(false); }}
               className="relative after:absolute after:-inset-y-[7px] after:-left-[9px] after:-right-[6px] p-2 rounded-lg glass-subtle text-foreground"
+              aria-label="Change theme"
             >
               {currentTheme && <currentTheme.icon className="w-4 h-4" />}
             </button>
@@ -127,7 +128,7 @@ export default function MobileHeader({ selectedFY, onFYChange }: MobileHeaderPro
           </button>
 
           {/* Avatar */}
-          <Link to="/billing/profile" className="relative after:absolute after:-inset-y-2 after:-left-[3px] after:-right-[13px] w-7 h-7 rounded-lg bg-gradient-to-br from-primary/80 to-primary flex items-center justify-center text-primary-foreground text-[10px] font-bold">
+          <Link to="/billing/profile" aria-label="Profile" className="relative after:absolute after:-inset-y-2 after:-left-[3px] after:-right-[13px] w-7 h-7 rounded-lg bg-gradient-to-br from-primary/80 to-primary flex items-center justify-center text-primary-foreground text-[10px] font-bold">
             {userInitial}
           </Link>
         </div>

@@ -1,6 +1,9 @@
 /**
  * The audit log page (review of G7): its CSV runs no formula a viewer typed, the two entry types C-25 added show as
  * themselves, and each entry says whose account wrote it, not only the name anyone may type.
+ *
+ * A month's lock and unlock on the GST page (D-30) showed as "Updated · Invoice", and the Type filter offered
+ * "Settings", which nothing writes, but no filed month.
  */
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -15,6 +18,12 @@ const { entries } = vi.hoisted(() => ({
       user: "Lakshya", username: "lakshya", timestamp: "2026-10-25T09:00:00Z", canUndo: false },
     { id: "3", action: "deleted", entity: "inward_capture", entityId: "7", entityName: "Phone capture #7",
       user: "lakshya", username: "lakshya", timestamp: "2026-10-25T08:00:00Z", canUndo: false },
+    // As FiledPeriodViewSet writes them.
+    { id: "4", action: "locked", entity: "period", entityId: "3", entityName: "KIRAN GOLD HOUSE 08/2026",
+      user: "rupesh", username: "rupesh", details: "Month marked as filed & locked.", timestamp: "2026-10-24T10:00:00Z", canUndo: false },
+    { id: "5", action: "unlocked", entity: "period", entityId: "2", entityName: "KIRAN GOLD HOUSE 07/2026",
+      user: "rupesh", username: "rupesh", details: "Filed month unlocked for corrections — re-lock after editing.",
+      timestamp: "2026-10-24T09:00:00Z", canUndo: false },
   ] as unknown as AuditLogEntry[],
 }));
 vi.mock("@/hooks/useAuditLog", () => ({
@@ -71,5 +80,25 @@ describe("the audit log page (review of G7)", () => {
     expect(accounts[0].parentElement).toHaveTextContent("by OWNER @staff_viewer");
     // The same account and name say it once.
     expect(screen.getAllByText("by lakshya")).toHaveLength(1);
+  });
+
+  it("shows a month's lock and unlock as Locked and Unlocked on a filed month, and filters by them (D-30)", () => {
+    open();
+    const card = (name: string) => screen.getByText(name).closest(".elevated-card")! as HTMLElement;
+    for (const [name, action] of [["KIRAN GOLD HOUSE 08/2026", "Locked"], ["KIRAN GOLD HOUSE 07/2026", "Unlocked"]]) {
+      expect(within(card(name)).getByText(action)).toBeInTheDocument();
+      expect(within(card(name)).getByText("Filed month")).toBeInTheDocument();
+      expect(within(card(name)).queryByText("Updated")).toBeNull();
+      expect(within(card(name)).queryByText("Invoice")).toBeNull();
+    }
+    const types = screen.getByDisplayValue("All Types");
+    expect(within(types).getByRole("option", { name: "Filed month" })).toHaveValue("period");
+    // Nothing writes a Settings entry.
+    expect(within(types).queryByRole("option", { name: "Settings" })).toBeNull();
+    const actions = screen.getByDisplayValue("All Actions");
+    expect(within(actions).getByRole("option", { name: "Locked" })).toHaveValue("locked");
+    expect(within(actions).getByRole("option", { name: "Unlocked" })).toHaveValue("unlocked");
+    // Nothing writes a duplicated entry either (review of D-30): picking it showed an empty log.
+    expect(within(actions).queryByRole("option", { name: "Duplicated" })).toBeNull();
   });
 });

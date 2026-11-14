@@ -469,12 +469,14 @@ class ITCReclaimLedgerSerializer(serializers.ModelSerializer):
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     @classmethod
     def get_token(cls, user):
+        from .password_sessions import stamp
         from .permissions import get_user_role
         token = super().get_token(user)
         token["username"] = user.username
         token["full_name"] = user.get_full_name() or user.username
         token["role"] = get_user_role(user)
-        return token
+        # The password it is issued under: a change of password ends it (D-24). Renewals copy it.
+        return stamp(token, user)
 
 
 class FiledPeriodSerializer(serializers.ModelSerializer):

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Eye, EyeOff, Loader2, ArrowRight } from "lucide-react";
 import { motion } from "framer-motion";
 import { cn } from "@/utils/utils";
@@ -8,6 +8,7 @@ import { stagger, fadeUp, scaleIn } from "@/utils/animations";
 
 export default function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { login, user } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -16,8 +17,13 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [focused, setFocused] = useState<string | null>(null);
 
-  // If already logged in, redirect
-  if (user) { navigate("/", { replace: true }); return null; }
+  // The page that sent you here, with its filters (ProtectedRoute's state), else home (D-33).
+  const from = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
+  const target = from?.pathname ? from.pathname + (from.search ?? "") : "/";
+
+  // Already signed in (opened /login, or Back to it): go on, in its place. navigate() while rendering did nothing, and
+  // left a blank page (D-18).
+  if (user) return <Navigate to={target} replace />;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -29,7 +35,8 @@ export default function LoginPage() {
     setLoading(false);
     
     if (!result.success) { setError(result.error || "Something went wrong"); return; }
-    navigate("/");
+    // In place of /login, so Back doesn't return to it (D-18).
+    navigate(target, { replace: true });
   };
 
   return (
@@ -72,11 +79,11 @@ export default function LoginPage() {
           <form onSubmit={handleSubmit} className="space-y-4">
             {/* Username */}
             <div className="space-y-2">
-              <label className={cn("text-[12px] font-medium transition-colors", focused === "user" ? "text-primary" : "text-muted-foreground")}>
+              <label htmlFor="login-username" className={cn("text-[12px] font-medium transition-colors", focused === "user" ? "text-primary" : "text-muted-foreground")}>
                 Username
               </label>
               <div className={cn("relative rounded-xl border transition-all", focused === "user" ? "border-primary/50 ring-2 ring-ring/20" : "border-border")}>
-                <input type="text" value={username} onChange={(e) => setUsername(e.target.value)}
+                <input id="login-username" type="text" value={username} onChange={(e) => setUsername(e.target.value)}
                   onFocus={() => setFocused("user")} onBlur={() => setFocused(null)}
                   placeholder="Enter your username"
                   autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="username"
@@ -86,16 +93,16 @@ export default function LoginPage() {
 
             {/* Password */}
             <div className="space-y-2">
-              <label className={cn("text-[12px] font-medium transition-colors", focused === "pass" ? "text-primary" : "text-muted-foreground")}>
+              <label htmlFor="login-password" className={cn("text-[12px] font-medium transition-colors", focused === "pass" ? "text-primary" : "text-muted-foreground")}>
                 Password
               </label>
               <div className={cn("relative rounded-xl border transition-all", focused === "pass" ? "border-primary/50 ring-2 ring-ring/20" : "border-border")}>
-                <input type={showPw ? "text" : "password"} value={password}
+                <input id="login-password" type={showPw ? "text" : "password"} value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   onFocus={() => setFocused("pass")} onBlur={() => setFocused(null)}
                   placeholder="Enter your password"
                   className="w-full h-11 px-4 pr-11 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none" />
-                <button type="button" onClick={() => setShowPw(!showPw)}
+                <button type="button" onClick={() => setShowPw(!showPw)} aria-label={showPw ? "Hide password" : "Show password"}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors">
                   {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -132,9 +139,8 @@ export default function LoginPage() {
           </div>
 
           <div className="flex items-center justify-center gap-6">
-            {["256-bit SSL", "2FA Ready", "GDPR"].map((badge) => (
-              <span key={badge} className="text-[10px] text-muted-foreground font-medium tracking-wider uppercase">{badge}</span>
-            ))}
+            {/* No "2FA Ready" or "GDPR" (D-33): there is no two-step sign-in. */}
+            <span className="text-[10px] text-muted-foreground font-medium tracking-wider uppercase">256-bit SSL</span>
           </div>
         </motion.div>
 

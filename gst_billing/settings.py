@@ -160,6 +160,8 @@ AUTH_PASSWORD_VALIDATORS = [
     {
         "NAME": "django.contrib.auth.password_validation.NumericPasswordValidator",
     },
+    # Checks nothing: when a new password is saved, every refresh token the person holds is blacklisted (D-24).
+    {"NAME": "billing.api.password_sessions.SignOutOtherSessions"},
 ]
 
 # Internationalization
@@ -246,8 +248,9 @@ REST_FRAMEWORK = {
         ]
     ),
     # JWT Authentication only
+    # SimpleJWT's, refusing tokens issued under an earlier password (D-24).
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "billing.api.password_sessions.PasswordBoundJWTAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
