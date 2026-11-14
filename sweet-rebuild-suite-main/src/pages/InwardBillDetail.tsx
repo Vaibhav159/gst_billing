@@ -76,10 +76,10 @@ export default function InwardBillDetail() {
               <Button variant="outline"><Download className="h-4 w-4 mr-1.5" /> Download original</Button>
             </a>
           )}
-          {/* The form the bill page's Edit opens (C-24). */}
+          {/* The form the bill page's Edit opens (C-24), which comes back here after a save or Cancel. */}
           {canEdit && (
             <Button variant="outline" asChild className="border-primary/50 text-primary hover:text-primary">
-              <Link to={`/billing/invoice/edit/${bill.id}`}><Pencil className="h-4 w-4 mr-1.5" /> Edit</Link>
+              <Link to={`/billing/invoice/edit/${bill.id}`} state={{ fromPurchase: true }}><Pencil className="h-4 w-4 mr-1.5" /> Edit</Link>
             </Button>
           )}
           {canDelete && (

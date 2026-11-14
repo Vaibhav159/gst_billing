@@ -5,6 +5,7 @@
  * amount includes the GST.
  */
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InwardBillDetail from "./InwardBillDetail";
 import { renderRoutes } from "@/test/renderRoutes";
@@ -50,6 +51,18 @@ describe("a purchase's own page (C-24)", () => {
     open();
     expect(screen.getByRole("link", { name: /Edit/ })).toHaveAttribute("href", "/billing/invoice/edit/447");
     expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
+  });
+
+  // Save and Cancel come back here (review S-6): the form is told where it was opened from.
+  it("opens the form saying it came from this page", async () => {
+    editor();
+    const Form = () => <p>{(useLocation().state as { fromPurchase?: boolean } | null)?.fromPurchase ? "FROM THE PURCHASE" : "FROM ELSEWHERE"}</p>;
+    renderRoutes([
+      { path: "/billing/inward-bills/:id", element: <InwardBillDetail /> },
+      { path: "/billing/invoice/edit/:id", element: <Form /> },
+    ], ["/billing/inward-bills/447"]);
+    fireEvent.click(screen.getByRole("link", { name: /Edit/ }));
+    expect(await screen.findByText("FROM THE PURCHASE")).toBeInTheDocument();
   });
 
   it("offers a viewer neither", () => {
