@@ -717,3 +717,67 @@ class InvoiceNumberFilterTest(BaseAPITestCase):
                                customer=self.customer, type_of_invoice=INVOICE_TYPE_OUTWARD)
         resp = self.client.get(reverse("invoice-list"), {"search": "108"})
         self.assertEqual([row["invoice_number"] for row in resp.data["results"]], ["SGJ/2026-27/108"])
+
+
+class InvoiceListOrderingTest(BaseAPITestCase):
+    """Sorting the list asks the server, which sorts every bill, not the 50 on screen (B-14).
+
+    A sale's total is whole rupees since the round-off (B-42), so bills tie on
+    Amount; a tie has no fixed place under LIMIT/OFFSET, and a page could repeat
+    a bill and skip another. Bill numbers are text: "10" sorted before "9".
+    """
+
+    def _bill(self, number, total=0, date="2026-05-01"):
+        return Invoice.objects.create(invoice_number=number, invoice_date=date, business=self.business,
+                                      customer=self.customer, type_of_invoice=INVOICE_TYPE_OUTWARD,
+                                      total_amount=Decimal(total))
+
+    def _numbers(self, ordering, **params):
+        resp = self.client.get(reverse("invoice-list"), {"ordering": ordering, "start_date": "2026-05-01",
+                                                          "end_date": "2026-05-01", **params})
+        self.assertEqual(resp.status_code, 200, resp.data)
+        return [row["invoice_number"] for row in resp.data["results"]]
+
+    def _walk(self, ordering):
+        seen, page = [], 1
+        while page:
+            resp = self.client.get(reverse("invoice-list"), {"ordering": ordering, "page_size": 2, "page": page,
+                                                              "start_date": "2026-05-01", "end_date": "2026-05-01"})
+            self.assertEqual(resp.status_code, 200, resp.data)
+            seen += [row["id"] for row in resp.data["results"]]
+            page = page + 1 if resp.data["next"] else 0
+        return seen
+
+    def test_bill_numbers_sort_in_natural_order(self):
+        for number in ("KGH/2026-27/10", "10", "KGH/2026-27/9", "2", "KGH/2026-27/100"):
+            self._bill(number)
+        self.assertEqual(self._numbers("invoice_number"), ["2", "10", "KGH/2026-27/9", "KGH/2026-27/10", "KGH/2026-27/100"])
+        self.assertEqual(self._numbers("-invoice_number"), ["KGH/2026-27/100", "KGH/2026-27/10", "KGH/2026-27/9", "10", "2"])
+
+    def test_equal_totals_page_through_in_a_fixed_order(self):
+        ids = [self._bill(str(n), total=10000).id for n in range(1, 6)]
+        self.assertEqual(self._walk("-total_amount"), sorted(ids, reverse=True))
+        self.assertEqual(self._walk("total_amount"), sorted(ids))
+
+    def test_every_sort_ends_on_the_id(self):
+        # SQLite may hand ties back in id order by chance; Postgres, as CircleCI runs it, need not.
+        for ordering, last in (("-total_amount", "DESC"), ("total_amount", "ASC"), ("invoice_number", "ASC"),
+                               ("invoice_date,created_at", "ASC")):
+            with self.subTest(ordering=ordering), CaptureQueriesContext(connection) as ctx:
+                self.client.get(reverse("invoice-list"), {"ordering": ordering, "page_size": 2})
+            page_sql = [q["sql"] for q in ctx.captured_queries if "LIMIT" in q["sql"] and "billing_invoice" in q["sql"]]
+            self.assertRegex(page_sql[-1].rsplit("ORDER BY", 1)[1], rf'"billing_invoice"\."id" {last}')
+
+    def test_a_drill_down_by_slab_sorts_by_number_too(self):
+        # The slab filter is a DISTINCT query; Postgres wants every sort expression selected.
+        for number in ("10", "9", "100"):
+            inv = self._bill(number)
+            LineItem.objects.create(invoice=inv, customer=self.customer, product_name="Ring", hsn_code="711319",
+                                    quantity=Decimal("1"), rate=Decimal("100"), amount=Decimal("103"),
+                                    gst_tax_rate=Decimal("0.03"), cgst=Decimal("1.50"), sgst=Decimal("1.50"))
+        self.assertEqual(self._numbers("invoice_number", gst_rate="3"), ["9", "10", "100"])
+
+    def test_the_default_order_is_newest_first_as_before(self):
+        older, newer = self._bill("1", date="2026-04-01"), self._bill("2", date="2026-05-01")
+        resp = self.client.get(reverse("invoice-list"), {"start_date": "2026-04-01", "end_date": "2026-05-01"})
+        self.assertEqual([row["id"] for row in resp.data["results"]], [newer.id, older.id])

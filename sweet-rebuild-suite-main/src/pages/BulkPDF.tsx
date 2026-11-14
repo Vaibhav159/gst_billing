@@ -19,7 +19,7 @@ import { BlobProvider } from "@react-pdf/renderer";
 import TallyInvoicePDF from "@/components/TallyInvoicePDF";
 import { PDFDocument } from "pdf-lib";
 import QRCode from "qrcode";
-import { withSignatureForPdf } from "@/utils/printDocument";
+import { invoiceQrText, withSignatureForPdf } from "@/utils/printDocument";
 import { invoicePdfName, zipPdfs, zipResultToast } from "@/utils/pdfFileName";
 import { billedTo } from "@/utils/billedTo";
 
@@ -453,8 +453,8 @@ function BlobProviderWrapper({ invoice, business, customer, onBlob }: {
   const called = useRef(false);
 
   useEffect(() => {
-    const data = JSON.stringify({ inv: invoice.invoiceNumber, biz: business?.name, total: invoice.total });
-    QRCode.toDataURL(data, { width: 100, margin: 1 }).then(setQr).catch(() => setQr(""));
+    // The one format, as the print page's (B-40): it was JSON with the firm's name and no date.
+    QRCode.toDataURL(invoiceQrText(invoice, business), { width: 100, margin: 1 }).then(setQr).catch(() => setQr(""));
   }, [invoice, business]);
 
   if (!qr && !called.current) return null; // wait for QR

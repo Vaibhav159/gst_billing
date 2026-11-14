@@ -2,7 +2,7 @@ import QRCode from "qrcode";
 import { createElement, type ReactElement } from "react";
 import { pdf, type DocumentProps } from "@react-pdf/renderer";
 import TallyInvoicePDF from "@/components/TallyInvoicePDF";
-import { withSignatureForPdf } from "@/utils/printDocument";
+import { invoiceQrText, withSignatureForPdf } from "@/utils/printDocument";
 import { invoicePdfName, zipPdfs } from "@/utils/pdfFileName";
 import { billedTo } from "@/utils/billedTo";
 import type { Invoice } from "./mockData";
@@ -36,10 +36,7 @@ export async function generateBulkPDFZip(
       const biz = withSignatureForPdf(firm);
       // The buyer as on the bill (B-27): the record may have changed since.
       const customer = billedTo(inv, customers.find((c) => String(c.id) === String(inv.customerId))) ?? {};
-      const qrDataUrl = await QRCode.toDataURL(
-        `${inv.invoiceNumber}|${biz?.gst_number || ""}|${inv.invoice_date}|${inv.total}`,
-        { width: 150, margin: 1 },
-      ).catch(() => undefined);
+      const qrDataUrl = await QRCode.toDataURL(invoiceQrText(inv, biz), { width: 150, margin: 1 }).catch(() => undefined);
       // TallyInvoicePDF renders a <Document>; pdf() is typed on the Document's
       // props, so the component element needs the same cast BlobProvider makes.
       const element = createElement(TallyInvoicePDF, { invoice: inv, business: biz, customer, qrDataUrl }) as unknown as ReactElement<DocumentProps>;

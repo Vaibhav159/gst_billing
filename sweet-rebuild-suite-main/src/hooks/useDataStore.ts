@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import type { DjangoInvoice, DjangoProduct } from "@/types/api";
 import api from "@/utils/api";
 import { logger } from "@/utils/logger";
@@ -241,6 +241,8 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     roundedOff,
     paymentMode: inv.payment_mode || "",
     placeOfSupply: inv.place_of_supply || "",
+    // Once saved, the bill page stops asking for one (B-31). List rows don't carry it.
+    eway_bill_number: inv.eway_bill_number || "",
     party: inv.party_name === undefined ? undefined : {
       name: inv.party_name || "", address: inv.party_address || "", gst_number: inv.party_gstin || "", state_name: inv.party_state || "",
     },
@@ -287,6 +289,9 @@ export interface InvoiceFilters {
   empty?: boolean;      // only invoices with zero line items
   noHsn?: boolean;      // only invoices with at least one HSN-less line item
   badHsn?: boolean;     // only sales with an HSN that isn't 4, 6 or 8 digits (C-19)
+  // The list's sort, as the server's `ordering` ("-total_amount"): the server sorts every bill, not the page loaded
+  // (B-14). None is the server's own order, newest first. The stat cards' request leaves it out.
+  ordering?: string;
 }
 
 /**
@@ -344,6 +349,7 @@ export function buildInvoiceParams(f: InvoiceFilters = {}): URLSearchParams {
   if (f.empty) params.set("empty", "1");
   if (f.noHsn) params.set("no_hsn", "1");
   if (f.badHsn) params.set("bad_hsn", "1");
+  if (f.ordering) params.set("ordering", f.ordering);
   return params;
 }
 
@@ -371,48 +377,104 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
 
   // Serialize filters to a stable string for useCallback dep
   const filterKey = JSON.stringify(filters || {});
+  // The list's own query, and whether a delete has moved the bills under the next page (review of B-37, I1).
+  const queryRef = useRef(new URLSearchParams());
+  const pagesMovedRef = useRef(false);
+  // Each new list is numbered and an answer for an earlier one dropped, as useLatest does (review of B-14, M2): a
+  // slower answer to the sort before replaced the rows of the sort picked last, and a Load More page asked for before
+  // a sort was added to the new rows.
+  const listRef = useRef(0);
+  // The order the rows on hand came in, which a page's day headers follow until the next order's rows come (review
+  // of B-14, S2). undefined is the server's own, newest first.
+  const [rowsOrdering, setRowsOrdering] = useState<string | undefined>(undefined);
+  // The bills deleted in this list, kept out of every later answer: one asked for before a delete brought its bill back
+  // (review of B-37, S1). `fresh` gives an answer's rows without them, and how many it dropped.
+  const deletedRef = useRef(new Set<string>());
+  const fresh = (rows: Invoice[]) => {
+    const kept = rows.filter((inv) => !deletedRef.current.has(String(inv.id)));
+    return { kept, dropped: rows.length - kept.length };
+  };
 
   const fetchInvoices = useCallback(async () => {
     if (!enabled || !localStorage.getItem("gst_access_token")) return;
+    const list = ++listRef.current;
     setIsLoading(true);
     setError(null);
     try {
       const params = buildInvoiceParams(filters || {});
       params.set("page_size", String(pageSize));
+      queryRef.current = params;
+      pagesMovedRef.current = false;
 
       const qs = params.toString();
       const url = `invoices/${qs ? `?${qs}` : ""}`;
       const res = await api.get(url);
+      if (list !== listRef.current) return;
       const data = res.data;
       const results = Array.isArray(data) ? data : (data.results || []);
-      setItems(results.map(mapDjangoInvoice));
+      const { kept, dropped } = fresh(results.map(mapDjangoInvoice));
+      setItems(kept);
+      setRowsOrdering(filters?.ordering);
       setNextUrl(parseNextUrl(data.next || null));
-      setTotalCount(data.count ?? results.length);
+      setTotalCount((data.count ?? results.length) - dropped);
     } catch (e) {
+      if (list !== listRef.current) return;
       logger.error("Failed to fetch invoices", e);
       setError(formatApiError(e, "Could not load invoices."));
     } finally {
-      setIsLoading(false);
+      if (list === listRef.current) setIsLoading(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey, enabled, pageSize]);
 
   const loadMore = useCallback(async () => {
-    if (!nextUrl || isLoadingMore) return;
+    // Not while a new list loads: its next page isn't known yet, and the old list's was added under the new rows
+    // (review of B-14, m1).
+    if (!nextUrl || isLoadingMore || isLoading) return;
+    const list = listRef.current;
     setIsLoadingMore(true);
     try {
+      if (pagesMovedRef.current) {
+        // After a delete every later bill has moved up: the next page skipped as many bills as were deleted, and at a
+        // page's end it no longer existed (a 404 at each press). Page 1 again, for every row shown and 50 more, in
+        // their place (review of B-37, I1). As whole pages of 50, and the next link a page of 50 after them: every
+        // later press asked as many as the reload had, 199 or up to 1,000 a press (review of B-37, S6).
+        const size = Math.min(Math.ceil((items.length + 50) / 50) * 50, 1000);
+        const params = new URLSearchParams(queryRef.current);
+        params.set("page_size", String(size));
+        // Cleared as it is asked for: a delete while it is on its way moves the pages again.
+        pagesMovedRef.current = false;
+        const res = await api.get(`invoices/?${params.toString()}`);
+        if (list !== listRef.current) return;
+        const data = res.data;
+        const { kept, dropped } = fresh((data.results || []).map(mapDjangoInvoice));
+        setItems(kept);
+        params.set("page", String(size / 50 + 1));
+        params.set("page_size", "50");
+        setNextUrl(data.next ? `invoices/?${params.toString()}` : null);
+        setTotalCount((data.count ?? kept.length + dropped) - dropped);
+        return;
+      }
       const res = await api.get(nextUrl);
+      if (list !== listRef.current) return;
       const data = res.data;
-      const results = (data.results || []).map(mapDjangoInvoice);
-      setItems((prev) => [...prev, ...results]);
+      const { kept } = fresh((data.results || []).map(mapDjangoInvoice));
+      setItems((prev) => [...prev, ...kept]);
       setNextUrl(parseNextUrl(data.next || null));
     } catch (e) {
+      if (list !== listRef.current) return;
       logger.error("Failed to load more invoices", e);
       setError(formatApiError(e, "Could not load more invoices."));
     } finally {
       setIsLoadingMore(false);
     }
-  }, [nextUrl, isLoadingMore]);
+  }, [nextUrl, isLoadingMore, isLoading, items.length]);
+
+  // A delete that empties the rows on screen while more remain brings the next ones at once: the list said "No
+  // invoices found" above "Load More (0 of 30)" (review of B-37, S2).
+  useEffect(() => {
+    if (items.length === 0 && nextUrl && pagesMovedRef.current) void loadMore();
+  }, [items.length, nextUrl, loadMore]);
 
   useEffect(() => {
     fetchInvoices();
@@ -512,9 +574,13 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
   const remove = async (id: string | number) => {
     await api.delete(`invoices/${id}/`);
     setItems((prev) => prev.filter((it) => String(it.id) !== String(id)));
+    // The count goes with the row: the list's heading kept saying 7 after 2 of 7 were deleted (B-37).
+    setTotalCount((n) => Math.max(0, n - 1));
+    pagesMovedRef.current = true;
+    deletedRef.current.add(String(id));
   };
 
-  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, refetch: fetchInvoices, error };
+  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, refetch: fetchInvoices, error, rowsOrdering };
 }
 
 export function useCustomers(fy?: string, businessId?: string, enabled = true) {

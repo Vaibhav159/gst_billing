@@ -11,8 +11,8 @@ import { billedTo } from "@/utils/billedTo";
 import { useState, useEffect, useMemo, useRef, type ReactElement } from "react";
 import QRCode from "qrcode";
 import { useToast } from "@/hooks/use-toast";
-import { ALL_COPIES, isInwardDocument, withSignatureForPdf, type InvoiceCopy } from "@/utils/printDocument";
-import { whatsappNumber } from "@/utils/shareInvoice";
+import { ALL_COPIES, invoiceQrText, isInwardDocument, withSignatureForPdf, type InvoiceCopy } from "@/utils/printDocument";
+import { invoiceShareText, whatsappNumber } from "@/utils/shareInvoice";
 import { logger } from "@/utils/logger";
 import { invoicePdfName } from "@/utils/pdfFileName";
 
@@ -52,8 +52,7 @@ export default function InvoicePrintTally() {
 
   useEffect(() => {
     if (!inv || !biz) return;
-    const qrText = `${inv.invoiceNumber}|${biz.gst_number || ""}|${inv.invoice_date}|${inv.total}`;
-    QRCode.toDataURL(qrText, { width: 150, margin: 1 }).then(setQrDataUrl).catch(() => {});
+    QRCode.toDataURL(invoiceQrText(inv, biz), { width: 150, margin: 1 }).then(setQrDataUrl).catch(() => {});
   }, [inv, biz]);
 
   // PDF, WhatsApp and Share go to the customer, so they always carry the Original; Print makes the copies picked.
@@ -167,7 +166,7 @@ export default function InvoicePrintTally() {
     if (!blob) return;
     handleDownload(blob);
     const phone = whatsappNumber(customer?.mobile_number);
-    const msg = encodeURIComponent(`Invoice ${inv.invoiceNumber} - ₹${inv.total.toLocaleString("en-IN")} — Please find the PDF attached.`);
+    const msg = encodeURIComponent(invoiceShareText(inv));
     const waUrl = phone ? `https://wa.me/${phone}?text=${msg}` : `https://wa.me/?text=${msg}`;
     window.open(waUrl, "_blank");
     toast({ title: "PDF downloaded", description: "Attach the PDF in WhatsApp" });

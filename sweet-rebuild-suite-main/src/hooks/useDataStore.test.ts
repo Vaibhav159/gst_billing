@@ -109,6 +109,24 @@ describe("buildInvoiceParams' data-quality drill-downs", () => {
   });
 });
 
+describe("mapDjangoInvoice — the e-way bill (B-31)", () => {
+  it("carries its number, so the bill page stops asking for one once it is saved", () => {
+    const inv = mapDjangoInvoice({ id: 1, invoice_number: "7", invoice_date: "2026-04-01", total_amount: "61800", line_items: [],
+      eway_bill_number: "331009876543" } as never);
+    expect(inv.eway_bill_number).toBe("331009876543");
+  });
+});
+
+describe("buildInvoiceParams' sort (B-14)", () => {
+  it("asks the server for the list's order, which sorts every bill, not the 50 loaded", () => {
+    expect(buildInvoiceParams({ ordering: "-total_amount" }).get("ordering")).toBe("-total_amount");
+  });
+
+  it("asks for none when there is none: newest first is the server's own order", () => {
+    expect(buildInvoiceParams({}).has("ordering")).toBe(false);
+  });
+});
+
 describe("mapDjangoInvoice — the party as on the bill (B-27)", () => {
   const base = { id: 9, invoice_number: "9", invoice_date: "2026-07-15", type_of_invoice: "outward", total_amount: "10300.00", line_items: [] };
 
