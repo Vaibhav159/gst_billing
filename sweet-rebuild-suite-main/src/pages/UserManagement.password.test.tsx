@@ -7,12 +7,15 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { me, api, toast } = vi.hoisted(() => ({
+const { me, api, toast, phone } = vi.hoisted(() => ({
   me: { id: "2", username: "staff_admin", role: "admin", isOwner: false },
   api: { get: vi.fn(), patch: vi.fn(), post: vi.fn() },
   toast: vi.fn(),
+  // A phone shows each user as a card (P1-f); the table elsewhere.
+  phone: { on: false },
 }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: me }) }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canManageUsers: true, isAdmin: true, role: "admin" }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/utils/api", () => ({ default: api }));
@@ -32,7 +35,7 @@ beforeEach(() => {
     person(4, "meera", "Meera", "Joshi"),
   ] });
 });
-afterEach(() => { vi.clearAllMocks(); });
+afterEach(() => { vi.clearAllMocks(); phone.on = false; });
 
 const open = () => render(<MemoryRouter><UserManagement /></MemoryRouter>);
 const row = async (name: string) => (await screen.findByText(name)).closest("tr")!;
@@ -128,6 +131,80 @@ describe("setting a person's password (D-24)", () => {
     open();
     expect(within(await row("Staff Admin")).queryByRole("button", { name: "Set password" })).toBeNull();
     expect(within(await row("The Owner")).queryByRole("button", { name: "Set password" })).toBeNull();
+  });
+});
+
+// On a phone each user is a card (P1-f), and the cards had no Set password: it was the table's alone. The card opens the
+// same dialog, offered where the card's other buttons are (review 3 of D-24, for stacking).
+describe("setting a person's password from their card on a phone (D-24, P1-f)", () => {
+  beforeEach(() => { phone.on = true; });
+  const card = async (name: string) => (await screen.findByText(name)).closest("li")!;
+  const setOn = async (name: string) => {
+    fireEvent.click(within(await card(name)).getByRole("button", { name: `Set ${name}'s password` }));
+    return screen.getByRole("dialog", { name: "Set Ravi's password" });
+  };
+
+  it("is offered beside Deactivate, 44 px in the table's gold outline, but not on your own card or the owner's", async () => {
+    open();
+    const ravi = await card("Ravi Sharma");
+    const set = within(ravi).getByRole("button", { name: "Set Ravi Sharma's password" });
+    expect(set).toHaveTextContent("Set password");
+    expect(set).toHaveClass("flex-1", "h-11", "border-primary/50", "text-primary");
+    expect(set.parentElement).toContainElement(within(ravi).getByRole("button", { name: "Deactivate Ravi Sharma" }));
+    expect(within(await card("Staff Admin")).queryByRole("button")).toBeNull();
+    expect(within(await card("The Owner")).queryByRole("button")).toBeNull();
+  });
+
+  it("sets it with the one dialog, typed twice, its boxes 16 px so iOS doesn't zoom", async () => {
+    api.patch.mockResolvedValue({ data: { message: "User updated" } });
+    open();
+    const dialog = await setOn("Ravi Sharma");
+    for (const label of ["New password", "Again"]) expect(within(dialog).getByLabelText(label)).toHaveClass("h-11", "text-[16px]");
+    expect(dialog.querySelector<HTMLInputElement>('input[autocomplete="username"]')?.value).toBe("ravi");
+    type(dialog, "New password", "Teak-Drawer-77");
+    type(dialog, "Again", "Teak-Drawer-77");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set password" }));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith("users/", { user_id: 3, password: "Teak-Drawer-77" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Password set", description: "Ravi is signed out on every device, and signs in with the new password.",
+    }));
+  });
+
+  it("catches two passwords that don't match before sending", async () => {
+    open();
+    const dialog = await setOn("Ravi Sharma");
+    type(dialog, "New password", "Teak-Drawer-77");
+    type(dialog, "Again", "Teak-Drawer-78");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set password" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("The two passwords don't match.");
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's refusal in its own words, and stays open", async () => {
+    api.patch.mockRejectedValue({ response: { status: 400, data: { error: "This password is entirely numeric." } } });
+    open();
+    const dialog = await setOn("Ravi Sharma");
+    type(dialog, "New password", "12345678");
+    type(dialog, "Again", "12345678");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set password" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("This password is entirely numeric.");
+    expect(screen.getByRole("dialog", { name: "Set Ravi's password" })).toBeInTheDocument();
+  });
+
+  it("doesn't close while it saves: Cancel waits, and Esc does nothing", async () => {
+    let answer!: (value: unknown) => void;
+    api.patch.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    open();
+    const dialog = await setOn("Ravi Sharma");
+    type(dialog, "New password", "Teak-Drawer-77");
+    type(dialog, "Again", "Teak-Drawer-77");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Set password" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled());
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Set Ravi's password" })).toBeInTheDocument();
+    await act(async () => { answer({ data: {} }); });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });
 

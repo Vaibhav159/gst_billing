@@ -59,11 +59,12 @@ function LockedNote({ who, className }: { who: string; className?: string }) {
 
 /** A user on a phone (P1-f): what the table's row says, as a card, its buttons 44 px to tap. The role is a select
  *  straight away, as drawn, in place of the table's pencil. */
-function UserCard({ u, lockedAs, onRole, onToggle }: {
+function UserCard({ u, lockedAs, onRole, onToggle, onSetPassword }: {
   u: UserData;
   lockedAs: string;
   onRole: (id: number, role: string) => void;
   onToggle: (id: number, isActive: boolean, username: string) => void;
+  onSetPassword: (u: UserData) => void;
 }) {
   const rc = roleOf(u);
   const name = u.full_name || u.username;
@@ -98,8 +99,13 @@ function UserCard({ u, lockedAs, onRole, onToggle }: {
         )}
       </div>
       {!lockedAs && (
-        // The row has room for Set password beside it.
+        // Set password as on the table's row (D-24), in its gold outline, and like the row offered only where the
+        // other buttons are: the phone had no way to set a password.
         <div className="flex gap-2">
+          <button type="button" onClick={() => onSetPassword(u)} aria-label={`Set ${name}'s password`}
+            className="flex-1 h-11 rounded-xl border border-primary/50 text-primary text-[13px] font-medium hover:bg-primary/10 transition-colors">
+            Set password
+          </button>
           <button type="button" onClick={() => onToggle(u.id, u.is_active, u.username)} aria-label={`${u.is_active ? "Deactivate" : "Activate"} ${name}`}
             className={cn("flex-1 h-11 rounded-xl border border-border text-[13px] font-medium hover:bg-secondary/40 transition-colors",
               u.is_active ? "text-destructive" : "text-success")}>
@@ -128,6 +134,10 @@ function wrappableEmail(email: string) {
  */
 function SetPasswordDialog({ person, onClose }: { person: UserData | null; onClose: () => void }) {
   const { toast } = useToast();
+  // A phone's boxes are 44 px with 16 px text, as the app's other phone boxes (D-07): iOS Safari zooms in on a box
+  // whose text is smaller as it takes the focus.
+  const isMobile = useIsMobile();
+  const box = cn("premium-input", isMobile ? "h-11 text-[16px]" : "text-[13px]");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const [problem, setProblem] = useState("");
@@ -171,11 +181,11 @@ function SetPasswordDialog({ person, onClose }: { person: UserData | null; onClo
           <input type="text" autoComplete="username" value={shown?.username ?? ""} readOnly hidden />
           <div className="space-y-1.5">
             <label htmlFor="set-password-new" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">New password</label>
-            <input id="set-password-new" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className="premium-input text-[13px]" />
+            <input id="set-password-new" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className={box} />
           </div>
           <div className="space-y-1.5">
             <label htmlFor="set-password-again" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Again</label>
-            <input id="set-password-again" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} className="premium-input text-[13px]" />
+            <input id="set-password-again" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} className={box} />
           </div>
           {problem && <p role="alert" className="text-[12px] text-destructive">{problem}</p>}
           <div className="flex gap-2 justify-end pt-1">
@@ -410,7 +420,7 @@ export default function UserManagement() {
         ) : (
           <ul aria-label="Users" className="space-y-3">
             {filteredUsers.map((u) => (
-              <UserCard key={u.id} u={u} lockedAs={lockedFor(u, me)} onRole={handleRoleChange} onToggle={handleToggleActive} />
+              <UserCard key={u.id} u={u} lockedAs={lockedFor(u, me)} onRole={handleRoleChange} onToggle={handleToggleActive} onSetPassword={setSettingPasswordFor} />
             ))}
           </ul>
         )
@@ -469,13 +479,14 @@ export default function UserManagement() {
                       {lockedAs ? (
                         <LockedNote who={lockedAs} />
                       ) : (
-                      // 44 px to tap, drawn as before at 26 px (D-25): each area reaches 16 px out into the cell's padding,
-                      // 9 px up and down, and 2 px into the 4 px between the two, where they meet.
+                      // 44 px to tap, drawn as before (D-25): the 26 px pencil and Deactivate reach 16 px out into the cell's
+                      // padding and 9 px up and down, the 32 px Set password 6 px up and down, and each 2 px into the 4 px
+                      // between two, where they meet.
                       <div className="flex items-center gap-1">
                         <button onClick={() => setEditingId(u.id)} className="relative after:absolute after:-inset-y-[9px] after:-left-4 after:-right-0.5 p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Change role">
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        <button onClick={() => setSettingPasswordFor(u)} className="h-8 px-2.5 rounded-[10px] border border-primary/50 text-primary text-[12px] font-medium whitespace-nowrap hover:bg-primary/10 transition-colors">
+                        <button onClick={() => setSettingPasswordFor(u)} className="relative after:absolute after:-inset-y-1.5 after:-inset-x-0.5 h-8 px-2.5 rounded-[10px] border border-primary/50 text-primary text-[12px] font-medium whitespace-nowrap hover:bg-primary/10 transition-colors">
                           Set password
                         </button>
                         <button onClick={() => handleToggleActive(u.id, u.is_active, u.username)} className="relative after:absolute after:-inset-y-[9px] after:-left-0.5 after:-right-4 p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground transition-colors" title={u.is_active ? "Deactivate" : "Activate"}>
