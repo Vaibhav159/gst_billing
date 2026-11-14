@@ -22,7 +22,7 @@ from django.db.models import (
     Sum,
     Value,
 )
-from django.db.models.functions import Cast, Coalesce, Concat, ExtractMonth, ExtractYear, Trim
+from django.db.models.functions import Cast, Coalesce, Concat, ExtractMonth, ExtractYear, Length, Trim
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -58,6 +58,7 @@ from billing.tax_rules import (
     HEADS,
     bill_total,
     clean_gstin,
+    eway_required,
     itc_refusal,
     place_from_heads,
     place_unsettled,
@@ -78,6 +79,7 @@ from .serializers import (
     AuditLogSerializer,
     BusinessSerializer,
     CustomerSerializer,
+    EwayBillSerializer,
     FiledPeriodSerializer,
     InvoiceListSerializer,
     InvoiceSerializer,
@@ -1055,6 +1057,31 @@ def _keeps_padded_twin(invoice, number, stored_place):
     ).exclude(pk=invoice.pk).exists()
 
 
+class InvoiceOrdering(filters.OrderingFilter):
+    """The list's sort, on every bill rather than the page loaded (B-14).
+
+    Each order ends on the id, as the default does: a sale's total is whole
+    rupees since the round-off (B-42), so bills tie on Amount, and a tie has no
+    fixed place under LIMIT/OFFSET: a page repeated one bill and skipped
+    another. A bill number sorts by its length first, so 2 comes before 10 and
+    KGH/2026-27/9 before KGH/2026-27/10.
+    """
+
+    def filter_queryset(self, request, queryset, view):
+        ordering = self.get_ordering(request, queryset, view)
+        if not ordering:
+            return queryset
+        terms = []
+        for term in ordering:
+            if term.lstrip("-") == "invoice_number":
+                length = Length("invoice_number")
+                terms.append(length.desc() if term.startswith("-") else length.asc())
+            terms.append(term)
+        if not any(term.lstrip("-") == "id" for term in ordering):
+            terms.append("-id" if ordering[0].startswith("-") else "id")
+        return queryset.order_by(*terms)
+
+
 @method_decorator(csrf_exempt, name="dispatch")
 class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
     audit_entity = "invoice"
@@ -1078,7 +1105,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             return InvoiceListSerializer
         return InvoiceSerializer
 
-    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+    filter_backends = [filters.SearchFilter, InvoiceOrdering]
     search_fields = [
         "invoice_number",
         "customer__name",
@@ -1688,17 +1715,16 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 "vehicle_type": invoice.vehicle_type,
                 "transport_mode": invoice.transport_mode,
                 "distance_km": invoice.distance_km,
-                "requires_eway": float(invoice.total_amount) > 50000,
+                # A sale's goods outside Chapter 71 over Rs 50,000 (B-31), as the bill page's prompt.
+                "requires_eway": eway_required(invoice.type_of_invoice, invoice.lineitem_set.all()),
             })
 
-        # POST — save e-way bill details
+        # POST — save e-way bill details, each checked as its column holds it: a 400 names the field (P1-a). Not
+        # refused on a bill that needs none: one can be made by choice.
         assert_period_unlocked(invoice.business_id, invoice.invoice_date, "edit")
-        fields = ["eway_bill_number", "transporter_name", "transporter_gstin",
-                   "vehicle_number", "vehicle_type", "transport_mode", "distance_km"]
-        for field in fields:
-            if field in request.data:
-                setattr(invoice, field, request.data[field])
-        invoice.save()
+        serializer = EwayBillSerializer(invoice, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
 
         with contextlib.suppress(Exception):
             AuditLog.objects.create(

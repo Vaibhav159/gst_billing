@@ -1,25 +1,31 @@
 import { logger } from "@/utils/logger";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Html5Qrcode } from "html5-qrcode";
 import {
   QrCode, Camera, CameraOff, CheckCircle2, XCircle,
-  FileText, Loader2, RefreshCw,
+  FileText, Loader2, RefreshCw, AlertTriangle,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { cn } from "@/utils/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { formatCurrency, formatDate } from "@/utils/mockData";
-import api from "@/utils/api";
-import { mapDjangoInvoice } from "@/hooks/useDataStore";
+import { formatMoney } from "@/utils/money";
+import { fetchAllPages, mapDjangoInvoice } from "@/hooks/useDataStore";
+import type { Business } from "@/hooks/useDataStore";
+import type { DjangoInvoice } from "@/types/api";
 import type { Invoice } from "@/utils/mockData";
 
 type ScanResult = {
   invoiceNumber: string;
   gstNumber: string;
+  // An old Bulk PDF code names the firm instead of its GSTIN.
+  firmName: string;
   date: string;
   total: string;
+  // A bill number typed in, not scanned (B-40).
+  typed?: boolean;
 };
 
 type VerifyState =
@@ -27,13 +33,57 @@ type VerifyState =
   | { status: "scanning" }
   | { status: "searching"; data: ScanResult }
   | { status: "found"; data: ScanResult; invoice: Invoice }
-  | { status: "not_found"; data: ScanResult };
+  | { status: "several"; data: ScanResult; invoices: Invoice[] }
+  | { status: "not_found"; data: ScanResult }
+  // The lookup failed (no connection, or the server's error): a genuine bill read "Not Found" (review of B-19, S5).
+  | { status: "failed"; data: ScanResult };
+
+/**
+ * The bills a QR code names (B-19): that number exactly, of the firm whose GSTIN the code carries (an old Bulk PDF
+ * code names the firm instead), on the code's date. A GSTIN or a firm name that isn't one of ours matches none of our
+ * bills. It searched for the number and took the first of 5 with that number, from any firm and any year: KIRAN's #12
+ * of 2025 came back as MEERA's #12 of 2026, and a real #5 was missing from the 5 of 141 numbers containing a 5.
+ */
+async function findScannedBills(scan: ScanResult, ourFirms: () => Promise<Business[]>): Promise<Invoice[]> {
+  if (!scan.invoiceNumber) return [];
+  const params = new URLSearchParams({ invoice_number: scan.invoiceNumber, page_size: "200" });
+  let firmIds: string[] | null = null;
+  if (scan.gstNumber || scan.firmName) {
+    const gstin = scan.gstNumber.trim().toUpperCase();
+    const name = scan.firmName.trim().toLowerCase();
+    const firms = await ourFirms();
+    firmIds = firms
+      .filter((b) => (gstin ? (b.gst_number || "").trim().toUpperCase() === gstin : (b.name || "").trim().toLowerCase() === name))
+      .map((b) => String(b.id));
+    if (firmIds.length === 0) return [];
+    if (firmIds.length === 1) params.set("business_id", firmIds[0]);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(scan.date)) {
+    params.set("start_date", scan.date);
+    params.set("end_date", scan.date);
+  }
+  return (await fetchAllPages<DjangoInvoice>(`invoices/?${params.toString()}`))
+    .map(mapDjangoInvoice)
+    .filter((inv) => inv.invoiceNumber === scan.invoiceNumber && (!firmIds || firmIds.includes(inv.businessId)));
+}
 
 export default function QRScanner() {
   const isMobile = useIsMobile();
   const [cameraActive, setCameraActive] = useState(false);
+  // The browser gave the page no camera (B-40): it left a black box with no words and no buttons.
+  const [cameraError, setCameraError] = useState(false);
+  const [typedNumber, setTypedNumber] = useState("");
   const [verifyState, setVerifyState] = useState<VerifyState>({ status: "idle" });
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  // The firms, asked for once a visit and shared by every scan and typed number (review of B-19, S1): each scan asked
+  // again, and the list sums every firm's bills and reads its signature. A failure is asked again next time.
+  const firmsRef = useRef<Promise<Business[]> | null>(null);
+  const ourFirms = () => {
+    if (!firmsRef.current) {
+      firmsRef.current = fetchAllPages<Business>("businesses/").catch((e) => { firmsRef.current = null; throw e; });
+    }
+    return firmsRef.current;
+  };
   const containerRef = useRef<HTMLDivElement>(null);
 
   const parseScanData = (raw: string): ScanResult | null => {
@@ -45,8 +95,9 @@ export default function QRScanner() {
       const json = JSON.parse(trimmed);
       if (json.inv || json.invoiceNumber || json.invoice_number) {
         return {
-          invoiceNumber: json.inv || json.invoiceNumber || json.invoice_number || "",
-          gstNumber: json.gst || json.biz || "",
+          invoiceNumber: String(json.inv || json.invoiceNumber || json.invoice_number || ""),
+          gstNumber: String(json.gst || ""),
+          firmName: String(json.biz || ""),
           date: json.dt || json.date || "",
           total: String(json.amt || json.total || ""),
         };
@@ -59,6 +110,7 @@ export default function QRScanner() {
       return {
         invoiceNumber: parts[0],
         gstNumber: parts[1] || "",
+        firmName: "",
         date: parts[2] || "",
         total: parts[3] || "",
       };
@@ -66,33 +118,46 @@ export default function QRScanner() {
 
     // Plain invoice number
     if (trimmed.length > 0 && trimmed.length < 50) {
-      return { invoiceNumber: trimmed, gstNumber: "", date: "", total: "" };
+      return { invoiceNumber: trimmed, gstNumber: "", firmName: "", date: "", total: "" };
     }
 
     return null;
   };
 
-  const lookupInvoice = async (data: ScanResult) => {
-    setVerifyState({ status: "searching", data });
+  // Each lookup is numbered, and only the last one's answer shown (review of B-40, S3): "12" verified, corrected to
+  // "5" and verified again, and when 12's answer came last the box said 5 and the card "3 invoices numbered 12".
+  const lookupRef = useRef(0);
+
+  // "Verified" only for the one bill the code names; several (a code with no firm or date) are listed to pick from.
+  const lookupInvoice = async (asked: ScanResult) => {
+    const lookup = ++lookupRef.current;
+    const answer = (state: VerifyState) => { if (lookup === lookupRef.current) setVerifyState(state); };
+    setVerifyState({ status: "searching", data: asked });
     try {
-      const res = await api.get<any>(`invoices/?search=${encodeURIComponent(data.invoiceNumber)}&page_size=5`);
-      const results = Array.isArray(res.data) ? res.data : (res.data.results || []);
-      const mapped = results.map(mapDjangoInvoice);
-      const match = mapped.find(
-        (inv: Invoice) => inv.invoiceNumber === data.invoiceNumber
-      );
-      if (match) {
-        setVerifyState({ status: "found", data, invoice: match });
+      let data = asked;
+      let bills = await findScannedBills(data, ourFirms);
+      // The number is matched exactly, as the server matches it: a typed "kgh/2026-27/12", or a phone's "Kgh/…", was
+      // "Not Found" for KGH/2026-27/12. One more try in capitals, only then (review of B-40, m3).
+      if (!bills.length && asked.typed && asked.invoiceNumber !== asked.invoiceNumber.toUpperCase()) {
+        const capitals = { ...asked, invoiceNumber: asked.invoiceNumber.toUpperCase() };
+        bills = await findScannedBills(capitals, ourFirms);
+        if (bills.length) data = capitals;
+      }
+      if (bills.length === 1) {
+        answer({ status: "found", data, invoice: bills[0] });
+      } else if (bills.length > 1) {
+        answer({ status: "several", data, invoices: bills });
       } else {
-        setVerifyState({ status: "not_found", data });
+        answer({ status: "not_found", data });
       }
     } catch {
-      setVerifyState({ status: "not_found", data });
+      answer({ status: "failed", data: asked });
     }
   };
 
   const startScanner = async () => {
     if (!containerRef.current) return;
+    setCameraError(false);
     try {
       const scanner = new Html5Qrcode("qr-reader");
       scannerRef.current = scanner;
@@ -116,8 +181,20 @@ export default function QRScanner() {
       );
     } catch (err) {
       logger.error("Camera error", err);
+      try { scannerRef.current?.clear(); } catch { /* it never started */ }
+      scannerRef.current = null;
       setCameraActive(false);
+      // "scanning" hid the Start button and the help, and nothing said why.
+      setCameraError(true);
+      setVerifyState({ status: "idle" });
     }
+  };
+
+  // A bill number typed instead of scanned: the same lookup (B-40), so several bills of the number are listed.
+  const verifyTyped = (e: FormEvent) => {
+    e.preventDefault();
+    const invoiceNumber = typedNumber.trim();
+    if (invoiceNumber) lookupInvoice({ invoiceNumber, gstNumber: "", firmName: "", date: "", total: "", typed: true });
   };
 
   const stopScanner = async () => {
@@ -171,7 +248,28 @@ export default function QRScanner() {
             )}
           >
             <div id="qr-reader" className="w-full h-full" />
-            {!cameraActive && verifyState.status === "idle" && (
+            {!cameraActive && cameraError && (
+              <div className="absolute inset-0 flex flex-col justify-center gap-3 p-5 bg-card">
+                <p className="text-[13px] font-semibold text-warning">Camera unavailable</p>
+                <p className="text-[12px] text-foreground/80">Allow the camera for this site, or type the bill number.</p>
+                <form onSubmit={verifyTyped} className="flex flex-wrap gap-2">
+                  <input
+                    value={typedNumber}
+                    onChange={(e) => setTypedNumber(e.target.value)}
+                    aria-label="Bill number"
+                    placeholder="Bill number"
+                    // Bill numbers are capitals and codes: a phone shouldn't change them as they're typed.
+                    autoCapitalize="characters"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className="premium-input flex-1 min-w-[7rem]"
+                  />
+                  <button type="submit" className="premium-btn-primary text-[13px]">Verify</button>
+                  <button type="button" onClick={startScanner} className="premium-btn-outline text-[13px]">Try again</button>
+                </form>
+              </div>
+            )}
+            {!cameraActive && !cameraError && verifyState.status === "idle" && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-secondary/20">
                 <div className="w-20 h-20 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center">
                   <Camera className="w-8 h-8 text-primary" />
@@ -207,17 +305,19 @@ export default function QRScanner() {
 
           {/* Controls */}
           <div className="flex items-center justify-center gap-3">
-            {!cameraActive && verifyState.status === "idle" && (
+            {!cameraActive && !cameraError && verifyState.status === "idle" && (
               <button onClick={startScanner} className="premium-btn-primary text-[13px] gap-2">
                 <Camera className="w-4 h-4" /> Start Scanner
               </button>
             )}
             {cameraActive && (
-              <button onClick={stopScanner} className="premium-btn-outline text-[13px] gap-2 border-destructive/30 text-destructive">
+              // Back to the start, as a camera failure is: stopping only the camera left "scanning", a black box with no
+              // words or buttons (review of B-40, m2).
+              <button onClick={resetScan} className="premium-btn-outline text-[13px] gap-2 border-destructive/30 text-destructive">
                 <CameraOff className="w-4 h-4" /> Stop Scanner
               </button>
             )}
-            {(verifyState.status === "found" || verifyState.status === "not_found") && (
+            {(verifyState.status === "found" || verifyState.status === "several" || verifyState.status === "not_found" || verifyState.status === "failed") && (
               <button onClick={() => { resetScan(); setTimeout(startScanner, 200); }} className="premium-btn-ghost text-[13px] gap-2">
                 <RefreshCw className="w-4 h-4" /> Scan Again
               </button>
@@ -315,6 +415,63 @@ export default function QRScanner() {
           </motion.div>
         )}
 
+        {verifyState.status === "several" && (
+          <motion.div
+            key="several"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            className="elevated-card rounded-2xl overflow-hidden border-warning/30"
+          >
+            <div className="bg-warning/8 px-6 py-4 border-b border-warning/20 flex items-center gap-3">
+              <AlertTriangle className="w-5 h-5 text-warning" />
+              <div>
+                <h3 className="text-sm font-display font-bold text-warning">
+                  {verifyState.invoices.length} invoices numbered {verifyState.data.invoiceNumber}
+                </h3>
+                {/* A typed number has no code to blame (review of B-40, S4). */}
+                <p className="text-xs text-muted-foreground">{verifyState.data.typed ? "" : "The code doesn't say which one. "}Pick the one on the paper.</p>
+              </div>
+            </div>
+            <div className="divide-y divide-border/30">
+              {verifyState.invoices.map((inv) => (
+                <button
+                  key={inv.id}
+                  type="button"
+                  onClick={() => setVerifyState({ status: "found", data: verifyState.data, invoice: inv })}
+                  className="w-full flex items-center justify-between gap-3 px-6 py-3 text-left hover:bg-secondary/30 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-semibold text-foreground truncate">{inv.businessName}</p>
+                    <p className="text-[11px] text-muted-foreground truncate">
+                      {inv.customerName} · {formatDate(inv.invoice_date)} · {inv.type}
+                    </p>
+                  </div>
+                  <span className="text-[13px] font-display font-bold text-foreground tabular-nums shrink-0">{formatMoney(inv.total)}</span>
+                </button>
+              ))}
+            </div>
+          </motion.div>
+        )}
+
+        {verifyState.status === "failed" && (
+          <motion.div
+            key="failed"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            className="elevated-card rounded-2xl overflow-hidden border-warning/30"
+          >
+            <div className="bg-warning/8 px-6 py-4 flex items-center gap-3">
+              <AlertTriangle className="w-5 h-5 text-warning" />
+              <div>
+                <h3 className="text-sm font-display font-bold text-warning">Couldn't check the bill</h3>
+                <p className="text-xs text-muted-foreground">Check the connection and try again.</p>
+              </div>
+            </div>
+          </motion.div>
+        )}
+
         {verifyState.status === "not_found" && (
           <motion.div
             key="not_found"
@@ -333,13 +490,13 @@ export default function QRScanner() {
             <div className="p-6 space-y-3">
               <div className="grid grid-cols-2 gap-3 text-sm">
                 <div>
-                  <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Scanned Invoice #</p>
+                  <p className="text-[10px] text-muted-foreground uppercase tracking-wider">{verifyState.data.typed ? "Invoice #" : "Scanned Invoice #"}</p>
                   <p className="font-semibold text-foreground">{verifyState.data.invoiceNumber}</p>
                 </div>
-                {verifyState.data.gstNumber && (
+                {(verifyState.data.gstNumber || verifyState.data.firmName) && (
                   <div>
-                    <p className="text-[10px] text-muted-foreground uppercase tracking-wider">GSTIN</p>
-                    <p className="font-mono text-xs">{verifyState.data.gstNumber}</p>
+                    <p className="text-[10px] text-muted-foreground uppercase tracking-wider">{verifyState.data.gstNumber ? "GSTIN" : "Firm"}</p>
+                    <p className="font-mono text-xs">{verifyState.data.gstNumber || verifyState.data.firmName}</p>
                   </div>
                 )}
                 {verifyState.data.date && (
@@ -366,7 +523,8 @@ export default function QRScanner() {
           <h3 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">How it works</h3>
           <ol className="space-y-2.5 text-[12px] text-muted-foreground">
             {[
-              "Click \"Start Scanner\" to activate your camera",
+              // Under the no-camera panel Start Scanner is hidden; its Try again starts the camera (review of B-40, S4).
+              cameraError ? "Click \"Try again\" to activate your camera" : "Click \"Start Scanner\" to activate your camera",
               "Point the camera at the QR code on a printed invoice",
               "The scanner will automatically detect and decode the QR",
               "The invoice will be verified against your records",

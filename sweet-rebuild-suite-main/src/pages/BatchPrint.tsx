@@ -13,7 +13,7 @@ import api from "@/utils/api";
 import { PDFDocument } from "pdf-lib";
 import type { Invoice } from "@/utils/mockData";
 import type { Business, Customer } from "@/hooks/useDataStore";
-import { withSignatureForPdf } from "@/utils/printDocument";
+import { invoiceQrText, withSignatureForPdf } from "@/utils/printDocument";
 import { invoicePdfName, zipPdfs, zipResultToast } from "@/utils/pdfFileName";
 import { billedTo } from "@/utils/billedTo";
 
@@ -26,9 +26,8 @@ async function fetchFullInvoice(id: string): Promise<Invoice> {
 /** Generate a QR data URL for an invoice */
 async function generateQR(inv: Invoice, biz?: Business): Promise<string | undefined> {
   if (!inv || !biz) return undefined;
-  const qrText = `${inv.invoiceNumber}|${biz.gst_number || ""}|${inv.invoice_date}|${inv.total}`;
   try {
-    return await QRCode.toDataURL(qrText, { width: 150, margin: 1 });
+    return await QRCode.toDataURL(invoiceQrText(inv, biz), { width: 150, margin: 1 });
   } catch {
     return undefined;
   }

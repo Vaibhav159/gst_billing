@@ -1,7 +1,7 @@
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { formatDate } from "@/utils/mockData";
 import { formatMoney, formatRoundOff, roundOffLabel } from "@/utils/money";
-import { gstTypeOf, placeLabel } from "@/utils/taxRules";
+import { ewayRequired, gstTypeOf, placeLabel } from "@/utils/taxRules";
 import { hasGstin } from "@/utils/gstin";
 import { useInvoice, useInvoices, useBusiness, useCustomer, businessSlug } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -25,7 +25,6 @@ import { useToast } from "@/hooks/use-toast";
 import { motion } from "framer-motion";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { shareViaWhatsApp } from "@/utils/shareInvoice";
 import { billedTo } from "@/utils/billedTo";
 
 // A line's weight with its unit: the page showed "10.125" beside a figure that includes the tax (B-28).
@@ -403,8 +402,8 @@ export default function InvoiceDetail() {
         </div>
       )}
 
-      {/* E-way Bill Prompt */}
-      {inv && inv.total > 50000 && !inv.eway_bill_number && !showEway && (
+      {/* E-way Bill Prompt: a sale's goods outside Chapter 71 over Rs 50,000, until its number is saved (B-31). */}
+      {inv && ewayRequired(inv.type, inv.items) && !inv.eway_bill_number && !showEway && (
         <motion.div initial={{ opacity: 0, y: -5 }} animate={{ opacity: 1, y: 0 }}
           className="flex items-center gap-3 px-5 py-3 rounded-xl border border-amber-500/30 bg-amber-500/5">
           <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
@@ -629,7 +628,7 @@ export default function InvoiceDetail() {
                 <h3 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider mb-3">Quick Actions</h3>
                 <Link to={printUrl} className="premium-btn-primary w-full text-[13px]"><Printer className="w-4 h-4" /> Print / PDF</Link>
                 <Link to={`${printUrl}?share=1`} className="premium-btn-outline w-full text-[13px]"><Share2 className="w-4 h-4" /> Share PDF</Link>
-                <button onClick={() => shareViaWhatsApp(inv, customer?.mobile_number ?? undefined)} className="premium-btn-outline w-full text-[13px] border-success/30 text-success"><MessageCircle className="w-4 h-4" /> WhatsApp {customer?.mobile_number ? `(${customer.mobile_number})` : ""}</button>
+                <button onClick={() => navigate(printUrl)} className="premium-btn-outline w-full text-[13px] border-success/30 text-success"><MessageCircle className="w-4 h-4" /> WhatsApp {customer?.mobile_number ? `(${customer.mobile_number})` : ""}</button>
                 <Link to={printUrl} className="premium-btn-ghost w-full text-[13px]"><Download className="w-4 h-4" /> Download PDF</Link>
               </div>
 
@@ -681,7 +680,7 @@ export default function InvoiceDetail() {
             <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>
             <Link to={printUrl} className="premium-btn-primary flex-1 !px-3 text-[12px] h-10 bg-success"><Printer className="w-3.5 h-3.5" /> Print</Link>
             <button onClick={() => setShowEway(true)} className="premium-btn-outline h-10 !px-3 text-[12px] border-chart-2/30 text-chart-2" title="E-way Bill"><Truck className="w-3.5 h-3.5" /></button>
-            <button onClick={() => shareViaWhatsApp(inv, customer?.mobile_number ?? undefined)} className="premium-btn-outline h-10 !px-3 text-[12px] border-success/30 text-success" title="WhatsApp"><MessageCircle className="w-3.5 h-3.5" /></button>
+            <button onClick={() => navigate(`${printUrl}?share=1`)} className="premium-btn-outline h-10 !px-3 text-[12px] border-success/30 text-success" title="WhatsApp"><MessageCircle className="w-3.5 h-3.5" /></button>
             {moreMenu("premium-btn-outline h-10 !px-3 text-[12px] border-border text-muted-foreground")}
           </div>
         </div>,

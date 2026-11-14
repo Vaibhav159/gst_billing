@@ -239,3 +239,77 @@ describe("the bill page's ⋯ on a phone (B-22)", () => {
     expect((await openMenu()).map((item) => item.textContent?.trim())).toEqual(["Delete invoice"]);
   });
 });
+
+describe("Sending a bill on WhatsApp from its page (B-16)", () => {
+  // It sent a line of text ("Amount: ₹1,50,652 / Date: 2026-05-14") and no PDF. The print page makes the PDF: its
+  // WhatsApp downloads it and opens the buyer's chat, and on a phone ?share=1 opens the share sheet with it.
+  const Where = () => { const at = useLocation(); return <p data-testid="where">{at.pathname + at.search}</p>; };
+  const renderWithPrint = () => render(
+    <MemoryRouter initialEntries={["/billing/invoice/1734"]}>
+      <Routes>
+        <Route path="/billing/invoice/:id/print" element={<Where />} />
+        <Route path="/billing/invoice/:id" element={<InvoiceDetail />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const spyOnOpen = () => vi.spyOn(window, "open").mockImplementation(() => null);
+  let open: ReturnType<typeof spyOnOpen>;
+  beforeEach(() => { open = spyOnOpen(); });
+  afterEach(() => open.mockRestore());
+
+  it("on a desktop, opens the print page, whose WhatsApp sends the PDF", async () => {
+    renderWithPrint();
+    fireEvent.click(screen.getByRole("button", { name: /WhatsApp/ }));
+    expect(await screen.findByTestId("where")).toHaveTextContent(/^\/billing\/invoice\/1734\/print$/);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("on a phone, opens the print page's share sheet with the PDF", async () => {
+    phone.on = true;
+    renderWithPrint();
+    fireEvent.click(screen.getByRole("button", { name: "WhatsApp" }));
+    expect(await screen.findByTestId("where")).toHaveTextContent(/^\/billing\/invoice\/1734\/print\?share=1$/);
+    expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe("The bill page's e-way bill prompt (B-31)", () => {
+  // Jewellery (Chapter 71) moves without an e-way bill, Rule 138(14), except 7117, imitation jewellery. The prompt
+  // asked for one on every bill over Rs 50,000, and kept asking after one was saved.
+  const prompt = () => screen.queryByText(/E-way bill may be required/);
+  afterEach(() => {
+    invoice.type = "OUTWARD";
+    invoice.items[0].hsn = "711319";
+    delete (invoice as { eway_bill_number?: string }).eway_bill_number;
+  });
+
+  it("isn't shown on a gold bill of Rs 61,800", () => {
+    renderDetail();
+    expect(prompt()).toBeNull();
+  });
+
+  it("is shown on a sale of imitation jewellery over Rs 50,000", () => {
+    invoice.items[0].hsn = "711719";
+    renderDetail();
+    expect(prompt()).not.toBeNull();
+  });
+
+  it("stops once the bill's e-way number is saved", () => {
+    invoice.items[0].hsn = "711719";
+    Object.assign(invoice, { eway_bill_number: "331009876543" });
+    renderDetail();
+    expect(prompt()).toBeNull();
+  });
+
+  it("isn't shown on a purchase: the supplier makes it", () => {
+    Object.assign(invoice, { type: "INWARD" });
+    invoice.items[0].hsn = "9101";
+    renderDetail();
+    expect(prompt()).toBeNull();
+  });
+
+  it("keeps the E-way Bill button on every bill", () => {
+    renderDetail();
+    expect(screen.getByRole("button", { name: /E-way Bill/ })).toBeInTheDocument();
+  });
+});

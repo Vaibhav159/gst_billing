@@ -1,0 +1,115 @@
+{
+  "_about": "Whether a bill may need an e-way bill (B-31): a sale whose goods outside Chapter 71 come to more than Rs 50,000, tax included. Chapter 71 (precious metals, stones and jewellery) moves without one, CGST Rule 138(14), except 7117, imitation jewellery (decided in PR 1). Services (SAC 99xx: making charges, hallmarking) aren't goods, which alone an e-way bill covers (review of B-31, M3). A line's worth is its taxable as stored and its tax. Read by billing/tests/test_eway_and_users.py and src/utils/taxRules.test.ts, so the bill page's prompt and GET invoices/<id>/eway_bill/ agree. Each line takes the defaults for what it leaves out.",
+  "line_defaults": { "hsn": "", "quantity": "1", "rate": "0", "amount": "0", "cgst": "0", "sgst": "0", "igst": "0", "unit": "gms" },
+  "cases": [
+    {
+      "case": "a gold sale of Rs 2,06,000: Chapter 71 needs none",
+      "type": "outward",
+      "lines": [{ "hsn": "711319", "amount": "206000.00", "cgst": "3000.00", "sgst": "3000.00" }],
+      "required": false
+    },
+    {
+      "case": "silver articles of Rs 1,03,000: 7114 is Chapter 71 too",
+      "type": "outward",
+      "lines": [{ "hsn": "711411", "amount": "103000.00", "cgst": "1500.00", "sgst": "1500.00" }],
+      "required": false
+    },
+    {
+      "case": "imitation jewellery of Rs 61,800: 7117 needs one",
+      "type": "outward",
+      "lines": [{ "hsn": "71171900", "amount": "61800.00", "cgst": "900.00", "sgst": "900.00" }],
+      "required": true
+    },
+    {
+      "case": "a watch of Rs 59,000, other goods",
+      "type": "outward",
+      "lines": [{ "hsn": "9101", "amount": "59000.00", "igst": "9000.00" }],
+      "required": true
+    },
+    {
+      "case": "Rs 50,000 exactly needs none: more than Rs 50,000 does",
+      "type": "outward",
+      "lines": [{ "hsn": "9101", "amount": "50000.00", "cgst": "3813.56", "sgst": "3813.56" }],
+      "required": false
+    },
+    {
+      "case": "Rs 50,000.01 needs one",
+      "type": "outward",
+      "lines": [{ "hsn": "9101", "amount": "50000.01", "cgst": "3813.56", "sgst": "3813.56" }],
+      "required": true
+    },
+    {
+      "case": "a tax head kept to the thousandth, from older bills: Rs 50,000.003 is more than Rs 50,000",
+      "type": "outward",
+      "lines": [{ "hsn": "9101", "amount": "50000.000", "cgst": "0.003" }],
+      "required": true
+    },
+    {
+      "case": "gold with Rs 45,000 of other goods: only the other goods count",
+      "type": "outward",
+      "lines": [
+        { "hsn": "711319", "amount": "300000.00", "cgst": "4368.93", "sgst": "4368.93" },
+        { "hsn": "9101", "amount": "45000.00", "igst": "0" }
+      ],
+      "required": false
+    },
+    {
+      "case": "gold with Rs 55,000 of other goods",
+      "type": "outward",
+      "lines": [
+        { "hsn": "711319", "amount": "300000.00", "cgst": "4368.93", "sgst": "4368.93" },
+        { "hsn": "9101", "amount": "55000.00" }
+      ],
+      "required": true
+    },
+    {
+      "case": "other lines add up: Rs 30,000 and Rs 25,000 of imitation jewellery",
+      "type": "outward",
+      "lines": [
+        { "hsn": "9101", "amount": "30000.00" },
+        { "hsn": "711711", "amount": "25000.00", "cgst": "364.08", "sgst": "364.08" }
+      ],
+      "required": true
+    },
+    {
+      "case": "a gold set with Rs 57,750 of making charges (SAC 998892) and hallmarking (998346): services aren't goods",
+      "type": "outward",
+      "lines": [
+        { "hsn": "711319", "amount": "300000.00", "cgst": "4368.93", "sgst": "4368.93" },
+        { "hsn": "998892", "amount": "60637.50", "cgst": "1443.75", "sgst": "1443.75" },
+        { "hsn": "998346", "amount": "118.00", "cgst": "9.00", "sgst": "9.00" }
+      ],
+      "required": false
+    },
+    {
+      "case": "making charges alone of Rs 60,637.50: a service, which needs none",
+      "type": "outward",
+      "lines": [{ "hsn": "998892", "amount": "60637.50", "cgst": "1443.75", "sgst": "1443.75" }],
+      "required": false
+    },
+    {
+      "case": "a line with no HSN counts as other goods",
+      "type": "outward",
+      "lines": [{ "hsn": "", "amount": "60000.00" }],
+      "required": true
+    },
+    {
+      "case": "a line kept with no amount is worth its quantity x rate and its tax",
+      "type": "outward",
+      "lines": [{ "hsn": "9101", "quantity": "10", "rate": "5000", "amount": "0", "cgst": "750.00", "sgst": "750.00" }],
+      "required": true
+    },
+    {
+      "case": "a purchase of Rs 1,00,000 of other goods: the supplier's to make",
+      "type": "inward",
+      "lines": [{ "hsn": "9101", "amount": "100000.00" }],
+      "required": false
+    },
+    {
+      "case": "a bill with no lines",
+      "type": "outward",
+      "lines": [],
+      "required": false
+    }
+  ]
+}

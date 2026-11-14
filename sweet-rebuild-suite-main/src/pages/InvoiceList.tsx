@@ -6,6 +6,7 @@ import type { Invoice } from "@/hooks/useDataStore";
 import { fetchAllInvoices } from "@/hooks/useDataStore";
 import { toCSV, downloadCSV } from "@/utils/csv";
 import { gstTypeOf } from "@/utils/taxRules";
+import { GST_SLABS } from "@/utils/gstRate";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { Link, useOutletContext, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -34,7 +35,6 @@ import { usePermission } from "@/hooks/usePermission";
 import { bulkDeleteToast, deleteEach, deleteWithFeedback, invoiceDeleteName } from "@/utils/deleteFeedback";
 import { useIsMobile } from "@/hooks/use-mobile";
 import MobileFilterSheet from "@/components/mobile/MobileFilterSheet";
-import { shareInvoice } from "@/utils/shareInvoice";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
 import { everyCustomer } from "@/utils/everyCustomer";
 import { narrowPeriod } from "@/utils/periodName";
@@ -74,6 +74,10 @@ export default function InvoiceList() {
   const [view, setView] = useState<"table" | "grid">("table");
   const [monthFilter, setMonthFilter] = useState("all");
   const [filterOpen, setFilterOpen] = useState(false);
+  // A month is a month of the year picked. Under All FY the pills did nothing (B-15): they are greyed, and picking All
+  // FY drops a month picked before.
+  const noYear = fyFilter === "all";
+  const pickFy = (fy: string) => { setFyFilter(fy); if (fy === "all") setMonthFilter("all"); };
 
   // Drill-down URL params from DataQualityBanner.
   // `?dups=1` → only colliding invoice numbers, `?empty=1` → no-item invoices,
@@ -127,22 +131,41 @@ export default function InvoiceList() {
 
   // The period the list shows, for its heading and its Excel's name: a drill-down's month, a picked month, or the FY.
   const period = narrowPeriod(apiFilters) ?? `FY ${apiFilters.fyFilter === "all" ? "All" : apiFilters.fyFilter}`;
-  const { items: invoices, remove: removeInvoice, isLoading, isLoadingMore, hasMore, loadMore, totalCount, error: loadError, refetch: retryLoad } = useInvoices(apiFilters);
-  const { data: statsData } = useDashboardStats(apiFilters);
+  // The sort is the server's, over every bill (B-14): sorting the 50 loaded put the wrong bills on top. Newest first
+  // is its own order. Asked of the list only: the cards' figures don't change with it.
+  const ordering = sortBy === "date"
+    ? (sortDir === "asc" ? "invoice_date,created_at" : undefined)
+    : `${sortDir === "desc" ? "-" : ""}${sortBy === "total" ? "total_amount" : "invoice_number"}`;
+  const { items: invoices, remove: removeInvoice, isLoading, isLoadingMore, hasMore, loadMore, totalCount, error: loadError, refetch: retryLoad, rowsOrdering } = useInvoices({ ...apiFilters, ordering });
+  // Rows on their way: a new list, or the next bills, asked for at once when a delete empties the screen. The empty
+  // list said "No invoices found" meanwhile (review of B-37, S2).
+  const rowsComing = isLoading || (isLoadingMore && invoices.length === 0);
+  // Day headers and the date column follow the order the rows on screen came in, not the header just clicked: from
+  // Amount to Date, a day header went between nearly every old row until the new page came (review of B-14, S2).
+  const rowsByDate = !rowsOrdering || rowsOrdering.startsWith("invoice_date");
+  const { data: statsData, refetch: refetchStats } = useDashboardStats(apiFilters);
   // The month pills' dots show which months of the period have bills. The cards ask for exactly what the list
   // shows, so with a month picked their figures cover that month alone: ask once more for the whole period, only
   // while a month is picked, and read the dots from that.
   const monthPicked = !!apiFilters.monthFilter && apiFilters.monthFilter !== "all";
-  const { data: periodStats } = useDashboardStats({ ...apiFilters, monthFilter: "all" }, monthPicked);
+  const { data: periodStats, refetch: refetchPeriodStats } = useDashboardStats({ ...apiFilters, monthFilter: "all" }, monthPicked);
+  // After a delete the heading's count drops with the row (useInvoices), and the cards and the month dots are asked for
+  // again: they kept the figures from before it (B-37).
+  const refreshCounts = () => { void refetchStats(); void refetchPeriodStats(); };
   const periodMonthly = (monthPicked ? periodStats : statsData)?.monthly || [];
 
-  // Only client-side sorting (filtering is done server-side)
-  const filtered = [...invoices].sort((a, b) => {
-    const dir = sortDir === "asc" ? 1 : -1;
-    if (sortBy === "date") return dir * (new Date(a.invoice_date).getTime() - new Date(b.invoice_date).getTime());
-    if (sortBy === "total") return dir * (a.total - b.total);
-    return dir * a.invoiceNumber.localeCompare(b.invoiceNumber, undefined, { numeric: true });
-  });
+  // In the server's order, as loaded: filtering and sorting are both the server's (B-14).
+  const filtered = invoices;
+  // A selection holds bills on screen. A sort reloads the rows now, and a bill that left them stayed selected: Export
+  // and Delete acted on it unseen (review of B-14, M1).
+  useEffect(() => {
+    setSelected((prev) => {
+      if (prev.size === 0) return prev;
+      const onScreen = new Set(invoices.map((inv) => inv.id));
+      const kept = new Set([...prev].filter((id) => onScreen.has(id)));
+      return kept.size === prev.size ? prev : kept;
+    });
+  }, [invoices]);
 
   // Per-day rollups so we can inject "Mon, 12 May 2026 · 4 invoices · ₹X"
   // separator rows when the table is sorted by date. Lets the eye spot
@@ -186,7 +209,7 @@ export default function InvoiceList() {
     const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Payment", "Subtotal", "Tax", "Round off", "Total", "GST Type"];
     const rows = all.map((inv) => [inv.invoiceNumber, inv.invoice_date, inv.customerName, inv.businessName, inv.type, inv.paymentMode || "", inv.subtotal, inv.totalTax, inv.roundedOff || 0, inv.total, gstTypeOf(inv)]);
     downloadCSV(toCSV([headers, ...rows]), "invoices-export.csv");
-    toast({ title: "Exported", description: `${all.length} invoices exported to CSV` });
+    toast({ title: "Exported", description: `${pluralize(all.length, "invoice")} exported to CSV` });
   };
 
   // Stat cards — match the GST/Reports visual idiom: compact currency on
@@ -200,13 +223,14 @@ export default function InvoiceList() {
   // was exactly the kind of lie that erodes trust in every other number.
   const outwardInvCount = statsInfo.outward_count ?? 0;
   const inwardInvCount = statsInfo.inward_count ?? 0;
-  const avgInvoice = totalCount > 0 ? (totalOutward + totalInward) / totalCount : 0;
+  // The average sale: purchases were added in, and the sum divided by every bill (B-37).
+  const avgInvoice = outwardInvCount > 0 ? totalOutward / outwardInvCount : 0;
   const stats = [
     { label: "Sales", value: formatCompactCurrency(totalOutward), full: formatCurrency(totalOutward), sub: outwardInvCount > 0 ? `${outwardInvCount} outward inv.` : "—", icon: TrendingUp, color: "text-success" },
     { label: "Purchases", value: formatCompactCurrency(totalInward), full: formatCurrency(totalInward), sub: inwardInvCount > 0 ? `${inwardInvCount} inward inv.` : "—", icon: TrendingDown, color: "text-warning" },
     { label: "Net (Sales − Purchases)", value: formatCompactCurrency(totalOutward - totalInward), full: formatCurrency(totalOutward - totalInward), sub: "Money flow, not profit", icon: IndianRupee, color: "text-success" },
     { label: "Tax", value: formatCompactCurrency(totalTaxCollected), full: formatCurrency(totalTaxCollected), sub: "GST collected", icon: Receipt, color: "text-chart-3" },
-    { label: "Avg Invoice", value: formatCompactCurrency(avgInvoice), full: formatCurrency(avgInvoice), sub: totalCount > 0 ? `Across ${totalCount} inv.` : "No invoices", icon: Calendar, color: "text-chart-2" },
+    { label: "Avg Invoice", value: formatCompactCurrency(avgInvoice), full: formatCurrency(avgInvoice), sub: outwardInvCount > 0 ? `Across ${pluralize(outwardInvCount, "sale")}` : "No sales", icon: Calendar, color: "text-chart-2" },
   ];
 
   const clearFilters = () => {
@@ -233,13 +257,26 @@ export default function InvoiceList() {
           ? "Invoices with an HSN that isn't 4, 6 or 8 digits"
           : null;
 
+  // The GST page's drill-down, named, with a way out: on the desktop and, under its header, the phone (P1-g).
+  const drillChip = hasSlabDrill && (
+    <span className="inline-flex items-center gap-2 rounded-full bg-primary/10 text-primary border border-primary/25 px-3 py-1.5 font-semibold">
+      Drill-down: {gstRateParam ? `${gstRateParam}% slab` : segParam ? segParam.toUpperCase() : "period"}{drillStart && ` · ${drillStart} → ${drillEnd}`}
+      <button
+        onClick={() => { ["gst_rate", "segment", "start_date", "end_date", "business_id", "type"].forEach((k) => searchParams.delete(k)); setSearchParams(searchParams, { replace: true }); }}
+        aria-label="Clear drill-down"
+        // A 44 px tap area round the 9 px ✕, drawn as before (D-25's pattern; review of P1-g, m4).
+        className="relative hover:text-foreground after:absolute after:-inset-x-[18px] after:-inset-y-[13px] after:content-['']"
+      >✕</button>
+    </span>
+  );
+
   // ─── MOBILE VIEW ───
   if (isMobile) {
     return (
       <div className="p-4 pb-40 space-y-4">
         <div>
           <h1 className="text-2xl font-display font-bold text-foreground tracking-tight">Invoices</h1>
-          <p className="text-xs text-muted-foreground mt-0.5">{totalCount} invoices · {period}</p>
+          <p className="text-xs text-muted-foreground mt-0.5">{pluralize(totalCount, "invoice")} · {period}</p>
         </div>
 
         {/* The two imports the desktop list has: a phone had no way into AI import (A-07). */}
@@ -251,6 +288,15 @@ export default function InvoiceList() {
             <Upload className="w-[18px] h-[18px]" /> Import Excel
           </Link>
         </div>
+
+        {/* Why a list opened from a link is short, as on the desktop (P1-g): it said nothing on a phone. */}
+        {hygieneFilterLabel && (
+          <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-warning/10 border border-warning/30 text-[12px]">
+            <span className="flex-1 min-w-0 text-foreground">Filtered: {hygieneFilterLabel}</span>
+            <button onClick={clearFilters} className="relative font-semibold text-primary shrink-0 -my-2.5 py-2.5 after:absolute after:inset-x-0 after:-inset-y-[4px] after:content-['']">Clear filter</button>
+          </div>
+        )}
+        {drillChip && <div className="text-[12px]">{drillChip}</div>}
 
         {/* Stats scroll */}
         <div className="flex gap-3 overflow-x-auto pb-1 -mx-4 px-4 snap-x scrollbar-hide">
@@ -270,9 +316,9 @@ export default function InvoiceList() {
             <input type="text" value={search} onChange={(e) => setSearch(e.target.value)}
               placeholder="Search invoices..." className="premium-input pl-10 h-11" />
           </div>
-          <button onClick={() => setFilterOpen(true)}
+          <button onClick={() => setFilterOpen(true)} aria-label="Filter invoices"
             className={cn("w-11 h-11 rounded-xl border flex items-center justify-center transition-all",
-              (bizFilter !== "all" || custFilter !== "all" || typeFilter !== "all" || paymentFilter !== "all" || monthFilter !== "all")
+              (bizFilter !== "all" || custFilter !== "all" || typeFilter !== "all" || paymentFilter !== "all" || monthFilter !== "all" || hasHygieneFilter || hasSlabDrill)
                 ? "border-primary/40 bg-primary/10 text-primary" : "border-border bg-input/50 text-muted-foreground"
             )}>
             <SlidersHorizontal className="w-4 h-4" />
@@ -309,7 +355,7 @@ export default function InvoiceList() {
               <div className="flex items-center justify-between pt-2.5 mt-2.5 border-t border-border/30">
                 <span className="text-[11px] text-muted-foreground">{pluralize(inv.lineItemCount ?? 0, "item")} · Tax {formatCurrency(inv.totalTax)}</span>
                 <div className="flex items-center gap-2">
-                  <IconButton label="Share invoice" onClick={(e) => { e.preventDefault(); e.stopPropagation(); shareInvoice(inv); }} className="-my-2 hover:text-primary hover:bg-primary/10">
+                  <IconButton label="Share invoice" onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/billing/invoice/${inv.id}/print?share=1`); }} className="-my-2 hover:text-primary hover:bg-primary/10">
                     <Share2 className="w-4 h-4" />
                   </IconButton>
                   <span className="text-[15px] font-display font-bold text-foreground tabular-nums">{formatCurrency(inv.total)}</span>
@@ -317,13 +363,13 @@ export default function InvoiceList() {
               </div>
             </Link>
           ))}
-          {filtered.length === 0 && !isLoading && (
+          {filtered.length === 0 && !rowsComing && (
             <div className="flex flex-col items-center gap-3 py-16 text-muted-foreground">
               <Receipt className="w-10 h-10 opacity-30" />
               {loadError ? <DataError message={loadError} onRetry={retryLoad} /> : <p className="text-sm font-medium">No invoices found</p>}
             </div>
           )}
-          {isLoading && (
+          {rowsComing && (
             <div className="flex flex-col items-center gap-3 py-16 text-muted-foreground">
               <Loader2 className="w-8 h-8 animate-spin text-primary" />
               <p className="text-sm font-medium">Loading invoices...</p>
@@ -333,7 +379,7 @@ export default function InvoiceList() {
 
         {/* Load More - Mobile */}
         {hasMore && (
-          <button onClick={loadMore} disabled={isLoadingMore}
+          <button onClick={loadMore} disabled={isLoadingMore || isLoading}
             className="w-full py-3 rounded-xl border border-border/50 text-[13px] font-semibold text-muted-foreground hover:text-foreground hover:bg-secondary/30 transition-all flex items-center justify-center gap-2">
             {isLoadingMore ? <><Loader2 className="w-4 h-4 animate-spin" /> Loading...</> : <>Load More ({filtered.length} of {totalCount})</>}
           </button>
@@ -352,7 +398,7 @@ export default function InvoiceList() {
             {
               label: "Financial Year", value: fyFilter,
               options: [{ label: "All FY", value: "all" }, ...financialYears.map((f) => ({ label: `FY ${f}`, value: f }))],
-              onChange: setFyFilter,
+              onChange: pickFy,
             },
             {
               label: "Type", value: typeFilter,
@@ -382,7 +428,7 @@ export default function InvoiceList() {
           onOpenChange={(open) => !open && setDeleteTarget(null)}
           itemName={deleteTarget?.name || ""}
           itemType="Invoice"
-          onConfirm={() => { const t = deleteTarget!; setDeleteTarget(null); void deleteWithFeedback(() => removeInvoice(t.id), toast, { label: "Invoice", name: t.name }); }}
+          onConfirm={() => { const t = deleteTarget!; setDeleteTarget(null); void deleteWithFeedback(() => removeInvoice(t.id), toast, { label: "Invoice", name: t.name }).then((ok) => ok && refreshCounts()); }}
         />
       </div>
     );
@@ -400,7 +446,7 @@ export default function InvoiceList() {
           </div>
           <div>
             <h1 className="text-3xl font-display font-bold text-foreground tracking-tight">Invoices</h1>
-            <p className="text-sm text-muted-foreground mt-0.5">{totalCount} invoices · {period}</p>
+            <p className="text-sm text-muted-foreground mt-0.5">{pluralize(totalCount, "invoice")} · {period}</p>
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -415,19 +461,22 @@ export default function InvoiceList() {
                 const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Total"];
                 const rows = selectedInvs.map(inv => [inv.invoiceNumber, inv.invoice_date, inv.customerName, inv.businessName, inv.type, inv.total]);
                 downloadCSV(toCSV([headers, ...rows]), "selected-invoices.csv");
-                toast({ title: "Exported", description: `${selected.size} invoices exported` });
+                toast({ title: "Exported", description: `${pluralize(selectedInvs.length, "invoice")} exported` });
               }} className="premium-btn-ghost text-[13px]">
                 <Download className="w-4 h-4" /> Export
               </button>
               {canDelete && (
                 <button disabled={bulkDeleting} onClick={async () => {
-                  if (confirm(`Delete ${selected.size} selected invoices? This cannot be undone.`)) {
+                  // As a single delete says (B-37): each delete is kept in the Audit log, and an admin, the one who
+                  // deletes, can restore it from there.
+                  if (confirm(`Delete ${pluralize(selected.size, "selected invoice")}? You can restore ${selected.size === 1 ? "it" : "them"} from the Audit log.`)) {
                     // One batch at a time: a second click used to send every
                     // DELETE again and report the 404s as refusals.
                     setBulkDeleting(true);
                     try {
                       const result = await deleteEach(Array.from(selected), removeInvoice);
                       toast(bulkDeleteToast(result, "invoice"));
+                      if (result.deleted.length) refreshCounts();
                       // What the server refused stays on screen, still selected.
                       setSelected(new Set(result.refused.map((r) => r.id)));
                     } finally {
@@ -456,7 +505,7 @@ export default function InvoiceList() {
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuLabel className="text-[11px] uppercase tracking-wider text-muted-foreground">Export ({filtered.length} {filtered.length === 1 ? "invoice" : "invoices"})</DropdownMenuLabel>
+              <DropdownMenuLabel className="text-[11px] uppercase tracking-wider text-muted-foreground">Export ({pluralize(totalCount, "invoice")})</DropdownMenuLabel>
               <label
                 className="flex items-center gap-2 px-2 py-1.5 text-[12px] text-muted-foreground cursor-pointer select-none hover:bg-secondary/40 rounded-sm"
                 onClick={(e) => e.stopPropagation()}
@@ -482,7 +531,7 @@ export default function InvoiceList() {
                   toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
                   return;
                 }
-                toast({ title: "Excel Exported", description: `${all.length} invoices${includeSplit ? " · with cash/bank split" : ""}` });
+                toast({ title: "Excel Exported", description: `${pluralize(all.length, "invoice")}${includeSplit ? " · with cash/bank split" : ""}` });
               }}>
                 <FileSpreadsheet className="w-4 h-4 mr-2" /> Export to Excel
               </DropdownMenuItem>
@@ -528,47 +577,46 @@ export default function InvoiceList() {
         ))}
       </div>
 
-      {/* Month Pill Filters */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-hide">
-        <button onClick={() => setMonthFilter("all")}
-          className={cn("px-3.5 py-1.5 rounded-full text-[12px] font-semibold transition-all whitespace-nowrap border",
-            monthFilter === "all" ? "bg-primary text-primary-foreground border-primary shadow-sm" : "bg-secondary/30 text-muted-foreground border-border/40 hover:bg-secondary/50 hover:text-foreground"
-          )}>All Months</button>
-        {["Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec","Jan","Feb","Mar"].map((m, i) => {
-          const monthNum = String(i < 9 ? i + 4 : i - 8);
-          // Server monthly aggregate, not the loaded page — the first 50 rows
-          // are usually one month, which lit exactly one pill and no others.
-          const hasInvoices = periodMonthly.some((r: { month: number | string; outward_total?: number | string; inward_total?: number | string }) =>
-            Number(r.month) === Number(monthNum) &&
-            ((Number(r.outward_total) || 0) > 0 || (Number(r.inward_total) || 0) > 0));
-          return (
-            <button key={m} onClick={() => setMonthFilter(monthFilter === monthNum ? "all" : monthNum)}
-              className={cn("px-3.5 py-1.5 rounded-full text-[12px] font-semibold transition-all whitespace-nowrap border relative",
-                monthFilter === monthNum ? "bg-primary text-primary-foreground border-primary shadow-sm" : "bg-secondary/30 text-muted-foreground border-border/40 hover:bg-secondary/50 hover:text-foreground"
-              )}>
-              {m}
-              {hasInvoices && monthFilter !== monthNum && <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-primary" />}
-            </button>
-          );
-        })}
+      {/* Month Pill Filters. Under All FY, why they're greyed, after the scroller: inside it, a tablet in portrait
+          showed none of it (review of B-15, m5). The strip shrinks and scrolls; the words stay whole beside it. */}
+      <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-hide min-w-0">
+          <button onClick={() => setMonthFilter("all")}
+            className={cn("px-3.5 py-1.5 rounded-full text-[12px] font-semibold transition-all whitespace-nowrap border",
+              monthFilter === "all" ? "bg-primary text-primary-foreground border-primary shadow-sm" : "bg-secondary/30 text-muted-foreground border-border/40 hover:bg-secondary/50 hover:text-foreground"
+            )}>All Months</button>
+          {["Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec","Jan","Feb","Mar"].map((m, i) => {
+            const monthNum = String(i < 9 ? i + 4 : i - 8);
+            // Server monthly aggregate, not the loaded page — the first 50 rows
+            // are usually one month, which lit exactly one pill and no others.
+            const hasInvoices = periodMonthly.some((r: { month: number | string; outward_total?: number | string; inward_total?: number | string }) =>
+              Number(r.month) === Number(monthNum) &&
+              ((Number(r.outward_total) || 0) > 0 || (Number(r.inward_total) || 0) > 0));
+            return (
+              <button key={m} disabled={noYear} onClick={() => setMonthFilter(monthFilter === monthNum ? "all" : monthNum)}
+                className={cn("px-3.5 py-1.5 rounded-full text-[12px] font-semibold transition-all whitespace-nowrap border relative",
+                  monthFilter === monthNum ? "bg-primary text-primary-foreground border-primary shadow-sm" : "bg-secondary/30 text-muted-foreground border-border/40 hover:bg-secondary/50 hover:text-foreground",
+                  // Board 4's shade: at 40% the labels were about 1.5:1, dimmer than it draws (review of B-15, S5).
+                  "disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:bg-secondary/30 disabled:hover:text-muted-foreground"
+                )}>
+                {m}
+                {hasInvoices && !noYear && monthFilter !== monthNum && <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-primary" />}
+              </button>
+            );
+          })}
+        </div>
+        {noYear && <span className="text-[12px] text-muted-foreground whitespace-nowrap shrink-0 pb-1">Pick a year first</span>}
       </div>
 
       {hasSlabDrill && (
         <div className="flex items-center gap-2 text-[12px]">
-          <span className="inline-flex items-center gap-2 rounded-full bg-primary/10 text-primary border border-primary/25 px-3 py-1.5 font-semibold">
-            Drill-down: {gstRateParam ? `${gstRateParam}% slab` : segParam ? segParam.toUpperCase() : "period"}{drillStart && ` · ${drillStart} → ${drillEnd}`}
-            <button
-              onClick={() => { ["gst_rate", "segment", "start_date", "end_date", "business_id", "type"].forEach((k) => searchParams.delete(k)); setSearchParams(searchParams, { replace: true }); }}
-              aria-label="Clear drill-down"
-              className="hover:text-foreground"
-            >✕</button>
-          </span>
+          {drillChip}
           <span className="text-muted-foreground">Every invoice behind that GST-page figure — nothing more, nothing less.</span>
         </div>
       )}
 
       <div className="elevated-card rounded-2xl p-4 space-y-2.5">
-        {/* Wraps from about 1180 px down: in one row Type, Clear and the switch were past the edge of a tablet, and
+        {/* Wraps from about 1,280 px down: in one row Type, Clear and the switch were past the edge of a tablet, and
             the page scrolled sideways (B-25, D-22). The switch keeps to the right of its line. */}
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 min-w-[160px]">
@@ -576,7 +624,7 @@ export default function InvoiceList() {
             <input type="text" value={search} onChange={(e) => setSearch(e.target.value)}
               placeholder="Search invoices..." className="premium-input pl-10 w-full" />
           </div>
-          <select value={fyFilter} onChange={(e) => setFyFilter(e.target.value)} className="premium-select">
+          <select value={fyFilter} onChange={(e) => pickFy(e.target.value)} className="premium-select">
             <option value="all">All FY</option>
             {financialYears.map((f) => <option key={f} value={f}>FY {f}</option>)}
           </select>
@@ -592,6 +640,15 @@ export default function InvoiceList() {
             <option value="all">All Types</option>
             <option value="OUTWARD">Outward (Sales)</option>
             <option value="INWARD">Inward (Purchases)</option>
+          </select>
+          {/* As the phone's filter sheet has it, the same choices and state (B-37). */}
+          <select value={paymentFilter} onChange={(e) => setPaymentFilter(e.target.value)} aria-label="Payment" className="premium-select">
+            <option value="all">Any payment</option>
+            <option value="cash">Cash</option>
+            <option value="bank">Bank</option>
+            <option value="credit">Credit</option>
+            <option value="mixed">Mixed</option>
+            <option value="none">Not recorded</option>
           </select>
           <button onClick={clearFilters} className="text-[12px] text-destructive hover:underline font-medium shrink-0">Clear</button>
           <div className="flex items-center gap-1.5 bg-secondary/30 rounded-xl p-1 shrink-0 ml-auto">
@@ -610,15 +667,15 @@ export default function InvoiceList() {
               <th><button onClick={() => { setSortBy("date"); setSortDir(d => sortBy === "date" ? (d === "asc" ? "desc" : "asc") : "desc"); }} className="flex items-center gap-1 hover:text-foreground uppercase tracking-wider">Date {sortBy === "date" && <ArrowUpDown className="w-3 h-3 text-primary" />}</button></th>
               <th>Customer</th><th>Business</th>
               <th className="text-right"><button onClick={() => { setSortBy("total"); setSortDir(d => sortBy === "total" ? (d === "asc" ? "desc" : "asc") : "desc"); }} className="flex items-center gap-1 hover:text-foreground uppercase tracking-wider ml-auto">Amount {sortBy === "total" && <ArrowUpDown className="w-3 h-3 text-primary" />}</button></th>
-              <th className="text-right">Tax</th><th className="text-right" title="Effective tax rate inferred from tax÷subtotal — handy for spotting wrong rate slabs at a glance.">Rate</th><th>Type</th><th>Actions</th>
+              <th className="text-right">Tax</th><th className="text-right" title="Effective tax rate: tax ÷ subtotal. A figure between GST slabs usually means more than one rate on the bill; open it to check.">Rate</th><th>Type</th><th>Actions</th>
             </tr></thead>
             <tbody>
               {filtered.map((inv, i) => {
-                // When sorted by date, prepend a slim header row whenever the
-                // date changes. Skip when sort != date — the headers don't
-                // make sense if rows aren't date-ordered.
+                // When the rows on screen are in date order, prepend a slim
+                // header row whenever the date changes. Skip otherwise — the
+                // headers don't make sense if rows aren't date-ordered.
                 const prev = i > 0 ? filtered[i - 1] : null;
-                const showDayHeader = sortBy === "date" && (!prev || prev.invoice_date !== inv.invoice_date);
+                const showDayHeader = rowsByDate && (!prev || prev.invoice_date !== inv.invoice_date);
                 const dayInfo = showDayHeader ? dayHeaderInfo.get(inv.invoice_date) : null;
                 return (
                   <React.Fragment key={inv.id}>
@@ -638,27 +695,31 @@ export default function InvoiceList() {
                       </tr>
                     )}
                     {(() => {
-                      // Effective tax rate: tax ÷ subtotal × 100. Useful for spotting
-                      // an invoice that should be 3% but somehow rolled out at 5%.
-                      // We snap to the nearest GST slab when within 0.3% so 2.997
-                      // doesn't display as "3.0%" while 5.4 (a real anomaly) does.
+                      // Effective tax rate: tax ÷ subtotal × 100, snapped to the
+                      // nearest of the app's GST slabs when within 0.3%, so 2.997
+                      // shows as "3%". A list of its own lacked 40% ("40.0%") and
+                      // took the first slab within 0.3%, so 0.25% read "0%" (review
+                      // of B-37, m6). A figure between slabs is usually a bill of
+                      // more than one rate, 3% gold with 5% making ("3.4%"), but
+                      // the list has no lines to tell it from a wrong rate: plain
+                      // grey, and a tooltip that says no more than that (B-37).
                       const sub = Number(inv.subtotal) || 0;
                       const tax = Number(inv.totalTax) || 0;
                       const ratePct = sub > 0 ? (tax / sub) * 100 : 0;
-                      const slabs = [0, 0.1, 0.25, 1, 1.5, 3, 5, 12, 18, 28];
-                      const nearestSlab = slabs.find((s) => Math.abs(ratePct - s) < 0.3);
+                      const nearest = [...GST_SLABS].sort((a, b) => Math.abs(ratePct - a) - Math.abs(ratePct - b))[0];
+                      const nearestSlab = Math.abs(ratePct - nearest) < 0.3 ? nearest : undefined;
                       const rateLabel = nearestSlab !== undefined ? `${nearestSlab}%` : `${ratePct.toFixed(1)}%`;
-                      const rateAnomalous = nearestSlab === undefined && ratePct > 0;
+                      const mixedRates = nearestSlab === undefined && ratePct > 0;
                       return (
                         <motion.tr initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i * 0.025, 0.5), duration: 0.2 }} className={selected.has(inv.id) ? "!bg-primary/5" : ""}>
                           <td><button onClick={() => toggle(inv.id)} role="checkbox" aria-checked={selected.has(inv.id)} aria-label={`Select invoice ${inv.invoiceNumber}, ${inv.businessName}`} className="relative after:absolute after:-inset-[14px] text-muted-foreground hover:text-primary">{selected.has(inv.id) ? <CheckSquare className="w-4 h-4 text-primary" /> : <Square className="w-4 h-4" />}</button></td>
                           <td><Link to={`/billing/invoice/${inv.id}`} className="text-primary hover:underline font-semibold">{inv.invoiceNumber}</Link></td>
-                          <td className="text-muted-foreground whitespace-nowrap">{sortBy === "date" ? <span className="text-muted-foreground/40" title={formatDate(inv.invoice_date)}>·</span> : formatDate(inv.invoice_date)}</td>
+                          <td className="text-muted-foreground whitespace-nowrap">{rowsByDate ? <span className="text-muted-foreground/40" title={formatDate(inv.invoice_date)}>·</span> : formatDate(inv.invoice_date)}</td>
                           <td className="text-foreground font-medium">{inv.customerName}</td>
                           <td className="text-muted-foreground text-[12px]">{inv.businessName}</td>
                           <td className="font-bold text-foreground tabular-nums text-right whitespace-nowrap">{formatCurrency(inv.total)}</td>
                           <td className="text-muted-foreground text-[12px] tabular-nums text-right whitespace-nowrap">{formatCurrency(inv.totalTax)}</td>
-                          <td className={cn("text-[12px] tabular-nums text-right", rateAnomalous ? "text-warning font-semibold" : "text-muted-foreground")} title={rateAnomalous ? "Not a standard GST slab — open the invoice to verify" : "Tax ÷ subtotal"}>
+                          <td className="text-[12px] tabular-nums text-right text-muted-foreground" title={mixedRates ? "Between GST slabs: usually more than one rate on this bill; open it to check" : "Tax ÷ subtotal"}>
                             {ratePct > 0 ? rateLabel : "—"}
                           </td>
                           <td><span className={cn("premium-badge", inv.type === "OUTWARD" ? "bg-success/12 text-success" : "bg-warning/12 text-warning")}>{inv.type}</span>{inv.paymentMode && <div className="text-[10px] text-muted-foreground capitalize mt-0.5">{inv.paymentMode}</div>}</td>
@@ -685,11 +746,11 @@ export default function InvoiceList() {
                   </React.Fragment>
                 );
               })}
-              {filtered.length === 0 && !isLoading && (
+              {filtered.length === 0 && !rowsComing && (
                 <tr><td colSpan={10} className="text-center text-muted-foreground py-16">
                   <Receipt className="w-8 h-8 mx-auto mb-2 opacity-30" />
                   {loadError ? <DataError message={loadError} onRetry={retryLoad} /> : <p className="text-[13px] font-medium text-foreground/70">No invoices found</p>}
-                  {(search || bizFilter !== "all" || custFilter !== "all" || typeFilter !== "all" || monthFilter !== "all" || hasHygieneFilter) ? (
+                  {(search || bizFilter !== "all" || custFilter !== "all" || typeFilter !== "all" || paymentFilter !== "all" || monthFilter !== "all" || hasHygieneFilter) ? (
                     <button onClick={clearFilters} className="text-[12px] text-primary hover:underline mt-2 font-medium">Clear filters</button>
                   ) : (
                     <Link to="/billing/invoice/add" className="inline-flex items-center gap-1.5 text-[12px] text-primary hover:underline mt-2 font-medium">
@@ -698,7 +759,7 @@ export default function InvoiceList() {
                   )}
                 </td></tr>
               )}
-              {isLoading && <tr><td colSpan={10} className="text-center text-muted-foreground py-16"><Loader2 className="w-8 h-8 mx-auto mb-2 animate-spin text-primary" />Loading invoices...</td></tr>}
+              {rowsComing && <tr><td colSpan={10} className="text-center text-muted-foreground py-16"><Loader2 className="w-8 h-8 mx-auto mb-2 animate-spin text-primary" />Loading invoices...</td></tr>}
             </tbody>
           </table>
         </div>
@@ -747,12 +808,12 @@ export default function InvoiceList() {
               </motion.div>
             ))}
           </>
-          {filtered.length === 0 && !isLoading && (
+          {filtered.length === 0 && !rowsComing && (
             <div className="col-span-full elevated-card rounded-2xl p-16 text-center text-muted-foreground">
               <Receipt className="w-8 h-8 mx-auto mb-2 opacity-30" />No invoices found
             </div>
           )}
-          {isLoading && (
+          {rowsComing && (
             <div className="col-span-full elevated-card rounded-2xl p-16 text-center text-muted-foreground">
               <Loader2 className="w-8 h-8 mx-auto mb-2 animate-spin text-primary" />Loading invoices...
             </div>
@@ -763,7 +824,7 @@ export default function InvoiceList() {
       {/* Load More - Desktop */}
       {hasMore && (
         <div className="flex justify-center">
-          <button onClick={loadMore} disabled={isLoadingMore}
+          <button onClick={loadMore} disabled={isLoadingMore || isLoading}
             className="px-8 py-3 rounded-xl border border-border/50 text-[13px] font-semibold text-muted-foreground hover:text-foreground hover:bg-secondary/30 transition-all flex items-center gap-2">
             {isLoadingMore ? <><Loader2 className="w-4 h-4 animate-spin" /> Loading...</> : <>Load More ({filtered.length} of {totalCount})</>}
           </button>
@@ -775,7 +836,7 @@ export default function InvoiceList() {
         onOpenChange={(open) => !open && setDeleteTarget(null)}
         itemName={deleteTarget?.name || ""}
         itemType="Invoice"
-        onConfirm={() => { const t = deleteTarget!; setDeleteTarget(null); void deleteWithFeedback(() => removeInvoice(t.id), toast, { label: "Invoice", name: t.name }); }}
+        onConfirm={() => { const t = deleteTarget!; setDeleteTarget(null); void deleteWithFeedback(() => removeInvoice(t.id), toast, { label: "Invoice", name: t.name }).then((ok) => ok && refreshCounts()); }}
       />
     </div>
   );

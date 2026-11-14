@@ -7,6 +7,7 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from billing.api.media import sign_media_path
 from billing.models import Business, Customer, FiledPeriod, Invoice, ITCReclaimLedger, LineItem, Product
+from billing.services.bulk_import import MAX_DISTANCE_KM
 from billing.tax_rules import line_taxable, slab_names, slab_rate
 
 
@@ -194,7 +195,30 @@ class LineItemSerializer(serializers.ModelSerializer):
         return ret
 
 
-class InvoiceSerializer(serializers.ModelSerializer):
+class EwayBillSerializer(serializers.ModelSerializer):
+    """A bill's e-way details, each as its column holds it (P1-a), for the e-way form and a PATCH of the bill alike.
+
+    POST invoices/<id>/eway_bill/ stored whatever came: a negative distance, any vehicle type or transport mode, any
+    transporter GSTIN; "abc", a null, or text or a distance past its column was a 500. Each is a 400 naming the field.
+    """
+
+    distance_km = serializers.IntegerField(
+        min_value=0, max_value=MAX_DISTANCE_KM, allow_null=True, required=False,
+        error_messages={"invalid": "A distance is a whole number of km.", "min_value": "A distance can't be below 0 km.",
+                        "max_value": "That distance is too large."},
+    )
+
+    class Meta:
+        model = Invoice
+        fields = ["eway_bill_number", "transporter_name", "transporter_gstin", "vehicle_number", "vehicle_type",
+                  "transport_mode", "distance_km"]
+
+    def validate_transporter_gstin(self, value):
+        # As a party's GSTIN: a typo refused, "NA" kept as none.
+        return _gst_number(value)
+
+
+class InvoiceSerializer(EwayBillSerializer):
     line_items = LineItemSerializer(many=True, read_only=True, source="lineitem_set")
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     business_name = serializers.CharField(source="business.name", read_only=True)

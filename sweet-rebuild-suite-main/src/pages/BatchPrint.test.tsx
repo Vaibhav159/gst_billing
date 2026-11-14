@@ -21,7 +21,9 @@ vi.mock("@react-pdf/renderer", async (importOriginal) => ({
     return children({ blob: new Blob([`%PDF bill ${document.props.invoice.invoiceNumber}`], { type: "application/pdf" }) });
   },
 }));
-const { join, zipping, printedTo, kept } = vi.hoisted(() => ({
+const { join, zipping, printedTo, kept, qrTexts } = vi.hoisted(() => ({
+  // What each bill's QR code holds.
+  qrTexts: [] as string[],
   // The buyer each bill's PDF was made out to, and the copy the API gives with each bill.
   printedTo: [] as Record<string, unknown>[],
   kept: { party: null as null | Record<string, string> },
@@ -49,7 +51,9 @@ vi.mock("@/utils/pdfFileName", async (importOriginal) => {
     },
   };
 });
-vi.mock("qrcode", () => ({ default: { toDataURL: () => Promise.resolve("data:image/png;base64,AAAA") } }));
+vi.mock("qrcode", () => ({
+  default: { toDataURL: (text: string) => { qrTexts.push(text); return Promise.resolve("data:image/png;base64,AAAA"); } },
+}));
 
 // The data hooks hold what they fetched in state, so the stand-ins hand back the same objects on every render.
 const { data } = vi.hoisted(() => ({
@@ -90,6 +94,7 @@ beforeEach(() => {
   saves = 0;
   join.fails = false;
   printedTo.length = 0;
+  qrTexts.length = 0;
   kept.party = null;
   zipping.wait = null;
   zipping.fails = false;
@@ -197,5 +202,13 @@ describe("BatchPrint's buyer when the record isn't loaded (B-27)", () => {
     } finally {
       data.customers.items = loaded;
     }
+  });
+});
+
+describe("BatchPrint's QR codes (B-40)", () => {
+  it("hold what the print page's do: number|GSTIN|date|total", async () => {
+    render(<MemoryRouter><BatchPrint /></MemoryRouter>);
+    await screen.findByRole("button", { name: /Download/ });
+    expect([...qrTexts].sort()).toEqual(["28|08AAGPL3375F1ZO|2026-09-14|18900", "29|08AAGPL3375F1ZO|2026-09-14|18900"]);
   });
 });

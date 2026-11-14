@@ -11,11 +11,13 @@ import InvoicePrintTally from "./InvoicePrintTally";
 // Rendering a real PDF is slow, so pdf() stands in: each document becomes a blob that remembers the copies it asked
 // for. TallyInvoicePDF's own test checks the pages those copies make, and the .render test runs the real renderer.
 // The data hooks hold what they fetched in state, so their stand-ins hand back the same objects on every render.
-const { copiesOf, data, phone, perm } = vi.hoisted(() => ({
+const { copiesOf, data, phone, perm, qrTexts } = vi.hoisted(() => ({
   copiesOf: new WeakMap<Blob, unknown>(),
   phone: { on: false },
   // canCreate: may make bills (an editor's or an admin's right).
   perm: { canCreate: true },
+  // What the bill's QR code holds.
+  qrTexts: [] as string[],
   data: {
     invoice: { item: {} as Record<string, unknown>, isLoading: false },
     businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }], isLoading: false },
@@ -33,7 +35,7 @@ vi.mock("@react-pdf/renderer", async (importOriginal) => ({
     },
   }),
 }));
-vi.mock("qrcode", () => ({ default: { toDataURL: () => new Promise<string>(() => {}) } }));
+vi.mock("qrcode", () => ({ default: { toDataURL: (text: string) => { qrTexts.push(text); return new Promise<string>(() => {}); } } }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => perm }));
 vi.mock("@/hooks/useDataStore", () => ({
@@ -59,6 +61,7 @@ beforeEach(() => {
   printed = [];
   sent = [];
   opened = [];
+  qrTexts.length = 0;
   data.invoice = { item: bill("OUTWARD"), isLoading: false };
   URL.createObjectURL = vi.fn((blob: Blob) => {
     const url = `blob:${urls.size + 1}`;
@@ -146,6 +149,25 @@ describe("InvoicePrintTally's copies", () => {
     expect(share).toHaveBeenCalledTimes(1);
     delete (navigator as unknown as { share?: unknown }).share;
     window.history.pushState({}, "", "/");
+  });
+
+  // The bill page's WhatsApp comes here now, to send the PDF (B-16); the words that go with it had whole rupees.
+  it("downloads the PDF and opens the buyer's chat with the amount to the paisa and the date as dd-mm-yyyy", async () => {
+    data.invoice = { item: { ...bill("OUTWARD"), total: 143149.5 }, isLoading: false };
+    await renderPrint();
+    click("WhatsApp");
+    expect(sent).toEqual([["original"]]);
+    const chat = vi.mocked(window.open).mock.calls.map(([url]) => String(url)).find((url) => url.startsWith("https://wa.me/"));
+    expect(chat).toMatch(/^https:\/\/wa\.me\/919829012345\?text=/);
+    const words = decodeURIComponent(chat!.split("?text=")[1]);
+    expect(words).toContain("₹1,43,149.50");
+    expect(words).toContain("12-10-2026");
+  });
+
+  // The one QR format, which every print holds and QR Verify reads (B-40).
+  it("puts number|GSTIN|date|total in the bill's QR code", async () => {
+    await renderPrint();
+    expect(qrTexts).toContain("31|08AAGPL3375F1ZO|2026-10-12|143149");
   });
 
   it("gives a purchase record no copy picker", async () => {
