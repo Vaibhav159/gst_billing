@@ -22,6 +22,8 @@ vi.mock("@/hooks/useDataStore", () => ({
   useBusinesses: () => ({ items: [] }),
   useInvoices: () => ({ items: [] }),
 }));
+// The form reads who may merge (D-26).
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ isAdmin: true }) }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: {} })), post: vi.fn() } }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 

@@ -17,6 +17,7 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/utils/utils";
 import { formatCurrency, formatDate } from "@/utils/mockData";
+import { formatMoney } from "@/utils/money";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
 import { deleteWithFeedback } from "@/utils/deleteFeedback";
@@ -61,7 +62,7 @@ export default function InwardBills() {
     setPage(1);
   }, [business, debouncedSearch, effectiveFrom, effectiveTo]);
 
-  const { items, count, hasNext, hasPrevious, loading, error } = useInwardBills({
+  const { items, count, totals, hasNext, hasPrevious, loading, error } = useInwardBills({
     business,
     q: debouncedSearch,
     date_from: effectiveFrom,
@@ -69,6 +70,20 @@ export default function InwardBills() {
     page,
   });
   const totalPages = Math.max(1, Math.ceil(count / 15));
+
+  // The filtered bills' totals, every page of them, as the server sums them (C-38): the register showed a count only.
+  // Lighter than the labels' grey, the total in full, as board 7 draws them (round-2 review S-4).
+  const totalsLine = (className: string) => !loading && !error && totals && totals.count > 0 ? (
+    <div aria-label="Totals of the bills shown"
+      className={cn("flex flex-wrap gap-x-4 gap-y-1.5 px-3 py-2.5 text-xs text-foreground/80 tabular-nums", className)}>
+      <span>{totals.count} {totals.count === 1 ? "bill" : "bills"}</span>
+      <span>Taxable {formatMoney(Number(totals.taxable))}</span>
+      <span>CGST {formatMoney(Number(totals.cgst))}</span>
+      <span>SGST {formatMoney(Number(totals.sgst))}</span>
+      <span>IGST {formatMoney(Number(totals.igst))}</span>
+      <span className="font-semibold text-foreground">Total {formatMoney(Number(totals.total))}</span>
+    </div>
+  ) : null;
 
   const pager = count > 0 && (hasNext || hasPrevious || totalPages > 1) ? (
     <div className="flex items-center justify-between gap-3 pt-1">
@@ -102,12 +117,15 @@ export default function InwardBills() {
             {fyRange && !dateFrom && !dateTo ? ` in FY ${selectedFY}` : " on record"}
           </p>
         </div>
-        <Button variant="outline" onClick={() => navigate("/billing/inward-bills/capture")}>
-          <Camera className="h-4 w-4 mr-1.5" /> Capture
-        </Button>
-        <Button onClick={() => navigate("/billing/inward-bills/add")}>
-          <Plus className="h-4 w-4 mr-1.5" /> Add Inward Bill
-        </Button>
+        {/* One group at the right: as three children spread across the header, Capture floated mid-way (C-38). */}
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => navigate("/billing/inward-bills/capture")}>
+            <Camera className="h-4 w-4 mr-1.5" /> Capture
+          </Button>
+          <Button onClick={() => navigate("/billing/inward-bills/add")}>
+            <Plus className="h-4 w-4 mr-1.5" /> Add Inward Bill
+          </Button>
+        </div>
       </div>
 
       {captures.length > 0 && (
@@ -178,8 +196,16 @@ export default function InwardBills() {
             ))}
           </SelectContent>
         </Select>
-        <Input type="date" className="w-full sm:w-[150px]" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} title="From date" />
-        <Input type="date" className="w-full sm:w-[150px]" value={dateTo} onChange={(e) => setDateTo(e.target.value)} title="To date" />
+        {/* Labelled where they're seen (C-38): the boxes said "dd-mm-yyyy" and nothing else. One width for both words,
+            so on a phone, a row each, the boxes start at one x (round-2 review S-4): they were 15 px apart. */}
+        <label className="flex items-center gap-1.5 w-full sm:w-auto text-xs text-muted-foreground">
+          <span className="w-9 shrink-0 sm:w-auto">From</span>
+          <Input type="date" className="flex-1 sm:flex-none sm:w-[150px]" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} title="From date" />
+        </label>
+        <label className="flex items-center gap-1.5 w-full sm:w-auto text-xs text-muted-foreground">
+          <span className="w-9 shrink-0 sm:w-auto">To</span>
+          <Input type="date" className="flex-1 sm:flex-none sm:w-[150px]" value={dateTo} onChange={(e) => setDateTo(e.target.value)} title="To date" />
+        </label>
       </div>
 
       {/* Phones get cards, matching InvoiceList. The table put Taxable / Tax /
@@ -231,6 +257,7 @@ export default function InwardBills() {
               );
             })
           )}
+          {totalsLine("rounded-lg border bg-card")}
           {pager}
         </div>
       ) : (
@@ -251,19 +278,20 @@ export default function InwardBills() {
             </TableRow>
           </TableHeader>
           <TableBody>
+            {/* Across all nine columns (C-38): 8 left the last one empty. */}
             {loading ? (
               <TableRow>
-                <TableCell colSpan={8} className="text-center py-10 text-muted-foreground">
+                <TableCell colSpan={9} className="text-center py-10 text-muted-foreground">
                   <Loader2 className="h-5 w-5 animate-spin inline mr-2" /> Loading…
                 </TableCell>
               </TableRow>
             ) : error ? (
               <TableRow>
-                <TableCell colSpan={8} className="text-center py-10 text-destructive">{error}</TableCell>
+                <TableCell colSpan={9} className="text-center py-10 text-destructive">{error}</TableCell>
               </TableRow>
             ) : items.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={8} className="text-center py-12 text-muted-foreground">
+                <TableCell colSpan={9} className="text-center py-12 text-muted-foreground">
                   <FileText className="h-8 w-8 mx-auto mb-2 opacity-40" />
                   No inward bills yet. Click <span className="font-medium">Add Inward Bill</span> to record one.
                 </TableCell>
@@ -304,6 +332,7 @@ export default function InwardBills() {
             )}
           </TableBody>
         </Table>
+        {totalsLine("border-t")}
       </div>
       {pager}
       </>

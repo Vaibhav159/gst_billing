@@ -268,7 +268,12 @@ export default function GSTSummary() {
     setCustomStart(new Date(fy, 3, 1));
     setCustomEnd(new Date(fy + 1, 2, 31));
   }, [selectedFY]);
-  const [selectedMonth, setSelectedMonth] = useState("All");
+  // A month named in the address ("?month=October"), as the Easy home's GST tile opens the month being filed (B-33):
+  // the page always started on the whole year.
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const named = searchParams.get("month") || "";
+    return MONTHS.includes(named) ? named : "All";
+  });
   const [bizFilter, setBizFilter] = useState("all");
 
   // Tab is URL-driven so /billing/gstr-export?tab=gstr1 (etc.) deep-links work.

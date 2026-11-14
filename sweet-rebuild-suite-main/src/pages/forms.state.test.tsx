@@ -38,7 +38,13 @@ const FORMS = [
   { name: "customer form", open: () => renderAt("/billing/customer/new", <CustomerForm />, "/billing/customer/new"),
     nameBox: "e.g. Rajesh Kumar", gstBox: "e.g. 27AABCK5461H1ZO", save: /Create Customer/, created: createCustomer },
   { name: "firm form", open: () => renderAt("/billing/business/new", <BusinessForm />, "/billing/business/new"),
-    nameBox: "e.g. Sharma Gold Pvt Ltd", gstBox: "e.g. 27AABCS1429B1Z1", save: /Create Business/, created: createBusiness },
+    nameBox: "e.g. Sharma Gold Pvt Ltd", gstBox: "e.g. 27AABCS1429B1Z1", save: /Create Business/, created: createBusiness,
+    // A firm is saved with its mobile, address and GSTIN too (D-28): a Jammu & Kashmir firm's.
+    fillRest: () => {
+      fireEvent.change(screen.getByPlaceholderText("10-digit number"), { target: { value: "9876543210" } });
+      fireEvent.change(screen.getByPlaceholderText("Full address with pin code..."), { target: { value: "Residency Road, Srinagar" } });
+      fireEvent.change(screen.getByPlaceholderText("e.g. 27AABCS1429B1Z1"), { target: { value: "01AAGPL3375F1Z2" } });
+    } },
   { name: "Quick Add customer", open: () => render(<QuickCustomerModal open onClose={() => {}} businessIds={["1"]} onCreated={() => {}} />),
     nameBox: "Customer name", gstBox: "e.g. 27AABCK5461H1ZO", save: /Create Customer/, created: createCustomer },
 ];
@@ -53,6 +59,7 @@ describe.each(FORMS)("the $name's State box (D-29)", (form) => {
     form.open();
     fireEvent.change(screen.getByPlaceholderText(form.nameBox), { target: { value: "ASHA" } });
     pick(stateBox(), "Jammu & Kashmir");
+    form.fillRest?.();
     fireEvent.click(screen.getByRole("button", { name: form.save }));
     await waitFor(() => expect(form.created).toHaveBeenCalled());
     expect(form.created.mock.calls[0][0]).toEqual(expect.objectContaining({ state_name: "JAMMU AND KASHMIR" }));

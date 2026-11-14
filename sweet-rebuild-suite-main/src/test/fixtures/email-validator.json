@@ -1,0 +1,257 @@
+{
+ "source": "Django 5.2.17 EmailValidator(), generated for D-28 (review S6)",
+ "cases": [
+  {
+   "email": "shop@kiran.example",
+   "valid": true
+  },
+  {
+   "email": "a@b.c",
+   "valid": false
+  },
+  {
+   "email": "a@b.co",
+   "valid": true
+  },
+  {
+   "email": "kiran.gold@gmail.com",
+   "valid": true
+  },
+  {
+   "email": "first.last+tag@sub.domain.in",
+   "valid": true
+  },
+  {
+   "email": "user@localhost",
+   "valid": true
+  },
+  {
+   "email": "user@[127.0.0.1]",
+   "valid": true
+  },
+  {
+   "email": "user@[256.1.1.1]",
+   "valid": false
+  },
+  {
+   "email": "user@[010.0.0.1]",
+   "valid": false
+  },
+  {
+   "email": "user@[::1]",
+   "valid": true
+  },
+  {
+   "email": "user@[1:2:3:4:5:6:7:8]",
+   "valid": true
+  },
+  {
+   "email": "user@[1:2:3:4:5:6:7:8:9]",
+   "valid": false
+  },
+  {
+   "email": "user@[::ffff:1.2.3.4]",
+   "valid": true
+  },
+  {
+   "email": "user@[IPv6:::1]",
+   "valid": false
+  },
+  {
+   "email": "\"quoted user\"@example.com",
+   "valid": false
+  },
+  {
+   "email": "\"a\\\"b\"@example.com",
+   "valid": true
+  },
+  {
+   "email": "plain",
+   "valid": false
+  },
+  {
+   "email": "@example.com",
+   "valid": false
+  },
+  {
+   "email": "user@",
+   "valid": false
+  },
+  {
+   "email": "user@@example.com",
+   "valid": false
+  },
+  {
+   "email": "user@exa mple.com",
+   "valid": false
+  },
+  {
+   "email": "user name@example.com",
+   "valid": false
+  },
+  {
+   "email": "user@-example.com",
+   "valid": false
+  },
+  {
+   "email": "user@example-.com",
+   "valid": false
+  },
+  {
+   "email": "user@example.c-m",
+   "valid": true
+  },
+  {
+   "email": "user@example.-com",
+   "valid": false
+  },
+  {
+   "email": "user@example.com-",
+   "valid": false
+  },
+  {
+   "email": "user@example..com",
+   "valid": false
+  },
+  {
+   "email": ".user@example.com",
+   "valid": false
+  },
+  {
+   "email": "user.@example.com",
+   "valid": false
+  },
+  {
+   "email": "us..er@example.com",
+   "valid": false
+  },
+  {
+   "email": "user@example.com.",
+   "valid": false
+  },
+  {
+   "email": "user@xn--bcher-kva.ch",
+   "valid": true
+  },
+  {
+   "email": "user@bücher.ch",
+   "valid": true
+  },
+  {
+   "email": "üser@example.com",
+   "valid": false
+  },
+  {
+   "email": "user@example.123",
+   "valid": false
+  },
+  {
+   "email": "user@123.com",
+   "valid": true
+  },
+  {
+   "email": "user@example.c0m",
+   "valid": false
+  },
+  {
+   "email": "x@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+   "valid": true
+  },
+  {
+   "email": "x@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+   "valid": false
+  },
+  {
+   "email": "user@ex_ample.com",
+   "valid": false
+  },
+  {
+   "email": "!#$%&'*+/=?^_`{}|~-@example.org",
+   "valid": true
+  },
+  {
+   "email": "user@example.museum",
+   "valid": true
+  },
+  {
+   "email": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.com",
+   "valid": false
+  },
+  {
+   "email": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@example.com",
+   "valid": true
+  },
+  {
+   "email": "user@sub-domain.example.co.in",
+   "valid": true
+  },
+  {
+   "email": "user@e.xn--p1ai",
+   "valid": true
+  },
+  {
+   "email": "user@e.xn--",
+   "valid": false
+  },
+  {
+   "email": "user@example.com\n",
+   "valid": false
+  },
+  {
+   "email": "user\n@example.com",
+   "valid": false
+  },
+  {
+   "email": "user@EXAMPLE.COM",
+   "valid": true
+  },
+  {
+   "email": "USER@Example.Com",
+   "valid": true
+  },
+  {
+   "email": "user@[1.2.3.4",
+   "valid": false
+  },
+  {
+   "email": "user@1.2.3.4",
+   "valid": false
+  },
+  {
+   "email": "user@[]",
+   "valid": false
+  },
+  {
+   "email": "user@[::]",
+   "valid": true
+  },
+  {
+   "email": "user@[0:0:0:0:0:0:0:0:0]",
+   "valid": false
+  },
+  {
+   "email": "user@example.co.uk",
+   "valid": true
+  },
+  {
+   "email": "user@ex.a-b",
+   "valid": true
+  },
+  {
+   "email": "user@ex.ab-",
+   "valid": false
+  },
+  {
+   "email": "user@ex.-ab",
+   "valid": false
+  },
+  {
+   "email": "a@b.cd",
+   "valid": true
+  },
+  {
+   "email": "a@b.c1",
+   "valid": false
+  }
+ ]
+}

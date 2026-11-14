@@ -18,6 +18,8 @@ const { bill } = vi.hoisted(() => ({
 }));
 vi.mock("@/hooks/useInwardBills", () => ({ useInwardBill: () => ({ bill, loading: false, error: null }) }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
+// The page reads who may edit and delete (C-24).
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canEdit: false, canDelete: false }) }));
 
 import InwardBillDetail from "./InwardBillDetail";
 

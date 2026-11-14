@@ -96,9 +96,20 @@ export interface InwardFilters {
   page?: number;
 }
 
+/** The filtered bills' totals over every page, as the server sums them (C-38). Money as strings, to the paisa. */
+export interface InwardTotals {
+  count: number;
+  taxable: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  total: string;
+}
+
 export function useInwardBills(filters: InwardFilters = {}) {
   const [items, setItems] = useState<InwardBillRow[]>([]);
   const [count, setCount] = useState(0);
+  const [totals, setTotals] = useState<InwardTotals | null>(null);
   const [hasNext, setHasNext] = useState(false);
   const [hasPrevious, setHasPrevious] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -118,6 +129,7 @@ export function useInwardBills(filters: InwardFilters = {}) {
       const res = await api.get("inward-bills/", { params });
       setItems(res.data.results ?? []);
       setCount(res.data.count ?? 0);
+      setTotals(res.data.totals ?? null);
       // DRF's envelope knows the truth about page bounds — no client-side
       // page-size math that can drift from the server's setting.
       setHasNext(Boolean(res.data.next));
@@ -134,7 +146,7 @@ export function useInwardBills(filters: InwardFilters = {}) {
     refetch();
   }, [refetch]);
 
-  return { items, count, hasNext, hasPrevious, loading, error, refetch };
+  return { items, count, totals, hasNext, hasPrevious, loading, error, refetch };
 }
 
 export function useInwardBill(id?: string) {

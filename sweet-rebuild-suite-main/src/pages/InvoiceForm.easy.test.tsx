@@ -1,0 +1,65 @@
+/**
+ * The Easy bill form has no Type box for a sale (B-33): an Easy bill is a sale, and purchases are kept on Inward
+ * Bills. It offered "Inward (Purchase)" on every bill. Expert keeps the box, on a phone and on a desktop.
+ */
+import { screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderAt, renderRoutes } from "@/test/renderRoutes";
+
+const { device, PURCHASE } = vi.hoisted(() => ({
+  device: { phone: true, mode: "easy" as "easy" | "expert" },
+  PURCHASE: {
+    id: 9, business: 1, customer: 6, invoice_number: "DSM/0418", invoice_date: "2026-09-12", type_of_invoice: "inward",
+    payment_mode: "bank", is_igst_applicable: false, financial_year: "2026-27", customer_name: "SHAH BULLION",
+    business_name: "KIRAN GOLD HOUSE", round_off: "-0.480",
+    line_items: [{ id: 7, product_name: "Gold bar 999", hsn_code: "7108", gst_tax_rate: "0.0300", quantity: "100.000",
+      rate: "7200.000", amount: "741600.480", cgst: "10800.000", sgst: "10800.000", igst: "0.000", unit: "gms" }],
+  },
+}));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => device.phone }));
+vi.mock("@/contexts/MobileModeContext", () => ({ useMobileMode: () => ({ mobileMode: device.mode, setMobileMode: vi.fn() }) }));
+vi.mock("@/hooks/useDataStore", () => ({
+  useInvoices: () => ({ create: vi.fn(), update: vi.fn() }),
+  useBusinesses: () => ({ items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" }] }),
+  useCustomers: () => ({ items: [] }),
+  useProducts: () => ({ items: [] }),
+  generateId: (prefix: string) => `${prefix}1`,
+}));
+vi.mock("@/utils/api", () => ({ default: {
+  get: vi.fn((url: string) => Promise.resolve({ data: url === "invoices/9/" ? PURCHASE : [] })), post: vi.fn(),
+} }));
+
+import InvoiceForm from "./InvoiceForm";
+
+afterEach(() => Object.assign(device, { phone: true, mode: "easy" }));
+
+const open = () => renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, "/billing/invoice/add");
+const typeBox = () => screen.queryByDisplayValue("Outward (Sales)");
+
+describe("the bill form's Type box (B-33)", () => {
+  it("isn't on an Easy sale", () => {
+    open();
+    expect(screen.getByText("Invoice Number")).toBeInTheDocument();
+    expect(typeBox()).toBeNull();
+    expect(screen.queryByText("Type", { selector: "label" })).toBeNull();
+  });
+
+  it("stays in Expert on a phone", () => {
+    device.mode = "expert";
+    open();
+    expect(typeBox()).toBeInTheDocument();
+  });
+
+  it("stays on a desktop", () => {
+    device.phone = false;
+    open();
+    expect(typeBox()).toBeInTheDocument();
+  });
+
+  it("stays on a purchase opened in Easy mode, which still says it is one (round-2 review S-2, C4)", async () => {
+    renderRoutes([{ path: "/billing/invoice/edit/:id", element: <InvoiceForm mode="edit" /> }], ["/billing/invoice/edit/9"]);
+    await waitFor(() => expect(screen.getByDisplayValue("DSM/0418")).toBeInTheDocument());
+    expect(screen.getByDisplayValue("Inward (Purchase)")).toBeInTheDocument();
+    expect(screen.getByText("Type", { selector: "label" })).toBeInTheDocument();
+  });
+});

@@ -1221,3 +1221,21 @@ describe("the reconciliation Excel when its part can't load (review I-1, S-6)", 
     }
   });
 });
+
+describe("the GST page opened on a month (B-33)", () => {
+  // The Easy home's GST tile opens the month being filed; the page always started on the whole year.
+  it("starts on the month the address names, and asks for its dates", async () => {
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?month=October");
+    expect(screen.getByText("October · FY 2026-27")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Oct" })).toHaveClass("bg-primary");
+    await waitFor(() => expect(get.mock.calls.some(([url]) => String(url).startsWith("invoices/gst_summary")
+      && String(url).includes("start_date=2026-10-01") && String(url).includes("end_date=2026-10-31"))).toBe(true));
+  });
+
+  it("starts on the whole year for a month it doesn't know", () => {
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?month=Octember");
+    expect(screen.getByText("Full Year · FY 2026-27")).toBeInTheDocument();
+  });
+});

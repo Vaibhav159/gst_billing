@@ -35,7 +35,13 @@ const FORMS = [
     fill: () => fireEvent.change(screen.getByPlaceholderText("e.g. Rajesh Kumar"), { target: { value: "RAMESH KUMAR" } }),
     save: "Create Customer", created: createCustomer },
   { name: "firm", path: "/billing/business/new", list: "/billing/business/list", element: <BusinessForm />,
-    fill: () => fireEvent.change(screen.getByPlaceholderText("e.g. Sharma Gold Pvt Ltd"), { target: { value: "SHARMA GOLD" } }),
+    fill: () => {
+      fireEvent.change(screen.getByPlaceholderText("e.g. Sharma Gold Pvt Ltd"), { target: { value: "SHARMA GOLD" } });
+      // A firm needs these too before it's saved, as the server does (D-28).
+      fireEvent.change(screen.getByPlaceholderText("10-digit number"), { target: { value: "9876543210" } });
+      fireEvent.change(screen.getByPlaceholderText("Full address with pin code..."), { target: { value: "Bapu Bazaar, Udaipur" } });
+      fireEvent.change(screen.getByPlaceholderText("e.g. 27AABCS1429B1Z1"), { target: { value: "08AAGPL3375F1ZO" } });
+    },
     save: "Create Business", created: createBusiness },
   { name: "product", path: "/billing/product/new", list: "/billing/product/list", element: <ProductForm />,
     fill: () => {
