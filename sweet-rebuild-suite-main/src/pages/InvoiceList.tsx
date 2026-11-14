@@ -568,7 +568,9 @@ export default function InvoiceList() {
       )}
 
       <div className="elevated-card rounded-2xl p-4 space-y-2.5">
-        <div className="flex items-center gap-2.5">
+        {/* Wraps from about 1180 px down: in one row Type, Clear and the switch were past the edge of a tablet, and
+            the page scrolled sideways (B-25, D-22). The switch keeps to the right of its line. */}
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 min-w-[160px]">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
             <input type="text" value={search} onChange={(e) => setSearch(e.target.value)}
@@ -592,7 +594,7 @@ export default function InvoiceList() {
             <option value="INWARD">Inward (Purchases)</option>
           </select>
           <button onClick={clearFilters} className="text-[12px] text-destructive hover:underline font-medium shrink-0">Clear</button>
-          <div className="flex items-center gap-1.5 bg-secondary/30 rounded-xl p-1 shrink-0">
+          <div className="flex items-center gap-1.5 bg-secondary/30 rounded-xl p-1 shrink-0 ml-auto">
             <button onClick={() => setView("table")} className={cn("p-2 rounded-lg transition-all", view === "table" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}><LayoutList className="w-4 h-4" /></button>
             <button onClick={() => setView("grid")} className={cn("p-2 rounded-lg transition-all", view === "grid" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}><LayoutGrid className="w-4 h-4" /></button>
           </div>
@@ -603,7 +605,7 @@ export default function InvoiceList() {
         <div className="elevated-card rounded-2xl overflow-x-auto">
           <table className="table-premium">
             <thead><tr>
-              <th className="w-10"><button onClick={toggleAll} className="text-muted-foreground hover:text-foreground">{selected.size === filtered.length && filtered.length > 0 ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}</button></th>
+              <th className="w-10"><button onClick={toggleAll} role="checkbox" aria-checked={selected.size === filtered.length && filtered.length > 0 ? true : selected.size > 0 ? "mixed" : false} aria-label="Select every invoice shown" className="relative after:absolute after:-inset-[14px] text-muted-foreground hover:text-foreground">{selected.size === filtered.length && filtered.length > 0 ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}</button></th>
               <th><button onClick={() => { setSortBy("invoiceNumber"); setSortDir(d => sortBy === "invoiceNumber" ? (d === "asc" ? "desc" : "asc") : "asc"); }} className="flex items-center gap-1 hover:text-foreground uppercase tracking-wider">Invoice # {sortBy === "invoiceNumber" && <ArrowUpDown className="w-3 h-3 text-primary" />}</button></th>
               <th><button onClick={() => { setSortBy("date"); setSortDir(d => sortBy === "date" ? (d === "asc" ? "desc" : "asc") : "desc"); }} className="flex items-center gap-1 hover:text-foreground uppercase tracking-wider">Date {sortBy === "date" && <ArrowUpDown className="w-3 h-3 text-primary" />}</button></th>
               <th>Customer</th><th>Business</th>
@@ -649,7 +651,7 @@ export default function InvoiceList() {
                       const rateAnomalous = nearestSlab === undefined && ratePct > 0;
                       return (
                         <motion.tr initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i * 0.025, 0.5), duration: 0.2 }} className={selected.has(inv.id) ? "!bg-primary/5" : ""}>
-                          <td><button onClick={() => toggle(inv.id)} className="text-muted-foreground hover:text-primary">{selected.has(inv.id) ? <CheckSquare className="w-4 h-4 text-primary" /> : <Square className="w-4 h-4" />}</button></td>
+                          <td><button onClick={() => toggle(inv.id)} role="checkbox" aria-checked={selected.has(inv.id)} aria-label={`Select invoice ${inv.invoiceNumber}, ${inv.businessName}`} className="relative after:absolute after:-inset-[14px] text-muted-foreground hover:text-primary">{selected.has(inv.id) ? <CheckSquare className="w-4 h-4 text-primary" /> : <Square className="w-4 h-4" />}</button></td>
                           <td><Link to={`/billing/invoice/${inv.id}`} className="text-primary hover:underline font-semibold">{inv.invoiceNumber}</Link></td>
                           <td className="text-muted-foreground whitespace-nowrap">{sortBy === "date" ? <span className="text-muted-foreground/40" title={formatDate(inv.invoice_date)}>·</span> : formatDate(inv.invoice_date)}</td>
                           <td className="text-foreground font-medium">{inv.customerName}</td>
@@ -715,7 +717,10 @@ export default function InvoiceList() {
                   </div>
                   <div className="flex items-center gap-1">
                     <span className={cn("premium-badge text-[10px]", inv.type === "OUTWARD" ? "bg-success/12 text-success" : "bg-warning/12 text-warning")}>{inv.type}</span>
-                    <button onClick={() => toggle(inv.id)} className="p-1 text-muted-foreground hover:text-primary">
+                    {/* 44×44 to tap, drawn 22 px as before: 3 px toward the badge (4 px away), 19 into the card's 20 px
+                        padding (review 2, Minor 3; D-25). */}
+                    <button onClick={() => toggle(inv.id)} role="checkbox" aria-checked={selected.has(inv.id)} aria-label={`Select invoice ${inv.invoiceNumber}, ${inv.businessName}`}
+                      className="relative after:absolute after:-inset-y-[11px] after:-left-[3px] after:-right-[19px] p-1 text-muted-foreground hover:text-primary">
                       {selected.has(inv.id) ? <CheckSquare className="w-3.5 h-3.5 text-primary" /> : <Square className="w-3.5 h-3.5" />}
                     </button>
                   </div>

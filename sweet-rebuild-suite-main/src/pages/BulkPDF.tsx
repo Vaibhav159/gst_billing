@@ -391,7 +391,10 @@ export default function BulkPDF() {
                   <motion.tr key={inv.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i * 0.02, 0.4) }}
                     className={cn(selectedInvoices.has(inv.id) && "!bg-primary/5")}>
                     <td>
-                      <button onClick={() => toggleInvoice(inv.id)} className="text-muted-foreground hover:text-primary">
+                      {/* 44 px to tap around the 16 px box, drawn as before, 14 px each side inside the cell's 20 px
+                          padding; and named, with the firm: three firms' bill 1 were all "Select 1" (D-25, review). */}
+                      <button onClick={() => toggleInvoice(inv.id)} role="checkbox" aria-checked={selectedInvoices.has(inv.id)}
+                        aria-label={`Select invoice ${inv.invoiceNumber}, ${inv.businessName}`} className="relative after:absolute after:-inset-[14px] text-muted-foreground hover:text-primary">
                         {selectedInvoices.has(inv.id) ? <CheckSquare className="w-4 h-4 text-primary" /> : <Square className="w-4 h-4" />}
                       </button>
                     </td>
