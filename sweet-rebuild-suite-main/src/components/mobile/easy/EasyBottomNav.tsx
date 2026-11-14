@@ -25,6 +25,8 @@ export default function EasyBottomNav() {
   return (
     <>
       <nav className="fixed bottom-0 left-0 right-0 z-50 glass-nav border-t border-border/40 safe-area-bottom">
+        {/* The five tabs share the bar's width, 4 px a side: fixed 64 px minimums and 12 px sides needed 332 px,
+            and "More" stuck out of a 320 px bar (D-37). */}
         <div className="flex items-center justify-around h-16 px-2">
           {tabs.map((tab) => {
             const Icon = tab.icon;
@@ -34,7 +36,7 @@ export default function EasyBottomNav() {
                 key={tab.href}
                 to={tab.href}
                 className={cn(
-                  "flex flex-col items-center gap-0.5 px-3 py-2 rounded-xl transition-all min-w-[64px] min-h-[44px]",
+                  "flex-1 min-w-0 flex flex-col items-center gap-0.5 px-1 py-2 rounded-xl transition-all min-h-[44px]",
                   active ? "text-primary" : "text-muted-foreground"
                 )}
               >
@@ -51,7 +53,7 @@ export default function EasyBottomNav() {
           <button
             onClick={() => setMoreOpen(true)}
             className={cn(
-              "flex flex-col items-center gap-0.5 px-3 py-2 rounded-xl transition-all min-w-[64px] min-h-[44px]",
+              "flex-1 min-w-0 flex flex-col items-center gap-0.5 px-1 py-2 rounded-xl transition-all min-h-[44px]",
               moreActive ? "text-primary" : "text-muted-foreground"
             )}
           >

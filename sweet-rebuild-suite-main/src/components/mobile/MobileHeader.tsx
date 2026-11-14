@@ -52,12 +52,18 @@ export default function MobileHeader({ selectedFY, onFYChange }: MobileHeaderPro
           <span className="font-display font-bold text-sm text-foreground tracking-tight">GST Billing</span>
         </Link>
 
+        {/* 44 px to tap on each control, drawn as before (D-25): an invisible ::after around it. An ::after starts at
+            the padding box, inside FY's, theme's and the mode switch's 1 px border, so their insets are 1 px more than
+            the reach (review, m4). They sit 8 px apart, so the areas meet in the gaps and none overlaps the next: theme
+            takes the whole gap after FY (which needs no width) and 5 px of the next; the mode switch 3 px there, so a tap
+            just right of the theme icon doesn't change the mode (review, S3), and 5 toward the avatar; the avatar 3 px
+            of its gap and 13 px of the 16 px edge. */}
         <div className="flex items-center gap-2">
           {/* FY Selector - Compact pill */}
           <div className="relative" ref={fyRef}>
             <button
               onClick={() => { setFyOpen(!fyOpen); setThemeOpen(false); }}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold glass-subtle text-foreground"
+              className="relative after:absolute after:inset-x-0 after:-inset-y-[8px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold glass-subtle text-foreground"
             >
               <span className="text-primary">FY</span>
               <span>{selectedFY}</span>
@@ -85,7 +91,7 @@ export default function MobileHeader({ selectedFY, onFYChange }: MobileHeaderPro
           <div className="relative" ref={themeRef}>
             <button
               onClick={() => { setThemeOpen(!themeOpen); setFyOpen(false); }}
-              className="p-2 rounded-lg glass-subtle text-foreground"
+              className="relative after:absolute after:-inset-y-[7px] after:-left-[9px] after:-right-[6px] p-2 rounded-lg glass-subtle text-foreground"
             >
               {currentTheme && <currentTheme.icon className="w-4 h-4" />}
             </button>
@@ -114,14 +120,14 @@ export default function MobileHeader({ selectedFY, onFYChange }: MobileHeaderPro
           {/* Switch to Easy */}
           <button
             onClick={() => setMobileMode("easy")}
-            className="p-2 rounded-lg glass-subtle text-muted-foreground hover:text-foreground transition-colors"
+            className="relative after:absolute after:-left-[4px] after:-right-[6px] after:-inset-y-[7px] p-2 rounded-lg glass-subtle text-muted-foreground hover:text-foreground transition-colors"
             title="Switch to Easy Mode"
           >
             <Sparkles className="w-4 h-4" />
           </button>
 
           {/* Avatar */}
-          <Link to="/billing/profile" className="w-7 h-7 rounded-lg bg-gradient-to-br from-primary/80 to-primary flex items-center justify-center text-primary-foreground text-[10px] font-bold">
+          <Link to="/billing/profile" className="relative after:absolute after:-inset-y-2 after:-left-[3px] after:-right-[13px] w-7 h-7 rounded-lg bg-gradient-to-br from-primary/80 to-primary flex items-center justify-center text-primary-foreground text-[10px] font-bold">
             {userInitial}
           </Link>
         </div>

@@ -6,6 +6,7 @@ import { cn, pluralize } from "@/utils/utils";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
 import { useAuth } from "@/contexts/AuthContext";
+import { useIsMobile } from "@/hooks/use-mobile";
 import api from "@/utils/api";
 import { formatApiError, errorTag } from "@/utils/apiError";
 
@@ -29,10 +30,94 @@ const ROLE_CONFIG = {
   viewer: { label: "Viewer", color: "text-chart-1", bg: "bg-chart-1/12", desc: "Read only" },
 };
 
+const roleOf = (u: UserData) => ROLE_CONFIG[u.role as keyof typeof ROLE_CONFIG] || ROLE_CONFIG.viewer;
+// Initials sourced from full_name (display name) with username fallback — matches the convention used on
+// CustomerList / BusinessList for consistency.
+const initialOf = (u: UserData) => (u.full_name || u.username || "?").trim().charAt(0).toUpperCase();
+const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+
+// No change the server refuses (D-03): your own role and status, and the owner's account but for the owner.
+const lockedFor = (u: UserData, me: { id: string; isOwner?: boolean } | null | undefined) =>
+  String(u.id) === String(me?.id) ? "You" : u.is_owner && !me?.isOwner ? "Owner" : "";
+const LOCKED_WHY: Record<string, string> = {
+  You: "Another admin changes your role or status",
+  Owner: "Only the owner can change the owner's account",
+};
+
+/** "You" or "Owner" where the buttons would be. Said to a screen reader too: a tooltip never reaches a keyboard or a
+ *  touch (review of G7). `relative` holds the absolutely placed sr-only text inside the table's scroller: with no
+ *  positioned ancestor it escaped the scroller's clip and widened the page to 827 px at 768 (measured). */
+function LockedNote({ who, className }: { who: string; className?: string }) {
+  return (
+    <span className={cn("relative text-[11px] text-muted-foreground", className)} title={LOCKED_WHY[who]}>
+      <span>{who}</span>
+      <span className="sr-only">: {LOCKED_WHY[who]}</span>
+    </span>
+  );
+}
+
+/** A user on a phone (P1-f): what the table's row says, as a card, its buttons 44 px to tap. The role is a select
+ *  straight away, as drawn, in place of the table's pencil. */
+function UserCard({ u, lockedAs, onRole, onToggle }: {
+  u: UserData;
+  lockedAs: string;
+  onRole: (id: number, role: string) => void;
+  onToggle: (id: number, isActive: boolean, username: string) => void;
+}) {
+  const rc = roleOf(u);
+  const name = u.full_name || u.username;
+  return (
+    <li className="elevated-card rounded-2xl p-3.5 space-y-2.5">
+      <div className="flex items-center gap-2.5">
+        <div className={cn("w-9 h-9 rounded-xl flex items-center justify-center text-[13px] font-bold shrink-0",
+          lockedAs === "You" ? "bg-primary text-primary-foreground" : "bg-primary/15 text-primary")}>
+          {initialOf(u)}
+        </div>
+        <div className="flex-1 min-w-0">
+          <p className="text-[14px] font-semibold text-foreground truncate">{name}</p>
+          <p className="text-[12px] text-muted-foreground truncate">@{u.username}{u.email ? ` · ${u.email}` : ""}</p>
+        </div>
+        <span className={cn("premium-badge text-[10px] shrink-0", u.is_active ? "bg-success/12 text-success" : "bg-destructive/12 text-destructive")}>
+          {u.is_active ? "Active" : "Inactive"}
+        </span>
+      </div>
+      <div className="flex items-center gap-2 text-[13px]">
+        <span className="w-11 shrink-0 text-muted-foreground">Role</span>
+        {lockedAs ? (
+          <>
+            <span className={cn("premium-badge text-[10px]", rc.bg, rc.color)}>{rc.label}</span>
+            <LockedNote who={lockedAs} className="ml-auto" />
+          </>
+        ) : (
+          <select aria-label={`Role, ${name}`} value={u.role} onChange={(e) => onRole(u.id, e.target.value)} className="premium-select flex-1 min-w-0">
+            <option value="admin">Admin</option>
+            <option value="editor">Editor</option>
+            <option value="viewer">Viewer</option>
+          </select>
+        )}
+      </div>
+      {!lockedAs && (
+        // The row has room for Set password beside it.
+        <div className="flex gap-2">
+          <button type="button" onClick={() => onToggle(u.id, u.is_active, u.username)} aria-label={`${u.is_active ? "Deactivate" : "Activate"} ${name}`}
+            className={cn("flex-1 h-11 rounded-xl border border-border text-[13px] font-medium hover:bg-secondary/40 transition-colors",
+              u.is_active ? "text-destructive" : "text-success")}>
+            {u.is_active ? "Deactivate" : "Activate"}
+          </button>
+        </div>
+      )}
+      <p className="text-[12px] text-muted-foreground">
+        Joined {u.date_joined ? shortDate(u.date_joined) : "—"} · last login {u.last_login ? shortDate(u.last_login) : "never"}
+      </p>
+    </li>
+  );
+}
+
 export default function UserManagement() {
   const { toast } = useToast();
   const { canManageUsers } = usePermission();
   const { user: me } = useAuth();
+  const isMobile = useIsMobile();
   const [users, setUsers] = useState<UserData[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -140,6 +225,23 @@ export default function UserManagement() {
     }
   };
 
+  // No users, or none the filters keep: the table's last row, or a card of its own on a phone.
+  const noUsers = (
+    <>
+      <Users className="w-8 h-8 mx-auto mb-2 opacity-30" />
+      <p className="text-sm font-medium text-foreground/70">
+        {users.length === 0 ? "No users yet" : "No users match these filters"}
+      </p>
+      {users.length === 0 ? (
+        <button onClick={() => setShowCreate(true)} className="mt-2 text-[12px] text-primary hover:underline font-medium inline-flex items-center gap-1.5">
+          <Plus className="w-3 h-3" /> Create your first user
+        </button>
+      ) : (
+        <button onClick={() => { setSearch(""); setRoleFilter("all"); setStatusFilter("all"); }} className="mt-2 text-[12px] text-primary hover:underline font-medium">Clear filters</button>
+      )}
+    </>
+  );
+
   return (
     <div className="space-y-5 max-w-4xl mx-auto p-6 lg:p-8">
       <Breadcrumbs items={[{ label: "Settings", href: "/billing/settings" }, { label: "User Management" }]} />
@@ -214,7 +316,18 @@ export default function UserManagement() {
         </motion.div>
       )}
 
-      {/* Users Table */}
+      {/* Users: a card each on a phone, where the 720 px table ran off the screen (P1-f); the table elsewhere. */}
+      {isMobile && !loading ? (
+        filteredUsers.length === 0 ? (
+          <div className="elevated-card rounded-2xl text-center py-12 text-muted-foreground">{noUsers}</div>
+        ) : (
+          <ul aria-label="Users" className="space-y-3">
+            {filteredUsers.map((u) => (
+              <UserCard key={u.id} u={u} lockedAs={lockedFor(u, me)} onRole={handleRoleChange} onToggle={handleToggleActive} />
+            ))}
+          </ul>
+        )
+      ) : (
       <div className="elevated-card rounded-2xl overflow-hidden">
         {loading ? (
           <div className="p-12 text-center"><Loader2 className="w-6 h-6 animate-spin mx-auto text-muted-foreground" /></div>
@@ -224,13 +337,9 @@ export default function UserManagement() {
             <thead><tr><th>User</th><th>Email</th><th>Role</th><th>Status</th><th>Joined</th><th>Last Login</th><th>Actions</th></tr></thead>
             <tbody>
               {filteredUsers.map((u) => {
-                const rc = ROLE_CONFIG[u.role as keyof typeof ROLE_CONFIG] || ROLE_CONFIG.viewer;
-                // Initials sourced from full_name (display name) with
-                // username fallback — matches the convention used on
-                // CustomerList / BusinessList for consistency.
-                const initial = (u.full_name || u.username || "?").trim().charAt(0).toUpperCase();
-                // No change the server refuses (D-03): your own role and status, and the owner's account but for the owner.
-                const lockedAs = String(u.id) === String(me?.id) ? "You" : u.is_owner && !me?.isOwner ? "Owner" : "";
+                const rc = roleOf(u);
+                const initial = initialOf(u);
+                const lockedAs = lockedFor(u, me);
                 return (
                   <tr key={u.id}>
                     <td>
@@ -263,27 +372,22 @@ export default function UserManagement() {
                       </span>
                     </td>
                     <td className="text-muted-foreground text-[11px]" title={u.date_joined ? new Date(u.date_joined).toLocaleString("en-IN") : ""}>
-                      {u.date_joined ? new Date(u.date_joined).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—"}
+                      {u.date_joined ? shortDate(u.date_joined) : "—"}
                     </td>
                     <td className="text-muted-foreground text-[11px]">
-                      {u.last_login ? new Date(u.last_login).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "Never"}
+                      {u.last_login ? shortDate(u.last_login) : "Never"}
                     </td>
                     <td>
                       {lockedAs ? (
-                        <span className="text-[11px] text-muted-foreground"
-                          title={lockedAs === "You" ? "Another admin changes your role or status" : "Only the owner can change the owner's account"}>
-                          <span>{lockedAs}</span>
-                          {/* Said to a screen reader too: a tooltip never reaches a keyboard or a touch (review of G7). */}
-                          <span className="sr-only">
-                            : {lockedAs === "You" ? "Another admin changes your role or status" : "Only the owner can change the owner's account"}
-                          </span>
-                        </span>
+                        <LockedNote who={lockedAs} />
                       ) : (
+                      // 44 px to tap, drawn as before at 26 px (D-25): each area reaches 16 px out into the cell's padding,
+                      // 9 px up and down, and 2 px into the 4 px between the two, where they meet.
                       <div className="flex items-center gap-1">
-                        <button onClick={() => setEditingId(u.id)} className="p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Change role">
+                        <button onClick={() => setEditingId(u.id)} className="relative after:absolute after:-inset-y-[9px] after:-left-4 after:-right-0.5 p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Change role">
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        <button onClick={() => handleToggleActive(u.id, u.is_active, u.username)} className="p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground transition-colors" title={u.is_active ? "Deactivate" : "Activate"}>
+                        <button onClick={() => handleToggleActive(u.id, u.is_active, u.username)} className="relative after:absolute after:-inset-y-[9px] after:-left-0.5 after:-right-4 p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground transition-colors" title={u.is_active ? "Deactivate" : "Activate"}>
                           {u.is_active ? <UserX className="w-3.5 h-3.5 hover:text-destructive" /> : <UserCheck className="w-3.5 h-3.5 hover:text-success" />}
                         </button>
                       </div>
@@ -294,19 +398,7 @@ export default function UserManagement() {
               })}
               {filteredUsers.length === 0 && !loading && (
                 <tr>
-                  <td colSpan={7} className="text-center py-12 text-muted-foreground">
-                    <Users className="w-8 h-8 mx-auto mb-2 opacity-30" />
-                    <p className="text-sm font-medium text-foreground/70">
-                      {users.length === 0 ? "No users yet" : "No users match these filters"}
-                    </p>
-                    {users.length === 0 ? (
-                      <button onClick={() => setShowCreate(true)} className="mt-2 text-[12px] text-primary hover:underline font-medium inline-flex items-center gap-1.5">
-                        <Plus className="w-3 h-3" /> Create your first user
-                      </button>
-                    ) : (
-                      <button onClick={() => { setSearch(""); setRoleFilter("all"); setStatusFilter("all"); }} className="mt-2 text-[12px] text-primary hover:underline font-medium">Clear filters</button>
-                    )}
-                  </td>
+                  <td colSpan={7} className="text-center py-12 text-muted-foreground">{noUsers}</td>
                 </tr>
               )}
             </tbody>
@@ -314,6 +406,7 @@ export default function UserManagement() {
           </div>
         )}
       </div>
+      )}
 
       {/* Role legend — collapsed by default. Reference info that's
           mostly read once and then ignored; folding it saves ~180px on

@@ -467,7 +467,9 @@ export default function InwardBillAdd() {
 
       {/* Step 1: firm + file */}
       <div className="rounded-lg border bg-card p-4 space-y-4">
-        <div className="grid sm:grid-cols-2 gap-4">
+        {/* One column on a phone, which a long line can't widen: the implicit column grew to the capture's note, and
+            the form ran off the screen (C-26). */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 [&>*]:min-w-0">
           <div className="space-y-1.5">
             <Label>Buying firm</Label>
             <Select value={business} onValueChange={setBusiness}>
@@ -563,7 +565,7 @@ export default function InwardBillAdd() {
 
           {/* Step 2: verify form */}
           <div className="rounded-lg border bg-card p-4 space-y-4">
-            <div className="grid sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 [&>*]:min-w-0">
               <Field label="Supplier name" value={supplierName} onChange={setSupplierName} />
               <div>
                 <Field label="Supplier GSTIN" value={supplierGstin} onChange={(v) => setSupplierGstin(v.toUpperCase())} />

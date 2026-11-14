@@ -10,6 +10,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { usePermission } from "@/hooks/usePermission";
 import { cn } from "@/utils/utils";
 import NotificationCenter from "@/components/NotificationCenter";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { financialYears } from "@/utils/mockData";
 
 // Hover/focus-prefetch: kick off the lazy-loaded route chunk's network
@@ -21,16 +22,20 @@ import { financialYears } from "@/utils/mockData";
 // concurrent identical imports, so hovering twice doesn't fetch twice.
 const prefetch = (loader: () => Promise<unknown>) => () => { void loader(); };
 
+// Below 1600 px the last three wait in "More" (`more`): at 1280 px the search box and the FY picker covered all
+// three, at 1366 Reports and GST, at 1440 GST (C-12, D-02), and on Windows GST up to about 1580 px: a 1920 px screen
+// at 125 % is a 1536 px window, less a 17 px scrollbar (review, I1).
 const navItems = [
   { label: "Dashboard", href: "/", icon: LayoutDashboard, preload: prefetch(() => import("@/pages/Dashboard")) },
   { label: "Customers", href: "/billing/customer/list", icon: Users, preload: prefetch(() => import("@/pages/CustomerList")) },
   { label: "Businesses", href: "/billing/business/list", icon: Building2, preload: prefetch(() => import("@/pages/BusinessList")) },
   { label: "Products", href: "/billing/product/list", icon: Package, preload: prefetch(() => import("@/pages/ProductList")) },
   { label: "Invoices", href: "/billing/invoice/list", icon: FileText, preload: prefetch(() => import("@/pages/InvoiceList")) },
-  { label: "Inward Bills", href: "/billing/inward-bills", icon: ReceiptText, preload: prefetch(() => import("@/pages/InwardBills")) },
-  { label: "Reports", href: "/billing/reports", icon: BarChart3, preload: prefetch(() => import("@/pages/Reports")) },
-  { label: "GST", href: "/billing/gst-summary", icon: Calculator, preload: prefetch(() => import("@/pages/GSTSummary")) },
+  { label: "Inward Bills", href: "/billing/inward-bills", icon: ReceiptText, preload: prefetch(() => import("@/pages/InwardBills")), more: true },
+  { label: "Reports", href: "/billing/reports", icon: BarChart3, preload: prefetch(() => import("@/pages/Reports")), more: true },
+  { label: "GST", href: "/billing/gst-summary", icon: Calculator, preload: prefetch(() => import("@/pages/GSTSummary")), more: true },
 ];
+const moreItems = navItems.filter((item) => item.more);
 
 const settingsItems = [
   { label: "Settings", href: "/billing/settings", icon: Settings },
@@ -84,12 +89,14 @@ export default function TopNavbar({ selectedFY, onFYChange }: TopNavbarProps) {
   const currentTheme = themeOptions.find((t) => t.id === theme);
   const userInitial = user?.username?.charAt(0)?.toUpperCase() || "U";
   const userName = user?.username || "User";
+  const moreActive = moreItems.some((item) => isActive(item.href));
 
   return (
     <nav className="sticky top-0 z-50 w-full glass-nav safe-area-top">
       <div className="flex h-16 items-center px-6 gap-4">
-        {/* Logo */}
-        <Link to="/" className="flex items-center gap-3 mr-6 shrink-0 group">
+        {/* Logo. 12 px less after it below 1600 px: with Arial's widths and a Windows scrollbar More's ▾ sat under
+            Search at 1280 (review, m2). */}
+        <Link to="/" className="flex items-center gap-3 mr-3 min-[1600px]:mr-6 shrink-0 group">
           <div className="w-9 h-9 rounded-xl overflow-hidden flex items-center justify-center glow-sm transition-all group-hover:glow-primary group-hover:scale-105">
             <img src="/logo.png" alt="GST Billing" className="w-full h-full object-contain" />
           </div>
@@ -112,6 +119,7 @@ export default function TopNavbar({ selectedFY, onFYChange }: TopNavbarProps) {
                 onFocus={item.preload}
                 className={cn(
                   "flex items-center gap-2 px-3 py-2 rounded-xl text-[13px] font-medium transition-all duration-200 relative whitespace-nowrap shrink-0",
+                  item.more && "hidden min-[1600px]:flex",
                   active
                     ? "bg-primary/12 text-primary"
                     : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
@@ -125,18 +133,61 @@ export default function TopNavbar({ selectedFY, onFYChange }: TopNavbarProps) {
               </Link>
             );
           })}
+          {/* Up to 1599 px: Inward Bills, Reports and GST. While you're on one of them it lights as board 3 draws it:
+              a 10 % gold tint, a 35 % gold border, gold text (review, S2); unlit, the border is there but transparent,
+              and 1 px less padding keeps More the links' size. Not modal, so the page doesn't lock its scroll and
+              another link takes one click. */}
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                // A screen reader hears that the page you're on is inside it (review, S1).
+                aria-current={moreActive ? "true" : undefined}
+                className={cn(
+                  "min-[1600px]:hidden group flex items-center gap-1.5 px-[11px] py-[7px] border rounded-xl text-[13px] font-medium transition-all duration-200 relative whitespace-nowrap shrink-0",
+                  moreActive
+                    ? "bg-primary/10 border-primary/35 text-primary"
+                    : "border-transparent text-muted-foreground hover:text-foreground hover:bg-secondary/50 data-[state=open]:text-foreground data-[state=open]:bg-secondary/50"
+                )}
+              >
+                <span>More</span>
+                <ChevronDown className="w-3.5 h-3.5 transition-transform group-data-[state=open]:rotate-180" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-48 rounded-xl p-1.5">
+              {moreItems.map((item) => {
+                const Icon = item.icon;
+                const active = isActive(item.href);
+                return (
+                  // Radix focuses the item under the pointer and the one the arrow keys reach: grey, as the bar's FY,
+                  // theme and profile menus hover, not shadcn's gold accent (review, m1). The current page's item keeps
+                  // its gold text and tint when focused, so it still looks picked (review 2, Minor 2).
+                  <DropdownMenuItem key={item.href} asChild
+                    className={cn("gap-2.5 rounded-lg px-3 py-2.5 text-[13px] cursor-pointer focus:bg-secondary/50 focus:text-foreground",
+                      active && "text-primary font-semibold bg-primary/10 focus:bg-primary/10 focus:text-primary")}>
+                    <Link to={item.href} onMouseEnter={item.preload} onFocus={item.preload} aria-current={active ? "page" : undefined}>
+                      <Icon className="w-4 h-4" />
+                      {item.label}
+                    </Link>
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
 
         <div className="flex items-center gap-2.5 ml-auto shrink-0">
-          {/* Search trigger - only on xl+ */}
+          {/* Search trigger - only on xl+; its icon alone below 1600 px, where the room went to the menu (C-12). Ctrl+K
+              opens it at any width. */}
           <button
             onClick={() => window.dispatchEvent(new Event("open-command-palette"))}
-            className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-xl text-[12px] text-muted-foreground glass-subtle hover:bg-secondary/50 transition-all"
+            aria-label="Search"
+            className="hidden xl:flex items-center gap-2 p-2.5 min-[1600px]:px-3 min-[1600px]:py-1.5 rounded-xl text-[12px] text-muted-foreground glass-subtle hover:bg-secondary/50 transition-all"
             title="Search (⌘K)"
           >
-            <Search className="w-3.5 h-3.5" />
-            <span>Search</span>
-            <kbd className="ml-1 text-[10px] font-mono bg-secondary/60 px-1.5 py-0.5 rounded">⌘K</kbd>
+            <Search className="w-4 h-4 min-[1600px]:w-3.5 min-[1600px]:h-3.5" />
+            <span className="hidden min-[1600px]:inline">Search</span>
+            <kbd className="hidden min-[1600px]:inline ml-1 text-[10px] font-mono bg-secondary/60 px-1.5 py-0.5 rounded">⌘K</kbd>
           </button>
 
           {/* Notification Center */}

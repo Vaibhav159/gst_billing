@@ -658,12 +658,15 @@ export default function InvoiceDetail() {
           a transform, which made it the bar's containing block (UX4). */}
       {isMobile && createPortal(
         <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
-          <div className="flex items-center gap-2">
-            <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline flex-1 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>
-            <Link to={printUrl} className="premium-btn-primary flex-1 text-[12px] h-10 bg-success"><Printer className="w-3.5 h-3.5" /> Print</Link>
-            <button onClick={() => setShowEway(true)} className="premium-btn-outline h-10 px-3 text-[12px] border-chart-2/30 text-chart-2" title="E-way Bill"><Truck className="w-3.5 h-3.5" /></button>
-            <button onClick={() => shareViaWhatsApp(inv, customer?.mobile_number ?? undefined)} className="premium-btn-outline h-10 px-3 text-[12px] border-success/30 text-success" title="WhatsApp"><MessageCircle className="w-3.5 h-3.5" /></button>
-            {moreMenu("premium-btn-outline h-10 px-3 text-[12px] border-border text-muted-foreground")}
+          {/* Fits 320-390 px (D-37; review, m8): every button 12 px a side (!px-3: the premium buttons' px-4 and px-5
+              beat a plain px-3, so the icon buttons were 48 px), 4 px gaps below 360 px, 6 from 360. Edit and Print
+              still grow into any room. */}
+          <div className="flex items-center gap-1 min-[360px]:gap-1.5">
+            <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>
+            <Link to={printUrl} className="premium-btn-primary flex-1 !px-3 text-[12px] h-10 bg-success"><Printer className="w-3.5 h-3.5" /> Print</Link>
+            <button onClick={() => setShowEway(true)} className="premium-btn-outline h-10 !px-3 text-[12px] border-chart-2/30 text-chart-2" title="E-way Bill"><Truck className="w-3.5 h-3.5" /></button>
+            <button onClick={() => shareViaWhatsApp(inv, customer?.mobile_number ?? undefined)} className="premium-btn-outline h-10 !px-3 text-[12px] border-success/30 text-success" title="WhatsApp"><MessageCircle className="w-3.5 h-3.5" /></button>
+            {moreMenu("premium-btn-outline h-10 !px-3 text-[12px] border-border text-muted-foreground")}
           </div>
         </div>,
         document.body,
