@@ -434,9 +434,10 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
     // (review of B-14, m1).
     if (!nextUrl || isLoadingMore || isLoading) return;
     const list = listRef.current;
+    const reload = pagesMovedRef.current;
     setIsLoadingMore(true);
     try {
-      if (pagesMovedRef.current) {
+      if (reload) {
         // After a delete every later bill has moved up: the next page skipped as many bills as were deleted, and at a
         // page's end it no longer existed (a 404 at each press). Page 1 again, for every row shown and 50 more, in
         // their place (review of B-37, I1). As whole pages of 50, and the next link a page of 50 after them: every
@@ -465,6 +466,9 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
       setNextUrl(parseNextUrl(data.next || null));
     } catch (e) {
       if (list !== listRef.current) return;
+      // A page-1 reload that failed leaves the pages moved, so the next press asks for page 1 again: the next link from
+      // before the delete skips bills, or is past the end (a 404).
+      if (reload) pagesMovedRef.current = true;
       logger.error("Failed to load more invoices", e);
       setError(formatApiError(e, "Could not load more invoices."));
     } finally {
@@ -473,10 +477,11 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
   }, [nextUrl, isLoadingMore, isLoading, items.length]);
 
   // A delete that empties the rows on screen while more remain brings the next ones at once: the list said "No
-  // invoices found" above "Load More (0 of 30)" (review of B-37, S2).
+  // invoices found" above "Load More (0 of 30)" (review of B-37, S2). Not again after a failure, which shows its
+  // error and Retry: a reload that failed would be asked for again at once, and again, while the server failed.
   useEffect(() => {
-    if (items.length === 0 && nextUrl && pagesMovedRef.current) void loadMore();
-  }, [items.length, nextUrl, loadMore]);
+    if (items.length === 0 && nextUrl && pagesMovedRef.current && !error) void loadMore();
+  }, [items.length, nextUrl, loadMore, error]);
 
   useEffect(() => {
     fetchInvoices();
