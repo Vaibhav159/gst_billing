@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import type { DjangoInvoice, DjangoProduct } from "@/types/api";
+import type { DjangoInvoice, DjangoProduct, ProductSalesResponse } from "@/types/api";
 import api from "@/utils/api";
 import { logger } from "@/utils/logger";
 import { formatApiError } from "@/utils/apiError";
@@ -144,6 +144,8 @@ export interface DashboardStats {
     total: number;
   }[];
   top_products: {
+    // The product on file by that name, null when there's none (B-32).
+    id?: number | null;
     name: string;
     total: number;
     qty: number;
@@ -591,22 +593,26 @@ export function useCustomers(fy?: string, businessId?: string, enabled = true) {
   const [nextUrl, setNextUrl] = useState<string | null>(null);
   const [totalCount, setTotalCount] = useState(0);
 
+  const firstPage = (() => {
+    const params = new URLSearchParams();
+    if (fy && fy !== "all") {
+      const { start_date, end_date } = buildDateRange(fy);
+      if (start_date) params.set("start_date", start_date);
+      if (end_date) params.set("end_date", end_date);
+    }
+    if (businessId && businessId !== "all") {
+      params.set("business_id", businessId);
+    }
+    const qs = params.toString();
+    return `customers/${qs ? `?${qs}&` : "?"}page_size=1000`;
+  })();
+
   const fetchCustomers = useCallback(async () => {
     if (!enabled || !localStorage.getItem("gst_access_token")) return;
     setIsLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
-      if (fy && fy !== "all") {
-        const { start_date, end_date } = buildDateRange(fy);
-        if (start_date) params.set("start_date", start_date);
-        if (end_date) params.set("end_date", end_date);
-      }
-      if (businessId && businessId !== "all") {
-        params.set("business_id", businessId);
-      }
-      const qs = params.toString();
-      const res = await api.get(`customers/${qs ? `?${qs}&` : "?"}page_size=1000`);
+      const res = await api.get(firstPage);
       const data = res.data;
       const results = Array.isArray(data) ? data : (data.results || []);
       setItems(results);
@@ -618,7 +624,10 @@ export function useCustomers(fy?: string, businessId?: string, enabled = true) {
     } finally {
       setIsLoading(false);
     }
-  }, [enabled, fy, businessId]);
+  }, [enabled, firstPage]);
+
+  // Every customer of this list, all pages, for an export (D-10): the list holds the first 1,000.
+  const fetchAll = useCallback(() => fetchAllPages<Customer>(firstPage), [firstPage]);
 
   const loadMore = useCallback(async () => {
     if (!nextUrl || isLoadingMore) return;
@@ -661,7 +670,7 @@ export function useCustomers(fy?: string, businessId?: string, enabled = true) {
     setItems((prev) => prev.filter((it) => String(it.id) !== String(id)));
   };
 
-  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, refetch: fetchCustomers, error };
+  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, fetchAll, refetch: fetchCustomers, error };
 }
 
 export function useProducts(fy?: string, businessId?: string, enabled = true) {
@@ -751,6 +760,13 @@ export function useProducts(fy?: string, businessId?: string, enabled = true) {
   };
 
   return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, refetch: fetchProducts, error };
+}
+
+/** A product's figures, sales by month, top buyers and latest bills in a year (D-11). */
+export async function fetchProductSales(id: string, fy?: string): Promise<ProductSalesResponse> {
+  const { start_date, end_date } = buildDateRange(fy);
+  const qs = start_date && end_date ? `?${new URLSearchParams({ start_date, end_date })}` : "";
+  return (await api.get<ProductSalesResponse>(`products/${id}/sales/${qs}`)).data;
 }
 
 export function useProduct(id: string | undefined) {
@@ -1033,39 +1049,65 @@ export function useBusiness(id: string | undefined) {
   return { item, isLoading, refetch: fetchBusiness, error };
 }
 
-export function useBusinesses(fy?: string, enabled = true) {
+/** The address with one query parameter set to a value, or taken out (null). */
+function withParam(url: string, name: string, value: string | null): string {
+  const [path, query = ""] = url.split("?");
+  const params = new URLSearchParams(query);
+  if (value === null) params.delete(name);
+  else params.set(name, value);
+  const qs = params.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
+/**
+ * The firms. `uniqueCustomers`: also ask for their customers counted once (D-27), which the firms page alone shows:
+ * the server counted them, one query more, for each of the ~25 screens that list the firms (round-2 review S-7).
+ */
+export function useBusinesses(fy?: string, enabled = true, { uniqueCustomers: askUnique = false }: { uniqueCustomers?: boolean } = {}) {
   const [items, setItems] = useState<Business[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [nextUrl, setNextUrl] = useState<string | null>(null);
   const [totalCount, setTotalCount] = useState(0);
+  // The listed firms' customers, each once however many of the firms they buy from, as the server counts them (D-27).
+  const [uniqueCustomers, setUniqueCustomers] = useState<number | null>(null);
+
+  const firstPage = (() => {
+    const params = new URLSearchParams();
+    if (fy && fy !== "all") {
+      const { start_date, end_date } = buildDateRange(fy);
+      if (start_date) params.set("start_date", start_date);
+      if (end_date) params.set("end_date", end_date);
+    }
+    const qs = params.toString();
+    return `businesses/${qs ? `?${qs}` : ""}`;
+  })();
 
   const fetchBusinesses = useCallback(async () => {
     if (!enabled || !localStorage.getItem("gst_access_token")) return;
     setIsLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
-      if (fy && fy !== "all") {
-        const { start_date, end_date } = buildDateRange(fy);
-        if (start_date) params.set("start_date", start_date);
-        if (end_date) params.set("end_date", end_date);
-      }
-      const qs = params.toString();
-      const res = await api.get(`businesses/${qs ? `?${qs}` : ""}`);
+      const res = await api.get(askUnique ? withParam(firstPage, "unique_customers", "1") : firstPage);
       const data = res.data;
       const results = Array.isArray(data) ? data : (data.results || []);
       setItems(results);
-      setNextUrl(parseNextUrl(data.next || null));
+      // The next page is more firms, not counted again.
+      const next = parseNextUrl(data.next || null);
+      setNextUrl(next && withParam(next, "unique_customers", null));
       setTotalCount(data.count ?? results.length);
+      setUniqueCustomers(typeof data.unique_customers === "number" ? data.unique_customers : null);
     } catch (e) {
       logger.error("Failed to fetch", e);
       setError(formatApiError(e, "Could not load."));
     } finally {
       setIsLoading(false);
     }
-  }, [enabled, fy]);
+  }, [enabled, firstPage, askUnique]);
+
+  // Every firm of this list, all pages, for an export (D-10): the list holds the first page.
+  const fetchAll = useCallback(() => fetchAllPages<Business>(firstPage), [firstPage]);
 
   const loadMore = useCallback(async () => {
     if (!nextUrl || isLoadingMore) return;
@@ -1107,7 +1149,7 @@ export function useBusinesses(fy?: string, enabled = true) {
     setItems((prev) => prev.filter((it) => String(it.id) !== String(id)));
   };
 
-  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, refetch: fetchBusinesses, error };
+  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, uniqueCustomers, loadMore, fetchAll, refetch: fetchBusinesses, error };
 }
 
 export function generateId(prefix: string = "") {

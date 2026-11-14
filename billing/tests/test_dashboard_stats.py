@@ -144,6 +144,58 @@ class TopProductsGroupingTest(BaseAPITestCase):
         row = [r for r in self._top() if r["name"] == "Anklet Pair"][0]
         self.assertEqual(row["unit"], "pcs")
 
+    def test_a_row_names_its_product_on_file_and_only_one_on_file(self):
+        """A row opens its product's page (B-32): the dashboard linked every row to a made-up id ("p-0"), which showed
+        "Product not found". A line names its product by text, matched as the product list matches it, in any case."""
+        from billing.models import Product
+
+        payal = Product.objects.create(name="Silver Payal", hsn_code="711311", gst_tax_rate=D("0.03"))
+        self._invoice_with("ID-1", [("Silver Payal", "711311", 10, 90), ("SILVER CHAIN", "711311", 2, 900),
+                                    ("Loose Stones", "7103", 1, 100)])
+        chain = Product.objects.create(name="Silver Chain", hsn_code="711311", gst_tax_rate=D("0.03"))
+        rows = {r["name"]: r for r in self._top()}
+        self.assertEqual(rows["Silver Payal"]["id"], payal.id)
+        self.assertEqual(rows["SILVER CHAIN"]["id"], chain.id)
+        # Not in the catalogue: no product to open.
+        self.assertIsNone(rows["Loose Stones"]["id"])
+
+    def test_a_row_names_the_product_of_its_exact_spelling_first(self):
+        """Round-2 review S-2, S5: with "Silver Payal" and "SILVER PAYAL" both on file, a row of "SILVER PAYAL" lines
+        opens "SILVER PAYAL", not the first of them on file by any case."""
+        from billing.models import Product
+
+        Product.objects.create(name="Silver Payal", hsn_code="711311", gst_tax_rate=D("0.03"))
+        upper = Product.objects.create(name="SILVER PAYAL", hsn_code="711311", gst_tax_rate=D("0.03"))
+        self._invoice_with("EXACT-1", [("SILVER PAYAL", "711311", 10, 90)])
+        rows = [r for r in self._top() if r["name"].lower() == "silver payal"]
+        self.assertEqual([(r["name"], r["id"]) for r in rows], [("SILVER PAYAL", upper.id)])
+
+    def test_one_row_for_a_product_in_any_case_with_the_product_pages_total(self):
+        """Round-2 review M-4: grouped by the exact name, "Silver Payal" and "SILVER PAYAL" were two rows opening one
+        product, each with part of what its page says; a product split so could rank low or drop out of the five."""
+        from billing.models import Product
+
+        payal = Product.objects.create(name="Silver Payal", hsn_code="711311", gst_tax_rate=D("0.03"))
+        self._invoice_with("CASE-1", [("Silver Payal", "711311", 100, 90), ("SILVER PAYAL", "711311", 10, 100)])
+        self._invoice_with("CASE-2", [("silver payal", "711311", 5, 100)])
+        rows = [r for r in self._top() if r["name"].lower() == "silver payal"]
+        self.assertEqual(len(rows), 1, rows)
+        page = self.client.get(reverse("product-sales", args=[payal.id])).data
+        # 9270 + 1030 + 515, every spelling, as the product's page counts it.
+        self.assertEqual((rows[0]["id"], rows[0]["total"]), (payal.id, 10815.0))
+        self.assertEqual(rows[0]["total"], float(page["total_revenue"]))
+        self.assertAlmostEqual(rows[0]["qty"], 115.0, places=3)
+
+    def test_the_names_are_looked_up_in_one_query(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        self._invoice_with("ID-2", [("A", "7113", 1, 1), ("B", "7113", 1, 1), ("C", "7113", 1, 1)])
+        with CaptureQueriesContext(connection) as queries:
+            self._top()
+        lookups = [q["sql"] for q in queries if 'FROM "billing_product"' in q["sql"]]
+        self.assertEqual(len(lookups), 1, lookups)
+
 
 class MonthlyTaxTest(BaseAPITestCase):
     """The monthly rollup must carry per-month output tax, summed on LineItem

@@ -16,18 +16,18 @@ vi.mock("@/hooks/useDataStore", () => {
   ];
   return {
     useCustomers: () => ({ items: customers, totalCount: customers.length, hasMore: false, loadMore: vi.fn(), isLoadingMore: false, create: vi.fn(), update: vi.fn(), remove: vi.fn(), isLoading: false, error: null, refetch: vi.fn() }),
-    useCustomer: () => ({ item: undefined }),
+    useCustomer: (id?: string) => ({ item: customers.find((c) => c.id === id) }),
     useBusinesses: () => ({ items: [], isLoading: false }),
     useInvoices: () => ({ items: [] }),
     generateId: (prefix: string) => `${prefix}1`,
   };
 });
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true, canEdit: true, role: "owner" }) }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true, canEdit: true, isAdmin: true, role: "admin" }) }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: [] })), post: vi.fn() } }));
 
 // The app layout hands its pages the FY through the outlet.
 const Layout = () => <Outlet context={{ selectedFY: "2026-27", setSelectedFY: () => {} }} />;
-const open = (path: string, element: React.ReactNode) => renderRoutes([{ element: <Layout />, children: [{ path, element }] }], [path]);
+const open = (path: string, element: React.ReactNode, entry = path) => renderRoutes([{ element: <Layout />, children: [{ path, element }] }], [entry]);
 const mergeTitle = () => screen.queryByRole("heading", { name: "Merge Customers" });
 
 describe("Escape on the Merge Customers pop-up", () => {
@@ -40,8 +40,8 @@ describe("Escape on the Merge Customers pop-up", () => {
   });
 
   it("closes it on the customer form", async () => {
-    open("/billing/customer/new", <CustomerForm />);
-    fireEvent.click(screen.getByRole("button", { name: /Merge Existing Customers/ }));
+    open("/billing/customer/edit/:id", <CustomerForm />, "/billing/customer/edit/5");
+    fireEvent.click(screen.getByRole("button", { name: /Merge Customer$/ }));
     expect(mergeTitle()).not.toBeNull();
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(mergeTitle()).toBeNull());

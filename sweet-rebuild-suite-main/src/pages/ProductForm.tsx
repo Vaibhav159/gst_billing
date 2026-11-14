@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { useProducts, useProduct, useInvoices, generateId } from "@/hooks/useDataStore";
+import { useProducts, useProduct, generateId } from "@/hooks/useDataStore";
 import { itemUnits, itemUnitLabels, type ItemUnit } from "@/utils/mockData";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
@@ -40,8 +40,8 @@ export default function ProductForm() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
+  // Every year's rows: the form edits the product for every year, so its usage count is every year's (review M2).
   const { items: products, create: createProduct, update: updateProduct } = useProducts();
-  const { items: invoices } = useInvoices();
   const isEdit = !!id;
   const { item: existing, isLoading } = useProduct(isEdit ? id : undefined);
 
@@ -160,8 +160,9 @@ export default function ProductForm() {
   const filledCount = completionFields.filter((f) => (form as any)[f]?.toString().trim()).length;
   const completionPct = Math.round((filledCount / completionFields.length) * 100);
 
-  // Usage stats (edit mode)
-  const usageCount = isEdit ? invoices.reduce((c, inv) => c + inv.items.filter((it) => it.productId === id).length, 0) : 0;
+  // Usage stats (edit mode): the lines naming it in every year, as the product list counts them (D-11). It counted the
+  // line items of invoice list rows, which carry none: it never showed.
+  const usageCount = isEdit ? products.find((p) => String(p.id) === String(id))?.usage_count || 0 : 0;
 
   return (
     <div className="p-6 lg:p-10 space-y-7 max-w-[1440px] mx-auto">

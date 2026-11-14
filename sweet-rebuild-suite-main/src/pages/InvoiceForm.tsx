@@ -30,6 +30,7 @@ import QuickCustomerModal from "@/components/QuickCustomerModal";
 import SearchableSelect from "@/components/SearchableSelect";
 import QuickProductModal from "@/components/QuickProductModal";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useMobileMode } from "@/contexts/MobileModeContext";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
 import { todayLocal, invoiceDateWarning } from "@/utils/localDate";
@@ -58,6 +59,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const location = useLocation();
   const { toast } = useToast();
   const isMobile = useIsMobile();
+  // Easy mode is the phone's simple shell, as the dashboard decides it.
+  const { mobileMode } = useMobileMode();
+  const isEasy = isMobile && mobileMode === "easy";
   const duplicateFrom = (location.state as any)?.duplicateFrom;
   // Only to save: the form shows no list of bills, and loaded 50 for nothing (B-24).
   const { create: createInvoice, update: updateInvoice } = useInvoices(undefined, false);
@@ -879,13 +883,17 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   <input id="invoice-date" type="date" value={form.date} onChange={(e) => set("date", e.target.value)} className={cn("premium-input", warnings.date && "border-amber-500")} />
                   {warnings.date && <p className="text-[10px] text-amber-500 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{warnings.date}</p>}
                 </div>
-                <div className="space-y-1.5">
-                  <label htmlFor="invoice-type" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Type</label>
-                  <select id="invoice-type" value={form.type} onChange={(e) => set("type", e.target.value)} className="premium-select w-full">
-                    <option value="OUTWARD">Outward (Sales)</option>
-                    <option value="INWARD">Inward (Purchase)</option>
-                  </select>
-                </div>
+                {/* No Type box on an Easy sale (B-33): an Easy bill is a sale, purchases are kept on Inward Bills.
+                    Expert keeps it, and a purchase opened in Easy mode still shows it is one. */}
+                {!(isEasy && form.type === "OUTWARD") && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="invoice-type" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Type</label>
+                    <select id="invoice-type" value={form.type} onChange={(e) => set("type", e.target.value)} className="premium-select w-full">
+                      <option value="OUTWARD">Outward (Sales)</option>
+                      <option value="INWARD">Inward (Purchase)</option>
+                    </select>
+                  </div>
+                )}
                 {lockedPeriodForDate && (
                   <div className="sm:col-span-2 flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2.5 text-[12px] text-warning">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />

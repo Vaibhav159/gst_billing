@@ -3,7 +3,8 @@ import { useParams, useNavigate, Link } from "react-router-dom";
 import { formatCurrency } from "@/utils/mockData";
 import { stateChoices, stateOfGstin } from "@/utils/stateOptions";
 import { gstStateName } from "@/utils/taxRules";
-import { useCustomers, useCustomer, useBusinesses, useInvoices } from "@/hooks/useDataStore";
+import { useCustomers, useCustomer, useBusinesses } from "@/hooks/useDataStore";
+import { usePermission } from "@/hooks/usePermission";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
@@ -25,6 +26,7 @@ import ReachBillsDialog, { type ReachAsk } from "@/components/ReachBillsDialog";
 import { mergeAsks } from "@/utils/mergeParties";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
 import { findByName, isNameTaken, nameTakenText } from "@/utils/nameClash";
+import { isEmail } from "@/utils/email";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
@@ -38,7 +40,8 @@ export default function CustomerForm() {
   const { toast } = useToast();
   const { items: customers, create: createCustomer, update: updateCustomer } = useCustomers();
   const { items: businesses } = useBusinesses();
-  const { items: invoices } = useInvoices();
+  // Only an admin may merge: the server refuses anyone else (D-26).
+  const { isAdmin } = usePermission();
   const isEdit = !!id;
   const { item: existing, isLoading } = useCustomer(isEdit ? id : undefined);
 
@@ -112,6 +115,12 @@ export default function CustomerForm() {
     setDirty(true);
   };
 
+  // One firm ticked or unticked by its card (D-12): the cards had no checkbox, and only Select All changed anything.
+  const toggleBiz = (bid: string) => {
+    setForm((p) => ({ ...p, businesses: p.businesses.includes(bid) ? p.businesses.filter((b) => b !== bid) : [...p.businesses, bid] }));
+    setDirty(true);
+  };
+
   // Name suggestions for duplicate prevention
   const nameSuggestions = !isEdit && form.name.length >= 2
     ? customers.filter((c) =>
@@ -151,7 +160,8 @@ export default function CustomerForm() {
     if (!form.name.trim()) errs.name = "Name is required";
     const mobile = mobileProblem(form.mobile_number, existing?.mobile_number || "");
     if (mobile) errs.mobile_number = mobile;
-    if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
+    // What Django takes, and no more, as on the firm form (review S6): "a@b.c" passed and came back refused.
+    if (form.email && !isEmail(form.email.trim())) errs.email = "Enter valid email";
     // The old regex here demanded a digit in position 15 and rejected REAL
     // GSTINs (the firm's own ends in "...1ZO"). Checksum validation instead.
     if (form.gst_number) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
@@ -288,7 +298,7 @@ export default function CustomerForm() {
               <AlertTriangle className="w-3.5 h-3.5" /> Unsaved changes
             </motion.span>
           )}
-          {isEdit && (
+          {isEdit && isAdmin && (
             <button type="button" onClick={() => setShowMergeModal(true)}
               className="premium-btn-outline text-[13px] h-9 border-chart-4/30 text-chart-4">
               <GitMerge className="w-4 h-4" /> Merge Customer
@@ -382,7 +392,7 @@ export default function CustomerForm() {
 
                 {/* Email */}
                 <FormField label="Email Address" icon={Mail} error={errors.email}>
-                  <input type="email" value={form.email} onChange={(e) => handleChange("email", e.target.value)}
+                  <input type="email" maxLength={255} value={form.email} onChange={(e) => handleChange("email", e.target.value)}
                     placeholder="email@example.com" className={cn("premium-input", errors.email && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
@@ -440,7 +450,7 @@ export default function CustomerForm() {
                     <Building2 className="w-4 h-4 text-chart-4" />
                   </div>
                   <div>
-                    <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Associated Businesses</h2>
+                    <h2 id="customer-firms-title" className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Associated Businesses</h2>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
                       {form.businesses.length} of {businesses.length} selected
                     </p>
@@ -458,16 +468,19 @@ export default function CustomerForm() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* The firms' checkboxes named as a group, for a screen reader (review S7). */}
+              <div role="group" aria-labelledby="customer-firms-title" className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {businesses.map((biz) => {
                   const checked = form.businesses.includes(String(biz.id));
                   return (
                     <label key={biz.id} className={cn(
                       "flex items-center gap-4 p-4 rounded-xl cursor-pointer transition-all duration-200",
+                      "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary/60",
                       checked
                         ? "border-2 border-primary/40 bg-primary/5 shadow-[0_0_16px_-4px_hsl(var(--primary)/0.15)]"
                         : "border border-border/50 hover:bg-secondary/20 hover:border-border"
                     )}>
+                      <input type="checkbox" className="sr-only" checked={checked} onChange={() => toggleBiz(String(biz.id))} />
                       <div className={cn(
                         "w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all shrink-0",
                         checked ? "bg-primary border-primary" : "border-border"
@@ -502,14 +515,6 @@ export default function CustomerForm() {
               <button type="button" onClick={() => navigate("/billing/customer/list")} className="premium-btn-ghost w-full h-11 text-[14px]">
                 <X className="w-4 h-4" /> Cancel
               </button>
-
-              {/* Merge button in sidebar for new too */}
-              {!isEdit && (
-                <button type="button" onClick={() => setShowMergeModal(true)}
-                  className="premium-btn-outline w-full h-10 text-[13px] border-chart-4/30 text-chart-4 mt-1">
-                  <GitMerge className="w-4 h-4" /> Merge Existing Customers
-                </button>
-              )}
 
               {/* Completion meter */}
               <div className="pt-4 border-t border-border/30 space-y-3">
@@ -550,7 +555,10 @@ export default function CustomerForm() {
               <ul className="space-y-2 text-[11px] text-muted-foreground">
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />GST number auto-detects the state from the first 2 digits.</li>
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Typing a name shows existing matches to prevent duplicates.</li>
-                <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Use "Merge Customers" to combine duplicate records.</li>
+                {/* Where Merge is offered: an admin editing a customer (review S5). */}
+                {isEdit && isAdmin && (
+                  <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Use "Merge Customers" to combine duplicate records.</li>
+                )}
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />"Select All" quickly associates all.</li>
               </ul>
             </div>
@@ -582,10 +590,7 @@ export default function CustomerForm() {
                   <div>
                     <h2 className="text-lg font-display font-bold text-foreground">Merge Customers</h2>
                     <p className="text-[12px] text-muted-foreground mt-0.5">
-                      {isEdit
-                        ? `Select a customer to merge "${existing?.name}" into`
-                        : "Select two to merge into one"
-                      }
+                      Select a customer to merge "{existing?.name}" into
                     </p>
                   </div>
                 </div>
@@ -601,8 +606,10 @@ export default function CustomerForm() {
               <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
                 {mergeFilteredCustomers.map((c) => {
                   const selected = mergeTarget === c.id;
-                  const invCount = invoices.filter((inv) => String(inv.customerId) === String(c.id)).length;
-                  const revenue = invoices.filter((inv) => String(inv.customerId) === String(c.id) && inv.type === "OUTWARD").reduce((s, i) => s + i.total, 0);
+                  // Each customer's own figures from the server, as the list shows them (D-26): these counted the shop's
+                  // latest 50 bills.
+                  const invCount = c.invoice_count || 0;
+                  const revenue = Number(c.total_revenue) || 0;
                   return (
                     <button key={c.id} type="button"
                       onClick={() => { setMergeAsked(false); setMergeTarget(selected ? null : c.id); }}

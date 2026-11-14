@@ -47,6 +47,14 @@ export default function CustomerDetail() {
       outward_total: Number(res.data.outward_total) || 0, inward_total: Number(res.data.inward_total) || 0 })),
     [id],
   );
+  // What the customer bought most, every year as the page's totals are, as the server adds it up (D-11): the card
+  // added up line items of list rows, which carry none, so it never showed, and its rows linked to a line's own id.
+  const productsQuery = new URLSearchParams({ customer: id || "", limit: "5" }).toString();
+  const { data: bought } = useLatest(
+    () => api.get<{ id: number | null; name: string; total_amount: number | string }[]>(`products/top/?${productsQuery}`)
+      .then((res) => (Array.isArray(res.data) ? res.data : [])),
+    [productsQuery],
+  );
 
   // Consistent loading + not-found treatment, mirrors InvoiceDetail.
   if (isLoading) return (
@@ -128,15 +136,9 @@ export default function CustomerDetail() {
     toast({ title: "Copied", description: `${label} copied` });
   };
 
-  const productMap: Record<string, { name: string; qty: number; amount: number }> = {};
-  custInvoices.forEach((inv) => {
-    inv.items.forEach((item) => {
-      if (!productMap[item.productId]) productMap[item.productId] = { name: item.productName, qty: 0, amount: 0 };
-      productMap[item.productId].qty += item.qty;
-      productMap[item.productId].amount += item.amount;
-    });
-  });
-  const topProducts = Object.entries(productMap).sort((a, b) => b[1].amount - a[1].amount).slice(0, 5);
+  const topProducts = (bought || []).map((p, i) => ({
+    key: `${i}-${p.name}`, id: p.id != null ? String(p.id) : null, name: p.name, amount: Number(p.total_amount) || 0,
+  }));
 
   return (
     <div className={cn("space-y-6 max-w-[1440px] mx-auto", isMobile ? "p-4 pb-24" : "p-6 lg:p-10 space-y-7")}>
@@ -230,13 +232,21 @@ export default function CustomerDetail() {
           {topProducts.length > 0 && (
             <div className="elevated-card rounded-2xl p-5 space-y-3">
               <h2 className="text-xs font-display font-semibold text-foreground uppercase tracking-wider">Top Products</h2>
-              {topProducts.map(([pid, data], i) => (
-                <Link key={pid} to={`/billing/product/${pid}`} className="flex items-center gap-3 group">
-                  <span className="w-5 h-5 rounded bg-success/10 flex items-center justify-center text-success text-[10px] font-bold">{i + 1}</span>
-                  <div className="flex-1 min-w-0"><p className="text-[12px] font-medium text-foreground truncate">{data.name}</p></div>
-                  <span className="text-[12px] font-bold text-foreground tabular-nums">{formatCurrency(data.amount)}</span>
-                </Link>
-              ))}
+              {topProducts.map((p, i) => {
+                const row = (
+                  <>
+                    <span className="w-5 h-5 rounded bg-success/10 flex items-center justify-center text-success text-[10px] font-bold">{i + 1}</span>
+                    <div className="flex-1 min-w-0"><p className="text-[12px] font-medium text-foreground truncate">{p.name}</p></div>
+                    <span className="text-[12px] font-bold text-foreground tabular-nums">{formatCurrency(p.amount)}</span>
+                  </>
+                );
+                // Its product's page when one of that name is on file; else no link.
+                return p.id ? (
+                  <Link key={p.key} to={`/billing/product/${p.id}`} className="flex items-center gap-3 group">{row}</Link>
+                ) : (
+                  <div key={p.key} className="flex items-center gap-3">{row}</div>
+                );
+              })}
             </div>
           )}
         </div>

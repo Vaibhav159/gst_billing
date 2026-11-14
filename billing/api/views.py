@@ -214,6 +214,14 @@ class BusinessViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
     # Removed caching to ensure fresh data
     def list(self, request, *args, **kwargs):
         response = super().list(request, *args, **kwargs)
+        # Each customer once, however many of the listed firms they buy from, over every firm listed, not this page
+        # (D-27): the firms page added up each firm's own count under "unique customers". One query, and only when
+        # asked (round-2 review S-7): about 25 screens list the firms, and only the firms page shows the count.
+        if request.query_params.get("unique_customers") == "1":
+            firms = self.filter_queryset(self.get_queryset()).order_by().values("pk")
+            response.data["unique_customers"] = (
+                Customer.objects.filter(businesses__in=firms).values("pk").distinct().count()
+            )
 
         # Get business IDs from current page
         business_ids = [item["id"] for item in response.data.get("results", [])]
@@ -719,6 +727,52 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
 
 
 
+def _products_named(names):
+    """The product on file for each of these line names, as {name: id or None}: by name in any case, as the product
+    list matches its lines, an exact-case match first (B-32, D-11). One query, however many names."""
+    from django.db.models.functions import Lower
+
+    exact, any_case = {}, {}
+    if names:
+        for pid, name in (Product.objects.annotate(name_lower=Lower("name"))
+                          .filter(name_lower__in={name.lower() for name in names})
+                          .order_by("id").values_list("id", "name")):
+            exact[name] = pid
+            any_case.setdefault(name.lower(), pid)
+    return {name: exact.get(name) or any_case.get(name.lower()) for name in names}
+
+
+def _date_bound(field, value):
+    """A YYYY-MM-DD bound from the address, or a 400 naming it (review S1): a mistyped one was a 500."""
+    from django.utils.dateparse import parse_date
+
+    if not value:
+        return None
+    try:
+        parsed = parse_date(value)
+    except ValueError:  # the shape of a date, not a date: "2026-13-01"
+        parsed = None
+    if parsed is None:
+        raise ValidationError({field: ["Use YYYY-MM-DD."]})
+    return parsed
+
+
+def _product_lines(names, start_date=None, end_date=None):
+    """The lines that name one of these products, in any case, on bills dated in the range: how a product's figures
+    are counted, the list's and its own page's alike (D-11). A line names its product by text only."""
+    from django.db.models.functions import Lower
+
+    start_date, end_date = _date_bound("start_date", start_date), _date_bound("end_date", end_date)
+    lines = LineItem.objects.annotate(product_name_lower=Lower("product_name")).filter(
+        product_name_lower__in=[name.lower() for name in names]
+    )
+    if start_date:
+        lines = lines.filter(invoice__invoice_date__gte=start_date)
+    if end_date:
+        lines = lines.filter(invoice__invoice_date__lte=end_date)
+    return lines
+
+
 @method_decorator(csrf_exempt, name="dispatch")
 class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
     audit_entity = "product"
@@ -743,21 +797,8 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
             return response
 
         # Bulk fetch metrics from LineItem grouping by product_name
-        # Use case-insensitive matching via Lower() to handle case mismatches
-        from django.db.models.functions import Lower
-
-        product_names_lower = [name.lower() for name in product_names]
-        line_items = LineItem.objects.annotate(
-            product_name_lower=Lower("product_name")
-        ).filter(product_name_lower__in=product_names_lower)
-
-        # Apply date filters via the associated invoice
-        start_date = request.query_params.get("start_date")
-        end_date = request.query_params.get("end_date")
-        if start_date:
-            line_items = line_items.filter(invoice__invoice_date__gte=start_date)
-        if end_date:
-            line_items = line_items.filter(invoice__invoice_date__lte=end_date)
+        line_items = _product_lines(product_names, request.query_params.get("start_date"),
+                                    request.query_params.get("end_date"))
 
         stats = line_items.values("product_name_lower", "invoice__type_of_invoice").annotate(
             total_rev=Sum("amount"),
@@ -824,10 +865,13 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
         """Get top products by sales volume or amount"""
         from django.db.models import Count, Sum
 
-        # Get query parameters
-        start_date = request.query_params.get("start_date")
-        end_date = request.query_params.get("end_date")
+        # Get query parameters; a mistyped date is refused by name, as the product list refuses one (round-2 review
+        # S-8): it was a 500.
+        start_date = _date_bound("start_date", request.query_params.get("start_date"))
+        end_date = _date_bound("end_date", request.query_params.get("end_date"))
         business_id = request.query_params.get("business")
+        # One customer's, for the customer page's Top Products (D-11).
+        customer_id = request.query_params.get("customer")
         limit = int(request.query_params.get("limit", 5))
         sort_by = request.query_params.get(
             "sort_by", "amount"
@@ -843,14 +887,19 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
             query = query.filter(invoice__invoice_date__lte=end_date)
         if business_id:
             query = query.filter(invoice__business_id=business_id)
+        if customer_id:
+            query = query.filter(invoice__customer_id=customer_id)
 
         # Group by product name ALONE. Grouping by (name, hsn, rate) split one
         # product across several rows whenever historical line items carried a
         # different HSN or rate — the same "Silver Payal" appearing twice in a
         # Top Products list reads as a bug. hsn_variants tells the UI when the
         # underlying data disagrees so it can say so instead of hiding it.
+        # In any case, as a product's own page counts its lines (D-11): "SILVER PAYAL" was a row of its own.
         from django.db.models import Max
-        top_products = query.values("product_name").annotate(
+        from django.db.models.functions import Lower
+        top_products = query.annotate(name_lower=Lower("product_name")).values("name_lower").annotate(
+            name_pick=Max("product_name"),
             total_amount=Sum("amount"),
             total_quantity=Sum("quantity"),
             invoice_count=Count("invoice", distinct=True),
@@ -866,16 +915,16 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
         else:  # Default to 'amount'
             top_products = top_products.order_by("-total_amount")[:limit]
 
-        # Format the response
+        # Format the response; each row's product on file, all in one query (D-11): it asked once a row, and only
+        # for the exact name.
+        top_products = list(top_products)
+        on_file = _products_named([p["name_pick"] for p in top_products])
         result = []
         for product in top_products:
-            # Try to find the corresponding Product model instance
-            product_obj = Product.objects.filter(name=product["product_name"]).first()
-
             result.append(
                 {
-                    "id": product_obj.id if product_obj else None,
-                    "name": product["product_name"],
+                    "id": on_file[product["name_pick"]],
+                    "name": product["name_pick"],
                     "hsn_code": product["hsn_pick"],
                     "gst_tax_rate": product["rate_pick"],
                     "total_amount": product["total_amount"],
@@ -938,6 +987,63 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 ],
             }
         )
+
+    @action(detail=True, methods=["get"], permission_classes=[RoleBasedPermission])
+    def sales(self, request, pk=None):
+        """The product's page (D-11): its figures as the list counts them, its sales by month with their tax, its top
+        six buyers, its eight latest bills (purchases too) and its eight latest sales, each with this product's quantity
+        and amount on it. Its lines are found as the list's figures are (_product_lines), in the dates asked for. One
+        query for each."""
+        product = self.get_object()
+        lines = _product_lines([product.name], request.query_params.get("start_date"),
+                               request.query_params.get("end_date"))
+        sold = lines.filter(invoice__type_of_invoice=INVOICE_TYPE_OUTWARD)
+        monthly = list(
+            sold.annotate(year=ExtractYear("invoice__invoice_date"), month=ExtractMonth("invoice__invoice_date"))
+            .values("year", "month")
+            .annotate(qty=Sum("quantity"), amount=Sum("amount"), tax=Sum(F("cgst") + F("sgst") + F("igst")))
+            .order_by("year", "month")
+        )
+        buyers = (
+            sold.values("invoice__customer_id", "invoice__customer__name")
+            .annotate(qty=Sum("quantity"), revenue=Sum("amount"))
+            .order_by("-revenue", "invoice__customer__name")[:6]
+        )
+
+        def latest(of):
+            """The eight latest bills among these lines, newest first, each with this product's quantity and amount."""
+            bills = (
+                of.values("invoice_id", "invoice__invoice_number", "invoice__invoice_date", "invoice__customer_id",
+                          "invoice__customer__name", "invoice__type_of_invoice")
+                .annotate(qty=Sum("quantity"), amount=Sum("amount"))
+                .order_by("-invoice__invoice_date", "-invoice_id")[:8]
+            )
+            return [
+                {"id": b["invoice_id"], "invoice_number": b["invoice__invoice_number"],
+                 "invoice_date": b["invoice__invoice_date"], "customer_id": b["invoice__customer_id"],
+                 "customer_name": b["invoice__customer__name"], "type_of_invoice": b["invoice__type_of_invoice"],
+                 "qty": b["qty"], "amount": b["amount"]}
+                for b in bills
+            ]
+
+        return Response({
+            # The page's tiles, as the product list counts them (review S2): sales' revenue and quantity, and every
+            # line naming it, purchases too. The page asked the list for them as well.
+            "total_revenue": sum((m["amount"] for m in monthly), Decimal("0")),
+            "qty_sold": sum((m["qty"] for m in monthly), Decimal("0")),
+            "usage_count": lines.count(),
+            "tax": sum((m["tax"] for m in monthly), Decimal("0")),
+            "monthly": monthly,
+            "top_customers": [
+                {"id": b["invoice__customer_id"], "name": b["invoice__customer__name"], "qty": b["qty"],
+                 "revenue": b["revenue"]}
+                for b in buyers
+            ],
+            "recent_invoices": latest(lines),
+            # Its sales apart, for a phone, which lists sales only (round-2 review M-2): filtered from the latest bills
+            # of both kinds, eight restocks left "No invoices yet" under the product's own sales. One query more.
+            "recent_sales": latest(sold),
+        })
 
 
 def _bad_hsn_lines():
@@ -1962,13 +2068,18 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         # different HSN, so the same product appeared twice in the widget. `unit`
         # comes off the line items; the widget used to print "units" for
         # everything, grams included.
+        # In any case, as products/top and the product's own page count its lines (round-2 review M-4): "Silver Payal"
+        # and "SILVER PAYAL" were two rows opening one product. A row shows one of its lines' spellings.
         from django.db.models import Max as _Max
+        from django.db.models.functions import Lower as _Lower
         top_products = (
             LineItem.objects.filter(
                 invoice__in=queryset, invoice__type_of_invoice="outward"
             )
-            .values("product_name")
+            .annotate(name_lower=_Lower("product_name"))
+            .values("name_lower")
             .annotate(
+                name_pick=_Max("product_name"),
                 total_rev=Sum("amount"),
                 total_qty=Sum("quantity"),
                 # aliases must not shadow the field names, or Count() below
@@ -1979,9 +2090,14 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             )
             .order_by("-total_rev")[:5]
         )
+        # Each row's product on file, so the row opens it (B-32): the dashboard linked rows to made-up ids ("Product
+        # not found"). One query; none on file, no id.
+        top_products = list(top_products)
+        on_file = _products_named([p["name_pick"] for p in top_products])
         results["top_products"] = [
             {
-                "name": p["product_name"],
+                "id": on_file[p["name_pick"]],
+                "name": p["name_pick"],
                 "total": float(p["total_rev"] or 0),
                 "qty": float(p["total_qty"] or 0),
                 "hsn": p["hsn_pick"] or "",

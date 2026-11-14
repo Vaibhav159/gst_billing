@@ -13,7 +13,8 @@ from types import SimpleNamespace
 
 from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import Count, DecimalField, OuterRef, Q, Subquery, Sum
+from django.db.models.functions import Coalesce
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -34,6 +35,7 @@ from billing.tax_rules import (
     itc_refusal,
     no_quantity,
     no_quantity_words,
+    line_taxable_expr,
     normalize_rate,
 )
 from billing.utils import AIInvoiceProcessingError, AIInvoiceProcessor
@@ -70,6 +72,29 @@ def _inward_qs():
         .prefetch_related("lineitem_set")
         .order_by("-invoice_date", "-id")
     )
+
+
+def _register_totals(qs):
+    """The filtered bills' totals, every page of them, for the register's totals line (C-38): their count, taxable
+    as the returns compute it, the heads and the bills' totals. One query: each bill's lines are summed in a subquery,
+    as summing lines and bills over one join counts a bill's total once per line."""
+    money = DecimalField(max_digits=24, decimal_places=6)
+    lines = LineItem.objects.filter(invoice=OuterRef("pk")).order_by().values("invoice")
+
+    def of_its_lines(expr):
+        return Coalesce(Subquery(lines.annotate(v=Sum(expr)).values("v"), output_field=money), Decimal("0"),
+                        output_field=money)
+
+    sums = qs.annotate(
+        _taxable=of_its_lines(line_taxable_expr()), _cgst=of_its_lines("cgst"), _sgst=of_its_lines("sgst"),
+        _igst=of_its_lines("igst"),
+    ).aggregate(
+        count=Count("id"), taxable=Sum("_taxable"), cgst=Sum("_cgst"), sgst=Sum("_sgst"), igst=Sum("_igst"),
+        total=Sum("total_amount"),
+    )
+    paisa = Decimal("0.01")
+    return {"count": sums["count"], **{key: str((sums[key] or Decimal("0")).quantize(paisa))
+                                       for key in ("taxable", "cgst", "sgst", "igst", "total")}}
 
 
 def _store_file_and_preview(invoice, source_file):
@@ -114,7 +139,10 @@ class InwardBillListCreateView(APIView):
         paginator = self.pagination_class()
         page = paginator.paginate_queryset(qs, request, view=self)
         ser = InwardBillListSerializer(page, many=True, context={"request": request})
-        return paginator.get_paginated_response(ser.data)
+        response = paginator.get_paginated_response(ser.data)
+        # Over every filtered bill, not the page of 15 (C-38): the register showed a count only.
+        response.data["totals"] = _register_totals(qs)
+        return response
 
     @transaction.atomic
     def post(self, request):

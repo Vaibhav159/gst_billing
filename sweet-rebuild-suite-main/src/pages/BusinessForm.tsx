@@ -19,6 +19,7 @@ import { cn } from "@/utils/utils";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { usePermission } from "@/hooks/usePermission";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
+import { isEmail } from "@/utils/email";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
@@ -129,13 +130,23 @@ export default function BusinessForm() {
 
   const validate = () => {
     const errs: Record<string, string> = {};
+    // A name on file already, in any case, refused here rather than as the server's message (review S6).
+    const named = form.name.trim().toLowerCase();
+    const onFile = !locked && named
+      ? firms.find((b) => String(b.id) !== String(id ?? "") && (b.name || "").trim().toLowerCase() === named) : undefined;
     if (!form.name.trim()) errs.name = "Business name is required";
-    const mobile = mobileProblem(form.mobile_number, existing?.mobile_number || "");
+    else if (onFile) errs.name = `A firm named ${onFile.name} is on file.`;
+    // The server needs a mobile, an address and a GSTIN, and said so in its own words (D-28). An editor isn't asked for
+    // the address or GSTIN: only an admin may change them, and an editor's save leaves them out.
+    const mobile = form.mobile_number.trim() ? mobileProblem(form.mobile_number, existing?.mobile_number || "") : "Mobile number is required";
     if (mobile) errs.mobile_number = mobile;
+    if (!locked && !form.address.trim()) errs.address = "Address is required";
     // Not what this person can't change (review of G7): a GSTIN, IFSC, PAN or e-mail stored before these checks is an
     // admin's to fix.
-    if (form.email && !locked && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
-    if (form.gst_number && !locked) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
+    // What Django takes, and no more (review S6): "a@b.c" passed here and came back refused.
+    if (form.email && !locked && !isEmail(form.email.trim())) errs.email = "Enter valid email";
+    if (!locked && !form.gst_number.trim()) errs.gst_number = "GST number is required";
+    else if (form.gst_number && !locked) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
     if (form.pan_number && !locked && !/^[A-Z]{5}\d{4}[A-Z]$/.test(form.pan_number)) errs.pan_number = "Invalid PAN format (e.g. AAKPL4741M)";
     if (form.bank_ifsc_code && !locked && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(form.bank_ifsc_code)) errs.bank_ifsc_code = "Enter valid IFSC code";
     return errs;
@@ -240,18 +251,18 @@ export default function BusinessForm() {
                 <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Basic Information</h2>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <FormField label="Business Name" icon={Building2} required error={errors.name} locked={locked}>
+                <FormField label="Business Name" icon={Building2} required={!locked} error={errors.name} locked={locked}>
                   <input type="text" value={form.name} onChange={(e) => handleChange("name", e.target.value)} readOnly={locked}
                     placeholder="e.g. Sharma Gold Pvt Ltd" className={cn("premium-input read-only:opacity-70", errors.name && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
-                <FormField label="Mobile Number" icon={Phone} error={errors.mobile_number}>
+                <FormField label="Mobile Number" icon={Phone} required error={errors.mobile_number}>
                   <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile_number} onChange={(e) => handleChange("mobile_number", phoneDigits(e.target.value))}
                     placeholder="10-digit number" className={cn("premium-input tabular-nums", errors.mobile_number && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
                 <FormField label="Email Address" icon={Mail} error={errors.email} locked={locked}>
-                  <input type="email" value={form.email} onChange={(e) => handleChange("email", e.target.value)} readOnly={locked}
+                  <input type="email" maxLength={255} value={form.email} onChange={(e) => handleChange("email", e.target.value)} readOnly={locked}
                     placeholder="info@business.com" className={cn("premium-input read-only:opacity-70", errors.email && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
@@ -269,10 +280,10 @@ export default function BusinessForm() {
                 </FormField>
 
                 <div className="md:col-span-2">
-                  <FormField label="Address" icon={MapPin} locked={locked}>
+                  <FormField label="Address" icon={MapPin} required={!locked} error={errors.address} locked={locked}>
                     <textarea value={form.address} onChange={(e) => handleChange("address", e.target.value)} readOnly={locked}
-                      placeholder="Full address with pin code..." rows={3}
-                      className="premium-input h-auto py-3 resize-none read-only:opacity-70" />
+                      placeholder="Full address with pin code..." rows={3} maxLength={255}
+                      className={cn("premium-input h-auto py-3 resize-none read-only:opacity-70", errors.address && "border-destructive/50 focus:ring-destructive/30")} />
                   </FormField>
                 </div>
               </div>
@@ -287,7 +298,7 @@ export default function BusinessForm() {
                 <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Tax Information</h2>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <FormField label="GST Number" icon={Hash} error={errors.gst_number} hint={gstHint} locked={locked}>
+                <FormField label="GST Number" icon={Hash} required={!locked} error={errors.gst_number} hint={gstHint} locked={locked}>
                   <input type="text" value={form.gst_number} onChange={(e) => handleGSTChange(e.target.value)} readOnly={locked}
                     placeholder="e.g. 27AABCS1429B1Z1" maxLength={15}
                     className={cn("premium-input font-mono uppercase tracking-wider read-only:opacity-70", errors.gst_number && "border-destructive/50 focus:ring-destructive/30")} />
@@ -479,7 +490,8 @@ function FormField({ label, icon: Icon, required, error, hint, locked, children 
   const field = Children.map(children, (child) => {
     if (tied || !isValidElement(child) || !["input", "select", "textarea"].includes(child.type as string)) return child;
     tied = true;
-    return cloneElement(child as React.ReactElement<Record<string, unknown>>, { id, "aria-describedby": notes });
+    // A field marked required says so to a screen reader too (D-28).
+    return cloneElement(child as React.ReactElement<Record<string, unknown>>, { id, "aria-describedby": notes, "aria-required": required || undefined });
   });
   return (
     <div className="space-y-2">

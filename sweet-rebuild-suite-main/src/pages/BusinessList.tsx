@@ -8,9 +8,13 @@ import {
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { formatCurrency, formatCompactCurrency } from "@/utils/mockData";
-import { useBusinesses } from "@/hooks/useDataStore";
+import { useBusinesses, type Business } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
-import { cn } from "@/utils/utils";
+import { cn, pluralize } from "@/utils/utils";
+import { toCSV, downloadCSV } from "@/utils/csv";
+import { exportFileName } from "@/utils/pdfFileName";
+import { fyBounds } from "@/utils/localDate";
+import { formatApiError, errorTag } from "@/utils/apiError";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
 import { deleteWithFeedback } from "@/utils/deleteFeedback";
@@ -30,7 +34,7 @@ export default function BusinessList() {
   const { canDelete, isAdmin } = usePermission();
   const isMobile = useIsMobile();
   const { selectedFY } = useOutletContext<{ selectedFY: string }>();
-  const { items: businesses, remove: removeBusiness, totalCount: bizTotalCount, hasMore, loadMore, isLoadingMore, error: loadError, refetch: retryLoad } = useBusinesses(selectedFY);
+  const { items: businesses, remove: removeBusiness, totalCount: bizTotalCount, uniqueCustomers, hasMore, loadMore, fetchAll, isLoadingMore, error: loadError, refetch: retryLoad } = useBusinesses(selectedFY, true, { uniqueCustomers: true });
   const [search, setSearch] = useState("");
   const [stateFilter, setStateFilter] = useState("all");
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
@@ -40,21 +44,44 @@ export default function BusinessList() {
   const effectiveViewMode = isMobile ? "cards" : viewMode;
   const allStates = [...new Set(businesses.map((b) => b.state_name))].sort();
 
-  const filtered = businesses.filter((b) => {
+  // The rows the list shows, of the rows given: search and State applied.
+  const shown = (rows: Business[]) => rows.filter((b) => {
     const q = search.toLowerCase();
     const matchSearch = !q || b.name.toLowerCase().includes(q) || (b.gst_number && b.gst_number.toLowerCase().includes(q)) || (b.mobile_number && b.mobile_number.includes(q));
     const matchState = stateFilter === "all" || b.state_name === stateFilter;
     return matchSearch && matchState;
   });
+  const filtered = shown(businesses);
 
   const totalRevenue = businesses.reduce((sum, b) => sum + (Number(b.total_revenue) || 0), 0);
   const totalPurchases = businesses.reduce((sum, b) => sum + (Number(b.total_purchases) || 0), 0);
-  const totalCustomers = businesses.reduce((sum, b) => sum + (b.customer_count || 0), 0);
+  // Each customer once, as the server counts them (D-27): adding up each firm's own count counted a customer who buys
+  // from two firms twice.
+  const totalCustomers = uniqueCustomers ?? 0;
 
   const getBizRevenue = (b: any) => Number(b.total_revenue) || 0;
   const getBizPurchases = (b: any) => Number(b.total_purchases) || 0;
   const getBizInvoiceCount = (b: any) => b.invoice_count || 0;
   const getBizCustomerCount = (b: any) => b.customer_count || 0;
+
+  // Export downloads the firms shown, with the year's figures (D-10): it only said "CSV Exported". Past the first page
+  // the list holds, the rest of the same list is fetched first.
+  const handleExport = async () => {
+    try {
+      const rows = hasMore ? shown(await fetchAll()) : filtered;
+      const { start, end } = fyBounds(parseInt(selectedFY, 10));
+      downloadCSV(toCSV([
+        ["Name", "GSTIN", "PAN", "Mobile", "Email", "State", "Address", "Revenue", "Purchases", "Invoices", "Customers"],
+        ...rows.map((b) => [
+          b.name, b.gst_number || "", b.pan_number || "", b.mobile_number || "", b.email || "", b.state_name || "", b.address || "",
+          getBizRevenue(b), getBizPurchases(b), getBizInvoiceCount(b), getBizCustomerCount(b),
+        ]),
+      ]), exportFileName(null, start, end, "businesses", "csv"));
+      toast({ title: "CSV Exported", description: `${pluralize(rows.length, "business", "businesses")} exported.` });
+    } catch (err) {
+      toast({ title: `Export Failed ${errorTag(err)}`, description: formatApiError(err, "Could not load every business."), variant: "destructive" });
+    }
+  };
 
   const copyGST = (gst: string) => {
     navigator.clipboard.writeText(gst);
@@ -81,7 +108,7 @@ export default function BusinessList() {
           </div>
           {!isMobile && (
             <div className="flex items-center gap-2.5">
-              <button onClick={() => toast({ title: "CSV Exported", description: `${filtered.length} exported.` })}
+              <button onClick={handleExport}
                 className="premium-btn-ghost text-[13px] gap-1.5"><Download className="w-4 h-4" /> Export</button>
               {isAdmin && <Link to="/billing/business/new" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> Add Business</Link>}
             </div>

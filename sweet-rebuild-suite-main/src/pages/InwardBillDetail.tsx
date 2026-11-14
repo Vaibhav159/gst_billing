@@ -1,6 +1,8 @@
-import { useParams, useNavigate } from "react-router-dom";
-import { ArrowLeft, Download, Loader2, FileWarning } from "lucide-react";
+import { useState } from "react";
+import { useParams, useNavigate, Link } from "react-router-dom";
+import { ArrowLeft, Download, Loader2, FileWarning, Pencil, Trash2 } from "lucide-react";
 import Breadcrumbs from "@/components/Breadcrumbs";
+import DeleteConfirmDialog from "@/components/DeleteConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -8,6 +10,11 @@ import {
 } from "@/components/ui/table";
 import { useInwardBill } from "@/hooks/useInwardBills";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { usePermission } from "@/hooks/usePermission";
+import { useToast } from "@/hooks/use-toast";
+import api from "@/utils/api";
+import { deleteWithFeedback, invoiceDeleteName } from "@/utils/deleteFeedback";
+import { rateToPercent } from "@/utils/gstRate";
 import { formatDate } from "@/utils/mockData";
 import { cn } from "@/utils/utils";
 import { formatMoney, formatRate, formatRoundOff, roundOffLabel } from "@/utils/money";
@@ -16,6 +23,10 @@ export default function InwardBillDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
+  const { toast } = useToast();
+  // Who may edit and delete, as on the bill page (C-24): this page had neither.
+  const { canEdit, canDelete } = usePermission();
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const { bill, loading, error } = useInwardBill(id);
 
   if (loading) {
@@ -33,13 +44,25 @@ export default function InwardBillDetail() {
 
   const fileUrl = bill.source_file_url;
   const isPdf = !!fileUrl && /\.pdf(\?|$)/i.test(fileUrl);
+  // Named in full, as the bill page names a bill it deletes (UX5).
+  const deleteName = invoiceDeleteName({
+    businessName: bill.business_name, invoiceNumber: bill.invoice_number, invoice_date: bill.invoice_date,
+    customerName: bill.supplier?.name, total: parseFloat(bill.total_amount) || 0,
+  });
+  // A refusal (a filed month) toasts the server's reason and stays here; done, back to the register.
+  const handleDelete = async () => {
+    setConfirmDelete(false);
+    if (await deleteWithFeedback(() => api.delete(`invoices/${bill.id}/`), toast, { label: "Purchase", name: deleteName })) {
+      navigate("/billing/inward-bills");
+    }
+  };
 
   return (
     // The page margin every other page has (UX6): without it, and with the
     // implicit grid column below, a phone cut the totals at the screen edge.
     <div className={cn("space-y-5", isMobile ? "p-4 pb-24" : "p-6 lg:p-8")}>
       <Breadcrumbs items={[{ label: "Inward Bills", href: "/billing/inward-bills" }, { label: `#${bill.invoice_number}` }]} />
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2">
           <Button variant="ghost" size="icon" onClick={() => navigate("/billing/inward-bills")}><ArrowLeft className="h-4 w-4" /></Button>
           <div>
@@ -47,11 +70,24 @@ export default function InwardBillDetail() {
             <p className="text-sm text-muted-foreground">{bill.supplier?.name || "—"} → {bill.business_name}</p>
           </div>
         </div>
-        {fileUrl && (
-          <a href={fileUrl} target="_blank" rel="noreferrer">
-            <Button variant="outline"><Download className="h-4 w-4 mr-1.5" /> Download original</Button>
-          </a>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          {fileUrl && (
+            <a href={fileUrl} target="_blank" rel="noreferrer">
+              <Button variant="outline"><Download className="h-4 w-4 mr-1.5" /> Download original</Button>
+            </a>
+          )}
+          {/* The form the bill page's Edit opens (C-24). */}
+          {canEdit && (
+            <Button variant="outline" asChild className="border-primary/50 text-primary hover:text-primary">
+              <Link to={`/billing/invoice/edit/${bill.id}`}><Pencil className="h-4 w-4 mr-1.5" /> Edit</Link>
+            </Button>
+          )}
+          {canDelete && (
+            <Button variant="outline" onClick={() => setConfirmDelete(true)} className="border-destructive/40 text-destructive hover:text-destructive">
+              <Trash2 className="h-4 w-4 mr-1.5" /> Delete
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* grid-cols-1: an implicit column grew to the line table's width, so
@@ -76,10 +112,13 @@ export default function InwardBillDetail() {
                   <div className="min-w-0">
                     <p className="font-medium">{l.product_name}</p>
                     <p className="text-xs text-muted-foreground tabular-nums">
-                      HSN {l.hsn_code || "—"} · {parseFloat(l.quantity)} {l.unit} × {formatRate(parseFloat(l.rate))}
+                      HSN {l.hsn_code || "—"} · {parseFloat(l.quantity)} {l.unit} × {formatRate(parseFloat(l.rate))} · GST {rateToPercent(l.gst_tax_rate)}%
                     </p>
                   </div>
-                  <p className="font-medium tabular-nums shrink-0">{formatMoney(parseFloat(l.amount))}</p>
+                  <div className="shrink-0 text-right">
+                    <p className="font-medium tabular-nums">{formatMoney(parseFloat(l.amount))}</p>
+                    <p className="text-[10px] text-muted-foreground">incl. GST</p>
+                  </div>
                 </div>
               ))}
             </div>
@@ -92,7 +131,9 @@ export default function InwardBillDetail() {
                   <TableHead>HSN</TableHead>
                   <TableHead className="text-right">Qty</TableHead>
                   <TableHead className="text-right">Rate</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
+                  {/* The line's rate as stored, and that its amount holds the GST (C-24). */}
+                  <TableHead className="text-right">GST %</TableHead>
+                  <TableHead className="text-right">Amount (incl. GST)</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -102,6 +143,7 @@ export default function InwardBillDetail() {
                     <TableCell className="text-sm text-muted-foreground">{l.hsn_code}</TableCell>
                     <TableCell className="text-right tabular-nums">{parseFloat(l.quantity)} {l.unit}</TableCell>
                     <TableCell className="text-right tabular-nums">{formatRate(parseFloat(l.rate))}</TableCell>
+                    <TableCell className="text-right tabular-nums">{rateToPercent(l.gst_tax_rate)}%</TableCell>
                     <TableCell className="text-right tabular-nums">{formatMoney(parseFloat(l.amount))}</TableCell>
                   </TableRow>
                 ))}
@@ -151,6 +193,14 @@ export default function InwardBillDetail() {
           </div>
         </div>
       </div>
+
+      <DeleteConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        itemName={deleteName}
+        itemType="Purchase"
+        onConfirm={() => void handleDelete()}
+      />
     </div>
   );
 }
