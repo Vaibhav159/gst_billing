@@ -12,6 +12,7 @@ import api from "@/utils/api";
 import { findByName, isNameTaken, nameTakenText, sameName } from "@/utils/nameClash";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
+import { isEmail } from "@/utils/email";
 
 interface QuickCustomerModalProps {
   open: boolean;
@@ -116,6 +117,9 @@ export default function QuickCustomerModal({ open, onClose, businessIds, onCreat
     const mobile = mobileProblem(form.mobile);
     if (mobile) errs.mobile = mobile;
     if (form.gst) { const v = validateGstin(form.gst); if (!v.ok) errs.gst = v.reason; }
+    // What Django takes, and no more, as on the customer and firm forms (D-28): "a@b.c" went to the server and came
+    // back refused.
+    if (form.email && !isEmail(form.email.trim())) errs.email = "Enter valid email";
     return errs;
   };
 
@@ -219,9 +223,9 @@ export default function QuickCustomerModal({ open, onClose, businessIds, onCreat
                     {stateChoices(form.state).map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
                   </select>
                 </Field>
-                <Field label="Email" icon={Mail}>
-                  <input type="email" value={form.email} onChange={(e) => handleChange("email", e.target.value)}
-                    placeholder="email@example.com" className="premium-input" />
+                <Field label="Email" icon={Mail} error={errors.email}>
+                  <input type="email" maxLength={255} value={form.email} onChange={(e) => handleChange("email", e.target.value)}
+                    placeholder="email@example.com" className={cn("premium-input", errors.email && "border-destructive/50")} />
                 </Field>
                 <Field label="PAN" icon={CreditCard}>
                   <input type="text" value={form.pan} onChange={(e) => handleChange("pan", e.target.value.toUpperCase())}
