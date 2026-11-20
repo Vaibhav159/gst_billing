@@ -20,9 +20,9 @@ import { useToast } from "@/hooks/use-toast";
 import { formatCurrency, formatDate } from "@/utils/mockData";
 import { itcCutoff, todayLocal } from "@/utils/localDate";
 import { GST_SLABS, aiRateChoice, percentToRate } from "@/utils/gstRate";
-import { formatMoney, purchaseLine, round2 } from "@/utils/money";
+import { formatMoney, formatRoundOff, isRounding, purchaseLine, round2 } from "@/utils/money";
 import { hasGstin } from "@/utils/gstin";
-import { cn } from "@/utils/utils";
+import { cn, pluralize } from "@/utils/utils";
 import {
   extractInwardBill, createInwardBill, extractInwardCapture, getCapture,
   type ExtractResult, type InwardCaptureRow,
@@ -72,6 +72,12 @@ export default function InwardBillAdd() {
     gstin_mismatch: false, duplicate: false, extraction_failed: false,
   });
   const [ackMismatch, setAckMismatch] = useState(false);
+  // The supplier's printed total (board 5, I5): the read's figure, the box as typed, and whether the box is as read.
+  const [readTotal, setReadTotal] = useState<number | null>(null);
+  const [printedTyped, setPrintedTyped] = useState("");
+  const [asRead, setAsRead] = useState(false);
+  const printedField = useId();
+  const printedHelp = useId();
 
   const firm = useMemo(() => businesses.find((b) => String(b.id) === business), [businesses, business]);
   const firmGstin = firm?.gst_number || "";
@@ -112,6 +118,21 @@ export default function InwardBillAdd() {
     return { taxable: sum("taxable"), cgst: sum("cgst"), sgst: sum("sgst"), igst: sum("igst"), total: sum("amount") };
   }, [lines, intra, registered]);
 
+  // The total as printed on the bill, its rounding the bill's round-off (board 5, I5). As read, the read's total while
+  // it is within the server's rupee of the lines; past it the box stays blank and says what the bill shows, as AI import
+  // keeps the lines' total then (A-40). Typed, as typed: past the rupee the server refuses it in its own words (C-34).
+  const readFits = readTotal !== null && isRounding(round2(readTotal - computed.total));
+  const printedText = asRead ? (readFits ? figureText(readTotal) : "") : printedTyped;
+  const printedSent = printedText.replace(/[\s,₹]/g, "");
+  const printedFigure = /^(\d+\.?\d*|\.\d+)$/.test(printedSent) ? Number(printedSent) : null;
+  const roundOff = printedFigure === null ? null : round2(printedFigure - computed.total);
+  const savedTotal = !printedSent ? computed.total : roundOff !== null && isRounding(roundOff) ? printedFigure : null;
+  const readGap = readTotal === null ? 0 : round2(readTotal - computed.total);
+  const readOff = !printedSent && readTotal !== null && !readFits
+    ? `The bill shows ${formatMoney(readTotal)}, ${formatMoney(Math.abs(readGap))} ${readGap > 0
+      ? "more than its lines: a TCS line, or a weight or rate misread?" : "less than its lines: a weight or rate misread?"}`
+    : null;
+
   // Converting a phone capture: pull the stored photo through the same AI
   // extract the upload path uses, and carry capture_id into the save so the
   // photo rides onto the invoice and the capture leaves the inbox.
@@ -133,9 +154,10 @@ export default function InwardBillAdd() {
             if (!alive) return;
             applyExtract(res, () => void readCapture());
             if (cap.supplier_hint && !res.supplier.name) setSupplierName(cap.supplier_hint);
-          } catch {
+          } catch (e) {
+            // The form opens for typing all the same; the capture's card says its photo attaches on save.
             setReady(true);
-            toast({ title: "Couldn't auto-read the photo", description: "Fill the details manually — the photo still attaches to the bill." });
+            readFailed(failureOf(e), () => void readCapture());
           } finally {
             if (alive) setExtracting(false);
           }
@@ -168,17 +190,35 @@ export default function InwardBillAdd() {
           }))
         : [{ ...emptyLine }],
     );
+    // The bill's printed total as read, the box as read again (board 5, I5).
+    setReadTotal(res.total_amount ?? null);
+    setAsRead(true);
+    setPrintedTyped("");
     setWarnings(res.warnings);
     setAckMismatch(false);
     setReady(true);
-    if (res.warnings.extraction_failed) {
-      // Why, and a way to try again: "try again in a minute" and "type it in" read the same (A-29).
-      toast({
-        title: "Couldn't read this bill",
-        description: `${res.reason || "The bill couldn't be read."} Fill the details in by hand, or read it again.`,
-        ...(readAgain ? { action: <ToastAction altText="Read again" onClick={readAgain}>Read again</ToastAction> } : {}),
-      });
-    }
+    // "Read again" only when trying again can help: not for reads used up for the day (review of P2-G4, S-5).
+    if (res.warnings.extraction_failed) readFailed({ reason: res.reason, retry: res.retry !== false }, readAgain);
+  }
+
+  // Every failed read says one thing, board 5's: why, and a way to try again. "Try again in a minute" and "type it in"
+  // read the same (A-29), and a refused upload or a capture that couldn't be read had words of their own.
+  function readFailed({ reason, retry, byHand = true }: ReadFailure, readAgain?: () => void) {
+    const why = reason || "The bill couldn't be read.";
+    const again = retry ? readAgain : undefined;
+    // What to do next, unless the reason says it already: "…fill it in by hand. Fill the details in by hand…" (review
+    // of P2-G4, S-5); none for a viewer, who can't record the bill either. ponytail: read off the reason's words; a
+    // flag beside the reason could say it instead.
+    const next = !byHand || /by hand/i.test(why) ? ""
+      : again ? " Fill the details in by hand, or read it again." : " Fill the details in by hand.";
+    toast({
+      title: "Couldn't read this bill",
+      description: `${why}${next}`,
+      ...(again ? { action: <ToastAction altText="Read again" onClick={again}>Read again</ToastAction> } : {}),
+      // Until it is used or closed: gone after the toasts' 5 seconds, it took "Read again" with it, while the reason
+      // said to try again in a minute (review of P2-G4, I-2).
+      duration: Infinity,
+    });
   }
 
   async function handleFile(f: File | null) {
@@ -193,8 +233,8 @@ export default function InwardBillAdd() {
       const res = await extractInwardBill(f, business);
       applyExtract(res, () => void handleFile(f));
       return;
-    } catch (e: any) {
-      toast({ title: "Extraction failed", description: e?.response?.data?.error || "Upload a PDF, JPEG, PNG, or HEIC.", variant: "destructive" });
+    } catch (e) {
+      readFailed(failureOf(e), () => void handleFile(f));
       return;
     } finally {
       setExtracting(false);
@@ -229,8 +269,10 @@ export default function InwardBillAdd() {
       fd.append("invoice_number", invoiceNumber);
       fd.append("invoice_date", invoiceDate);
       fd.append("payment_mode", paymentMode);
-      // No bill_total: the form's own sum isn't the supplier's printed total, and the server kept the difference as
-      // the bill's round-off (review of G8, I5). A manual purchase is its lines.
+      // The total as printed on the bill, read or typed, its commas, spaces and ₹ taken out: the server keeps its
+      // rounding as the bill's round-off (board 5, I5). Never the form's own sum, which the server kept the difference
+      // of as a round-off (review of G8, I5): a blank box sends none, and the purchase is its lines.
+      if (printedSent) fd.append("bill_total", printedSent);
       fd.append(
         "lines",
         JSON.stringify(
@@ -310,7 +352,9 @@ export default function InwardBillAdd() {
                 type="file"
                 accept="application/pdf,image/jpeg,image/png,image/heic,image/heif,image/webp"
                 className="hidden"
-                onChange={(e) => handleFile(e.target.files?.[0] || null)}
+                // Emptied after each pick, as AI import's is (A-35): a box still holding the file sends no change when
+                // the same photo is picked again (review of P2-G4, I-2).
+                onChange={(e) => { void handleFile(e.target.files?.[0] || null); e.target.value = ""; }}
               />
             </label>
           </div>
@@ -458,18 +502,47 @@ export default function InwardBillAdd() {
               </Button>
             </div>
 
-            <div className="border-t pt-3 space-y-1 text-sm max-w-xs ml-auto">
-              <Row label="Taxable" value={computed.taxable} />
-              {intra ? (
-                <>
-                  <Row label="CGST" value={computed.cgst} />
-                  <Row label="SGST" value={computed.sgst} />
-                </>
-              ) : (
-                <Row label="IGST" value={computed.igst} />
-              )}
-              <div className="flex justify-between font-semibold text-base pt-1 border-t">
-                <span>Total</span><span className="tabular-nums">{formatMoney(computed.total)}</span>
+            {/* The totals at the form's width, the total as printed on the bill with them (board 5, I5). */}
+            <div className="border-t pt-3 space-y-3 text-sm">
+              <h2 className="text-base font-semibold">Totals</h2>
+              <div className="space-y-1">
+                <Row label={`Taxable value (${pluralize(lines.length, "line")})`} value={formatMoney(computed.taxable)} />
+                {intra ? (
+                  <>
+                    <Row label="CGST" value={formatMoney(computed.cgst)} />
+                    <Row label="SGST" value={formatMoney(computed.sgst)} />
+                  </>
+                ) : (
+                  <Row label="IGST" value={formatMoney(computed.igst)} />
+                )}
+                <Row label="Worked out from the lines" value={formatMoney(computed.total)} />
+              </div>
+              <div className="border-t" />
+              <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_220px] sm:gap-4 sm:items-center">
+                <div className="space-y-1">
+                  <Label htmlFor={printedField} className="font-normal leading-normal">Total as printed on the bill</Label>
+                  <p id={printedHelp} className={cn("text-xs", readOff ? "text-warning" : "text-muted-foreground")}>
+                    {readOff ?? "Read from the bill; type it if it wasn't. Blank: the lines' total."}
+                  </p>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {/* "read from the bill", and the gold edge, while the figure is as read; typing takes both away. */}
+                  <Input id={printedField} inputMode="decimal" value={printedText} aria-describedby={printedHelp}
+                    onChange={(e) => { setPrintedTyped(e.target.value); setAsRead(false); }}
+                    className={cn("h-[42px] text-right tabular-nums", asRead && readFits && "border-primary/55")} />
+                  {asRead && readFits && (
+                    <span className="self-end rounded-full bg-primary/[0.12] px-2.5 py-0.5 text-[11px] font-semibold text-primary">read from the bill</span>
+                  )}
+                </div>
+              </div>
+              <div className="space-y-1">
+                {printedSent && (
+                  <Row label="Round-off, the printed total less the lines" value={roundOff === null ? "—" : formatRoundOff(roundOff)} className="text-warning" />
+                )}
+                <div className="flex justify-between gap-4 font-semibold">
+                  <span>Saved as the bill's total</span>
+                  <span className="tabular-nums text-base font-bold">{savedTotal === null ? "—" : formatMoney(savedTotal)}</span>
+                </div>
               </div>
             </div>
 
@@ -496,12 +569,44 @@ function Field({ label, value, onChange }: { label: string; value: string; onCha
   );
 }
 
-function Row({ label, value }: { label: string; value: number }) {
+/** A label and its figure in one row, so a row is found by its label: the label muted, the figure as it says. */
+function Row({ label, value, className }: { label: string; value: string; className?: string }) {
   return (
-    <div className="flex justify-between text-muted-foreground">
-      <span>{label}</span><span className="tabular-nums">{formatMoney(value)}</span>
+    <div className="flex justify-between gap-4">
+      <span className="text-muted-foreground">{label}</span><span className={cn("tabular-nums text-right", className)}>{value}</span>
     </div>
   );
+}
+
+/** A failed read: why, whether reading it again can help, and whether filling it in by hand can. */
+interface ReadFailure { reason?: string; retry: boolean; byHand?: boolean }
+
+/** The server's own words for a reader that gave up waiting, as AI import's readError says it too. */
+const NO_ANSWER_IN_TIME = "The bill reader didn't answer in time. Try again in a minute.";
+
+/**
+ * Why a read was refused or got no answer (A-29; review of P2-G4, S-6): the server's words where it gave them, a
+ * viewer's refusal and a lost connection in their own, as AI import's readError says them. A file refused for its kind
+ * or size, or a capture gone, is refused again: nothing to read again then.
+ */
+function failureOf(e: unknown): ReadFailure {
+  const err = e as { code?: string; response?: { status?: number; data?: unknown } };
+  if (!err?.response) {
+    return err?.code === "ECONNABORTED" ? { reason: NO_ANSWER_IN_TIME, retry: true }
+      : { reason: "The bill reader couldn't be reached: check the internet connection.", retry: true };
+  }
+  const { status = 0, data } = err.response;
+  if (status === 403) return { reason: "You can view bills but not import them.", retry: false, byHand: false };
+  // The server in front gave up waiting: nginx answers 504 at 95 s, before the app's own time-out (review of P2-G4, S-7).
+  if (status === 502 || status === 504) return { reason: NO_ANSWER_IN_TIME, retry: true };
+  const said = data && typeof data === "object" ? (data as { error?: unknown; detail?: unknown }) : {};
+  const words = said.error || said.detail;
+  return { reason: typeof words === "string" ? words : undefined, retry: status < 400 || status >= 500 };
+}
+
+/** A figure as the box shows it, "2,16,299.60": the Indian grouping, to the paisa. */
+function figureText(n: number | null): string {
+  return n === null ? "" : new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
 }
 
 /** AI may return "14-05-2026" or "2026-05-14"; the date input needs YYYY-MM-DD. */

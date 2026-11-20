@@ -2,14 +2,16 @@
  * The invoice page's CSV goes to the review, as an .xlsx does (review of P2-G3a, R0): the server's CSV route read 8 of
  * the page's 14 columns, checked no total and showed nothing before booking. A CSV names no firm, so it asks for one.
  */
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import * as XLSX from "xlsx-js-style";
 import type { ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
 
-const { store, toast } = vi.hoisted(() => ({
+const { fetchAllInvoices, store, toast, useCustomers } = vi.hoisted(() => ({
   toast: vi.fn(),
+  fetchAllInvoices: vi.fn(async () => []),
+  useCustomers: vi.fn(),
   store: {
     businesses: { items: [{ id: "1", name: "AARAV JEWELLERS", gst_number: "08AARAV1234A1ZM" },
                           { id: "2", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }] },
@@ -20,9 +22,9 @@ const { store, toast } = vi.hoisted(() => ({
 vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/useDataStore")>()),
   useBusinesses: () => store.businesses,
-  useCustomers: () => store.customers,
+  useCustomers: () => useCustomers() ?? store.customers,
   useProducts: () => store.products,
-  fetchAllInvoices: async () => [],
+  fetchAllInvoices,
 }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
 
@@ -50,6 +52,18 @@ const upload = (csv: string, name = "bills.csv") => fireEvent.change(document.ge
   { target: { files: [new File([csv], name, { type: "text/csv" })] } });
 const csv = "Bill No.,Invoice Date,Party Name,GST Number,Commodity,Qty (gm),Rate (₹/gm)\n"
   + "100,06-02-2026,Rajesh Kumar,,Gold Ornaments,1,5000\n";
+
+describe("the invoice import page on opening (review of P2-G3b)", () => {
+  it("opening the invoice import page loads no invoices and no customer list", async () => {
+    // Every sheet opens the review, which checks its own duplicates: the page's own preview never ran, yet it fetched
+    // every invoice on file each time it opened.
+    page();
+    expect(await screen.findByText("Drag & drop your file")).toBeInTheDocument();
+    await act(async () => {});
+    expect(fetchAllInvoices).not.toHaveBeenCalled();
+    expect(useCustomers).not.toHaveBeenCalled();
+  });
+});
 
 describe("the invoice page's CSV (review of P2-G3a, R0)", () => {
   it("opens the review with its bills, under the firm picked", async () => {

@@ -87,12 +87,14 @@ export default function ImportPreview() {
       : { title: "Nothing imported", Icon: AlertCircle, tone: "bg-destructive/10 text-destructive" };
 
   return (
-    <motion.div initial="hidden" animate="visible" variants={stagger} className="space-y-5 max-w-7xl mx-auto">
+    // The page padding its neighbour, the review, has: the summary touched the screen's edge (A-43).
+    <motion.div initial="hidden" animate="visible" variants={stagger} className="space-y-5 max-w-7xl mx-auto p-6 lg:p-8">
       <Breadcrumbs items={[{ label: "Invoices", href: "/billing/invoice/list" }, { label: "Import", href: "/billing/invoice/import" }, { label: "Import Summary" }]} />
 
       {/* Outcome Header */}
       <motion.div variants={fadeUp} className="elevated-card rounded-2xl p-6">
-        <div className="flex items-center gap-4">
+        {/* Wraps on a phone: with the page's padding, "View Invoices" ran past the screen's edge at 390 px (A-43). */}
+        <div className="flex flex-wrap items-center gap-4">
           <div className={`w-12 h-12 rounded-2xl flex items-center justify-center ${outcome.tone}`}>
             <outcome.Icon className="w-6 h-6" />
           </div>

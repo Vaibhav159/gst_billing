@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { FileText, Plus, Users, Package, ArrowRight, IndianRupee, Receipt, Upload, BarChart3, FileBarChart2, Loader2 } from "lucide-react";
+import { FileText, Plus, Users, Package, ArrowRight, IndianRupee, Receipt, Upload, BarChart3, FileBarChart2, Loader2, Camera } from "lucide-react";
 import { motion } from "framer-motion";
 import { formatCurrency, formatDate } from "@/utils/mockData";
 import { useDashboardStats, mapDjangoInvoice } from "@/hooks/useDataStore";
@@ -108,8 +108,16 @@ export default function EasyDashboard({ selectedFY }: Props) {
         </div>
       </div>
 
-      {/* Quick Actions */}
+      {/* Quick Actions. Reading bill photos first, beside Import Excel: the Easy home had no way into AI import (A-07). */}
       <div className="grid grid-cols-2 gap-3">
+        <Link to="/billing/invoice/ai-import" className="flex items-center gap-3 p-3.5 rounded-xl border border-primary/45 bg-secondary/10 hover:bg-primary/8 transition-all">
+          <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/15 flex items-center justify-center"><Camera className="w-4 h-4 text-primary" /></div>
+          <div><p className="text-[12px] font-semibold text-foreground">Read Bill Photos</p></div>
+        </Link>
+        <Link to="/billing/invoice/import" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
+          <div className="w-9 h-9 rounded-xl bg-chart-2/10 border border-chart-2/15 flex items-center justify-center"><Upload className="w-4 h-4 text-chart-2" /></div>
+          <div><p className="text-[12px] font-semibold text-foreground">Import Excel</p></div>
+        </Link>
         <Link to="/billing/customer/new" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
           <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/15 flex items-center justify-center"><Users className="w-4 h-4 text-primary" /></div>
           <div><p className="text-[12px] font-semibold text-foreground">Add Customer</p></div>
@@ -117,10 +125,6 @@ export default function EasyDashboard({ selectedFY }: Props) {
         <Link to="/billing/product/new" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
           <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/15 flex items-center justify-center"><Package className="w-4 h-4 text-primary" /></div>
           <div><p className="text-[12px] font-semibold text-foreground">Add Product</p></div>
-        </Link>
-        <Link to="/billing/invoice/import" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
-          <div className="w-9 h-9 rounded-xl bg-chart-2/10 border border-chart-2/15 flex items-center justify-center"><Upload className="w-4 h-4 text-chart-2" /></div>
-          <div><p className="text-[12px] font-semibold text-foreground">Import Excel</p></div>
         </Link>
         <Link to="/billing/reports" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
           <div className="w-9 h-9 rounded-xl bg-chart-3/10 border border-chart-3/15 flex items-center justify-center"><BarChart3 className="w-4 h-4 text-chart-3" /></div>

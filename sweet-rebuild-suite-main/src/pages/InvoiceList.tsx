@@ -9,7 +9,7 @@ import { gstTypeOf } from "@/utils/taxRules";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { Link, useOutletContext, useNavigate, useSearchParams } from "react-router-dom";
 import {
-  Search, Plus, Download, Upload, Bot, Printer, ArrowUpDown, Eye, Pencil,
+  Search, Plus, Download, Upload, Bot, Camera, Printer, ArrowUpDown, Eye, Pencil,
   Trash2, Copy, CheckSquare, Square, LayoutGrid, LayoutList, TrendingUp,
   TrendingDown, Receipt, IndianRupee, Calendar, FileText, SlidersHorizontal, Share2, Loader2, FileSpreadsheet, QrCode, MoreHorizontal,
 } from "lucide-react";
@@ -240,6 +240,16 @@ export default function InvoiceList() {
         <div>
           <h1 className="text-2xl font-display font-bold text-foreground tracking-tight">Invoices</h1>
           <p className="text-xs text-muted-foreground mt-0.5">{totalCount} invoices · {period}</p>
+        </div>
+
+        {/* The two imports the desktop list has: a phone had no way into AI import (A-07). */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <Link to="/billing/invoice/ai-import" className="h-12 rounded-[14px] border border-primary/45 bg-primary/10 text-primary text-sm font-semibold flex items-center justify-center gap-2">
+            <Camera className="w-[18px] h-[18px]" /> Read bill photos
+          </Link>
+          <Link to="/billing/invoice/import" className="h-12 rounded-[14px] border border-border bg-card text-foreground text-sm font-semibold flex items-center justify-center gap-2">
+            <Upload className="w-[18px] h-[18px]" /> Import Excel
+          </Link>
         </div>
 
         {/* Stats scroll */}

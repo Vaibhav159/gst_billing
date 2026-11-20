@@ -54,6 +54,18 @@ function review(...parsedInvoices: ReturnType<typeof bill>[]) {
 
 const rowOf = (text: string) => screen.getAllByRole("row").find((r) => within(r).queryByText(text))!;
 
+/** A bill of two lines, gold and silver at 3%: ₹69,000 taxable, ₹71,070 in all. */
+const twoLines = () => ({
+  ...bill("30", "2026-05-12"),
+  items: [
+    { productName: "Gold Chain", hsn: "711319", gstRate: 3, qty: 10, rate: 6000, unit: "gms", amount: 61800, cgst: 900,
+      sgst: 900, igst: 0 },
+    { productName: "Silver Payal", hsn: "711311", gstRate: 3, qty: 100, rate: 90, unit: "gms", amount: 9270, cgst: 135,
+      sgst: 135, igst: 0 },
+  ],
+  subtotal: 69000, totalCGST: 1035, totalSGST: 1035, totalIGST: 0, total: 71070,
+});
+
 describe("the Excel import's review", () => {
   it("finds an old bill among every invoice in the sheet's dates (A-23)", async () => {
     review(bill("1", "2025-04-01"), bill("2", "2026-05-10"));
@@ -76,6 +88,21 @@ describe("the Excel import's review", () => {
     fireEvent.click(within(rowOf("2026-03-28")).getByRole("checkbox"));
     expect(within(rowOf("2026-03-28")).getByRole("checkbox")).not.toBeChecked();
     expect(within(rowOf("2026-04-05")).getByRole("checkbox")).toBeChecked();
+  });
+
+  it("ticks a sale and a purchase of one number apart, and counts both (A-37)", async () => {
+    // Both ticked, the page said "1 selected", "Import 1 Invoices" and "1 of 2 invoices selected": they shared one key.
+    review(bill("21", "2026-05-10"), bill("21", "2026-05-10", "KAMLA DEVI", { type: "INWARD" }));
+    await screen.findByRole("button", { name: "Import 2 Invoices" });
+    expect([within(rowOf("ANIL GUPTA")).getByRole("checkbox"), within(rowOf("KAMLA DEVI")).getByRole("checkbox")])
+      .toEqual([expect.objectContaining({ checked: true }), expect.objectContaining({ checked: true })]);
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
+    expect(screen.getByText(/of 2 invoices selected/).textContent).toMatch(/^2 of 2 invoices selected/);
+    fireEvent.click(within(rowOf("KAMLA DEVI")).getByRole("checkbox"));
+    expect(within(rowOf("KAMLA DEVI")).getByRole("checkbox")).not.toBeChecked();
+    expect(within(rowOf("ANIL GUPTA")).getByRole("checkbox")).toBeChecked();
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Import 1 Invoices" })).toBeEnabled();
   });
 
   it("waits for the duplicate check, and keeps what was unticked when it comes in", async () => {
@@ -107,6 +134,42 @@ describe("the Excel import's review", () => {
     fireEvent.click(within(row).getAllByRole("button")[0]);
     expect(await within(row).findByText("Ready")).toBeInTheDocument();
     expect(within(row).getByRole("checkbox")).toBeChecked();
+  });
+
+  it("the pencil opens every line of a bill, and a saved second line changes that line (A-38)", async () => {
+    review(twoLines());
+    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    const row = rowOf("2026-05-12");
+    fireEvent.click(within(row).getByRole("button"));
+    // Each line's quantity and rate, named for a screen reader, its product in the title.
+    expect([1, 2].map((n) => [within(row).getByLabelText(`Line ${n} quantity`), within(row).getByLabelText(`Line ${n} rate`)]
+      .map((input) => (input as HTMLInputElement).value))).toEqual([["10", "6000"], ["100", "90"]]);
+    expect(within(row).getByLabelText("Line 2 rate").parentElement).toHaveAttribute("title", "Silver Payal");
+    fireEvent.change(within(row).getByLabelText("Line 2 rate"), { target: { value: "95" } });
+    // The Rate cell shows the rates being typed, as it shows them read-only.
+    expect(within(row).getByTitle("₹6,000.00, ₹95.00")).toHaveTextContent("₹95.00–6,000.00");
+    fireEvent.click(within(row).getAllByRole("button")[0]);
+    // ₹9,500 of silver now at 3%: the bill ₹71,585.00, its gold as the sheet has it.
+    expect(within(row).getByText("₹71,585.00")).toBeInTheDocument();
+    apiPost.mockResolvedValueOnce({ data: { created: 1, skipped: 0, errors: [], error_count: 0, already_on_file: [],
+      already_on_file_count: 0, created_bills: [{ row: 0 }] } });
+    fireEvent.click(screen.getByRole("button", { name: "Import 1 Invoices" }));
+    await vi.waitFor(() => expect(apiPost).toHaveBeenCalled());
+    const sent = apiPost.mock.calls.at(-1)![1].invoices[0];
+    expect(sent.items[0]).toEqual(twoLines().items[0]);
+    expect(sent.items[1]).toMatchObject({ qty: 100, rate: 95, taxable: 9500, cgst: 142.5, sgst: 142.5, amount: 9785 });
+    expect([sent.subtotal, sent.total, sent.totalFromSheet]).toEqual([69500, 71585, false]);
+  });
+
+  it("a bill of two lines is '2 lines', not their grams added together", async () => {
+    review(twoLines(), bill("31", "2026-05-13"));
+    await screen.findAllByText("Ready");
+    // Each line's weight and rate in its title, one a line (the title's line break reads as a space here).
+    const items = within(rowOf("2026-05-12")).getByTitle("10 gms @ ₹6,000.00 100 gms @ ₹90.00");
+    expect(items).toHaveTextContent(/^2 lines$/);
+    expect(within(rowOf("2026-05-12")).queryByText(/110\.00/)).toBeNull();
+    // One line as it was.
+    expect(within(rowOf("2026-05-13")).getByTitle("1 gms @ ₹10,000.00")).toHaveTextContent(/^1 · 1\.00 gms$/);
   });
 
   it("says a bill already on file was skipped, not failed (review of P2-G3a, I1)", async () => {

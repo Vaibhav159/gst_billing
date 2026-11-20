@@ -78,20 +78,22 @@ export function isInterstate(invoice: EditableInvoice): boolean {
 }
 
 /**
- * Apply a qty/rate edit to the first line and rebuild every total from scratch.
- * Every line is measured the same way, edited or not.
+ * Apply the pencil's edit, each line's quantity and rate in order, and rebuild every total from scratch. A line whose
+ * quantity or rate changed is worked out again; the others stay as the sheet has them: the pencil edited the first line
+ * of a bill only (A-38). Every line is measured the same way, edited or not.
  */
 export function applyRowEdit(
   invoice: EditableInvoice,
-  edit: { qty: number; rate: number },
+  edits: { qty: number; rate: number }[],
 ): EditableInvoice {
   const interstate = isInterstate(invoice);
+  const changed = (line: EditableLine, idx: number) =>
+    !!edits[idx] && (edits[idx].qty !== line.qty || edits[idx].rate !== line.rate);
   const items = invoice.items.map((line, idx) =>
-    idx === 0 ? recomputeLine({ ...line, qty: edit.qty, rate: edit.rate }, interstate) : line,
+    changed(line, idx) ? recomputeLine({ ...line, qty: edits[idx].qty, rate: edits[idx].rate }, interstate) : line,
   );
 
-  const first = invoice.items[0];
-  const unchanged = !!first && first.qty === edit.qty && first.rate === edit.rate;
+  const unchanged = !invoice.items.some(changed);
   const subtotal = round2(items.reduce((s, i) => s + lineTaxable(i), 0));
   const totalCGST = round2(items.reduce((s, i) => s + (i.cgst || 0), 0));
   const totalSGST = round2(items.reduce((s, i) => s + (i.sgst || 0), 0));
@@ -104,7 +106,7 @@ export function applyRowEdit(
     totalCGST,
     totalSGST,
     totalIGST,
-    // An edit that leaves the quantity and rate leaves the sheet's total: rebuilt from the lines, a purchase lost its
+    // An edit that leaves every quantity and rate leaves the sheet's total: rebuilt from the lines, a purchase lost its
     // supplier's rounding when only its party or date changed (review of P2-G1, S-g). Changed, the total is the lines'
     // sum, and says so for the server to round a sale to the rupee (N1).
     ...(unchanged

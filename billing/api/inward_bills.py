@@ -25,7 +25,7 @@ from billing.constants import INVOICE_TYPE_INWARD, normalize_payment_mode
 from billing.gstin import validate as gstin_valid
 from billing.models import AuditLog, Business, Customer, Invoice, InwardCapture, LineItem
 from billing.period_lock import assert_period_unlocked
-from billing.services.ai_import import bill_on_file, firm_key, match_products, our_firm, spaceless
+from billing.services.ai_import import _printed_total, bill_on_file, firm_key, match_products, our_firm, spaceless
 from billing.tax_rules import GST_SLABS, gstin_problem, has_gstin, is_interstate, itc_refusal, normalize_rate
 from billing.utils import AIInvoiceProcessingError, AIInvoiceProcessor
 
@@ -436,7 +436,7 @@ class InwardBillExtractView(APIView):
 
         blank = {
             "supplier": {"name": "", "gstin": "", "address": "", "pan": "", "mobile": ""},
-            "invoice_number": "", "invoice_date": "", "line_items": [],
+            "invoice_number": "", "invoice_date": "", "line_items": [], "total_amount": None,
             "tax_type": "cgst_sgst",
             "warnings": {"gstin_mismatch": False, "duplicate": False, "extraction_failed": True},
         }
@@ -497,6 +497,9 @@ class InwardBillExtractView(APIView):
             "invoice_number": invoice_number,
             "invoice_date": data.get("invoice_date") or "",
             "line_items": lines,
+            # The bill's total as printed, for the form's "Total as printed on the bill": as AI import keeps a
+            # purchase's (A-40), to the paisa, None when the reader gave none (board 5, I5). Nothing is stored here.
+            "total_amount": _printed_total(data.get("total_amount")),
             "tax_type": "cgst_sgst" if intra else "igst",
             "warnings": {
                 # Only flag a mismatch when the AI actually read a buyer GSTIN
