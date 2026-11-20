@@ -293,7 +293,22 @@ def _same_party(bill, customer, name, gstin):
             or is_same("party_gstin", bill.gst_number, gstin))
 
 
+def _row_firm(name, gstin, by_gstin, by_name):
+    """The firm a row sent with none picked is booked under, else None and why, when it can say.
 
+    By the GSTIN the row gives, else its name case aside. A GSTIN that is none of ours is another firm's bill, by its
+    exact name only (one whose GSTIN was corrected since the backup): an editor's restore of a backup holding AARAV
+    JEWELLERS MUMBAI (27), a firm not in the book, booked Mumbai's sale under AARAV JEWELLERS (08), its CGST + SGST
+    re-filed as IGST, with no word (full review of PR 2, R1-I2). With no GSTIN, a name inside a firm's, or holding
+    one, is that firm only when it is one firm's."""
+    key = name.lower()
+    if has_gstin(gstin):
+        firm = by_gstin.get(gstin.strip().lower()) or by_name.get(key)
+        return firm, "" if firm else f"its firm's GSTIN {gstin} ({name}) is none of ours. Add the firm, then import it again."
+    if not key:
+        return None, ""
+    near = [firm for known, firm in by_name.items() if known and (key in known or known in key)]
+    return by_name.get(key) or (near[0] if len(near) == 1 else None), ""
 
 
 def run_bulk_import(request):
@@ -713,20 +728,13 @@ def run_bulk_import(request):
                     firm_gstin = (inv_data.get("firmGSTIN") or "").strip()
 
                     # Resolve business from cache
-                    business = forced_business
-                    if not business and firm_gstin:
-                        business = biz_by_gstin.get(firm_gstin.lower())
-                    if not business and firm_name:
-                        # icontains substitute: try exact, then any name containing
-                        business = biz_by_name.get(firm_name.lower())
-                        if not business:
-                            for nm, b in biz_by_name.items():
-                                if firm_name.lower() in nm or nm in firm_name.lower():
-                                    business = b
-                                    break
+                    business, problem = forced_business, ""
+                    if not business:
+                        business, problem = _row_firm(firm_name, firm_gstin, biz_by_gstin, biz_by_name)
 
                     if not business:
                         errors.append(
+                            f"Invoice {inv_data.get('invoiceNumber', '?')}: {problem}" if problem else
                             f"Business not found for invoice {inv_data.get('invoiceNumber', '?')}: {firm_name} ({firm_gstin})"
                         )
                         skipped_count += 1
