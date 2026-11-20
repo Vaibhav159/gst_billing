@@ -2,7 +2,7 @@
  * "Create All" leaves a bill whose booked tax isn't the tax it shows (A-01, Critical): read at half its rate, a gold
  * bill booked half its credit, and Create All booked it unseen. Its card shows the bill's heads; a person creates it.
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AIInvoiceImport from "./AIInvoiceImport";
@@ -47,6 +47,10 @@ vi.mock("@/hooks/useDataStore", async () => {
 vi.mock("@/utils/api", () => ({ default: { post: (url: string, body?: unknown) => server.post(url, body) } }));
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
+// On a phone many bills stay cards one under another, with the strip's Create All (board 2): these are its tests. A
+// wider screen shows them in one table (board 3), its twins in AIInvoiceImport.batch.test.tsx.
+const phone = vi.hoisted(() => ({ on: true }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 
 
 // A purchase of Rs 2,10,000 of gold showing CGST 3,150 + SGST 3,150, its rate read as `rate`, its total `total`,
@@ -95,7 +99,10 @@ async function dropBills(count: number) {
   // Two photos, not the same one twice, which the page drops.
   const files = Array.from({ length: count }, (_, i) => new File([`jpeg ${i}`], `bill-${i}.jpg`, { type: "image/jpeg" }));
   fireEvent.change(input, { target: { files } });
-  await screen.findByRole("button", { name: new RegExp(`Create All ${count}`) }, { timeout: 5000 });
+  // Every bill read: the strip's Create All shows from two read, its count the bills it creates (review of P2-G5a, I-1),
+  // and none is still being read.
+  await screen.findByRole("button", { name: /^Create All \d+$/ }, { timeout: 5000 });
+  await waitFor(() => expect(screen.queryByText(/^(Pending|Processing) \d+$/)).toBeNull(), { timeout: 5000 });
 }
 
 describe("Create All and a bill's own tax (A-01)", () => {
@@ -105,8 +112,9 @@ describe("Create All and a bill's own tax (A-01)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Create All/ }));
     await waitFor(() => expect(toast).toHaveBeenCalled());
     expect(creates()).toBe(1);
+    // It's left for more than its total, tax or GSTIN now (ruling 5): its card says what it needs.
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "1 invoice created",
-      description: expect.stringMatching(/^1 bill left for you to check: its total, tax or GSTIN needs a look\./) }));
+      description: expect.stringMatching(/^1 bill left for you to check: it says what it needs\./) }));
   });
 
   it("creates none when every bill's tax differs, and says so", async () => {
@@ -117,7 +125,7 @@ describe("Create All and a bill's own tax (A-01)", () => {
     expect(creates()).toBe(0);
     // Whatever left them, not only the rates (review of P2-G1, S1).
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "2 bills left for you to check",
-      description: "Check each bill's total, tax and GSTIN, then create it from its card." }));
+      description: "Check each bill, then create it from its card." }));
   });
 
   it("creates them all when every bill's tax is its own", async () => {
@@ -149,7 +157,7 @@ describe("Create All and a bill's own tax (A-01)", () => {
 });
 
 describe("A bill whose firm wasn't found (review of P2-G2, R9)", () => {
-  it("Create All leaves it, asking Sale or Purchase: it was booked a purchase unasked", async () => {
+  it("Create All leaves it, its card asking Sale or Purchase: it was booked a purchase unasked", async () => {
     serve([0.03, 0.03]);
     const read = server.post;
     let n = 0;
@@ -163,8 +171,80 @@ describe("A bill whose firm wasn't found (review of P2-G2, R9)", () => {
     fireEvent.change(screen.getAllByLabelText("Firm").find((box) => (box as HTMLSelectElement).value === "")!,
       { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: /Create All/ }));
-    expect(await screen.findByText("Pick Sale or Purchase.")).toBeInTheDocument();
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    // Left, not sent and failed on its card (ruling 5).
     expect(creates()).toBe(1);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "1 invoice created",
+      description: expect.stringMatching(/^1 bill left for you to check: it says what it needs\./) }));
+    expect(screen.getByText("Pick Sale or Purchase: neither GSTIN on the bill is one of your firms.")).toBeInTheDocument();
+    expect(screen.queryByText("Pick Sale or Purchase.")).toBeNull();
+  });
+});
+
+describe("One rule for creating many (P2-G5b's ruling 5)", () => {
+  /** Bills J-1 to J-n as `serve` reads them, the k-th (from 1) changed by `change[k]`. */
+  function serveChanged(n: number, change: Record<number, (data: Record<string, unknown>) => Record<string, unknown>>) {
+    serve(Array(n).fill(0.03));
+    const read = server.post;
+    let k = 0;
+    server.post = async (url: string, body?: unknown) => {
+      const r = (await read(url, body)) as { data: { data: Record<string, unknown> } };
+      if (url !== "ai/invoice/process/") return r;
+      k += 1;
+      return change[k] ? { data: { ...r.data, data: change[k](r.data.data) } } : r;
+    };
+  }
+
+  it("leaves a bill with no date or a line with no rate, sending neither: it used to fail them on their cards", async () => {
+    serveChanged(3, {
+      2: (d) => ({ ...d, invoice_date: "", invoice_date_as_read: "15th of Sept" }),
+      3: (d) => ({ ...d, line_items: [{ ...(d.line_items as object[])[0], gst_tax_rate: null }] }),
+    });
+    await dropBills(3);
+    fireEvent.click(screen.getByRole("button", { name: /Create All/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(creates()).toBe(1);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "1 invoice created",
+      description: expect.stringMatching(/^2 bills left for you to check: each says what it needs\./) }));
+    expect(screen.queryByText("Type the bill's date.")).toBeNull();
+  });
+
+  it("sends a refused bill again only once it's changed, and its error goes with the change, not with a fold", async () => {
+    // A month filed and locked for J-2 and J-3, until J-2's date is put right.
+    const LOCKED = "09/2026 is filed and locked for KIRAN GOLD HOUSE — this create would make the books disagree with the filed return.";
+    serve([0.03, 0.03, 0.03]);
+    const read = server.post;
+    const sent: string[] = [];
+    server.post = (url: string, body?: unknown) => {
+      if (url !== "ai/invoice/create/") return read(url, body);
+      posts.push(url);
+      const bill = JSON.parse(String((body as FormData).get("invoice_data")));
+      sent.push(bill.invoice_number);
+      return bill.invoice_number !== "J-1" && bill.invoice_date === "2026-09-14"
+        ? Promise.reject({ response: { status: 400, data: { detail: LOCKED } } })
+        : Promise.resolve({ data: { invoice_id: 77, invoice_number: bill.invoice_number } });
+    };
+    await dropBills(3);
+    fireEvent.click(screen.getByRole("button", { name: /Create All 3/ }));
+    expect(await screen.findAllByText(LOCKED)).toHaveLength(2);
+    expect(sent.sort()).toEqual(["J-1", "J-2", "J-3"]);
+    // Again: neither refused bill is sent as it stands, nor counted.
+    toast.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /^Create All 0$/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "2 bills left for you to check",
+      description: "Check each bill, then create it from its card." })));
+    expect(sent).toHaveLength(3);
+    // Folding J-2's card and opening it again isn't a change.
+    const j2 = () => screen.getByDisplayValue("J-2").closest(".elevated-card") as HTMLElement;
+    fireEvent.click(within(j2()).getByRole("button", { name: "Collapse" }));
+    fireEvent.click(within(j2()).getByRole("button", { name: "Review" }));
+    expect(within(j2()).getByText(LOCKED)).toBeInTheDocument();
+    // Its date put right: its error goes, and it's sent with the ready ones.
+    fireEvent.change(within(j2()).getByLabelText("Bill date"), { target: { value: "2026-10-02" } });
+    expect(within(j2()).queryByText(LOCKED)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Create All 1$/ }));
+    await waitFor(() => expect(sent).toHaveLength(4));
+    expect(sent[3]).toBe("J-2");
   });
 });
 
@@ -189,6 +269,15 @@ describe("A bill on file when it was read (review of P2-G5a, I-1)", () => {
     expect(creates()).toBe(1);
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "1 invoice created",
       description: "1 bill left for you to check: it's on file already." }));
+  });
+
+  it("counts it in neither the strip's Ready nor Create All's number, which are the bills Create All creates", async () => {
+    // "Ready 2" and "Create All 2" beside a Create All that created one: a phone's count is the bills it creates.
+    serveOnFile([2]);
+    await dropBills(2);
+    expect(screen.getByRole("button", { name: /^Create All 1$/ })).toBeInTheDocument();
+    for (const chip of ["Ready 1", "On file already 1"]) expect(screen.getByText(chip)).toBeInTheDocument();
+    expect(screen.getByText("Bill J-2 of 14-09-2026 is already on file.")).toBeInTheDocument();
   });
 
   it("creates none when every bill is on file, and says how to go on", async () => {

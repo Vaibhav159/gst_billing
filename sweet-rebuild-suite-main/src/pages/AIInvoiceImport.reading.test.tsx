@@ -22,6 +22,9 @@ vi.mock("@/hooks/useDataStore", () => ({
 }));
 vi.mock("@/utils/api", () => ({ default: { post: (url: string, body?: unknown) => { server.posts.push(url); return server.post(url, body); } } }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
+// Many bills are one table on a wider screen (board 3): a test of many cards renders a phone's (board 2).
+const phone = vi.hoisted(() => ({ on: false }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 
 const reading = (over: Record<string, unknown> = {}, top: Record<string, unknown> = {}) => ({
   data: {
@@ -40,6 +43,7 @@ const reading = (over: Record<string, unknown> = {}, top: Record<string, unknown
 
 beforeEach(() => {
   toast.mockClear();
+  phone.on = false;
   server.posts = [];
   server.post = () => Promise.resolve(reading());
   URL.createObjectURL = vi.fn(() => "blob:scan");
@@ -75,6 +79,7 @@ describe("reading bills on the AI import page", () => {
   });
 
   it("takes a PDF and a WebP photo, the PDF's card showing a PDF where the photo would be (A-33)", async () => {
+    phone.on = true;
     const { drop, container } = page();
     // By its type with no extension (a share from a phone), and by its extension with no type (Safari).
     drop(photo("scan", "application/pdf"), photo("bill.webp", ""));
@@ -161,6 +166,7 @@ describe("one file is added once (A-35; review of P2-G4, M-8: W04, W06)", () => 
 
 describe("the other halves of the page's rules (review of P2-G4, M-8: W09, W12, W17)", () => {
   it("takes a PDF known by its name alone and a WebP photo by its type alone (A-33)", async () => {
+    phone.on = true;
     const { drop } = page();
     // A PDF whose browser gave no type, and a phone's WebP share with no extension.
     drop(photo("bill.pdf", ""), photo("IMG_2041", "image/webp"));

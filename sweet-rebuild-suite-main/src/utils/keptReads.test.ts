@@ -1,0 +1,273 @@
+/**
+ * The AI import page's reads, kept on this device until each bill is created or removed (A-19): 2 bills read, a look
+ * at Customers and Back, and 0 cards; reading them again spends the day's few free reads. D-17 holds for them: a
+ * person's own data stays theirs across tabs, and the next person on the browser finds none of it.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Extracted, FileEntry } from "./aiImportEntry";
+import { openReads, resetKeptReads, type KeptCard, type KeptReads } from "./keptReads";
+import { memoryReads } from "@/test/memoryReads";
+
+let device: ReturnType<typeof memoryReads>;
+let urls = 0;
+beforeEach(() => {
+  device = memoryReads();
+  resetKeptReads(device);
+  localStorage.setItem("gst_last_user", "7");
+  urls = 0;
+  URL.createObjectURL = vi.fn(() => `blob:photo-${++urls}`);
+  URL.revokeObjectURL = vi.fn();
+});
+afterEach(() => { localStorage.clear(); resetKeptReads(); });
+
+const READ: Extracted = {
+  buyer_gst_number: "08AAGPL3375F1ZO", buyer_name: "KIRAN GOLD HOUSE", seller_gst_number: "08BBBBB0000B1ZT",
+  seller_name: "JAIPUR BULLION", invoice_number: "J-28", invoice_date: "2026-09-14", customer_name: "JAIPUR BULLION",
+  customer_address: "", customer_gst_number: "08BBBBB0000B1ZT", customer_pan_number: "", customer_mobile_number: "",
+  line_items: [{ product_name: "Gold Bar", quantity: 10, rate: 21000, hsn_code: "710813", gst_tax_rate: 0.03, amount: 216300 }],
+  total_amount: 216300, cgst_total: 3150, sgst_total: 3150, igst_total: 0,
+};
+const photo = (name: string) => new File([`jpeg of ${name}`], name, { type: "image/jpeg", lastModified: 1 });
+function card(id: string, over: Partial<FileEntry> = {}): FileEntry {
+  return {
+    id, file: photo(`${id}.jpg`), previewUrl: `blob:${id}`, type: "inward", status: "pending", extracted: null,
+    matchedBusiness: null, businessOverrideId: "", errorMsg: "", onFile: "", preview: "", typeConfirmed: false,
+    creating: false, createdInvoiceId: null, expanded: false, keyIndex: null, keyTotal: null, interFirm: false,
+    interFirmBuyer: null, firmMatch: {}, ...over,
+  };
+}
+/** A card as an earlier visit left it on the device. */
+function leftOnDevice(id: string, owner: string, order: number, over: Partial<FileEntry> = {}) {
+  const { file, preview, previewUrl: _url, creating: _creating, ...state } = card(id, over);
+  device.cards.set(id, { ...state, owner, order, savedAt: "2026-11-07T10:00:00.000Z" } as KeptCard);
+  device.photos.set(id, { id, file, preview });
+}
+const add = (reads: KeptReads, ...cards: FileEntry[]) => reads.update((prev) => [...prev, ...cards]);
+const change = (reads: KeptReads, id: string, patch: Partial<FileEntry>) =>
+  reads.update((prev) => prev.map((e) => (e.id === id ? { ...e, ...patch } : e)));
+const ids = (reads: KeptReads) => reads.snapshot().entries.map((e) => e.id);
+async function opened(owner = "7") {
+  const reads = openReads(owner);
+  await reads.settled();
+  return reads;
+}
+/** The page reloaded: nothing held in memory, the device as it was. */
+const reload = () => resetKeptReads(device);
+
+describe("the reads kept on this device (A-19)", () => {
+  it("keeps each card with its photo, for the person signed in", async () => {
+    const reads = await opened();
+    const a = card("a");
+    add(reads, a, card("b", { status: "processing" }));
+    await reads.settled();
+    expect([...device.cards.keys()].sort()).toEqual(["a", "b"]);
+    expect(device.cards.get("a")).toMatchObject({ owner: "7", status: "pending" });
+    // A read under way goes with the page: it's read again when the page opens.
+    expect(device.cards.get("b")!.status).toBe("pending");
+    expect(device.photos.get("a")!.file).toBe(a.file);
+    // The photo has a store of its own; the page's URL of it and a create under way aren't kept.
+    for (const key of ["file", "previewUrl", "preview", "creating"]) expect(device.cards.get("a")).not.toHaveProperty(key);
+    expect(reads.snapshot().notKept).toEqual([]);
+    // The read, its edits and a HEIC's JPEG from the server.
+    change(reads, "a", { status: "ready", extracted: READ, preview: "data:image/jpeg;base64,AAAA" });
+    change(reads, "a", { extracted: { ...READ, invoice_number: "J-29" } });
+    await reads.settled();
+    expect(device.cards.get("a")).toMatchObject({ status: "ready", extracted: { invoice_number: "J-29" } });
+    expect(device.photos.get("a")!.preview).toBe("data:image/jpeg;base64,AAAA");
+  });
+
+  it("gives back only the person's own cards, deleting another's", async () => {
+    leftOnDevice("asha-1", "7", 1, { status: "ready", extracted: READ });
+    leftOnDevice("ravi-1", "9", 2, { status: "ready", extracted: READ, preview: "data:image/jpeg;base64,BBBB" });
+    device.photos.set("orphan", { id: "orphan", file: photo("orphan.jpg"), preview: "" });
+    localStorage.setItem("gst_last_user", "9");
+    const reads = await opened("9");
+    expect(ids(reads)).toEqual(["ravi-1"]);
+    expect([[...device.cards.keys()], [...device.photos.keys()]]).toEqual([["ravi-1"], ["ravi-1"]]);
+    // As it was left, its photo with a URL of its own again.
+    const [ravi] = reads.snapshot().entries;
+    expect(ravi).toMatchObject({ status: "ready", extracted: READ, preview: "data:image/jpeg;base64,BBBB", creating: false });
+    expect([ravi.file.name, ravi.previewUrl]).toEqual(["ravi-1.jpg", "blob:photo-1"]);
+  });
+
+  it("gives back no card whose photo is gone, and the others all the same", async () => {
+    leftOnDevice("whole", "7", 1);
+    leftOnDevice("no-photo", "7", 2);
+    device.photos.delete("no-photo");
+    const reads = await opened();
+    expect(ids(reads)).toEqual(["whole"]);
+    expect([...device.cards.keys()]).toEqual(["whole"]);
+  });
+
+  it("writes nothing once someone else has signed in, or no one is", async () => {
+    const reads = await opened("7");
+    // Ravi signed in from another tab: this tab is on its way to the login page.
+    localStorage.setItem("gst_last_user", "9");
+    add(reads, card("a"));
+    await reads.settled();
+    // Signed out.
+    localStorage.removeItem("gst_last_user");
+    add(reads, card("b"));
+    await reads.settled();
+    expect([device.cards.size, device.photos.size]).toEqual([0, 0]);
+    expect(reads.snapshot().notKept).toEqual(["a", "b"]);
+    // No one signed in when the page opened: nothing kept, nothing held.
+    const nobody = openReads(null);
+    add(nobody, card("c"));
+    await nobody.settled();
+    expect(device.cards.size).toBe(0);
+    expect(openReads(null).snapshot().entries).toEqual([]);
+  });
+
+  it("a card whose photo can't be written isn't kept, card and photo alike, and is named as not kept", async () => {
+    const reads = await opened();
+    device.fail.add = true;
+    add(reads, card("a"));
+    await reads.settled();
+    // Nor is its read written without its photo: such a card couldn't be created after a reload.
+    change(reads, "a", { status: "ready", extracted: READ });
+    await reads.settled();
+    expect([device.cards.size, device.photos.size]).toEqual([0, 0]);
+    expect(reads.snapshot().notKept).toEqual(["a"]);
+    // Room again (another bill created): its next change keeps it, photo and all.
+    device.fail.add = false;
+    change(reads, "a", { expanded: true });
+    await reads.settled();
+    expect(device.cards.get("a")).toMatchObject({ status: "ready", expanded: true });
+    expect(device.photos.has("a")).toBe(true);
+    expect(reads.snapshot().notKept).toEqual([]);
+  });
+
+  it("an edit that can't be written leaves the last kept copy and names the card", async () => {
+    const reads = await opened();
+    add(reads, card("a", { status: "ready", extracted: READ }));
+    await reads.settled();
+    device.fail.putCard = true;
+    change(reads, "a", { extracted: { ...READ, invoice_number: "J-29" } });
+    await reads.settled();
+    expect(device.cards.get("a")!.extracted!.invoice_number).toBe("J-28");
+    expect(reads.snapshot().notKept).toEqual(["a"]);
+    device.fail.putCard = false;
+    change(reads, "a", { extracted: { ...READ, invoice_number: "J-30" } });
+    await reads.settled();
+    expect(device.cards.get("a")!.extracted!.invoice_number).toBe("J-30");
+    expect(reads.snapshot().notKept).toEqual([]);
+  });
+
+  it("a card not kept is written again once a bill removed or created makes room", async () => {
+    const reads = await opened();
+    add(reads, card("a", { status: "ready", extracted: READ }), card("b", { status: "ready", extracted: READ }),
+      card("c", { status: "ready", extracted: READ }));
+    await reads.settled();
+    device.fail.putCard = true;
+    change(reads, "a", { extracted: { ...READ, invoice_number: "J-29" } });
+    await reads.settled();
+    expect(reads.snapshot().notKept).toEqual(["a"]);
+    // b removed: a's edit goes in, with no change of its own.
+    device.fail.putCard = false;
+    reads.update((prev) => prev.filter((e) => e.id !== "b"));
+    await reads.settled();
+    expect(device.cards.get("a")!.extracted!.invoice_number).toBe("J-29");
+    expect(reads.snapshot().notKept).toEqual([]);
+    // Full again, then c created.
+    device.fail.putCard = true;
+    change(reads, "a", { extracted: { ...READ, invoice_number: "J-30" } });
+    await reads.settled();
+    device.fail.putCard = false;
+    change(reads, "c", { status: "created", createdInvoiceId: 77 });
+    await reads.settled();
+    expect(device.cards.get("a")!.extracted!.invoice_number).toBe("J-30");
+    expect(reads.snapshot().notKept).toEqual([]);
+  });
+
+  it("blocked: nothing kept, every card named as not kept", async () => {
+    resetKeptReads(null);
+    const reads = openReads("7");
+    expect(reads.snapshot().loaded).toBe(true);
+    add(reads, card("a"), card("b"));
+    // At once: there is nothing to wait for.
+    expect(reads.snapshot().notKept).toEqual(["a", "b"]);
+    // Held while the app is open all the same: the page opened again has them.
+    reads.close();
+    expect(ids(openReads("7"))).toEqual(["a", "b"]);
+  });
+
+  it("a card created or removed is dropped", async () => {
+    const reads = await opened();
+    add(reads, card("a", { status: "ready", extracted: READ }), card("b", { status: "ready", extracted: READ }),
+      card("c", { status: "ready", extracted: READ }), card("d", { status: "processing" }));
+    await reads.settled();
+    change(reads, "a", { status: "created", createdInvoiceId: 77 });
+    // Found on file by its Create (A-33): nothing left to keep either.
+    change(reads, "b", { status: "duplicate", createdInvoiceId: 454 });
+    reads.update((prev) => prev.filter((e) => e.id !== "c"));
+    // Found on file as it was read: kept, to be looked at and removed.
+    change(reads, "d", { status: "duplicate", onFile: "Bill 53 of 11-09-2026 is already on file.", createdInvoiceId: 454 });
+    await reads.settled();
+    expect([[...device.cards.keys()], [...device.photos.keys()]]).toEqual([["d"], ["d"]]);
+    expect(reads.snapshot().notKept).toEqual([]);
+  });
+
+  it("comes back in the order the bills were dropped", async () => {
+    const reads = await opened();
+    add(reads, card("c"), card("a"));
+    add(reads, card("b"));
+    await reads.settled();
+    reload();
+    expect(ids(await opened())).toEqual(["c", "a", "b"]);
+  });
+
+  it("a bill dropped while the kept ones load comes after them", async () => {
+    leftOnDevice("kept", "7", 1);
+    const reads = openReads("7");
+    add(reads, card("dropped"));
+    await reads.settled();
+    expect(ids(reads)).toEqual(["kept", "dropped"]);
+    expect([...device.cards.keys()].sort()).toEqual(["dropped", "kept"]);
+  });
+});
+
+describe("the reads held while the app is open (A-19)", () => {
+  it("the page opened again has them at once, and a read that lands meanwhile lands on its card and the device", async () => {
+    const reads = await opened();
+    add(reads, card("a", { status: "processing" }));
+    reads.close();
+    const again = openReads("7");
+    expect([again.snapshot().loaded, again.snapshot().entries[0].status]).toEqual([true, "processing"]);
+    // The read answers after the page was left, through the page's own update: it's gone by then.
+    change(reads, "a", { status: "ready", extracted: READ });
+    await again.settled();
+    expect(again.snapshot().entries[0].status).toBe("ready");
+    expect(device.cards.get("a")!.status).toBe("ready");
+  });
+
+  it("another person opening the page finds none of the last person's bills, held or kept", async () => {
+    const reads = await opened("7");
+    add(reads, card("a", { status: "ready", extracted: READ }));
+    await reads.settled();
+    reads.close();
+    localStorage.setItem("gst_last_user", "9");
+    const ravi = await opened("9");
+    expect(ravi.snapshot().entries).toEqual([]);
+    expect([device.cards.size, device.photos.size]).toEqual([0, 0]);
+  });
+
+  it("the page closing lets a created bill go, as a reload does, and keeps the rest's photos for the next visit", async () => {
+    const reads = await opened();
+    add(reads, card("a", { status: "ready", extracted: READ }), card("b", { status: "ready", extracted: READ }));
+    change(reads, "a", { status: "created", createdInvoiceId: 77 });
+    reads.close();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:a");
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith("blob:b");
+    const again = openReads("7");
+    expect(ids(again)).toEqual(["b"]);
+    expect(again.snapshot().entries[0].previewUrl).toBe("blob:b");
+    // No one signed in, nothing held: every URL is let go, the ones made after the page opened too.
+    const nobody = openReads(null);
+    add(nobody, card("c"));
+    add(nobody, card("d"));
+    nobody.close();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:c");
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:d");
+  });
+});
