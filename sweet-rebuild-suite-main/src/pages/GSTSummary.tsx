@@ -1761,6 +1761,10 @@ export default function GSTSummary() {
               const Cell = ({ v, bold = false }: { v: string; bold?: boolean }) => (
                 <td className={cn("text-right tabular-nums whitespace-nowrap px-3 py-2", bold && "font-semibold")}>{num(v)}</td>
               );
+              // GSTR-3B is net of the year's credit notes (I5): their block shows, when there are any, so the columns add up.
+              const hasNotes = (reconData.quarters as { credit_notes?: Record<string, string> }[]).some((q) =>
+                ["taxable", "igst", "cgst", "sgst"].some((col) => !!Number(q.credit_notes?.[col])));
+              const sections: ("gstr3b" | "b2b" | "b2c" | "credit_notes")[] = ["gstr3b", "b2b", "b2c", ...(hasNotes ? ["credit_notes" as const] : [])];
               return (
                 <>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1819,16 +1823,17 @@ export default function GSTSummary() {
                   )}
 
                   <div className="rounded-xl border border-border/60 bg-card overflow-x-auto">
-                    <table className="w-full min-w-[62rem] text-[12px]">
+                    <table className={cn("w-full text-[12px]", hasNotes ? "min-w-[80rem]" : "min-w-[62rem]")}>
                       <thead>
                         <tr className="text-[11px] font-semibold text-muted-foreground border-b border-border/60">
                           <th className="px-3 py-2 text-left" rowSpan={2}>PERIOD</th>
                           <th className="px-3 py-1.5 text-center border-l border-border/40" colSpan={4}>GSTR-3B</th>
                           <th className="px-3 py-1.5 text-center border-l border-border/40" colSpan={4}><RouterLink className="text-primary hover:underline" to={drill(null, "b2b")}>GSTR-1 B2B ↗</RouterLink></th>
                           <th className="px-3 py-1.5 text-center border-l border-border/40" colSpan={4}><RouterLink className="text-primary hover:underline" to={drill(null, "b2c")}>GSTR-1 B2C ↗</RouterLink></th>
+                          {hasNotes && <th className="px-3 py-1.5 text-center border-l border-border/40" colSpan={4}>Less: credit notes</th>}
                         </tr>
                         <tr className="text-[10px] uppercase tracking-wider text-muted-foreground border-b border-border/40">
-                          {[0, 1, 2].map((b) => (["Taxable", "IGST", "CGST", "SGST"].map((h, k) => (
+                          {sections.map((b) => (["Taxable", "IGST", "CGST", "SGST"].map((h, k) => (
                             <th key={`${b}-${k}`} className={cn("px-3 py-1.5 text-right font-semibold", k === 0 && "border-l border-border/40")}>{h}</th>
                           ))))}
                         </tr>
@@ -1840,7 +1845,7 @@ export default function GSTSummary() {
                               <RouterLink className="text-primary hover:underline" to={drill(idx)} title="Invoices in this quarter">{q.label}</RouterLink>
                               <span className="text-muted-foreground text-[10px] ml-1.5">({q.invoice_count})</span>
                             </td>
-                            {(["gstr3b", "b2b", "b2c"] as const).map((sec) => (
+                            {sections.map((sec) => (
                               ["taxable", "igst", "cgst", "sgst"].map((col, k) => (
                                 <td key={`${sec}-${col}`} className={cn("text-right tabular-nums whitespace-nowrap px-3 py-2", k === 0 && "border-l border-border/40")}>{num(q[sec][col])}</td>
                               ))
@@ -1849,7 +1854,7 @@ export default function GSTSummary() {
                         ))}
                         <tr className="border-t-2 border-primary/40 font-semibold bg-primary/5">
                           <td className="px-3 py-2">TOTAL <span className="text-muted-foreground text-[10px] font-normal">({reconData.total.invoice_count})</span></td>
-                          {(["gstr3b", "b2b", "b2c"] as const).map((sec) => (
+                          {sections.map((sec) => (
                             ["taxable", "igst", "cgst", "sgst"].map((col, k) => (
                               <td key={`t-${sec}-${col}`} className={cn("text-right tabular-nums whitespace-nowrap px-3 py-2", k === 0 && "border-l border-border/40")}>{num(reconData.total[sec][col])}</td>
                             ))
