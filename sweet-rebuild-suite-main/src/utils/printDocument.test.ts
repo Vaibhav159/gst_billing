@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bankDetailRows, documentTitle, partyLabels, declarationText, invoiceQrText, withSignatureForPdf } from "./printDocument";
+import { ALL_COPIES, bankDetailRows, copyMarks, documentTitle, partyLabels, declarationText, invoiceQrText, PRINT_WORDS, withSignatureForPdf } from "./printDocument";
 
 describe("purchase bills are not our tax invoices (audit B5)", () => {
   it("an outward invoice is a TAX INVOICE to a buyer", () => {
@@ -56,5 +56,48 @@ describe("invoiceQrText, the one QR format", () => {
   it("leaves the GSTIN out for a firm without one", () => {
     expect(invoiceQrText(bill, { gst_number: null })).toBe("KGH/2026-27/31||2026-10-12|150652.32");
     expect(invoiceQrText(bill, undefined)).toBe("KGH/2026-27/31||2026-10-12|150652.32");
+  });
+});
+
+// The three new prints, as on the mockup board Prints.dc.html; a bill and a purchase keep their words.
+describe("each kind of print's words", () => {
+  const sale = { type: "OUTWARD" };
+
+  it("titles each kind; a bill is still a sale's TAX INVOICE or a PURCHASE RECORD", () => {
+    expect(documentTitle(sale, "bill")).toBe("TAX INVOICE");
+    expect(documentTitle({ type: "INWARD" }, "bill")).toBe("PURCHASE RECORD");
+    expect(documentTitle(sale, "challan")).toBe("DELIVERY CHALLAN");
+    expect(documentTitle(sale, "credit_note")).toBe("CREDIT NOTE");
+    expect(documentTitle(sale, "practice")).toBe("PRACTICE BILL: NOT A TAX INVOICE");
+  });
+
+  it("numbers and totals each in its own words", () => {
+    expect(Object.values(PRINT_WORDS).map((w) => [w.numberLabel, w.totalLabel])).toEqual([
+      ["Invoice No.", "Total"], ["Challan No.", "Value of goods"], ["Credit Note No.", "Amount credited"], ["Bill No.", "Total (practice)"],
+    ]);
+    expect(PRINT_WORDS.challan.wordsLabel).toBeUndefined();
+  });
+
+  it("marks a challan's copies per CGST Rule 55(2) and a credit note's two", () => {
+    expect(copyMarks(sale, ALL_COPIES, "challan")).toEqual(["ORIGINAL FOR CONSIGNEE", "DUPLICATE FOR TRANSPORTER", "TRIPLICATE FOR CONSIGNER"]);
+    expect(copyMarks(sale, ALL_COPIES, "credit_note")).toEqual(["ORIGINAL FOR RECIPIENT", "DUPLICATE FOR SUPPLIER"]);
+    expect(copyMarks(sale, ["triplicate"], "credit_note")).toEqual(["ORIGINAL FOR RECIPIENT"]);
+  });
+
+  it("prints a practice bill once, under its own mark", () => {
+    expect(copyMarks(sale, ALL_COPIES, "practice")).toEqual(["PRACTICE · NOT FOR A CUSTOMER"]);
+  });
+
+  it("marks a bill's copies as before, and a purchase once, unmarked", () => {
+    expect(copyMarks(sale)).toEqual(["ORIGINAL FOR RECIPIENT"]);
+    expect(copyMarks(sale, ALL_COPIES)).toEqual(["ORIGINAL FOR RECIPIENT", "DUPLICATE FOR TRANSPORTER", "TRIPLICATE FOR SUPPLIER"]);
+    expect(copyMarks({ type: "INWARD" }, ALL_COPIES)).toEqual([""]);
+  });
+
+  it("declares each kind's fixed words over a firm's own declaration, which still wins on a bill", () => {
+    expect(declarationText(sale, "Goods once sold…", "challan")).toMatch(/^A tax invoice will be issued for the pieces kept\./);
+    expect(declarationText(sale, null, "credit_note")).toBe("This credit note reduces the value and tax of the invoice named above for the goods returned.");
+    expect(declarationText(sale, null, "practice")).toBe("Practice only. No GST is charged or collected. This is not a bill.");
+    expect(declarationText(sale, "Goods once sold…", "bill")).toBe("Goods once sold…");
   });
 });

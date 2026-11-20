@@ -1,6 +1,7 @@
 /**
  * Tally-style GST tax invoice PDF: one A4 page per copy asked for, each marked at the top right (CGST Rule 48). A long
- * bill wraps onto more pages, which repeat the mark and the items table's headings.
+ * bill wraps onto more pages, which repeat the mark and the items table's headings. The same page prints a delivery
+ * challan, a credit note or a practice bill (`kind`), in the words printDocument.ts gives each.
  */
 import {
   Document,
@@ -17,7 +18,10 @@ import { amountToWords, paymentModeLabel } from "@/utils/mockData";
 import { isRounding, lineTaxable, round2 } from "@/utils/money";
 import { storedShowsIGST } from "@/utils/taxRules";
 import { STATE_CODES, stateInfo } from "@/utils/taxRules";
-import { bankDetailRows, COPY_MARK, documentTitle, partyLabels, declarationText, isInwardDocument, type InvoiceCopy } from "@/utils/printDocument";
+import {
+  bankDetailRows, copyMarks, documentTitle, partyLabels, declarationText, isInwardDocument, PRINT_WORDS,
+  type InvoiceCopy, type PrintKind, type PrintMeta,
+} from "@/utils/printDocument";
 import rupeeSignFont from "@/assets/fonts/rupeeSignFont";
 import { withoutEmojiDeep } from "@/utils/pdfText";
 
@@ -89,8 +93,14 @@ const s = StyleSheet.create({
   // ── Title ──
   // In the page's top margin, so it takes no line from the bill.
   copyMark: { position: "absolute", top: 3, right: 20, fontSize: 7.5, fontFamily: "Times-Italic" },
+  // A practice bill's mark across the middle of every page, under the ink: it is drawn first.
+  watermark: {
+    position: "absolute", top: 360, left: 0, right: 0, textAlign: "center",
+    fontSize: 100, fontFamily: "Times-Bold", letterSpacing: 4, color: "#e3e3e3", transform: "rotate(-35deg)",
+  },
   titleRow: { flexDirection: "row", borderBottom: B, minHeight: 22 },
   titleText: { fontSize: 12, fontFamily: "Times-Bold", textAlign: "center", flex: 1, paddingVertical: 4 },
+  subtitle: { fontSize: 7.5, fontFamily: "Times-Roman" },
   eInvoiceBox: { borderLeft: B, width: 80, alignItems: "center", justifyContent: "center", padding: 4 },
 
   // ── IRN ──
@@ -150,6 +160,7 @@ const s = StyleSheet.create({
   bankLabel: { width: 62 },
   footerRow: { flexDirection: "row", borderBottom: B },
   declaration: { flex: 1, padding: 5, borderRight: B, fontSize: 7.5 },
+  receipt: { width: 150, padding: 5, borderRight: B, fontSize: 7, justifyContent: "space-between" },
   signatory: { width: 180, padding: 5, textAlign: "right" },
   jurisdiction: { textAlign: "center", fontSize: 7.5, paddingVertical: 3, borderBottom: B },
   computerGen: { textAlign: "center", fontSize: 7, color: "#666", paddingVertical: 3 },
@@ -162,8 +173,11 @@ interface TallyInvoicePDFProps {
   business: Business;
   customer: Customer;
   qrDataUrl?: string;
-  /** The copies to print, a page each. A purchase record ignores it and prints once, unmarked. */
+  /** The copies to print, a page each. A purchase record ignores it and prints once, unmarked; so does a practice bill, under its own mark. */
   copies?: InvoiceCopy[];
+  /** "bill" (the default) is a sale or a purchase, as `invoice.type` says. */
+  kind?: PrintKind;
+  meta?: PrintMeta;
 }
 
 interface HSNSummary {
@@ -204,11 +218,15 @@ function buildHSNSummary(invoice: Invoice): HSNSummary[] {
 
 // ── Shared Sub-Components ──────────────────────────────
 
-function InfoBlock({ invoice, business, customer, bizState, custState, shipState, place }: {
+function InfoBlock({ invoice, business, customer, bizState, custState, shipState, place, kind, meta }: {
   invoice: Invoice; business: Business; customer: Customer;
   bizState: { name: string; code: string }; custState: { name: string; code: string }; shipState: { name: string; code: string };
-  place: { name: string; code: string };
+  place: { name: string; code: string }; kind: PrintKind; meta?: PrintMeta;
 }) {
+  // A challan's one party is the consignee: goods on approval have no buyer yet.
+  const challan = kind === "challan";
+  const placeLine = <Text>Place of Supply : {place.name || "-"}{place.code ? ` (${place.code})` : ""}</Text>;
+  const against = [meta?.againstNumber, meta?.againstDate && `dated ${formatDate(meta.againstDate)}`].filter(Boolean).join(" ");
   return (
     <View style={s.infoSection}>
       {/* LEFT: Business + Consignee + Buyer */}
@@ -221,31 +239,34 @@ function InfoBlock({ invoice, business, customer, bizState, custState, shipState
           {bizState.code && <Text>State Name : {bizState.name}, Code : {bizState.code}</Text>}
           {business.email && <Text>E-Mail : {business.email}</Text>}
         </View>
-        <View style={s.shipBlock}>
+        <View style={challan ? s.billBlock : s.shipBlock}>
           <Text style={s.small}>{partyLabels(invoice).shipTo}</Text>
           <Text style={[s.bold, { marginTop: 1 }]}>{invoice.shippingName || customer.name}</Text>
           <Text>{invoice.shippingAddress || customer.address}</Text>
           <Text style={s.bold}>GSTIN/UIN : {invoice.shippingGst || customer.gst_number || "-"}</Text>
           {shipState.code && <Text>State Name : {shipState.name}, Code : {shipState.code}</Text>}
+          {challan && placeLine}
         </View>
-        <View style={s.billBlock}>
-          <Text style={s.small}>{partyLabels(invoice).billTo}</Text>
-          <Text style={[s.bold, { marginTop: 1 }]}>{customer.name}</Text>
-          <Text>{customer.address}</Text>
-          <Text style={s.bold}>GSTIN/UIN : {customer.gst_number || "-"}</Text>
-          {custState.code ? <Text>State Name : {custState.name}, Code : {custState.code}</Text> : null}
-          {/* CGST Rule 46: place of supply and the reverse-charge position are
-              mandatory particulars; neither was printed anywhere before. */}
-          <Text>Place of Supply : {place.name || "-"}{place.code ? ` (${place.code})` : ""}</Text>
-          <Text>Reverse Charge : No</Text>
-        </View>
+        {!challan && (
+          <View style={s.billBlock}>
+            <Text style={s.small}>{partyLabels(invoice).billTo}</Text>
+            <Text style={[s.bold, { marginTop: 1 }]}>{customer.name}</Text>
+            <Text>{customer.address}</Text>
+            <Text style={s.bold}>GSTIN/UIN : {customer.gst_number || "-"}</Text>
+            {custState.code ? <Text>State Name : {custState.name}, Code : {custState.code}</Text> : null}
+            {/* CGST Rule 46: place of supply and the reverse-charge position are
+                mandatory particulars; neither was printed anywhere before. */}
+            {placeLine}
+            <Text>Reverse Charge : No</Text>
+          </View>
+        )}
       </View>
 
       {/* RIGHT: 7 metadata rows */}
       <View style={s.infoRight}>
         <View style={s.metaRow}>
           <View style={s.metaCellLeft}>
-            <Text style={s.metaLabel}>Invoice No.</Text>
+            <Text style={s.metaLabel}>{PRINT_WORDS[kind].numberLabel}</Text>
             <Text style={s.metaValue}>{invoice.invoiceNumber}</Text>
           </View>
           <View style={s.metaCellRight}>
@@ -253,26 +274,46 @@ function InfoBlock({ invoice, business, customer, bizState, custState, shipState
             <Text style={s.metaValue}>{formatDate(invoice.invoice_date)}</Text>
           </View>
         </View>
-        <View style={s.metaRow}>
-          <View style={s.metaCellLeft}>
-            <Text style={s.metaLabel}>Delivery Note</Text>
-            <Text>{invoice.deliveryNote || ""}</Text>
-          </View>
-          <View style={s.metaCellRight}>
-            <Text style={s.metaLabel}>Mode/Terms of Payment</Text>
-            <Text>{paymentModeLabel(invoice.paymentMode)}</Text>
-          </View>
-        </View>
-        <View style={s.metaRow}>
-          <View style={s.metaCellLeft}>
-            <Text style={s.metaLabel}>Reference No. & Date.</Text>
-            <Text>{invoice.referenceNo || ""}</Text>
-          </View>
-          <View style={s.metaCellRight}>
-            <Text style={s.metaLabel}>Other References</Text>
-            <Text>{invoice.referenceDate || ""}</Text>
-          </View>
-        </View>
+        {/* CGST Rule 53(1A): a credit note names the invoice it reduces, in place of the delivery and payment rows. */}
+        {kind === "credit_note" ? (
+          <>
+            <View style={s.metaRow}>
+              <View style={s.metaCellFull}>
+                <Text style={s.metaLabel}>Against Tax Invoice</Text>
+                <Text style={s.metaValue}>{against}</Text>
+              </View>
+            </View>
+            <View style={s.metaRow}>
+              <View style={s.metaCellFull}>
+                <Text style={s.metaLabel}>Reason</Text>
+                <Text style={s.metaValue}>{meta?.reason || ""}</Text>
+              </View>
+            </View>
+          </>
+        ) : (
+          <>
+            <View style={s.metaRow}>
+              <View style={s.metaCellLeft}>
+                <Text style={s.metaLabel}>Delivery Note</Text>
+                <Text>{invoice.deliveryNote || ""}</Text>
+              </View>
+              <View style={s.metaCellRight}>
+                <Text style={s.metaLabel}>Mode/Terms of Payment</Text>
+                <Text>{paymentModeLabel(invoice.paymentMode)}</Text>
+              </View>
+            </View>
+            <View style={s.metaRow}>
+              <View style={s.metaCellLeft}>
+                <Text style={s.metaLabel}>Reference No. & Date.</Text>
+                <Text>{invoice.referenceNo || ""}</Text>
+              </View>
+              <View style={s.metaCellRight}>
+                <Text style={s.metaLabel}>Other References</Text>
+                <Text>{invoice.referenceDate || ""}</Text>
+              </View>
+            </View>
+          </>
+        )}
         <View style={s.metaRow}>
           <View style={s.metaCellLeft}>
             <Text style={s.metaLabel}>Buyer's Order No.</Text>
@@ -296,7 +337,7 @@ function InfoBlock({ invoice, business, customer, bizState, custState, shipState
         <View style={s.metaRow}>
           <View style={s.metaCellLeft}>
             <Text style={s.metaLabel}>Dispatched through</Text>
-            <Text>{invoice.dispatchedThrough || ""}</Text>
+            <Text>{invoice.dispatchedThrough || meta?.note || ""}</Text>
           </View>
           <View style={s.metaCellRight}>
             <Text style={s.metaLabel}>Destination</Text>
@@ -333,8 +374,10 @@ function TableHeader() {
 // ── Main Component ──────────────────────────────────────
 
 export default function TallyInvoicePDF(props: TallyInvoicePDFProps) {
-  // The Times fonts have no emoji: 💍 printed as "=•" (W-4). Left out of every name, address and note printed here.
-  const { invoice, business, customer, qrDataUrl, copies } = withoutEmojiDeep(props);
+  // The Times fonts have no emoji: 💍 printed as "=•" (W-4). Left out of every name, address and note printed here, a
+  // challan's, a credit note's and a practice bill's too.
+  const { invoice, business, customer, qrDataUrl: qr, copies, kind = "bill", meta } = withoutEmojiDeep(props);
+  const words = PRINT_WORDS[kind];
   const hsnSummary = buildHSNSummary(invoice);
   const totalHSNTax = hsnSummary.reduce((a, h) => a + h.totalTax, 0);
   const totalHSNTaxable = hsnSummary.reduce((a, h) => a + h.taxableValue, 0);
@@ -352,22 +395,27 @@ export default function TallyInvoicePDF(props: TallyInvoicePDFProps) {
   const singleUnit = units.length === 1 ? units[0] : null;
   const totalQty = invoice.items.reduce((a, i) => a + i.qty, 0);
 
-  const infoProps = { invoice, business, customer, bizState, custState, shipState, place };
-  // A purchase record is the supplier's invoice: not ours to mark as a copy, or to print our bank on.
-  const inward = isInwardDocument(invoice);
-  const pages: Array<InvoiceCopy | null> = inward ? [null] : copies?.length ? copies : ["original"];
-  const bank = inward ? [] : bankDetailRows(business);
+  const infoProps = { invoice, business, customer, bizState, custState, shipState, place, kind, meta };
+  // A purchase record is the supplier's invoice: not ours to mark as a copy, or to print our bank on. A challan,
+  // a credit note and a practice bill ask for no payment: no bank, no QR to pay or check against.
+  const pages = copyMarks(invoice, copies, kind);
+  const bank = isInwardDocument(invoice) || kind !== "bill" ? [] : bankDetailRows(business);
+  const qrDataUrl = kind === "bill" ? qr : undefined;
 
   return (
-    <Document title={`Invoice ${invoice.invoiceNumber}`} author={business.name}>
+    <Document title={`${words.name} ${invoice.invoiceNumber}`} author={business.name}>
       {/* ════════════════════ A PAGE PER COPY ════════════════════ */}
-      {pages.map((copy, n) => (
-      <Page key={`${n}-${copy}`} size="A4" style={s.page}>
-        {copy && <Text fixed style={s.copyMark}>({COPY_MARK[copy]})</Text>}
+      {pages.map((mark, n) => (
+      <Page key={`${n}-${mark}`} size="A4" style={s.page}>
+        {words.watermark && <Text fixed style={s.watermark}>{words.watermark}</Text>}
+        {mark ? <Text fixed style={s.copyMark}>({mark})</Text> : null}
         <View style={s.outer}>
           {/* TITLE */}
           <View style={s.titleRow}>
-            <Text style={s.titleText}>{documentTitle(invoice)}</Text>
+            <Text style={s.titleText}>
+              {documentTitle(invoice, kind)}
+              {words.subtitle && <Text style={s.subtitle}>{"\n"}{words.subtitle}</Text>}
+            </Text>
             {(qrDataUrl || invoice.irn) && (
               <View style={s.eInvoiceBox}>
                 {invoice.irn && <Text style={{ fontSize: 8, fontFamily: "Times-Bold" }}>e-Invoice</Text>}
@@ -490,7 +538,7 @@ export default function TallyInvoicePDF(props: TallyInvoicePDFProps) {
           {/* TOTAL ROW */}
           <View style={s.totalRow} wrap={false}>
             <Text style={s.colSl}></Text>
-            <Text style={[s.colDesc, s.bold, { textAlign: "right" }]}>Total</Text>
+            <Text style={[s.colDesc, s.bold, { textAlign: "right" }]}>{words.totalLabel}</Text>
             <Text style={s.colHSN}></Text>
             <Text style={[s.colQty, s.bold]}>
               {singleUnit ? `${formatQty(totalQty)} ${singleUnit}` : ""}
@@ -502,16 +550,18 @@ export default function TallyInvoicePDF(props: TallyInvoicePDFProps) {
             </Text>
           </View>
 
-          {/* AMOUNT CHARGEABLE (in words) */}
-          <View style={s.wordsSection} wrap={false}>
-            <View style={s.wordsRow}>
-              <Text style={s.small}>Amount Chargeable (in words)</Text>
-              <Text style={[s.small, { textAlign: "right" }]}>E. & O.E</Text>
+          {/* AMOUNT CHARGEABLE (in words): a challan charges nothing */}
+          {words.wordsLabel && (
+            <View style={s.wordsSection} wrap={false}>
+              <View style={s.wordsRow}>
+                <Text style={s.small}>{words.wordsLabel}</Text>
+                <Text style={[s.small, { textAlign: "right" }]}>E. & O.E</Text>
+              </View>
+              <Text style={[s.bold, { fontSize: 8, marginTop: 1 }]}>
+                INR {amountToWords(Number(invoice.total) || 0)}
+              </Text>
             </View>
-            <Text style={[s.bold, { fontSize: 8, marginTop: 1 }]}>
-              INR {amountToWords(Number(invoice.total) || 0)}
-            </Text>
-          </View>
+          )}
 
           {/* HSN TAX SUMMARY TABLE — allowed to break across pages; wrap={false}
               on the whole block cannot render a summary taller than a page. */}
@@ -611,9 +661,15 @@ export default function TallyInvoicePDF(props: TallyInvoicePDFProps) {
             <View style={[s.declaration, { fontSize: 6.5 }]}>
               <Text style={[s.bold, { marginBottom: 1 }]}>Declaration</Text>
               <Text>
-                {declarationText(invoice, invoice.declaration)}
+                {declarationText(invoice, invoice.declaration, kind)}
               </Text>
             </View>
+            {words.receipt && (
+              <View style={s.receipt}>
+                <Text>{words.receipt[0]}</Text>
+                <Text style={{ marginTop: 20 }}>{words.receipt[1]}</Text>
+              </View>
+            )}
             <View style={s.signatory}>
               <Text style={[s.bold, { fontSize: 7 }]}>for {business.name}</Text>
               {business.signature_image && String(business.signature_image).startsWith("data:") && (
@@ -630,7 +686,7 @@ export default function TallyInvoicePDF(props: TallyInvoicePDFProps) {
 
           {/* COMPUTER GENERATED */}
           <View style={s.computerGen}>
-            <Text>This is a Computer Generated Invoice</Text>
+            <Text>{words.footer}</Text>
           </View>
         </View>
       </Page>

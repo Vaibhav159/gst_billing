@@ -1,6 +1,7 @@
 import { amountToWords, formatDate, type Business, type Invoice } from "@/utils/mockData";
 import type { Customer } from "@/hooks/useDataStore";
 import { formatRoundOff, lineTaxable, round2, roundOffLabel } from "@/utils/money";
+import { documentTitle, partyLabels, PRINT_WORDS, type PrintKind } from "@/utils/printDocument";
 
 // Amounts to the paisa, as the PDF prints them; a rate keeps a third decimal when it has one (B-10).
 const paise = (n: number) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -14,13 +15,16 @@ const perUnit = (n: number) => Number(n || 0).toLocaleString("en-IN", { minimumF
  * Deliberately paper-styled (white, black ink, hairline table borders) and
  * theme-independent: it previews a DOCUMENT, not app UI. The PDF stays the
  * printable original; this shows the same figures so they can be checked
- * before sharing.
+ * before sharing. Its words are the PDF's, for each kind of print.
  */
-export default function InvoiceHTMLPreview({ invoice, business, customer }: {
+export default function InvoiceHTMLPreview({ invoice, business, customer, kind = "bill" }: {
   invoice: Invoice & Record<string, any>;
   business: Business;
   customer: Customer;
+  kind?: PrintKind;
 }) {
+  const words = PRINT_WORDS[kind];
+  const parties = partyLabels(invoice);
   const items = invoice.items || [];
   const totalTax = items.reduce((s: number, it: any) => s + (it.cgst || 0) + (it.sgst || 0) + (it.igst || 0), 0);
   const hasIgst = items.some((it: any) => (it.igst || 0) > 0);
@@ -31,7 +35,8 @@ export default function InvoiceHTMLPreview({ invoice, business, customer }: {
     <div data-paper className="mx-auto max-w-xl bg-white text-black rounded-lg shadow-md overflow-hidden text-[12px] leading-snug" style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}>
       {/* Header */}
       <div className="border-b-2 border-black p-3 text-center">
-        <p className="text-[10px] uppercase tracking-widest text-neutral-500">Tax Invoice</p>
+        <p className="text-[10px] uppercase tracking-widest text-neutral-500">{documentTitle(invoice, kind)}</p>
+        {words.subtitle && <p className="text-[9px] text-neutral-500">{words.subtitle}</p>}
         <p className="text-[15px] font-bold mt-0.5">{business.name}</p>
         {business.address && <p className="text-[10px] text-neutral-600">{business.address}</p>}
         {business.gst_number && <p className="text-[10px] font-semibold mt-0.5">GSTIN/UIN: {business.gst_number}</p>}
@@ -40,14 +45,15 @@ export default function InvoiceHTMLPreview({ invoice, business, customer }: {
       {/* Meta + buyer */}
       <div className="grid grid-cols-2 border-b border-black">
         <div className="p-2.5 border-r border-black">
-          <p className="text-[9px] uppercase text-neutral-500">Buyer (Bill to)</p>
+          {/* A challan's one party is the consignee. */}
+          <p className="text-[9px] uppercase text-neutral-500">{kind === "challan" ? parties.shipTo : parties.billTo}</p>
           <p className="font-bold">{customer.name}</p>
           {customer.address && <p className="text-[10px] text-neutral-600">{customer.address}</p>}
           <p className="text-[10px] mt-0.5">GSTIN/UIN: {customer.gst_number || "—"}</p>
         </div>
         <div className="p-2.5 grid grid-cols-1 gap-1 content-start">
           <div>
-            <p className="text-[9px] uppercase text-neutral-500">Invoice No.</p>
+            <p className="text-[9px] uppercase text-neutral-500">{words.numberLabel}</p>
             <p className="font-bold">{invoice.invoiceNumber}</p>
           </div>
           <div>
@@ -100,12 +106,14 @@ export default function InvoiceHTMLPreview({ invoice, business, customer }: {
           <div className="flex justify-between text-[11px]"><span className="text-neutral-600">{roundOffLabel(invoice.roundedOff)}</span><span className="tabular-nums">{formatRoundOff(invoice.roundedOff)}</span></div>
         ) : null}
         <div className="flex justify-between font-bold text-[13px] border-t border-black pt-1 mt-1">
-          <span>Total</span>
+          <span>{words.totalLabel}</span>
           <span className="tabular-nums">₹{paise(invoice.total)}</span>
         </div>
-        <p className="text-[10px] text-neutral-600 pt-0.5">
-          Amount Chargeable (in words): <span className="font-semibold text-black">INR {amountToWords(Number(invoice.total) || 0)}</span>
-        </p>
+        {words.wordsLabel && (
+          <p className="text-[10px] text-neutral-600 pt-0.5">
+            {words.wordsLabel}: <span className="font-semibold text-black">INR {amountToWords(Number(invoice.total) || 0)}</span>
+          </p>
+        )}
         <p className="text-[10px] text-neutral-500">Tax Amount: ₹{paise(totalTax)}</p>
       </div>
 

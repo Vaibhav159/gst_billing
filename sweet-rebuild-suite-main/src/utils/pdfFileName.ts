@@ -5,6 +5,8 @@
  * the toast said "3 PDFs downloaded as ZIP", and single downloads of "30.pdf"
  * overwrote each other in the Downloads folder.
  */
+import type { PrintKind } from "@/utils/printDocument";
+
 type Named = { invoiceNumber?: string; invoice_date?: string; businessName?: string };
 type Firm = { name?: string | null; invoice_prefix?: string | null } | null | undefined;
 
@@ -30,12 +32,14 @@ export function fyOf(isoDate?: string): string {
 /**
  * "LODHA-JEWELLERS_2026-27_30.pdf": the firm (its invoice prefix when it has
  * one), the financial year and the number. A number that already carries the
- * prefix and the year ("SGJ/2026-27/108") stands alone.
+ * prefix and the year ("SGJ/2026-27/108") stands alone. A challan's or credit note's number carries its DC/ or CN/;
+ * a practice bill is no firm's and no year's: "PRACTICE-3.pdf".
  */
-export function invoicePdfName(inv: Named, firm?: Firm): string {
+export function invoicePdfName(inv: Named, firm?: Firm, kind?: PrintKind): string {
+  const number = safe(inv.invoiceNumber || "", 60) || "invoice";
+  if (kind === "practice") return `${number}.pdf`;
   const firmPart = safe(firm?.invoice_prefix || firm?.name || inv.businessName || "", 40);
   const fy = fyOf(inv.invoice_date);
-  const number = safe(inv.invoiceNumber || "", 60) || "invoice";
   const saysItAll = !!firmPart && !!fy && number.toUpperCase().startsWith(firmPart.toUpperCase()) && number.includes(fy);
   return `${(saysItAll ? [number] : [firmPart, fy, number].filter(Boolean)).join("_")}.pdf`;
 }
