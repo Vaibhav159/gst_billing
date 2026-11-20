@@ -62,11 +62,17 @@ class HeicPreviewTest(TestCase):
         pillow_heif.register_heif_opener()
         p = AIInvoiceProcessor()
         p.gemini_keys = ["key-0000000000000000000000000001"]
-        for fmt, kind, made in (("HEIF", "image/heic", True), ("JPEG", "image/jpeg", False)):
-            buf = io.BytesIO()
-            Image.new("RGB", (20, 10), "white").save(buf, format=fmt)
-            with self.subTest(kind), mock.patch.object(AIInvoiceProcessor, "_extract_via_gemini",
-                                                       return_value={"line_items": []}):
+        # A HEIF typed so, and a HEIC sent untyped, as Safari and Android often send it, get one; a PDF sent untyped,
+        # as the AI page takes a .pdf with no type, gets none: its own bytes were a "JPEG" preview, up to 14 MB in the
+        # read's JSON (the G5a reviewer's RV-S1, RV-S2; full review of PR 2, R2's triage).
+        pdf = b"%PDF-1.4\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n"
+        for fmt, kind, made in (("HEIF", "image/heic", True), ("JPEG", "image/jpeg", False), ("HEIF", "image/heif", True),
+                                ("HEIF", "application/octet-stream", True), (None, "application/octet-stream", False)):
+            buf = io.BytesIO(pdf)
+            if fmt:
+                Image.new("RGB", (20, 10), "white").save(buf := io.BytesIO(), format=fmt)
+            with self.subTest(kind, fmt=fmt), mock.patch.object(AIInvoiceProcessor, "_extract_via_gemini",
+                                                                return_value={"line_items": []}):
                 result = p.process_invoice_image(SimpleUploadedFile("bill", buf.getvalue(), content_type=kind))
                 self.assertEqual(result.get("_preview", "").startswith("data:image/jpeg;base64,"), made)
 
