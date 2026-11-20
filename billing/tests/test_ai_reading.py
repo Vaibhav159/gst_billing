@@ -68,6 +68,17 @@ class UprightTest(SimpleTestCase):
         out, _ = AIInvoiceProcessor._normalize_image(_photo((40, 20), orientation=6, fmt="HEIF"), "image/heic")
         self.assertEqual(_size(out), (20, 40))
 
+    def test_a_photo_is_turned_in_place_not_copied(self):
+        # exif_transpose copies every image, tagged or not: a 48 MP photo's read peaked 186 MB above its start, 44 MB
+        # turned in place, four reads at a time a page (full review of PR 2, R2-S1).
+        from PIL import ImageOps
+
+        for orientation, size in ((6, (20, 40)), (None, (40, 20))):
+            with self.subTest(orientation=orientation), mock.patch.object(
+                    ImageOps, "exif_transpose", wraps=ImageOps.exif_transpose) as turn:
+                out, _ = AIInvoiceProcessor._normalize_image(_photo((40, 20), orientation=orientation), "image/jpeg")
+                self.assertEqual((turn.call_args.kwargs, _size(out)), ({"in_place": True}, size))
+
     def test_an_untagged_photo_keeps_its_shape(self):
         out, _ = AIInvoiceProcessor._normalize_image(_photo((40, 20)), "image/jpeg")
         self.assertEqual(_size(out), (40, 20))
