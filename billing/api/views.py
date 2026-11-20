@@ -3376,23 +3376,37 @@ class UserManagementView(APIView):
         if problem:
             return Response({"error": problem}, status=400)
 
+        # Written down with the change, one entry each: who did what to whom, never the password (R4, S5).
+        done, old_role, was_active = [], get_user_role(user), user.is_active
         # All or nothing (review of D-24): a failure ending the person's sessions left their new password set.
         with transaction.atomic():
             # Update role
             if new_role and new_role in ("admin", "editor", "viewer"):
                 user.groups.clear()
                 user.groups.add(Group.objects.get(name=new_role))
+                if new_role != old_role:
+                    done.append((f"Changed the role from {old_role} to {new_role}",
+                                 {"role": {"old": old_role, "new": new_role}}))
 
             # Update active status
             if active is not None:
                 user.is_active = active
                 user.save(update_fields=["is_active"])
+                if active != was_active:
+                    done.append(("Activated" if active else "Deactivated", None))
 
             # Update password: it ends every session the person has (D-24, password_sessions); the admin's own is
             # untouched.
             if request.data.get("password"):
                 user.set_password(request.data["password"])
                 user.save(update_fields=["password"])
+                done.append(("Set a new password", None))
+
+            AuditLog.objects.bulk_create([
+                AuditLog(action="updated", entity="user", entity_id=user.pk, entity_name=user.username,
+                         user=request.user, details=details, changes=changes)
+                for details, changes in done
+            ])
 
         return Response({
             "id": user.id,

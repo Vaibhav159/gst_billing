@@ -307,6 +307,41 @@ class FirmAdminFieldsTest(TestCase):
         self.assertEqual(r.status_code, 200, r.data)
 
 
+class UserChangesWrittenDownTest(TestCase):
+    """R4, S5: a password set, a role or a status changed on the users page left no audit entry, so a staff admin could
+    set another admin's password, sign in as them and act under their name with nothing to show it was set."""
+
+    def setUp(self):
+        self.boss = _user("boss", "admin")
+        self.meera = _user("meera", "admin")
+        Group.objects.get_or_create(name="viewer")
+        self.url = reverse("user-management")
+
+    def _patch(self, **data):
+        return _client(self.boss).patch(self.url, {"user_id": self.meera.id, **data}, format="json")
+
+    def test_each_change_is_one_entry_saying_who_did_what_to_whom_and_never_the_password(self):
+        new = "N3w-pass-45678"
+        for change in ({"password": new}, {"role": "viewer"}, {"is_active": False}, {"is_active": True}):
+            self.assertEqual(self._patch(**change).status_code, 200, change)
+        rows = AuditLog.objects.filter(entity="user").order_by("id")
+        self.assertEqual({(r.action, r.entity_id, r.entity_name, r.user_id) for r in rows},
+                         {("updated", self.meera.id, "meera", self.boss.id)})
+        self.assertEqual([r.details for r in rows],
+                         ["Set a new password", "Changed the role from admin to viewer", "Deactivated", "Activated"])
+        self.assertEqual(rows[1].changes, {"role": {"old": "admin", "new": "viewer"}})
+        self.meera.refresh_from_db()
+        written = json.dumps(list(AuditLog.objects.values()), default=str)
+        for secret in (new, self.meera.password):
+            self.assertNotIn(secret, written)
+
+    def test_what_changes_nothing_writes_nothing(self):
+        # The role and status sent as they are, and a password refused.
+        self.assertEqual(self._patch(role="admin", is_active=True).status_code, 200)
+        self.assertEqual(self._patch(password="12345678").status_code, 400)
+        self.assertFalse(AuditLog.objects.filter(entity="user").exists())
+
+
 class AuditLogPostTest(TestCase):
     """D-31: what the browser may write in the audit log, and about what."""
 
