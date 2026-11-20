@@ -10,7 +10,8 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import type { AuditLogEntry } from "@/hooks/useAuditLog";
 
-const { entries } = vi.hoisted(() => ({
+const { entries, asked } = vi.hoisted(() => ({
+  asked: [] as { entity?: string }[],
   entries: [
     { id: "1", action: "printed", entity: "invoice", entityId: "0", entityName: '=HYPERLINK("https://x.example","Open")',
       user: "OWNER", username: "staff_viewer", details: "+cmd", timestamp: "2026-10-25T10:00:00Z", canUndo: false },
@@ -24,11 +25,16 @@ const { entries } = vi.hoisted(() => ({
     { id: "5", action: "unlocked", entity: "period", entityId: "2", entityName: "KIRAN GOLD HOUSE 07/2026",
       user: "rupesh", username: "rupesh", details: "Filed month unlocked for corrections — re-lock after editing.",
       timestamp: "2026-10-24T09:00:00Z", canUndo: false },
+    // As the users page's changes are written (D-03): entity "user", never the password.
+    { id: "6", action: "updated", entity: "user", entityId: "12", entityName: "ravi", user: "rupesh", username: "rupesh",
+      details: "Set a new password", timestamp: "2026-10-23T10:00:00Z", canUndo: false },
   ] as unknown as AuditLogEntry[],
 }));
 vi.mock("@/hooks/useAuditLog", () => ({
-  useAuditLog: () => ({ items: entries, isLoading: false, isLoadingMore: false, hasMore: false, totalCount: 3,
-    loadMore: vi.fn(), undoEntry: vi.fn() }),
+  useAuditLog: (filters: { entity?: string }) => {
+    asked.push(filters);
+    return { items: entries, isLoading: false, isLoadingMore: false, hasMore: false, totalCount: 3, loadMore: vi.fn(), undoEntry: vi.fn() };
+  },
 }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
@@ -100,5 +106,18 @@ describe("the audit log page (review of G7)", () => {
     expect(within(actions).getByRole("option", { name: "Unlocked" })).toHaveValue("unlocked");
     // Nothing writes a duplicated entry either (review of D-30): picking it showed an empty log.
     expect(within(actions).queryByRole("option", { name: "Duplicated" })).toBeNull();
+  });
+
+  // The users page's password, role and status changes are written with entity "user" (D-03, package B): they showed as
+  // "Invoice", and the Type filter couldn't pick them.
+  it("shows a users-page change as a User entry, and filters by them", () => {
+    open();
+    const card = screen.getByText("ravi").closest(".elevated-card")! as HTMLElement;
+    expect(within(card).getByText("User")).toBeInTheDocument();
+    expect(within(card).queryByText("Invoice")).toBeNull();
+    const types = screen.getByDisplayValue("All Types");
+    expect(within(types).getByRole("option", { name: "User" })).toHaveValue("user");
+    fireEvent.change(types, { target: { value: "user" } });
+    expect(asked[asked.length - 1].entity).toBe("user");
   });
 });

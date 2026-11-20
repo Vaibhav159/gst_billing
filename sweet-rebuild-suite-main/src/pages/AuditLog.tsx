@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import {
   History, Search, FileText, Users, Package, Building2,
   Plus, Pencil, Trash2, Printer, Download, Clock,
-  Loader2, ChevronDown, Undo2, Upload, GitMerge, BookOpen, Camera, Lock, LockOpen,
+  Loader2, ChevronDown, Undo2, Upload, GitMerge, BookOpen, Camera, Lock, LockOpen, UserCog,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -19,7 +19,7 @@ import { downloadCSV, toCSV } from "@/utils/csv";
 
 // No "duplicated": nothing writes one (review of D-30).
 type AuditAction = "created" | "updated" | "deleted" | "printed" | "exported" | "imported" | "merged" | "locked" | "unlocked";
-type AuditEntity = "invoice" | "customer" | "product" | "business" | "itc_ledger" | "inward_capture" | "period";
+type AuditEntity = "invoice" | "customer" | "product" | "business" | "itc_ledger" | "inward_capture" | "period" | "user";
 
 const actionConfig: Record<AuditAction, { label: string; icon: typeof Plus; color: string; bg: string }> = {
   created: { label: "Created", icon: Plus, color: "text-success", bg: "bg-success/12" },
@@ -44,6 +44,9 @@ const entityConfig: Record<AuditEntity, { icon: typeof FileText; label: string }
   inward_capture: { icon: Camera, label: "Phone capture" },
   // The server writes no "settings" entry; the Type filter offered one and no filed month (D-30).
   period: { icon: Lock, label: "Filed month" },
+  // A password set, a role or a status changed on the users page (D-03): they'd show as "Invoice", and the Type filter
+  // couldn't pick them.
+  user: { icon: UserCog, label: "User" },
 };
 
 function getEntityLink(entity: AuditEntity, entityId: string): string | null {
