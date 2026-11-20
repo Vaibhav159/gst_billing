@@ -221,7 +221,14 @@ export default function ImportPreview() {
               </tr>
             </thead>
             <tbody>
-              {allInvoices.map((inv, idx) => (
+              {allInvoices.map((inv, idx) => {
+                // A bill of more lines is "N lines", each line in the title, and every rate it has: the first line's
+                // commodity, rate and GST showed with every line's weight added, 10 g of gold and 100 g of silver as
+                // 110.000 (A-38's twin, as the review shows them).
+                const many = inv.items.length > 1;
+                const lines = inv.items.map(i => `${i.productName}: ${i.qty} ${i.unit || "gms"} @ ₹${fmt(i.rate)}`).join("\n");
+                const rates = Array.from(new Set(inv.items.map(i => i.gstRate))).filter((r): r is number => typeof r === "number");
+                return (
                 <tr key={idx} className="border-t border-border/20 hover:bg-secondary/10 transition-colors">
                   <td className="px-3 py-2 text-muted-foreground">{idx + 1}</td>
                   <td className="px-3 py-2 font-medium">{inv.invoiceNumber}</td>
@@ -232,17 +239,20 @@ export default function ImportPreview() {
                       {inv.type}
                     </span>
                   </td>
-                  <td className="px-3 py-2 text-muted-foreground">{inv.items[0]?.productName || "-"}</td>
-                  <td className="px-3 py-2 text-right font-mono">{inv.items.reduce((s, i) => s + i.qty, 0).toFixed(3)}</td>
-                  <td className="px-3 py-2 text-right font-mono">{inv.items[0]?.rate?.toFixed(2) || "-"}</td>
-                  <td className="px-3 py-2 text-center font-mono text-muted-foreground">{(inv.items[0]?.gstRate ?? 0)}%</td>
+                  <td className="px-3 py-2 text-muted-foreground">
+                    {many ? <span title={lines}>{inv.items.length} lines</span> : inv.items[0]?.productName || "-"}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono">{many ? "-" : (inv.items[0]?.qty ?? 0).toFixed(3)}</td>
+                  <td className="px-3 py-2 text-right font-mono">{many ? "-" : inv.items[0]?.rate?.toFixed(2) || "-"}</td>
+                  <td className="px-3 py-2 text-center font-mono text-muted-foreground">{rates.length ? rates.map(r => `${r}%`).join("/") : "-"}</td>
                   <td className="px-3 py-2 text-right font-mono">{fmt(inv.subtotal)}</td>
                   <td className="px-3 py-2 text-right font-mono">{fmt(inv.totalCGST)}</td>
                   <td className="px-3 py-2 text-right font-mono">{fmt(inv.totalSGST)}</td>
                   <td className="px-3 py-2 text-right font-mono">{fmt(inv.totalIGST)}</td>
                   <td className="px-3 py-2 text-right font-mono font-semibold">{fmt(inv.total)}</td>
                 </tr>
-              ))}
+                );
+              })}
               {allInvoices.length === 0 && (
                 <tr><td colSpan={14} className="px-3 py-6 text-center text-muted-foreground">
                   {unlisted ? "The server didn't say which bills went in, so they can't be listed or totalled here: the Invoices list has them."
