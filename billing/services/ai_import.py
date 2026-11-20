@@ -16,7 +16,7 @@ from rest_framework import status
 from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 
-from billing.api.inward_bills_service import find_duplicate, fy_start, gstin_conflict
+from billing.api.inward_bills_service import find_duplicate, fy_start, gstin_conflict, lock_firms
 from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD, normalize_payment_mode
 from billing.gstin import validate as gstin_valid
 from billing.models import AuditLog, Business, Customer, Invoice, LineItem
@@ -234,10 +234,13 @@ def create_from_ai(request):
         inter_firm = str(request.data.get("inter_firm", "")).lower() in ("true", "1")
         inter_firm_buyer_id = request.data.get("inter_firm_buyer_business_id") or None
 
+        # Locked for this create: two at once of one purchase both passed the
+        # duplicate check and booked it twice, its credit twice (A-14). The
+        # inter-firm buyer too, whose purchase the mirror books, together and
+        # by id, as every purchase door takes them (full review of PR 2, R1-I4).
+        lock_firms([business_id, inter_firm_buyer_id if inter_firm else None])
         try:
-            # Locked for this create: two at once of one purchase both passed the
-            # duplicate check and booked it twice, its credit twice (A-14).
-            business = Business.objects.select_for_update().get(id=business_id)
+            business = Business.objects.get(id=business_id)
         except Business.DoesNotExist:
             return Response(
                 {"error": "Business not found"},

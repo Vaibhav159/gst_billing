@@ -17,9 +17,9 @@ from django.utils.text import capfirst
 from rest_framework import status
 from rest_framework.response import Response
 
-from billing.api.inward_bills_service import fy_start, gstin_conflict, inward_number_key, supplier_key
+from billing.api.inward_bills_service import fy_start, gstin_conflict, inward_number_key, lock_firms, supplier_key
 from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD, normalize_payment_mode
-from billing.models import AuditLog, Business, Customer, Invoice, LineItem, Product
+from billing.models import AuditLog, Customer, Invoice, LineItem, Product
 from billing.party import is_same, on_bill
 from billing.period_lock import locked_period_or_none
 from billing.services.line_items import given_unit, known_unit
@@ -312,14 +312,24 @@ def _row_firm(name, gstin, by_gstin, by_name):
 
 
 def run_bulk_import(request):
-    invoices_data = request.data.get("invoices", [])
-    business_id = request.data.get("business_id")
-
-    if not invoices_data:
+    if not request.data.get("invoices", []):
         return Response(
             {"error": "No invoices provided"},
             status=status.HTTP_400_BAD_REQUEST,
         )
+    # One transaction, every firm locked before anything is looked up, as every
+    # purchase door locks its firm: two imports of one sheet at once (Import
+    # pressed again after a slow answer), or one beside Add Inward Bill or AI
+    # import, both found no bill on file, and booked each purchase twice, its
+    # credit twice. The bills on file were read before the transaction opened
+    # (full review of PR 2, R1-I4).
+    with transaction.atomic():
+        return _import_rows(request, lock_firms())
+
+
+def _import_rows(request, all_businesses):
+    invoices_data = request.data.get("invoices", [])
+    business_id = request.data.get("business_id")
 
     created_count = 0
     skipped_count = 0
@@ -332,8 +342,7 @@ def run_bulk_import(request):
 
     # ---------- PHASE 1: bulk lookups (one query each) ----------
 
-    # Pre-fetch all businesses (small table, usually <10 rows)
-    all_businesses = list(Business.objects.all())
+    # Every business, locked by the caller (small table, usually <10 rows)
     biz_by_id = {b.pk: b for b in all_businesses}
     biz_by_gstin = {b.gst_number.strip().lower(): b for b in all_businesses if has_gstin(b.gst_number)}
     biz_by_name = {(b.name or "").lower(): b for b in all_businesses}

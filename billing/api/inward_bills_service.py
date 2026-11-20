@@ -1,7 +1,8 @@
 """Pure, unit-testable helpers for the Inward Bills module.
 
 Kept free of view/serializer concerns so the tax + validation rules can be
-tested in isolation. Only ``find_duplicate`` touches the DB (read-only).
+tested in isolation. Only ``find_duplicate`` (read-only) and ``lock_firms``
+touch the DB.
 """
 
 import re
@@ -160,3 +161,18 @@ def find_duplicate(business, invoice_number, supplier=None, invoice_date=None, e
     if start:
         qs = qs.filter(invoice_date__range=(start, date(start.year + 1, 3, 31)))
     return next((inv for inv in qs.order_by("id") if inward_number_key(inv.invoice_number) == key), None)
+
+
+def lock_firms(ids=None):
+    """Lock firms' rows for a purchase's duplicate check and its write, and return them, by id. Every purchase door
+    takes it, in one order, before it asks find_duplicate: AI import's lock (A-14) stopped only a second AI create, and
+    one purchase saved on Add Inward Bill while AI import created it, or two bulk imports of one sheet, booked it twice,
+    its credit twice (full review of PR 2, R1-I4). ``ids`` None locks every firm (the table is a few rows); a door
+    taking two takes them together, by id, so two such doors can't wait on each other. FOR NO KEY UPDATE: the bill
+    form's saves, which take no lock, don't wait on it. Inside the caller's transaction; SQLite takes no row locks."""
+    from billing.models import Business
+
+    firms = Business.objects.select_for_update(no_key=True).order_by("id")
+    if ids is not None:
+        firms = firms.filter(pk__in=[i for i in ids if i not in (None, "")])
+    return list(firms)

@@ -52,7 +52,7 @@ from decimal import Decimal, InvalidOperation
 import pandas as pd
 from django.db import transaction
 
-from billing.api.inward_bills_service import find_duplicate
+from billing.api.inward_bills_service import find_duplicate, lock_firms
 from billing.cache import invalidate
 from billing.constants import INVOICE_TYPE_INWARD
 from billing.management.commands._repair import log_repair
@@ -603,6 +603,10 @@ def import_file(
 
     try:
       with transaction.atomic():
+        # The firm locked before any duplicate check, as every purchase door
+        # locks it: a bill booked here while Add Inward Bill or AI import saved
+        # it was booked twice, its credit twice (full review of PR 2, R1-I4).
+        lock_firms([business_id])
         repaired = []
         for rows in _bills(preview.parsed_rows):
             row = rows[0]
