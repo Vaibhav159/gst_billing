@@ -61,6 +61,7 @@ from billing.tax_rules import (
     itc_refusal,
     place_from_heads,
     place_unsettled,
+    worked_out_place,
 )
 from billing.utils import (
     AIInvoiceProcessingError,
@@ -1444,8 +1445,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # Left to the buyer's State, an unrelated edit re-filed it IGST.
             if (place is None and (invoice.customer_id, invoice.business_id) == (stored_customer, stored_business)
                     and place_unsettled(invoice)):
-                invoice.place_of_supply = place_from_heads(invoice.business, invoice.party, *(
-                    sum((getattr(li, head) or 0 for li in kept.values()), Decimal("0")) for head in HEADS))
+                # The Centre's 99 is stored as none, the parties deciding (the place-99 ruling, full review of PR 2).
+                invoice.place_of_supply = worked_out_place(place_from_heads(invoice.business, invoice.party, *(
+                    sum((getattr(li, head) or 0 for li in kept.values()), Decimal("0")) for head in HEADS)))
             old_lis_qs._raw_delete(old_lis_qs.db)
 
             # After the in-memory patch above, so a changed customer, business or

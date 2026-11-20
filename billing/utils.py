@@ -31,6 +31,7 @@ from billing.tax_rules import (
     slab_names,
     slab_rate,
     state_name_from_gstin,
+    worked_out_place,
 )
 
 # A 10MB photo takes ~10-20s. Two tries and the pause between them fit inside
@@ -1155,10 +1156,12 @@ Rules:
             "cgst_total": _f(data.get("cgst_total")),
             "sgst_total": _f(data.get("sgst_total")),
             "igst_total": _f(data.get("igst_total")),
-            # As its 2-digit State code, "" when it prints none (review of P2-G2, M5).
-            "place_of_supply": place_code(data.get("place_of_supply")),
-            # As the app keeps them: the GST list's State, a payment mode it knows, else "" (A-30).
-            "customer_state_name": GST_CODE.get(place_code(data.get("customer_state_name")), ""),
+            # As its 2-digit State code, "" when it prints none (review of P2-G2, M5), or the Centre's 99, no place
+            # goods are supplied in (the place-99 ruling, full review of PR 2).
+            "place_of_supply": worked_out_place(place_code(data.get("place_of_supply"))),
+            # As the app keeps them: the GST list's State, never "CENTRE JURISDICTION", a payment mode it knows, else
+            # "" (A-30).
+            "customer_state_name": GST_CODE.get(worked_out_place(place_code(data.get("customer_state_name"))), ""),
             "payment_mode": normalize_payment_mode(data.get("payment_mode")),
         }
 
