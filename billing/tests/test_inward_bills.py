@@ -190,6 +190,43 @@ class InwardBillAPITest(BaseAPITestCase):
                 resp = self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
                 self.assertEqual((resp.data["warnings"]["extraction_failed"], resp.data["reason"]), (True, reason))
 
+    def _read_total(self, total):
+        """The extract of a bill whose total the reader gave as `total` (left out when None)."""
+        fake = {"seller_gst_number": "27AABCR1718E1ZP", "seller_name": "ACME SUPPLIES", "invoice_number": "AC-4",
+                "invoice_date": "2026-05-01", "line_items": []}
+        if total is not None:
+            fake["total_amount"] = total
+        f = SimpleUploadedFile("b.jpg", b"x", content_type="image/jpeg")
+        with patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image", return_value=fake):
+            return self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
+
+    def test_the_extract_gives_the_bills_total_as_read_to_the_paisa(self):
+        # The form's "Total as printed on the bill" is the reader's, as AI import's card is (board 5, I5).
+        resp = self._read_total(216299.6)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(str(resp.data["total_amount"]), "216299.60")
+        # A JSON number, as the reader's other figures are.
+        self.assertEqual(json.loads(resp.content)["total_amount"], 216299.6)
+        self.assertEqual(str(self._read_total(216299.604).data["total_amount"]), "216299.60")
+
+    def test_a_total_not_read_zero_or_not_a_number_is_none(self):
+        for total in (None, 0, 0.0, "", "about two lakh", -10):
+            with self.subTest(total=total):
+                resp = self._read_total(total)
+                self.assertEqual(resp.status_code, 200)
+                self.assertIsNone(resp.data.get("total_amount", "missing"))
+
+    def test_a_failed_read_has_no_total(self):
+        from billing.utils import AIInvoiceProcessingError
+
+        f = SimpleUploadedFile("b.jpg", b"x", content_type="image/jpeg")
+        with patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image",
+                   side_effect=AIInvoiceProcessingError("The bill reader is busy. Try again in a minute.")):
+            resp = self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
+        self.assertTrue(resp.data["warnings"]["extraction_failed"])
+        self.assertIsNone(resp.data.get("total_amount", "missing"))
+        self.assertIsNone(json.loads(resp.content).get("total_amount", "missing"))
+
     def test_create_intra_tax_file_and_supplier(self):
         f = SimpleUploadedFile("b.jpg", b"\xff\xd8\xffdata", content_type="image/jpeg")
         resp = self.client.post(reverse("inward-bill-list"), {

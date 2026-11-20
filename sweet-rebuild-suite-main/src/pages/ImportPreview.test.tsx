@@ -20,7 +20,7 @@ function summary(created: number[], errors: string[] = [], more: object = {}) {
   const result = { created: created.length, skipped: invoices.length - created.length, errors,
                    error_count: errors.length, already_on_file: [], already_on_file_count: 0,
                    created_bills: created.map((row) => ({ row })), ...more };
-  render(<MemoryRouter initialEntries={[{ pathname: "/billing/import/preview", state: { invoices, result } }]}>
+  return render(<MemoryRouter initialEntries={[{ pathname: "/billing/import/preview", state: { invoices, result } }]}>
     <ImportPreview />
   </MemoryRouter>);
 }
@@ -57,6 +57,20 @@ describe("the import's summary (A-24)", () => {
     summary([1], ["Invoice 1 of 2026-05-10: its amount isn't its lines'."], { error_count: 6 });
     expect(screen.getByText("Errors (6)")).toBeInTheDocument();
     expect(screen.getByText("…and 5 more.")).toBeInTheDocument();
+  });
+
+  it("the summary has the page padding the other import pages have (A-43)", () => {
+    // Its content touched the screen's left edge: the review beside it has p-6 lg:p-8.
+    const { container } = summary([0, 1]);
+    expect(container.firstElementChild).toHaveClass("p-6", "lg:p-8");
+  });
+
+  it("on a phone its buttons go under the heading, not past the screen's edge (A-43)", () => {
+    // At 390 px "View Invoices" ran off the screen: the heading, its line and both buttons kept to one row.
+    summary([0, 1]);
+    const row = screen.getByRole("heading", { level: 1 }).parentElement!.parentElement!;
+    expect(row).toContainElement(screen.getByRole("link", { name: /View Invoices/ }));
+    expect(row).toHaveClass("flex-wrap");
   });
 
   it("is a success when every bill went in", () => {

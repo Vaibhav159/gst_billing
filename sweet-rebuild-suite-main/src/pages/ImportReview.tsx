@@ -69,6 +69,17 @@ function StatusChip({ label, count, className }: { label: string; count: number;
 
 const LEDGER_NUM = "px-3 py-1.5 text-right tabular-nums whitespace-nowrap";
 
+/** A bill's rates as its Rate cell shows them: one with its unit, or their range. */
+function Rates({ rates, units }: { rates: number[]; units: string[] }) {
+  const shown = Array.from(new Set(rates)).filter(r => r > 0);
+  if (shown.length === 0) return <span className="text-muted-foreground/50">-</span>;
+  const kinds = Array.from(new Set(units));
+  const suffix = kinds.length === 1 ? `/${kinds[0]}` : "";
+  if (shown.length === 1) return <>{"₹"}{fmt(shown[0])}<span className="text-[9px] opacity-50">{suffix}</span></>;
+  const lo = Math.min(...shown), hi = Math.max(...shown);
+  return <span title={shown.map(r => `₹${fmt(r)}`).join(", ")}>{"₹"}{fmt(lo)}<span className="opacity-50">–</span>{fmt(hi)}</span>;
+}
+
 function SummaryLedgerRow({ label, dotClass, count, sums }: {
   label: string; dotClass: string; count: number;
   sums: { taxable: number; cgst: number; sgst: number; igst: number; total: number };
@@ -218,7 +229,9 @@ export default function ImportReview() {
   const [unticked, setUnticked] = useState<Set<number>>(new Set());
   const [importing, setImporting] = useState(false);
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
-  const [editForm, setEditForm] = useState({ date: "", party: "", gst: "", qty: "", rate: "" });
+  // Every line's quantity and rate: the pencil edited a bill's first line only (A-38).
+  const [editForm, setEditForm] = useState<{ date: string; party: string; gst: string; lines: { qty: string; rate: string }[] }>(
+    { date: "", party: "", gst: "", lines: [] });
   const [newlyCreatedCustomers] = useState<string[]>([]);
   const [bizFilter] = useState(state?.bizFilter || "all");
   // Bumped when a fuzzy suggestion is adopted or a row edited (both mutate
@@ -359,9 +372,11 @@ export default function ImportReview() {
     setEditingIdx(idx);
     setEditForm({
       date: inv.invoice_date, party: inv.customerName, gst: inv.customerGST,
-      qty: String(inv.items[0]?.qty || 0), rate: String(inv.items[0]?.rate || 0),
+      lines: inv.items.map(i => ({ qty: String(i.qty || 0), rate: String(i.rate || 0) })),
     });
   };
+  const setEditLine = (li: number, patch: { qty?: string; rate?: string }) =>
+    setEditForm(p => ({ ...p, lines: p.lines.map((l, i) => (i === li ? { ...l, ...patch } : l)) }));
   const cancelEditing = () => setEditingIdx(null);
   const saveEditing = () => {
     if (editingIdx === null) return;
@@ -371,11 +386,9 @@ export default function ImportReview() {
     inv.customerGST = editForm.gst;
     // Money math lives in utils/importRowEdit.ts, under test. Rebuilding it
     // here by hand is what produced A7: an unchanged save moved the total.
-    // Every field it gives back, as ImportPage takes them: copied one by one, a new one was missed (review of P2-G1, N1).
-    Object.assign(inv, applyRowEdit(inv as unknown as EditableInvoice, {
-      qty: parseFloat(editForm.qty) || 0,
-      rate: parseFloat(editForm.rate) || 0,
-    }));
+    // Every field it gives back: copied one by one, a new one was missed (review of P2-G1, N1).
+    Object.assign(inv, applyRowEdit(inv as unknown as EditableInvoice,
+      editForm.lines.map(l => ({ qty: parseFloat(l.qty) || 0, rate: parseFloat(l.rate) || 0 }))));
     setAdoptTick(t => t + 1);  // a date fixed here is checked again (A-02)
     setEditingIdx(null);
   };
@@ -665,39 +678,35 @@ export default function ImportReview() {
                     </td>
                     <td className="px-3 py-2 text-center">
                       {editingIdx === idx ? (
-                        <div className="flex items-center gap-1">
-                          <input type="number" value={editForm.qty} onChange={e => setEditForm(p => ({ ...p, qty: e.target.value }))} className="w-[55px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
-                          <span className="text-[9px] text-muted-foreground">@</span>
-                          <input type="number" value={editForm.rate} onChange={e => setEditForm(p => ({ ...p, rate: e.target.value }))} className="w-[65px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
+                        // Every line, one under another, each "qty @ rate" (A-38).
+                        <div className="flex flex-col gap-1">
+                          {editForm.lines.map((l, li) => (
+                            <div key={li} className="flex items-center gap-1" title={inv.items[li]?.productName}>
+                              <input type="number" aria-label={`Line ${li + 1} quantity`} value={l.qty} onChange={e => setEditLine(li, { qty: e.target.value })} className="w-[55px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
+                              <span className="text-[9px] text-muted-foreground">@</span>
+                              <input type="number" aria-label={`Line ${li + 1} rate`} value={l.rate} onChange={e => setEditLine(li, { rate: e.target.value })} className="w-[65px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
+                            </div>
+                          ))}
                         </div>
                       ) : (
-                        (() => {
-                          const totalQty = inv.items.reduce((q, i) => q + (i.qty || 0), 0);
-                          const units = Array.from(new Set(inv.items.map(i => i.unit || "gms")));
-                          const qtyLabel = units.length === 1 ? `${fmt(totalQty)} ${units[0]}` : `${inv.items.length} units`;
-                          return (
-                            <span className="whitespace-nowrap" title={inv.items.map(i => `${i.qty} ${i.unit || "gms"} @ ₹${fmt(i.rate)}`).join("\n")}>
-                              {inv.items.length} · <span className="text-muted-foreground">{qtyLabel}</span>
-                            </span>
-                          );
-                        })()
+                        // One line as it is; more, their count, each line's weight and rate in the title: a gold and a silver
+                        // line's grams were added together (A-38).
+                        <span className="whitespace-nowrap" title={inv.items.map(i => `${i.qty} ${i.unit || "gms"} @ ₹${fmt(i.rate)}`).join("\n")}>
+                          {inv.items.length === 1
+                            ? <>1 · <span className="text-muted-foreground">{fmt(inv.items[0].qty || 0)} {inv.items[0].unit || "gms"}</span></>
+                            : <>{inv.items.length} <span className="text-muted-foreground">lines</span></>}
+                        </span>
                       )}
                     </td>
-                    {/* Rate (₹ per unit). In edit mode the value is edited
-                        in the Items cell above (qty @ rate); here we mirror
-                        the live value muted so the column stays populated. */}
+                    {/* Rate (₹ per unit). In edit mode the rates are edited
+                        in the Items cell (qty @ rate); here the rates being
+                        typed are shown, muted, as the cell shows them. */}
                     <td className="px-3 py-2 text-right tabular-nums text-[11px] text-muted-foreground whitespace-nowrap">
                       {editingIdx === idx ? (
-                        <span className="opacity-70">{"₹"}{editForm.rate || 0}</span>
-                      ) : (() => {
-                        const rates = Array.from(new Set(inv.items.map(i => i.rate))).filter(r => r > 0);
-                        if (rates.length === 0) return <span className="text-muted-foreground/50">-</span>;
-                        const units = Array.from(new Set(inv.items.map(i => i.unit || "gms")));
-                        const suffix = units.length === 1 ? `/${units[0]}` : "";
-                        if (rates.length === 1) return <>{"₹"}{fmt(rates[0])}<span className="text-[9px] opacity-50">{suffix}</span></>;
-                        const lo = Math.min(...rates), hi = Math.max(...rates);
-                        return <span title={rates.map(r => `₹${fmt(r)}`).join(", ")}>{"₹"}{fmt(lo)}<span className="opacity-50">–</span>{fmt(hi)}</span>;
-                      })()}
+                        <span className="opacity-70"><Rates rates={editForm.lines.map(l => parseFloat(l.rate) || 0)} units={inv.items.map(i => i.unit || "gms")} /></span>
+                      ) : (
+                        <Rates rates={inv.items.map(i => i.rate)} units={inv.items.map(i => i.unit || "gms")} />
+                      )}
                     </td>
                     <td className="px-3 py-2 text-center text-muted-foreground text-[11px] whitespace-nowrap">
                       {(() => {

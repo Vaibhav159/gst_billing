@@ -64,9 +64,11 @@ export interface ExtractResult {
   invoice_number: string;
   invoice_date: string;
   line_items: ExtractLine[];
+  total_amount?: number | null; // the bill's total as printed, to the paisa; null when not read (board 5, I5)
   tax_type: "igst" | "cgst_sgst";
   warnings: { gstin_mismatch: boolean; duplicate: boolean; extraction_failed: boolean };
   reason?: string; // why a read failed, in plain words (A-29)
+  retry?: boolean; // false when reading it again can't help; none said, it may (review of P2-G4, S-5)
 }
 
 export interface InwardFilters {

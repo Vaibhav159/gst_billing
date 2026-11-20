@@ -244,4 +244,41 @@ test.describe('Inward bill — capture to register', () => {
     expect((await create).status()).toBe(409);
     await expect(page.getByText(/duplicate/i).first()).toBeVisible();
   });
+
+  test('a printed total 40 paise under the lines is stored, its rounding the round-off (board 5, I5)', async ({ page }) => {
+    await page.goto('/billing/inward-bills/add');
+    await page.getByRole('combobox').click();
+    await page.getByRole('option', { name: 'TEST JEWELLERS' }).click();
+    await page.getByRole('button', { name: /Enter details manually/ }).click();
+
+    const field = (label) =>
+      page.locator('label', { hasText: label }).locator('..').locator('input');
+    await field('Supplier name').fill('E2E LOCAL SUPPLIER');
+    await field('Supplier GSTIN').fill(RJ_GSTIN);
+    await field('Invoice #').fill(`${BILL_NO}-P`);
+    await field('Invoice date').fill('2026-08-14');
+    await fillLine(page, { product: 'Silver Payal', hsn: '711311', qty: '100', rate: '95', gst: '3' });
+
+    // ₹9,785.00 from the lines; the supplier printed ₹9,784.60, typed as the bill shows it.
+    await page.getByLabel('Total as printed on the bill').fill('9,784.60');
+    await expect(page.getByText('−₹0.40')).toBeVisible();
+
+    const create = page.waitForResponse(
+      (r) => r.url().endsWith('/api/inward-bills/') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Save inward bill' }).click();
+    const resp = await create;
+    expect(resp.status(), await resp.text()).toBe(201);
+    const bill = await resp.json();
+
+    const headers = await apiToken(page);
+    const detail = await (await page.request.get(`/api/inward-bills/${bill.id}/`, { headers })).json();
+    expect(Number(detail.total_amount)).toBe(9784.6);
+    expect(Number(detail.round_off)).toBe(-0.4);
+    // The lines stay exact: the rounding is the bill's round-off, not a line's.
+    expect(Number(detail.line_items[0].amount)).toBe(9785);
+    // And the bill's page says so.
+    await expect(page.getByText('Round off', { exact: true })).toBeVisible();
+    await expect(page.getByText('−₹0.40')).toBeVisible();
+    await expect(page.getByText('₹9,784.60').first()).toBeVisible();
+  });
 });
