@@ -38,6 +38,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from simple_history.utils import bulk_update_with_history
 
+from billing.api.documents import bill_has_notes, consume_for_bill, move_party_documents
 from billing.cache import invalidate
 from billing.constants import (
     GST_CODE,
@@ -703,6 +704,7 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
             )
             for business in source.businesses.all():
                 target.businesses.add(business)
+            move_party_documents(source, target)
             source_name = source.name
             source_id = source.pk
             source.delete()
@@ -1503,6 +1505,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                     invoice.round_off, invoice.total_amount = bill_total(invoice, new_total)
                     Invoice.objects.filter(pk=invoice.pk).update(total_amount=invoice.total_amount,
                                                                  round_off=invoice.round_off)
+                # The draft it was finished from, the challan pieces it bills.
+                consume_for_bill(request.data, invoice)
 
         except IntegrityError:
             # Two sends of one intent at once: the other booked it, and its key stopped this one (W-1).
@@ -1565,6 +1569,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         assert_period_unlocked(instance.business_id, instance.invoice_date, "delete")
+        bill_has_notes(instance)
         super().perform_destroy(instance)
 
     _LINE_SNAPSHOT_FIELDS = (

@@ -2,6 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .auth import ThrottledTokenBlacklistView, ThrottledTokenObtainPairView, ThrottledTokenRefreshView
+from .documents import BillDraftViewSet, CreditNoteViewSet, DeliveryChallanViewSet
 from .gstin_lookup import GstinLookupView
 from .inward_bills import (
     InwardBillDetailView,
@@ -40,6 +41,9 @@ router.register(r"line-items", LineItemViewSet)
 router.register(r"products", ProductViewSet)
 router.register(r"audit-logs", AuditLogViewSet)
 router.register(r"filed-periods", FiledPeriodViewSet)
+router.register(r"bill-drafts", BillDraftViewSet)
+router.register(r"delivery-challans", DeliveryChallanViewSet)
+router.register(r"credit-notes", CreditNoteViewSet)
 
 urlpatterns = [
     # Explicit paths BEFORE router to avoid router's <pk> catching them
