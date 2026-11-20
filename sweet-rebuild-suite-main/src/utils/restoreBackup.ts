@@ -31,13 +31,14 @@ export interface RestoreReport {
 
 const lower = (v: unknown) => String(v ?? "").trim().toLowerCase();
 
-async function existingNames(api: AxiosInstance, path: string): Promise<Set<string>> {
-  const names = new Set<string>();
+/** The rows on file at `path`, each name (lower-cased) to its id. */
+async function existingNames(api: AxiosInstance, path: string): Promise<Map<string, unknown>> {
+  const names = new Map<string, unknown>();
   let url: string | null = `${path}?page_size=500`;
   while (url) {
     const res: { data: any } = await api.get(url);
     const rows = Array.isArray(res.data) ? res.data : res.data?.results || [];
-    for (const r of rows) names.add(lower(r.name));
+    for (const r of rows) names.set(lower(r.name), r.id);
     url = res.data?.next ? String(res.data.next).replace(/^.*\/api\//, "") : null;
   }
   return names;
@@ -102,7 +103,7 @@ export async function restoreBackup(
     const prefix = String(b.invoice_prefix || "");
     const prefixTaken = /^[A-Za-z0-9-]*$/.test(prefix);
     try {
-      await api.post("businesses/", {
+      const made = await api.post("businesses/", {
         name: b.name, gst_number: b.gst_number || "", address: b.address || "", state_name: b.state_name || "",
         pan_number: b.pan_number || "", mobile_number: b.mobile_number || "", email: b.email || "",
         bank_name: b.bank_name || "", bank_account_number: b.bank_account_number || "",
@@ -114,6 +115,7 @@ export async function restoreBackup(
           opening_credit_sgst: b.opening_credit_sgst ?? "0", opening_credit_igst: b.opening_credit_igst ?? "0",
         } : {}),
       });
+      haveBiz.set(lower(b.name), made?.data?.id);
     } catch (e: any) {
       // A firm the server refuses is left out, the rest still restored, and the report says which firm and why: only
       // an admin adds one (D-16), and a backup's details may predate a check.
@@ -154,12 +156,20 @@ export async function restoreBackup(
 
   onProgress?.("customers");
   const haveCust = await existingNames(api, "customers/");
+  // Each backup firm's id to the firm on file of its name, or the one just restored: posted without its firms, a
+  // customer not yet billed came back in no firm's list (full review of PR 2, R3-M6).
+  const backupFirms = new Map((data.businesses || []).map((b: any) => [String(b?.id), b]));
+  const firmsOf = (c: any) => (Array.isArray(c.businesses) ? c.businesses : [])
+    .map((id: any) => haveBiz.get(lower(backupFirms.get(String(id?.id ?? id))?.name)))
+    .filter((id: unknown) => id !== undefined && id !== null);
   for (const c of data.customers || []) {
     if (!c?.name || haveCust.has(lower(c.name))) continue;
+    const firms = firmsOf(c);
     try {
       await api.post("customers/", {
         name: c.name, gst_number: c.gst_number || "", state_name: c.state_name || "", address: c.address || "",
         mobile_number: c.mobile_number || "", pan_number: c.pan_number || "", email: c.email || "",
+        ...(firms.length ? { businesses: firms } : {}),
       });
     } catch (e) {
       // A customer the server refuses (a State, email or GSTIN saved before today's checks) is left out and said, the
