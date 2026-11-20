@@ -323,13 +323,16 @@ class InwardBillRateTest(BaseAPITestCase):
 
     def test_a_figure_that_isnt_a_number_is_named_and_creates_nothing(self):
         # Typed text like "1,000" or "10.5g" was a 500, where the form's preview read 1 and 10.5 (review of G8).
-        for field, value in (("quantity", "1,000"), ("rate", "10.5g")):
+        # Nor is "NaN" or "Infinity", though Decimal reads them: "Infinity" was a 500, and a NaN stored as NaN on
+        # Postgres. Nothing pinned it (full review of PR 2, R1-M7).
+        for field, value in (("quantity", "1,000"), ("rate", "10.5g"), *((f, v) for f in ("quantity", "rate")
+                                                                          for v in ("NaN", "Infinity", "-Infinity"))):
             with self.subTest(field=field):
                 line = {"product_name": "Cut & Polished Diamonds", "hsn_code": "710239", "quantity": "2",
                         "rate": "500000", "unit": "ct", "gst_tax_rate": "0.0025", field: value}
                 r = self.client.post(reverse("inward-bill-list"), {
                     "business_id": self.business.id, "supplier_name": "GEM HOUSE", "supplier_gstin": "22CCCCC0000C1Z5",
-                    "invoice_number": f"FIG-{field}", "invoice_date": "2026-05-05", "lines": json.dumps([line])})
+                    "invoice_number": f"FIG-{field}-{value}", "invoice_date": "2026-05-05", "lines": json.dumps([line])})
                 self.assertEqual(r.status_code, 400, r.data)
                 self.assertEqual(r.data["error"], f"Line 1's {field} '{value}' isn't a number: "
                                                   "type digits and a decimal point only.")
