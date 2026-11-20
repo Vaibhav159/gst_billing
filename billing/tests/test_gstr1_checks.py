@@ -214,7 +214,8 @@ class PortalIssuesTest(BaseAPITestCase):
         self._sale("", lines=True)  # left out: no number
         meta = self.client.get(reverse("invoice-gstr1-portal-json"),
                                {"business_id": self.business.id, "month": 7, "year": 2026}).data["meta"]
-        self.assertEqual(meta["taxable_by_table"], {"b2b": 10000.0, "b2cl": 150000.0, "b2cs": 10000.0})
+        self.assertEqual(meta["taxable_by_table"], {"b2b": 10000.0, "b2cl": 150000.0, "b2cs": 10000.0,
+                                                 "cdnr": 0, "cdnur": 0})  # no credit notes (C-30)
         self.assertEqual(meta["taxable_total"], 170000.0)
         self.assertEqual(meta["rows"], 3)
 
