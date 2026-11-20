@@ -327,6 +327,23 @@ class PartyGstinTest(BulkImportMoneyCase):
         karigar.refresh_from_db()
         self.assertFalse(karigar.gst_number)
 
+    def test_a_refused_row_makes_no_party(self):
+        # A purchase from a new karigar with no GSTIN at 3% (C1b) and a sale to a new walk-in at 7%: both refused,
+        # both parties were on file after, in no firm's list (full review of PR 2, R1-M1). One used by a row that
+        # goes in stays.
+        rows = [self._row("NP-1", {"productName": "Gold", "hsn": "711319", "gstRate": 3, "qty": 1, "rate": 10000,
+                                   "amount": 10300}, kind="INWARD", customer="NEW KARIGAR"),
+                self._row("NP-2", {"productName": "Gold", "hsn": "711319", "gstRate": 7, "qty": 1, "rate": 10000,
+                                   "amount": 10700}, customer="NEW WALKIN"),
+                self._row("NP-3", {"productName": "Gold", "hsn": "711319", "gstRate": 7, "qty": 1, "rate": 10000,
+                                   "amount": 10700}, customer="NEW BUYER"),
+                self._row("NP-4", self.PURCHASE, customer="NEW BUYER")]
+        data = self._import(*rows)
+        self.assertEqual((data["created"], len(data["errors"])), (1, 3), data)
+        self.assertEqual(list(Customer.objects.filter(name__startswith="NEW ").values_list("name", flat=True)),
+                         ["NEW BUYER"])
+        self.assertEqual(list(Customer.objects.get(name="NEW BUYER").businesses.all()), [self.biz])
+
     def test_a_party_on_file_under_another_gstin_refuses_the_row(self):
         for kind, who in (("INWARD", "supplier"), ("OUTWARD", "buyer")):
             with self.subTest(kind=kind):
