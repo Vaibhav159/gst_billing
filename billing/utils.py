@@ -497,6 +497,9 @@ _PDF_TOO_BIG = "This PDF is too big to read: upload a smaller scan, or a photo o
 _TIMED_OUT = "The bill reader didn't answer in time. Try again in a minute."
 _BUSY = "The bill reader is busy. Try again in a minute."
 _COULDNT_READ = "The bill couldn't be read. Try again, or fill it in by hand."
+# The photos the doors take, as Pillow names them (a JPEG with more than one picture opens as MPO through JPEG's);
+# HEIF is pillow-heif's, for HEIC (R2-S2).
+_DECODERS = ("JPEG", "PNG", "WEBP", "HEIF")
 # A request no key can read (400 INVALID_ARGUMENT): the same file again fails again, so no "Try again" (the
 # controller's answer to P2-G4's fix round, concern 3).
 _BAD_FILE = "The bill couldn't be read from this file. Try another photo or a PDF, or fill it in by hand."
@@ -1055,7 +1058,16 @@ Rules:
         from PIL import Image, ImageOps  # lazy import — only loaded on AI path
 
         try:
-            img = Image.open(io.BytesIO(image_bytes))
+            # Only as a kind the doors take, whatever its type says: an untyped
+            # upload, allowed for a HEIC, reached every Pillow decoder (full
+            # review of PR 2, R2-S2).
+            img = Image.open(io.BytesIO(image_bytes), formats=_DECODERS)
+            # Past Pillow's decompression-bomb line, refused before it is
+            # decoded: Pillow only warns up to twice it, and a 0.05 MB PNG of
+            # 13000 x 13000 took about 646 MB to read (R2-S2). Past twice it,
+            # Image.open refuses it itself.
+            if Image.MAX_IMAGE_PIXELS and img.width * img.height > Image.MAX_IMAGE_PIXELS:
+                raise ValueError(f"{img.width} x {img.height} pixels is past the decompression-bomb line")
             # HEIC + some RAW formats need explicit load() to materialize
             # before the BytesIO is closed.
             img.load()

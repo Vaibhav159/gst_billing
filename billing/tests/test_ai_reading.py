@@ -120,6 +120,32 @@ class FileTypesTest(TestCase):
                                           format="multipart")
         self.assertEqual((r.status_code, r.data["warnings"]["extraction_failed"]), (200, False))
 
+    UNOPENABLE = "This file couldn't be opened. Upload a photo (JPEG, PNG, HEIC, WebP) or a PDF."
+
+    def test_a_picture_past_the_bomb_line_is_refused_before_it_is_decoded(self):
+        # Pillow only warns between its limit and twice it: a 13000 x 13000 PNG of 0.05 MB passed and took about 646 MB
+        # to read (full review of PR 2, R2-S2). Here the limit is 1,000 pixels: 1,200 is in the warning band, 2,400 past.
+        from PIL import Image, ImageFile
+
+        for size in ((40, 30), (60, 40)):
+            picture = _photo(size, fmt="PNG")
+            with self.subTest(size=size), mock.patch.object(Image, "MAX_IMAGE_PIXELS", 1000), \
+                    mock.patch.object(ImageFile.ImageFile, "load", autospec=True,
+                                      side_effect=ImageFile.ImageFile.load) as decode:
+                with self.assertRaisesMessage(AIInvoiceProcessingError, self.UNOPENABLE):
+                    AIInvoiceProcessor._normalize_image(picture, "image/png")
+                self.assertFalse(decode.called)
+
+    def test_an_upload_opens_only_as_a_kind_the_doors_take(self):
+        # An untyped upload (application/octet-stream, allowed for a HEIC) reached every Pillow decoder (R2-S2).
+        for fmt in ("GIF", "BMP", "TIFF"):
+            with self.subTest(fmt), self.assertRaisesMessage(AIInvoiceProcessingError, self.UNOPENABLE):
+                AIInvoiceProcessor._normalize_image(_photo(fmt=fmt), "application/octet-stream")
+        for fmt in ("JPEG", "PNG"):
+            with self.subTest(fmt):
+                self.assertEqual(AIInvoiceProcessor._normalize_image(_photo(fmt=fmt), "application/octet-stream")[1],
+                                 "image/jpeg")
+
     def test_a_file_that_wont_open_is_said_in_words(self):
         with self.assertRaisesMessage(AIInvoiceProcessingError,
                                       "This file couldn't be opened. Upload a photo (JPEG, PNG, HEIC, WebP) or a PDF."):
