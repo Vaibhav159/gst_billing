@@ -138,4 +138,10 @@ describe("Quick Add's e-mail (D-28, review of G6, M-5)", () => {
     await waitFor(() => expect(createCustomer).toHaveBeenCalledWith(expect.objectContaining({ email: "asha@kirangold.in" })));
     expect(screen.queryByText("Enter valid email")).toBeNull();
   });
+
+  // As the customer and firm forms' boxes: without it the box passed every test (review of D-28, S2).
+  it("takes at most 255 characters, as the server stores", () => {
+    render(<QuickCustomerModal open onClose={() => {}} businessIds={["1"]} onCreated={() => {}} />);
+    expect(screen.getByPlaceholderText("email@example.com")).toHaveAttribute("maxlength", "255");
+  });
 });
