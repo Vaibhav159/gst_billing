@@ -5,6 +5,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import InvoiceList from "./InvoiceList";
 import Reports from "./Reports";
 
 const { stats } = vi.hoisted(() => ({
@@ -27,17 +28,29 @@ vi.mock("@/hooks/useDataStore", () => ({
   useDashboardStats: () => stats,
   mapDjangoInvoice: (row: unknown) => row,
   fetchAllPages: () => Promise.resolve([]),
+  // The bill list a tile opens.
+  useInvoices: () => ({
+    items: [], remove: () => {}, isLoading: false, isLoadingMore: false, hasMore: false, loadMore: () => {},
+    totalCount: 0, error: null, refetch: () => {},
+  }),
+  fetchAllInvoices: () => Promise.resolve([]),
 }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: {} })) } }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ role: "admin", isAdmin: true, canDelete: false }) }));
 
 beforeAll(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as never;
 });
 
-function renderReports() {
+function renderReports(at = "/billing/reports") {
   render(
-    <MemoryRouter initialEntries={["/billing/reports"]}>
-      <Routes><Route element={<Outlet context={{ selectedFY: "2026-27" }} />}><Route path="/billing/reports" element={<Reports />} /></Route></Routes>
+    <MemoryRouter initialEntries={[at]}>
+      <Routes>
+        <Route element={<Outlet context={{ selectedFY: "2026-27" }} />}>
+          <Route path="/billing/reports" element={<Reports />} />
+          <Route path="/billing/invoice/list" element={<InvoiceList />} />
+        </Route>
+      </Routes>
     </MemoryRouter>,
   );
 }
@@ -64,6 +77,32 @@ describe("Reports' small things (C-36)", () => {
     const firmPicker = screen.getAllByDisplayValue(/./).find((select) => within(select).queryByText("KIRAN GOLD HOUSE"));
     fireEvent.change(firmPicker as HTMLElement, { target: { value: "14" } });
     expect(tile("Sales Invoices").getAttribute("href")).toBe("/billing/invoice/list?type=outward&start_date=2026-04-01&end_date=2027-03-31&business_id=14");
+  });
+
+  // The list said "Drill-down: period · 2026-04-01 → 2027-03-31", then "Every invoice behind that GST-page figure",
+  // to someone come from Reports (review of C-36, M-1).
+  it("opens a bill list that says it holds the period's sales or purchases, not a GST-page figure", () => {
+    renderReports();
+    fireEvent.click(tile("Sales Invoices"));
+    expect(screen.getByText("Sales, 1 Apr 2026 to 31 Mar 2027")).toBeInTheDocument();
+    expect(screen.queryByText(/Drill-down:/)).toBeNull();
+    expect(screen.queryByText(/GST-page figure/)).toBeNull();
+    // Its way out stays.
+    fireEvent.click(screen.getByRole("button", { name: "Clear drill-down" }));
+    expect(screen.queryByText(/^Sales, /)).toBeNull();
+  });
+
+  it("opens the purchases' list named so", () => {
+    renderReports();
+    fireEvent.click(tile("Purchase Invoices"));
+    expect(screen.getByText("Purchases, 1 Apr 2026 to 31 Mar 2027")).toBeInTheDocument();
+    expect(screen.queryByText(/GST-page figure/)).toBeNull();
+  });
+
+  it("leaves the GST page's slab drill-down saying it is that figure's bills", () => {
+    renderReports("/billing/invoice/list?gst_rate=3&start_date=2026-09-01&end_date=2026-09-30&type=outward");
+    expect(screen.getByText(/Drill-down: 3% slab · 2026-09-01 → 2026-09-30/)).toBeInTheDocument();
+    expect(screen.getByText("Every invoice behind that GST-page figure — nothing more, nothing less.")).toBeInTheDocument();
   });
 
   it("calls the GSTR-1 button Open GSTR-1, opens that tab, and draws an arrow, not a download", () => {
