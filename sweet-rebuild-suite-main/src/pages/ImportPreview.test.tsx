@@ -103,3 +103,41 @@ describe("a reply with no created_bills, from a server before it (review of P2-G
     expect(screen.getByText("No bills were imported: what's above says why.")).toBeInTheDocument();
   });
 });
+
+describe("the Imported Invoices table's bill of more lines (A-38's twin; full review of PR 2)", () => {
+  // It showed the first line's commodity, rate and GST with every line's weight added: "Gold Bar 999, 110.000 at
+  // 6000.00, 3%" for 10 g of gold and 100 g of silver.
+  const twoLines = (silverRate: number) => ({ ...bill("30", 71070),
+    items: [
+      { productName: "Gold Bar 999", hsn: "711319", gstRate: 3, qty: 10, rate: 6000, unit: "gms", amount: 61800, cgst: 900,
+        sgst: 900, igst: 0 },
+      { productName: "Silver Payal", hsn: "711311", gstRate: silverRate, qty: 100, rate: 90, unit: "", amount: 9270,
+        cgst: 135, sgst: 135, igst: 0 },
+    ] });
+  const shown = (inv: object) => {
+    render(<MemoryRouter initialEntries={[{ pathname: "/billing/import/preview", state: { invoices: [inv], result: {
+      created: 1, skipped: 0, errors: [], error_count: 0, already_on_file: [], already_on_file_count: 0,
+      created_bills: [{ row: 0 }] } } }]}><ImportPreview /></MemoryRouter>);
+    return listed()[0];
+  };
+
+  it("reads 'N lines', each line's commodity, weight with its unit and rate in the cell's title", () => {
+    const row = shown(twoLines(3));
+    const cell = within(row).getByText("2 lines");
+    expect(cell).toHaveAttribute("title", "Gold Bar 999: 10 gms @ ₹6,000.00\nSilver Payal: 100 gms @ ₹90.00");
+    expect(row).not.toHaveTextContent("110.000");
+    expect(row).not.toHaveTextContent("Gold Bar 999");
+    expect(within(row).getByText("3%")).toBeInTheDocument();
+  });
+
+  it("shows every rate in the GST cell", () => {
+    expect(within(shown(twoLines(5))).getByText("3%/5%")).toBeInTheDocument();
+  });
+
+  it("keeps one line's commodity, weight and rate as they were", () => {
+    const row = shown(bill("31", 10300));
+    expect(row).toHaveTextContent("Gold");
+    expect(row).toHaveTextContent("1.000");
+    expect(within(row).getByText("3%")).toBeInTheDocument();
+  });
+});
