@@ -77,6 +77,85 @@ def _is_service(hsn):
     return (hsn or "").startswith("99")
 
 
+# ── Credit notes in the returns (C-30) ─────────────────────────────────────
+# A note is filed in its own month, against the bill it credits: CDNR when the
+# bill's party has a GSTIN; CDNUR when the bill was B2CL; otherwise taken off
+# its month's B2CS row for the bill's supply type, place and rate. It lowers
+# Table 12's rows in the bill's tab and the month's output tax (3B 3.1(a)).
+# Delivery challans and saved drafts are read nowhere here (the user's
+# choice, 20 Nov 2026: challans stay out of GSTR-1, Table 13 included).
+
+_BILL_DRILLDOWNS = ("invoice_number", "gst_rate", "segment", "payment_mode", "empty", "no_hsn", "bad_hsn", "dups")
+
+
+def notes_for(request):
+    """The credit notes the GST page's filters take in, by the note's date.
+    A purchases-only view, or a drill-down into bills, takes none."""
+    from billing.models import CreditNote
+
+    params = request.query_params
+    if params.get("type_of_invoice") not in (None, "", "outward") or any(params.get(k) for k in _BILL_DRILLDOWNS):
+        return CreditNote.objects.none()
+    notes = CreditNote.objects.select_related("business", "invoice").prefetch_related("lines")
+    if params.get("business_id"):
+        notes = notes.filter(business_id=params["business_id"])
+    if params.get("customer_id"):
+        notes = notes.filter(customer_id=params["customer_id"])
+    start, end = _period(request)
+    if start:
+        notes = notes.filter(note_date__range=(start, end))
+    return notes.order_by("note_date", "id")
+
+
+def note_table(note):
+    """(table, interstate, pos) a note files under, by the bill it credits:
+    "cdnr", "cdnur" or "b2cs"."""
+    table, inter, pos, _ = classify_b2c(note.business, note.invoice)
+    return {"b2b": "cdnr", "b2cl": "cdnur"}.get(table, "b2cs"), inter, pos
+
+
+def note_slabs(note):
+    """A note's lines per rate (percent): taxable value and heads, in Decimal."""
+    agg = {}
+    for line in note.lines.all():
+        rate = float(rate_as_percent(line.gst_tax_rate))
+        slab = agg.setdefault(rate, {"txval": Decimal(0), "camt": Decimal(0), "samt": Decimal(0), "iamt": Decimal(0)})
+        slab["txval"] += line_taxable(line)
+        slab["camt"] += line.cgst or 0
+        slab["samt"] += line.sgst or 0
+        slab["iamt"] += line.igst or 0
+    return agg
+
+
+def _note_months(note_lines):
+    """{month: heads} of credit notes' tax, by the note's month."""
+    rows = (
+        note_lines.annotate(y=ExtractYear("note__note_date"), m=ExtractMonth("note__note_date"))
+        .values("y", "m")
+        .annotate(cgst=Coalesce(Sum("cgst"), Decimal("0")), sgst=Coalesce(Sum("sgst"), Decimal("0")),
+                  igst=Coalesce(Sum("igst"), Decimal("0")))
+        .order_by()
+    )
+    return {date(r["y"], r["m"], 1): {h: r[h] for h in HEADS} for r in rows}
+
+
+def _less_notes(months, notes):
+    """Each month's output tax less its credit notes. A month whose notes
+    exceed its sales owes nothing, and the rest lowers the next months' tax,
+    as the portal's negative liability statement carries it."""
+    by_month = {month: (dict(out), dict(credit)) for month, out, credit in months}
+    for month in notes:
+        by_month.setdefault(month, ({}, {}))
+    owed = dict.fromkeys(HEADS, Decimal("0"))
+    for month in sorted(by_month):
+        out = by_month[month][0]
+        for h in HEADS:
+            value = Decimal(str(out.get(h) or 0)) - notes.get(month, {}).get(h, Decimal("0")) + owed[h]
+            owed[h] = min(value, Decimal("0"))
+            out[h] = max(value, Decimal("0"))
+    return [(month, *by_month[month]) for month in sorted(by_month)]
+
+
 _DIGITS = re.compile(r"\d+")
 
 
@@ -187,11 +266,20 @@ def _credit(business_id, items, start, end):
     the firm's whole book, or from the portal balance the firm entered, counted
     once at the start of its month (credit_chain).
     """
+    from billing.models import CreditNoteLine
+
     business = Business.objects.filter(pk=business_id).first()
     before = (LineItem.objects.filter(invoice__business_id=business_id, invoice__invoice_date__lt=start)
               if start else LineItem.objects.none())
     opening = {h: getattr(business, f"opening_credit_{h}") for h in HEADS} if business else None
-    return credit_chain(_months(before), _months(items), start, end or timezone.localdate(), opening,
+    # The firm's credit notes up to the period's end lower each month's tax (C-30).
+    notes = CreditNoteLine.objects.filter(note__business_id=business_id)
+    if end:
+        notes = notes.filter(note__note_date__lte=end)
+    months = _less_notes(_months(before) + _months(items), _note_months(notes))
+    before_months = [m for m in months if start and m[0] < start]
+    period_months = [m for m in months if not (start and m[0] < start)]
+    return credit_chain(before_months, period_months, start, end or timezone.localdate(), opening,
                         business.opening_credit_month if business else None)
 
 
@@ -270,6 +358,18 @@ def gst_summary(view, request):
         for field in ("taxable", "cgst", "sgst", "igst", "total"):
             slab[field] += float(row[field])
         slab["invoice_count"] += row["count"]
+    # Credit notes in the period lower their slab's sales (C-30).
+    notes = notes_for(request)
+    note_lines = [line for note in notes for line in note.lines.all()]
+    for line in note_lines:
+        key = ("outward", float(rate_as_percent(line.gst_tax_rate)))
+        slab = merged.setdefault(key, {
+            "rate": key[1], "taxable": 0.0, "cgst": 0.0, "sgst": 0.0,
+            "igst": 0.0, "total": 0.0, "invoice_count": 0,
+        })
+        slab["taxable"] -= float(line_taxable(line))
+        for field, value in (("cgst", line.cgst), ("sgst", line.sgst), ("igst", line.igst), ("total", line.amount)):
+            slab[field] -= float(value or 0)
     for (inv_type, _rate), slab in merged.items():
         rate_slabs[inv_type].append(slab)
 
@@ -303,6 +403,19 @@ def gst_summary(view, request):
         }
         for h in hsn_data
     ]
+    # Net of the period's credit notes, as Table 12 files it (C-30).
+    by_code = {row["hsn_code"]: row for row in hsn_summary}
+    for line in note_lines:
+        code = line.hsn_code or "N/A"
+        row = by_code.get(code)
+        if row is None:
+            row = by_code[code] = {"hsn_code": code, "taxable": 0.0, "cgst": 0.0, "sgst": 0.0, "igst": 0.0,
+                                   "total": 0.0, "qty": 0.0, "count": 0}
+            hsn_summary.append(row)
+        row["taxable"] -= float(line_taxable(line))
+        for field, value in (("cgst", line.cgst), ("sgst", line.sgst), ("igst", line.igst),
+                             ("total", line.amount), ("qty", line.quantity)):
+            row[field] -= float(value or 0)
 
     # 3. GSTR-3B summary (net tax) — one aggregate with Q-filter
     #    pairs instead of two .filter().aggregate() round-trips.
@@ -315,7 +428,9 @@ def gst_summary(view, request):
         inward_sgst=Coalesce(Sum("sgst", filter=_Q(invoice__type_of_invoice="inward")), Decimal("0")),
         inward_igst=Coalesce(Sum("igst", filter=_Q(invoice__type_of_invoice="inward")), Decimal("0")),
     )
-    outward_tax = {"cgst": combined["outward_cgst"], "sgst": combined["outward_sgst"], "igst": combined["outward_igst"]}
+    # 3.1(a) is the outward tax less the period's credit notes (C-30).
+    noted = {h: sum((getattr(line, h) or 0 for line in note_lines), Decimal("0")) for h in HEADS}
+    outward_tax = {h: combined[f"outward_{h}"] - noted[h] for h in HEADS}
     inward_tax = {"cgst": combined["inward_cgst"], "sgst": combined["inward_sgst"], "igst": combined["inward_igst"]}
     gstr3b = {
         "output_tax": {
@@ -329,6 +444,13 @@ def gst_summary(view, request):
             "sgst": float(inward_tax["sgst"]),
             "igst": float(inward_tax["igst"]),
             "total": float(inward_tax["cgst"] + inward_tax["sgst"] + inward_tax["igst"]),
+        },
+        # What the output tax above is net of: the period's credit notes.
+        "credit_notes": {
+            "count": len(notes),
+            "taxable": float(sum((line_taxable(line) for line in note_lines), Decimal("0"))),
+            **{h: float(noted[h]) for h in HEADS},
+            "total": float(sum(noted.values(), Decimal("0"))),
         },
         # Cash due once the period's credit is used in the legal order (Rule
         # 88A), and the credit left over. Per GSTIN only: across firms it
@@ -531,6 +653,7 @@ def gst_summary(view, request):
         inward=Coalesce(Sum("total_amount", filter=Q(type_of_invoice="inward")), Decimal("0")),
     )
 
+    values["credit_notes"] = sum((note.total_amount for note in notes), Decimal("0"))
     return Response({
         "rate_slabs": rate_slabs,
         "invoice_totals": _figures(values),
@@ -690,6 +813,32 @@ def gstr_export(view, request):
                     f"{inv.invoice_number}: {sply.lower()}-state supply carries {heads} — {_heads_fix(inv)}"
                 )
 
+    # Credit notes in the period (C-30): CDNR, CDNUR, or off the B2CS row.
+    cdnr_data, cdnur = {}, []
+    notes = list(notes_for(request))
+    for note in notes:
+        table, inter, pos = note_table(note)
+        slabs = note_slabs(note)
+        entry = {
+            "id": note.id, "ntty": "C", "nt_num": note.note_number, "nt_dt": note.note_date.strftime("%d-%m-%Y"),
+            "val": float(note.total_amount), "pos": pos, "inum": note.invoice.invoice_number,
+            "itms": [{"num": i + 1, "itm_det": {"rt": rt, **{k: float(v) for k, v in slab.items()}}}
+                     for i, (rt, slab) in enumerate(sorted(slabs.items()))],
+        }
+        if table == "cdnr":
+            ctin = clean_gstin(note.party_gstin)
+            cdnr_data.setdefault(ctin, {"ctin": ctin, "nt": []})["nt"].append({**entry, "rchrg": "N", "inv_typ": "R"})
+        elif table == "cdnur":
+            cdnur.append({**entry, "typ": "B2CL"})
+        else:
+            sply = "INTER" if inter else "INTRA"
+            for rate, slab in slabs.items():
+                row = b2cs_agg.setdefault((sply, pos, rate), {
+                    "sply_ty": sply, "pos": pos, "typ": "OE", "rt": rate,
+                    "txval": Decimal("0"), "camt": Decimal("0"), "samt": Decimal("0"), "iamt": Decimal("0"),
+                })
+                for k in ("txval", "camt", "samt", "iamt"):
+                    row[k] -= slab[k]
     b2cs = [
         {**row, **{k: float(row[k].quantize(TWO_PLACES))
                    for k in ("txval", "camt", "samt", "iamt")}}
@@ -709,9 +858,19 @@ def gstr_export(view, request):
             h["camt"] += float(li.cgst)
             h["samt"] += float(li.sgst)
             h["iamt"] += float(li.igst)
+    for note in notes:
+        tab = hsn_agg[_hsn_tab(note.party)]
+        for line in note.lines.all():
+            code = line.hsn_code or "0"
+            h = tab.setdefault(code, {"hsn_sc": code, "qty": 0, "txval": 0, "camt": 0, "samt": 0, "iamt": 0})
+            h["qty"] -= float(line.quantity)
+            h["txval"] -= float(line_taxable(line))
+            h["camt"] -= float(line.cgst)
+            h["samt"] -= float(line.sgst)
+            h["iamt"] -= float(line.igst)
     hsn = {tab: list(rows.values()) for tab, rows in hsn_agg.items()}
 
-    gstr1 = {"b2b": b2b, "b2cs": b2cs, "b2cl": b2cl, "hsn": hsn}
+    gstr1 = {"b2b": b2b, "b2cs": b2cs, "b2cl": b2cl, "cdnr": list(cdnr_data.values()), "cdnur": cdnur, "hsn": hsn}
 
     # ── GSTR-3B ──
     outward_items = items_all.filter(invoice__type_of_invoice="outward")
@@ -730,6 +889,12 @@ def gstr_export(view, request):
         igst=Coalesce(Sum("igst"), Decimal("0")),
     )
 
+    # 3.1(a) net of the period's credit notes (C-30).
+    for note in notes:
+        for line in note.lines.all():
+            ot["txval"] -= line_taxable(line)
+            for h in HEADS:
+                ot[h] -= getattr(line, h) or 0
     gstr3b = {
         "sup_details": {
             "osup_det": {"txval": float(ot["txval"]), "camt": float(ot["cgst"]), "samt": float(ot["sgst"]), "iamt": float(ot["igst"])},
@@ -993,6 +1158,43 @@ def gstr1_portal_json(view, request):
                 issue("check", label, f"an inter-state sale carries CGST/SGST: {_heads_fix(inv)}", inv)
         counts["b2cs"] += 1
 
+    # Credit notes of the month (C-30): CDNR for a registered buyer, CDNUR
+    # against a B2CL bill, else taken off the month's B2CS row.
+    from billing.models import CreditNote
+
+    notes = list(CreditNote.objects.filter(business=business, note_date__year=year, note_date__month=month)
+                 .select_related("business", "invoice").prefetch_related("lines").order_by("note_date", "id"))
+    cdnr_data, cdnur_data = {}, []
+    counts.update(cdnr=0, cdnur=0, b2cs_notes=0)
+    for note in notes:
+        table, inter, pos = note_table(note)
+        rates = note_slabs(note)
+        head = {"ntty": "C", "nt_num": note.note_number, "nt_dt": note.note_date.strftime("%d-%m-%Y"),
+                "val": r2(note.total_amount)}
+        if table == "cdnr":
+            ctin = clean_gstin(note.party_gstin)
+            itms = [{"num": i + 1, "itm_det": {"txval": r2(s["txval"]), "rt": rt, "camt": r2(s["camt"]),
+                                               "samt": r2(s["samt"]), "iamt": r2(s["iamt"]), "csamt": 0}}
+                    for i, (rt, s) in enumerate(sorted(rates.items()))]
+            cdnr_data.setdefault(ctin, {"ctin": ctin, "nt": []})["nt"].append(
+                {**head, "pos": pos, "rchrg": "N", "inv_typ": "R", "itms": itms})
+        elif table == "cdnur":
+            itms = [{"num": i + 1, "itm_det": {"txval": r2(s["txval"]), "rt": rt, "iamt": r2(s["iamt"]), "csamt": 0}}
+                    for i, (rt, s) in enumerate(sorted(rates.items()))]
+            cdnur_data.append({"typ": "B2CL", **head, "pos": pos, "itms": itms})
+        else:
+            sply = "INTER" if inter else "INTRA"
+            for rt, slab in rates.items():
+                b = b2cs_agg.setdefault((sply, pos, rt), {
+                    "sply_ty": sply, "pos": pos, "typ": "OE", "rt": rt,
+                    "txval": Decimal(0), "camt": Decimal(0), "samt": Decimal(0), "iamt": Decimal(0),
+                })
+                for k in ("txval", "camt", "samt", "iamt"):
+                    b[k] -= slab[k]
+        counts[{"cdnr": "cdnr", "cdnur": "cdnur"}.get(table, "b2cs_notes")] += 1
+    # A row the month's notes took to nothing is no row.
+    b2cs_agg = {key: b for key, b in b2cs_agg.items() if any(b[k] for k in ("txval", "camt", "samt", "iamt"))}
+
     # HSN summary (table 12) over everything that made it into the file, in
     # its B2B and B2C tabs: since the April/May 2025 periods the portal takes
     # them separately and ties each tab to its own sections (H11).
@@ -1019,6 +1221,24 @@ def gstr1_portal_json(view, request):
                 issue("check", inv.invoice_number, f'the line "{li.product_name}" has no HSN code', inv)
             elif problem := hsn_problem(hsn):
                 issue("check", inv.invoice_number, f'the line "{li.product_name}": {problem}', inv)
+    # Net of the month's credit notes, in the tab of the bill each credits (C-30).
+    for note in notes:
+        tab = hsn_agg[_hsn_tab(note.party)]
+        for li in note.lines.all():
+            hsn = (li.hsn_code or "").strip()
+            service = _is_service(hsn)
+            uqc = "NA" if service else UQC.get((li.unit or "").strip().lower(), "OTH")
+            rt = rate_pct(li)
+            h = tab.setdefault((hsn, uqc, rt), {
+                "hsn_sc": hsn, "desc": (li.product_name or "")[:30], "uqc": uqc,
+                "rt": rt, "qty": Decimal(0), "txval": Decimal(0),
+                "camt": Decimal(0), "samt": Decimal(0), "iamt": Decimal(0),
+            })
+            h["qty"] -= 0 if service else (li.quantity or 0)
+            h["txval"] -= line_taxable(li)
+            h["camt"] -= li.cgst or 0
+            h["samt"] -= li.sgst or 0
+            h["iamt"] -= li.igst or 0
 
     fp = f"{month:02d}{year}"
     file_obj = {"gstin": gstin, "fp": fp, "version": "GST3.2.1", "hash": "hash"}
@@ -1026,6 +1246,10 @@ def gstr1_portal_json(view, request):
         file_obj["b2b"] = list(b2b_data.values())
     if b2cl_data:
         file_obj["b2cl"] = list(b2cl_data.values())
+    if cdnr_data:
+        file_obj["cdnr"] = list(cdnr_data.values())
+    if cdnur_data:
+        file_obj["cdnur"] = cdnur_data
     if b2cs_agg:
         file_obj["b2cs"] = [
             {"sply_ty": b["sply_ty"], "pos": b["pos"], "typ": b["typ"], "rt": b["rt"],
@@ -1058,8 +1282,17 @@ def gstr1_portal_json(view, request):
         .values_list("invoice_number", flat=True)
     )
     docs = document_series([inv.invoice_number for inv in invoices if inv.invoice_number], elsewhere)
-    if docs:
-        file_obj["doc_issue"] = {"doc_det": [{"doc_num": 1, "docs": docs}]}
+    # doc_num 5, credit notes (C-30). Delivery challans are left out: the user
+    # chose to leave that row to the CA (20 Nov 2026).
+    notes_elsewhere = (
+        CreditNote.objects.filter(business=business, note_date__gte=fy_from, note_date__lt=date(fy_from.year + 1, 4, 1))
+        .exclude(note_date__year=year, note_date__month=month)
+        .values_list("note_number", flat=True)
+    )
+    note_docs = document_series([note.note_number for note in notes], notes_elsewhere)
+    doc_det = [{"doc_num": num, "docs": rows} for num, rows in ((1, docs), (5, note_docs)) if rows]
+    if doc_det:
+        file_obj["doc_issue"] = {"doc_det": doc_det}
     for d in docs:
         if d["cancel"] > max(10, d["net_issue"]):
             issue("check", "Table 13", f"numbers {d['from']} to {d['to']} leave {d['cancel']} unused, filed as "
@@ -1071,9 +1304,14 @@ def gstr1_portal_json(view, request):
         "b2b": sum(i["itm_det"]["txval"] for g in b2b_data.values() for v in g["inv"] for i in v["itms"]),
         "b2cl": sum(i["itm_det"]["txval"] for g in b2cl_data.values() for v in g["inv"] for i in v["itms"]),
         "b2cs": sum(r2(b["txval"]) for b in b2cs_agg.values()),
+        # Notes lower the month's taxable value: as minus figures (C-30).
+        "cdnr": -sum(i["itm_det"]["txval"] for g in cdnr_data.values() for n in g["nt"] for i in n["itms"]),
+        "cdnur": -sum(i["itm_det"]["txval"] for n in cdnur_data for i in n["itms"]),
     }
     rows = (sum(len(v["itms"]) for g in [*b2b_data.values(), *b2cl_data.values()] for v in g["inv"])
-            + len(b2cs_agg))
+            + len(b2cs_agg)
+            + sum(len(n["itms"]) for g in cdnr_data.values() for n in g["nt"])
+            + sum(len(n["itms"]) for n in cdnur_data))
     total_txval = sum(by_table.values())
 
     return Response({
