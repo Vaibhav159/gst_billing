@@ -150,6 +150,9 @@ export interface DashboardStats {
     total: number;
     qty: number;
     hsn?: string;
+    unit?: string;
+    // How many units its lines carry: more than one, and the quantity adds them up (review of C-36, M-2).
+    unit_variants?: number;
   }[];
   recent_invoices: any[];
 }

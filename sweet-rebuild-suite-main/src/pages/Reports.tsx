@@ -151,7 +151,8 @@ export default function Reports() {
       total: Number(p.total),
       qty: Number(p.qty || 0),
       hsn: p.hsn || "",
-      unit: p.unit || "",
+      // Lines in grams and in pieces add up to no one unit: "units" (review of C-36, M-2).
+      unit: Number(p.unit_variants) > 1 ? "" : p.unit || "",
     }));
     const denom = list.reduce((s, p) => s + p.total, 0) || 1;
     return list.map((p) => ({ ...p, pct: (p.total / denom) * 100 }));
@@ -489,7 +490,8 @@ export default function Reports() {
                         <div className="flex-1 min-w-0">
                           <p className="text-[13px] font-medium text-foreground truncate">{p.name}</p>
                           <p className="text-[10px] text-muted-foreground">
-                            {/* The line's own unit, grams or carats (C-36); "units" only for a line kept without one. */}
+                            {/* The line's own unit, grams or carats (C-36); "units" only for a line kept without one, or
+                                lines in more than one. */}
                             {p.qty > 0 && <>{p.qty.toFixed(p.qty < 10 ? 2 : 0)} {p.unit || "units"} · </>}
                             {p.hsn && <>HSN {p.hsn} · </>}
                             {p.pct.toFixed(1)}% of top-5

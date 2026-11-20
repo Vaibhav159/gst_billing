@@ -21,6 +21,8 @@ const { stats } = vi.hoisted(() => {
         top_products: [
           { id: 9, name: "Gold Ornaments 22K", total: 900000, qty: 120.5, hsn: "71131910", unit: "gms", hsn_variants: 1 },
           { id: null, name: "Loose Stones", total: 40000, qty: 3, hsn: "7103", unit: "ct", hsn_variants: 1 },
+          // Sold as 12.5 gms and as 1 pcs (review of C-36, M-2).
+          { id: null, name: "Gold Ring", total: 30000, qty: 13.5, hsn: "711319", unit: "pcs", hsn_variants: 1, unit_variants: 2 },
         ],
       } as Record<string, unknown>,
     },
@@ -159,5 +161,13 @@ describe("the dashboard's Top Products (B-32)", () => {
     const card = screen.getByText("Top Products").closest(".elevated-card") as HTMLElement;
     expect(within(card).getByText("Gold Ornaments 22K").closest("a")).toHaveAttribute("href", "/billing/product/9");
     expect(within(card).getByText("Loose Stones").closest("a")).toBeNull();
+  });
+
+  it("say units for a product sold in more than one unit, as Reports does, and each other's own (review of C-36, M-2)", () => {
+    open();
+    const card = screen.getByText("Top Products").closest(".elevated-card") as HTMLElement;
+    expect(within(card).getByText("120.5 gms")).toBeInTheDocument();
+    expect(within(card).getByText("3 ct")).toBeInTheDocument();
+    expect(within(card).getByText("13.5 units")).toBeInTheDocument();
   });
 });

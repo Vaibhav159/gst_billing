@@ -196,7 +196,8 @@ export default function Dashboard() {
     totalAmt: Number(p.total),
     totalQty: Number(p.qty),
     hsn: p.hsn || "",
-    unit: (p as any).unit || "",
+    // Grams and pieces added up are "units", as on Reports (review of C-36, M-2).
+    unit: Number(p.unit_variants) > 1 ? "" : (p as any).unit || "",
     hsnVariants: Number((p as any).hsn_variants || 1),
   })).slice(0, 5);
 
