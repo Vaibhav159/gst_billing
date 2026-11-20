@@ -364,8 +364,12 @@ export default function ImportPage({ type }: ImportPageProps) {
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />CSV and Excel (.xlsx) both work — one sheet per firm or all-in-one.</li>
                 {type === "invoice" && <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Qty and Rate are in each line's own unit, its product's (gms, ct, pcs…).</li>}
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Duplicates (same Bill No. + Business + FY) are detected automatically.</li>
-                <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Missing customers can be added inline on the review screen.</li>
-                <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Nothing is committed until you confirm on the preview.</li>
+                {/* The review's, the invoice page's alone: the customer and product pages commit at once, and there is no
+                    inline add (full review of PR 2, R3-S2). */}
+                {type === "invoice" && <>
+                  <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />New customers are added when you import; a near match is offered to pick.</li>
+                  <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Nothing is committed until you confirm on the review.</li>
+                </>}
               </ul>
             </details>
           </div>
@@ -386,10 +390,13 @@ export default function ImportPage({ type }: ImportPageProps) {
                 <span className="w-7 h-7 rounded-full bg-primary/15 text-primary flex items-center justify-center text-[12px] font-bold shrink-0">1</span>
                 <div className="flex-1 min-w-0">
                   <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider block">Target Business</label>
-                  <p className="text-[10px] text-muted-foreground">Auto-detect matches by GSTIN in the file; override to force one business.</p>
+                  {/* Customers are added to the firm picked: "Auto-detect" meant nothing there, and the server answered "Pick the
+                      firm these customers belong to" (R3-S2). */}
+                  <p className="text-[10px] text-muted-foreground">{type === "customer" ? "The firm these customers are added to."
+                    : "Auto-detect matches by GSTIN in the file; override to force one business."}</p>
                 </div>
                 <select value={bizFilter} onChange={(e) => setBizFilter(e.target.value)} className="premium-select w-auto min-w-[260px] text-[12px]">
-                  <option value="all">Auto-detect (match GSTIN)</option>
+                  <option value="all">{type === "customer" ? "Pick the firm these customers belong to…" : "Auto-detect (match GSTIN)"}</option>
                   {businesses.map((b) => <option key={b.id} value={b.id}>{b.name} — {b.gst_number}</option>)}
                 </select>
               </div>
@@ -402,7 +409,7 @@ export default function ImportPage({ type }: ImportPageProps) {
               <span className="w-7 h-7 rounded-full bg-primary/15 text-primary flex items-center justify-center text-[12px] font-bold shrink-0">2</span>
               <div className="flex-1">
                 <h2 className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Upload File</h2>
-                <p className="text-[10px] text-muted-foreground">CSV or Excel · Max 5MB · We'll preview before anything is saved.</p>
+                <p className="text-[10px] text-muted-foreground">CSV or Excel · Max 5MB{type === "invoice" ? " · We'll preview before anything is saved." : ""}</p>
               </div>
               {file && !importDone && (
                 <button
