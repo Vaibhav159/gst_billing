@@ -382,6 +382,8 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
   // The list's own query, and whether a delete has moved the bills under the next page (review of B-37, I1).
   const queryRef = useRef(new URLSearchParams());
   const pagesMovedRef = useRef(false);
+  // Whether the last page-1 reload failed, which stops the list asking for it again by itself (review of B-37, F1).
+  const reloadFailedRef = useRef(false);
   // Each new list is numbered and an answer for an earlier one dropped, as useLatest does (review of B-14, M2): a
   // slower answer to the sort before replaced the rows of the sort picked last, and a Load More page asked for before
   // a sort was added to the new rows.
@@ -407,6 +409,7 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
       params.set("page_size", String(pageSize));
       queryRef.current = params;
       pagesMovedRef.current = false;
+      reloadFailedRef.current = false;
 
       const qs = params.toString();
       const url = `invoices/${qs ? `?${qs}` : ""}`;
@@ -456,6 +459,10 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
         params.set("page_size", "50");
         setNextUrl(data.next ? `invoices/?${params.toString()}` : null);
         setTotalCount((data.count ?? kept.length + dropped) - dropped);
+        // A press that works ends an earlier press's error, here and below: it stayed, and the list, once emptied, said
+        // "Couldn't load this data" (review of B-37, F1).
+        reloadFailedRef.current = false;
+        setError(null);
         return;
       }
       const res = await api.get(nextUrl);
@@ -464,11 +471,12 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
       const { kept } = fresh((data.results || []).map(mapDjangoInvoice));
       setItems((prev) => [...prev, ...kept]);
       setNextUrl(parseNextUrl(data.next || null));
+      setError(null);
     } catch (e) {
       if (list !== listRef.current) return;
       // A page-1 reload that failed leaves the pages moved, so the next press asks for page 1 again: the next link from
       // before the delete skips bills, or is past the end (a 404).
-      if (reload) pagesMovedRef.current = true;
+      if (reload) { pagesMovedRef.current = true; reloadFailedRef.current = true; }
       logger.error("Failed to load more invoices", e);
       setError(formatApiError(e, "Could not load more invoices."));
     } finally {
@@ -477,11 +485,12 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
   }, [nextUrl, isLoadingMore, isLoading, items.length]);
 
   // A delete that empties the rows on screen while more remain brings the next ones at once: the list said "No
-  // invoices found" above "Load More (0 of 30)" (review of B-37, S2). Not again after a failure, which shows its
-  // error and Retry: a reload that failed would be asked for again at once, and again, while the server failed.
+  // invoices found" above "Load More (0 of 30)" (review of B-37, S2). Not again after that reload failed, which shows
+  // its error and Retry: it would be asked for again at once, and again, while the server failed. Only after its own
+  // failure: any Load More's error stopped it (review of B-37, F1).
   useEffect(() => {
-    if (items.length === 0 && nextUrl && pagesMovedRef.current && !error) void loadMore();
-  }, [items.length, nextUrl, loadMore, error]);
+    if (items.length === 0 && nextUrl && pagesMovedRef.current && !reloadFailedRef.current) void loadMore();
+  }, [items.length, nextUrl, loadMore]);
 
   useEffect(() => {
     fetchInvoices();

@@ -822,7 +822,10 @@ export default function InvoiceList() {
           </>
           {filtered.length === 0 && !rowsComing && (
             <div className="col-span-full elevated-card rounded-2xl p-16 text-center text-muted-foreground">
-              <Receipt className="w-8 h-8 mx-auto mb-2 opacity-30" />No invoices found
+              {/* A list that didn't load says so, with Try again, as the table does: the grid said "No invoices found"
+                  (review of B-37, F1). */}
+              <Receipt className="w-8 h-8 mx-auto mb-2 opacity-30" />
+              {loadError ? <DataError message={loadError} onRetry={retryLoad} /> : "No invoices found"}
             </div>
           )}
           {rowsComing && (
