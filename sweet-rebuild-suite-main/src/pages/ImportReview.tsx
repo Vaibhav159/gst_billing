@@ -11,7 +11,7 @@ import Breadcrumbs from "@/components/Breadcrumbs";
 import { motion } from "framer-motion";
 import { cn } from "@/utils/utils";
 import { toast } from "@/hooks/use-toast";
-import { isImportDate, matchFirm, type ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
+import { isCalendarDate, isImportDate, matchFirm, type ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
 import { applyRowEdit, fileHeads } from "@/utils/importRowEdit";
@@ -353,7 +353,10 @@ export default function ImportReview() {
         if (hasGstin(inv.firmGSTIN)) why = `No firm on file has GSTIN ${inv.firmGSTIN}.`;
       }
       // A date it couldn't read went through ticked, and the import was a 500 (A-02).
-      else if (!isImportDate(inv.invoice_date)) status = "bad_date";
+      else if (!isImportDate(inv.invoice_date)) {
+        status = "bad_date";
+        if (isCalendarDate(inv.invoice_date)) why = "A bill's date is from 1 July 2017, when GST began, to today.";
+      }
       else if (isDuplicate) {
         status = "duplicate";
         if (inwardOnFile && !sameDay) why = `On file as ${inwardOnFile.invoiceNumber} of ${inwardOnFile.invoice_date}.`;
@@ -708,7 +711,8 @@ export default function ImportReview() {
                       <span className="inline-flex items-center gap-1" title={v.why}>{statusIcon(v.status)}<span className="text-[10px]">{statusLabel(v.status)}</span></span>
                     </td>
                     <td className="px-3 py-2 font-medium text-primary">{inv.invoiceNumber}</td>
-                    <td className={cn("px-3 py-2 tabular-nums whitespace-nowrap", v.status === "bad_date" && "text-destructive font-medium")}>
+                    <td className={cn("px-3 py-2 tabular-nums whitespace-nowrap", v.status === "bad_date" && "text-destructive font-medium")}
+                      title={v.status === "bad_date" ? v.why : undefined}>
                       {editingIdx === idx
                         ? <input type="date" value={editForm.date} onChange={e => setEditForm(p => ({ ...p, date: e.target.value }))} className="w-[120px] px-1.5 py-1 rounded bg-input border border-border text-[11px]" />
                         : inv.invoice_date

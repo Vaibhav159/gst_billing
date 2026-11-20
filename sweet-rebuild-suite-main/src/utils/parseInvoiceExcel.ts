@@ -3,6 +3,7 @@ import { partyKey } from "./billedTo";
 import { fileText } from "./csv";
 import { hasGstin } from "./gstin";
 import { lineItemPercent } from "./gstRate";
+import { todayLocal } from "./localDate";
 import { halveTax, round2 } from "./money";
 import { stateCode } from "./taxRules";
 
@@ -146,10 +147,22 @@ function calendarDate(y: number, m: number, d: number): string | null {
   return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
-/** Whether a bill's date is one the import takes: what `normalizeDate` couldn't read is left as written. */
-export function isImportDate(s: string): boolean {
+/** Whether `s` is a day of the calendar, as YYYY-MM-DD: what `normalizeDate` couldn't read is left as written. */
+export function isCalendarDate(s: string): boolean {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
   return !!m && calendarDate(+m[1], +m[2], +m[3]) === s;
+}
+
+/** The first day a GST bill can carry: GST began on 1 July 2017. */
+export const GST_START = "2017-07-01";
+
+/**
+ * Whether a bill's date is one the import takes: a day of the calendar from GST's start to today, where the user is.
+ * Any calendar day was Ready: "06-02-2062", a typo for 2026, was booked in 2062, out of February's returns (full review
+ * of PR 2, R3-S1).
+ */
+export function isImportDate(s: string): boolean {
+  return isCalendarDate(s) && s >= GST_START && s <= todayLocal();
 }
 
 /**

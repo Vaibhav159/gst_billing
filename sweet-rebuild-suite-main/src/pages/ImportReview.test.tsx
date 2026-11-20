@@ -33,6 +33,7 @@ vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
 vi.mock("@/utils/api", () => ({ default: { post: apiPost } }));
 
 import ImportReview from "./ImportReview";
+import { todayLocal } from "@/utils/localDate";
 
 const bill = (invoiceNumber: string, invoice_date: string, customerName = "ANIL GUPTA",
               more: { type?: "OUTWARD" | "INWARD"; customerGST?: string } = {}) => ({
@@ -81,6 +82,17 @@ describe("the Excel import's review", () => {
     expect(within(rowOf("45184-01-01")).getByRole("checkbox")).not.toBeChecked();
     expect(within(rowOf("2026-02-31")).getByRole("checkbox")).not.toBeChecked();
     expect(within(rowOf("2026-05-10")).getByRole("checkbox")).toBeChecked();
+  });
+
+  it("marks a date after today, or before GST began on 1 July 2017, and leaves the bill unticked (full review of PR 2, R3-S1)", async () => {
+    // "06-02-2062", a typo for 2026, was Ready, and booked in 2062, missing from February 2026's returns.
+    review(bill("3c", "2062-02-06"), bill("3d", "2017-06-30"), bill("3e", todayLocal()), bill("3f", "2017-07-01"));
+    expect(await screen.findAllByText("Fix date")).toHaveLength(2);
+    expect(within(rowOf("2062-02-06")).getByRole("checkbox")).not.toBeChecked();
+    expect(within(rowOf("2062-02-06")).getAllByTitle("A bill's date is from 1 July 2017, when GST began, to today.")).toHaveLength(2);
+    expect(within(rowOf("2017-06-30")).getByRole("checkbox")).not.toBeChecked();
+    expect(within(rowOf("3e")).getByRole("checkbox")).toBeChecked();
+    expect(within(rowOf("2017-07-01")).getByRole("checkbox")).toBeChecked();
   });
 
   it("ticks two bills of one number apart (A-03)", async () => {
