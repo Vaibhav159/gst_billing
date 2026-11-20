@@ -39,6 +39,15 @@ describe("the users table's buttons (D-25)", () => {
     expect(within(row).getByTitle("Change role").parentElement).toHaveClass("gap-1");
   });
 
+  // The areas above are one-sided, so they hold only in this order: the pencil's reaches out to the left, Deactivate's
+  // to the right, and Set password's into both gaps (review 2's S-4, review 4's S7).
+  it("keeps the order the areas are built for: pencil, Set password, Deactivate", async () => {
+    render(<MemoryRouter><UserManagement /></MemoryRouter>);
+    const row = (await screen.findByText("Ravi Sharma")).closest("tr")!;
+    expect(within(row).getAllByRole("button").map((b) => b.title || b.textContent?.trim()))
+      .toEqual(["Change role", "Set password", "Deactivate"]);
+  });
+
   it("keeps the You note's screen-reader text inside the table's scroller (the page was 59 px wide at 768)", async () => {
     render(<MemoryRouter><UserManagement /></MemoryRouter>);
     const mine = (await screen.findByText("Staff Admin")).closest("tr")!;
