@@ -1,9 +1,9 @@
 /**
  * 44 px to tap on the users table's Change role and Deactivate buttons, drawn as before at 26×26 (D-25). IconButton's
  * 44×44 box would make each row 10 px taller and its hover square bigger, so each button gets an invisible ::after
- * instead: 9 px above and below, 16 px outward into the cell's 20 px padding, and 2 px into the 4 px between two,
- * where the areas meet without overlapping. Set password (D-24) sits between them, 32 px tall: its area reaches 6 px
- * above and below and 2 px into each gap. jsdom lays nothing out, so this checks the classes.
+ * instead: 9 px above and below, 16 px outward across the cell's 16 px padding (20 px before I-1), and 2 px into the
+ * 4 px between two, where the areas meet without overlapping. Set password (D-24) sits between them, 32 px tall: its
+ * area reaches 6 px above and below and 2 px into each gap. jsdom lays nothing out, so this checks the classes.
  */
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";

@@ -57,8 +57,8 @@ function LockedNote({ who, className }: { who: string; className?: string }) {
   );
 }
 
-/** A user on a phone (P1-f): what the table's row says, as a card, its buttons 44 px to tap. The role is a select
- *  straight away, as drawn, in place of the table's pencil. */
+/** A user on a phone or a tablet (P1-f, I-1): what the table's row says, as a card, its buttons 44 px to tap. The role
+ *  is a select straight away, as drawn, in place of the table's pencil. */
 function UserCard({ u, lockedAs, onRole, onToggle, onSetPassword }: {
   u: UserData;
   lockedAs: string;
@@ -204,7 +204,9 @@ export default function UserManagement() {
   const { toast } = useToast();
   const { canManageUsers } = usePermission();
   const { user: me } = useAuth();
-  const isMobile = useIsMobile();
+  // Cards below 1024 px, on tablets too: there the table, with Set password, outgrew its card and hid Deactivate behind
+  // a sideways scroll (I-1). From 1024 the card is 832 px wide, and the table fits it.
+  const cards = useIsMobile(1024);
   const [users, setUsers] = useState<UserData[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -413,8 +415,9 @@ export default function UserManagement() {
         </motion.div>
       )}
 
-      {/* Users: a card each on a phone, where the 720 px table ran off the screen (P1-f); the table elsewhere. */}
-      {isMobile && !loading ? (
+      {/* Users: a card each on a phone or a tablet, where the table ran off the screen (P1-f, I-1); the table from
+          1024 px. */}
+      {cards && !loading ? (
         filteredUsers.length === 0 ? (
           <div className="elevated-card rounded-2xl text-center py-12 text-muted-foreground">{noUsers}</div>
         ) : (
@@ -430,7 +433,9 @@ export default function UserManagement() {
           <div className="p-12 text-center"><Loader2 className="w-6 h-6 animate-spin mx-auto text-muted-foreground" /></div>
         ) : (
           <div className="overflow-x-auto -mx-px">
-          <table className="table-premium text-[13px] min-w-[720px]">
+          {/* Cells 16 px in from their edges, not 20 (I-1): with Set password, 20 px cells outgrew the 832 px card in
+              Arial's widths, even with short names. */}
+          <table className="table-premium text-[13px] min-w-[720px] [&_th]:px-4 [&_td]:px-4">
             <thead><tr><th>User</th><th>Email</th><th>Role</th><th>Status</th><th>Joined</th><th>Last Login</th><th>Actions</th></tr></thead>
             <tbody>
               {filteredUsers.map((u) => {
@@ -444,9 +449,12 @@ export default function UserManagement() {
                         <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center text-primary text-[11px] font-bold">
                           {initial}
                         </div>
-                        <div>
-                          <p className="font-medium">{u.full_name || u.username}</p>
-                          <p className="text-[10px] text-muted-foreground">@{u.username}</p>
+                        {/* At most 88 px, so the table fits its card (I-1): a long @username ends with "…", whole
+                            in its title, and a name with no space to wrap at (the username, when there's no name)
+                            breaks. */}
+                        <div className="max-w-[88px]">
+                          <p className="font-medium break-words">{u.full_name || u.username}</p>
+                          <p className="text-[10px] text-muted-foreground truncate" title={`@${u.username}`}>@{u.username}</p>
                         </div>
                       </div>
                     </td>
@@ -479,9 +487,9 @@ export default function UserManagement() {
                       {lockedAs ? (
                         <LockedNote who={lockedAs} />
                       ) : (
-                      // 44 px to tap, drawn as before (D-25): the 26 px pencil and Deactivate reach 16 px out into the cell's
-                      // padding and 9 px up and down, the 32 px Set password 6 px up and down, and each 2 px into the 4 px
-                      // between two, where they meet.
+                      // 44 px to tap, drawn as before (D-25): the 26 px pencil and Deactivate reach 16 px out across
+                      // the cell's padding and 9 px up and down, the 32 px Set password 6 px up and down, and each 2 px
+                      // into the 4 px between two, where they meet.
                       <div className="flex items-center gap-1">
                         <button onClick={() => setEditingId(u.id)} className="relative after:absolute after:-inset-y-[9px] after:-left-4 after:-right-0.5 p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Change role">
                           <Pencil className="w-3.5 h-3.5" />

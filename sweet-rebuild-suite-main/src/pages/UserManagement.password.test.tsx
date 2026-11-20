@@ -208,8 +208,8 @@ describe("setting a person's password from their card on a phone (D-24, P1-f)", 
   });
 });
 
-describe("the users table on a laptop (review of D-24)", () => {
-  it("lets a long email wrap, so Set password and Deactivate stay inside an 832 px card", async () => {
+describe("the users table on a laptop (review of D-24, I-1)", () => {
+  it("lets a long email wrap, only after its \"@\" and dots", async () => {
     open();
     const email = within(await row("Ravi Sharma")).getByText("lakshya.jain@kirangold.in");
     // Only after "@" and "." (review of D-24, M-3): wrapping anywhere broke even short ones mid-word,
@@ -217,6 +217,25 @@ describe("the users table on a laptop (review of D-24)", () => {
     expect(email.innerHTML).toBe("lakshya.<wbr>jain@<wbr>kirangold.<wbr>in");
     expect(email.textContent).toBe("lakshya.jain@kirangold.in");
     expect(email).not.toHaveClass("[overflow-wrap:anywhere]");
+  });
+
+  // From 1024 px the table's card is 832 px wide. A 22-character username made the table 863-889 px wide, and
+  // Deactivate went past the card's edge on every row (I-1). Measured in a layout lab, in two fonts at 1024-1440 px:
+  // notes/pr3/fix-wave/lab-a. jsdom lays nothing out, so this checks the classes.
+  it("ends a long @username with … and keeps it whole in its title, so the table fits its card (I-1)", async () => {
+    // With no first or last name the server sends the username as the name too.
+    api.get.mockResolvedValue({ data: [person(5, "kirti_accounts_udaipur", "", "", { full_name: "kirti_accounts_udaipur" })] });
+    open();
+    const handle = await screen.findByText("@kirti_accounts_udaipur");
+    expect(handle).toHaveClass("truncate");
+    expect(handle).toHaveAttribute("title", "@kirti_accounts_udaipur");
+    // The name above it, here that username again, breaks rather than widen the table; both are at most 88 px.
+    const name = screen.getByText("kirti_accounts_udaipur");
+    expect(name).toHaveClass("break-words");
+    expect(name.parentElement).toBe(handle.parentElement);
+    expect(handle.parentElement).toHaveClass("max-w-[88px]");
+    // And the cells are 16 px in from their edges, not 20.
+    expect(screen.getByRole("table")).toHaveClass("[&_th]:px-4", "[&_td]:px-4");
   });
 });
 

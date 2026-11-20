@@ -3,15 +3,15 @@
  * Status and the buttons were off the screen. On a phone each user is now a card: initial, name, @username and email,
  * the status badge, the Role select (or the role's badge), the buttons with 44 px to tap, and when they joined and
  * last signed in. Your own card and the owner's (unless you are the owner) say "You" or "Owner" and offer nothing,
- * as the table does (D-03). Desktops and tablets keep the table.
+ * as the table does (D-03). Tablets get the cards too (I-1); laptops and desktops keep the table. The page's width is
+ * set on jsdom's window, which useIsMobile reads.
  */
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import UserManagement from "./UserManagement";
 
-const { phone, patch } = vi.hoisted(() => ({ phone: { on: true }, patch: vi.fn(() => Promise.resolve({ data: {} })) }));
-vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
+const { patch } = vi.hoisted(() => ({ patch: vi.fn(() => Promise.resolve({ data: {} })) }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "2", username: "staff_admin", isOwner: false } }) }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canManageUsers: true, isAdmin: true, role: "admin" }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
@@ -32,7 +32,9 @@ vi.mock("@/utils/api", () => ({
   },
 }));
 
-afterEach(() => { phone.on = true; patch.mockClear(); vi.restoreAllMocks(); });
+const widthIs = (px: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: px });
+beforeEach(() => widthIs(390));
+afterEach(() => { widthIs(1024); patch.mockClear(); vi.restoreAllMocks(); });
 
 const open = () => render(<MemoryRouter><UserManagement /></MemoryRouter>);
 const card = async (name: string) => (await screen.findByText(name)).closest("li") as HTMLElement;
@@ -81,8 +83,18 @@ describe("User Management on a phone (P1-f)", () => {
     }
   });
 
-  it("keeps the table on a tablet or desktop", async () => {
-    phone.on = false;
+  // On a tablet the table, with Set password, ran past its card: Deactivate was off screen until the table was swiped
+  // sideways (I-1).
+  it.each([768, 820, 834, 1023])("shows the cards on a tablet too, at %i px (I-1)", async (px) => {
+    widthIs(px);
+    open();
+    const list = await screen.findByRole("list", { name: "Users" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it.each([1024, 1280])("keeps the table on a laptop or desktop, at %i px", async (px) => {
+    widthIs(px);
     open();
     expect(await screen.findByRole("table")).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Users" })).toBeNull();
