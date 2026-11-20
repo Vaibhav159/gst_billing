@@ -298,6 +298,24 @@ describe("a bill's heads against the GSTIN it will carry (full review of PR 2, R
   });
 });
 
+describe("the duplicate check's firm and type, which no test held (full review of PR 2, R3-M8)", () => {
+  it("leaves a bill Ready when the bill on file of its number, day and party is another firm's", async () => {
+    // Two of the owner's firms each number their own bills: KIRAN's sale 15 to ANIL GUPTA isn't AARAV's.
+    fetchAllInvoices.mockResolvedValueOnce([{ ...onFile("15", "2026-05-10", "ANIL GUPTA"), businessId: "2" }]);
+    review(bill("15", "2026-05-10"));
+    expect(await within(rowOf("15")).findByText("Ready")).toBeInTheDocument();
+    expect(screen.queryByText("Duplicate")).toBeNull();
+  });
+
+  it("leaves a sale Ready when the bill on file of its number, day and party is a purchase", async () => {
+    // An old-gold exchange: SHREE JEWELLERS' purchase 1 of the day and the sale 1 to them are two documents.
+    fetchAllInvoices.mockResolvedValueOnce([onFile("16", "2026-05-10", "SHREE JEWELLERS", "", "INWARD")]);
+    review(bill("16", "2026-05-10", "SHREE JEWELLERS"));
+    expect(await within(rowOf("16")).findByText("Ready")).toBeInTheDocument();
+    expect(screen.queryByText("Duplicate")).toBeNull();
+  });
+});
+
 describe("a sheet that names a GSTIN no firm has (full review of PR 2, R3-M4)", () => {
   it("is \"No Business\", saying so, under the firm its title names", async () => {
     review({ ...bill("300", "2026-02-06", "MUMBAI GEMS"), firmGSTIN: "27ABCDE1234F1Z0" }, bill("301", "2026-02-06"));

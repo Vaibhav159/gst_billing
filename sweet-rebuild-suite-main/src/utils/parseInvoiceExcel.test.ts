@@ -621,6 +621,18 @@ describe("a workbook on Excel's 1904 date system (full review of PR 2, R3-M2)", 
   });
 });
 
+describe("a report sheet's two sections (full review of PR 2, R3-M8)", () => {
+  it("keeps a sale and a purchase of one number, day and party apart, each of its own type", () => {
+    // generateReportExcel writes both sections on one sheet: sale 1 to ANIL GUPTA and purchase 1 from him, one day.
+    const line = (supplyType: string, rate: number) => ({ supplyType, sNo: 1, billNo: "1", invoiceDate: "2026-05-10",
+      partyName: "ANIL GUPTA", gstNumber: "", commodity: "Gold", hsnCode: "711319", gstRate: 3, qty: 1, rate,
+      taxableValue: 0, cgst: 0, sgst: 0, igst: 0, totalInvoiceValue: 0, payment: "" });
+    const bills = toImportReadyInvoices({ summary: [], firms: [{ firmName: "AARAV JEWELLERS", gstin: "08AARAV1234A1ZM",
+      supplyType: "Outward Supply", month: "", invoices: [line("Outward Supply", 6000), line("Inward Supply", 5000)] }] });
+    expect(bills.map((b) => [b.type, b.items.length, b.subtotal])).toEqual([["OUTWARD", 1, 6000], ["INWARD", 1, 5000]]);
+  });
+});
+
 describe("the firm a sheet is for (matchFirm)", () => {
   const firms = [{ id: 1, name: "AARAV JEWELLERS", gst_number: "08AARAV1234A1ZM" },
                  { id: 2, name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }];
@@ -629,6 +641,15 @@ describe("the firm a sheet is for (matchFirm)", () => {
     // A Maharashtra registration under the trade name went under the Rajasthan firm by its name, ticked, its heads
     // worked out against Maharashtra.
     expect(matchFirm(firms, "AARAV JEWELLERS", "27ABCDE1234F1Z0")).toBeNull();
+  });
+
+  it("finds a firm by its GSTIN in any case, as the server does", () => {
+    expect(matchFirm(firms, "SHEET1", "08aagpl3375f1zo")?.id).toBe(2);
+  });
+
+  it("finds a sheet that names no GSTIN by the first firm whose name holds its name", () => {
+    expect(matchFirm(firms, "kiran", "")?.id).toBe(2);
+    expect(matchFirm(firms, "AARAV", "(blank)")?.id).toBe(1);
   });
 
   it("takes the firm picked over all of it", () => {
