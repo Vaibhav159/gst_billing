@@ -17,6 +17,9 @@ const { server } = vi.hoisted(() => ({
     held: [] as Array<{ url: string; go: () => void }>,
     // How many list requests fail before one is answered.
     failNext: 0,
+    // While on, a delete waits in `heldDeletes`, not yet made on the server, until a test lets it go.
+    holdDeletes: false,
+    heldDeletes: [] as Array<() => void>,
   },
 }));
 
@@ -59,8 +62,9 @@ vi.mock("@/utils/api", () => {
         return Promise.resolve({ data: { count: 0, next: null, results: [] } });
       },
       delete: (url: string) => {
-        server.rows = server.rows.filter((r) => `invoices/${r.id}/` !== url);
-        return Promise.resolve({ status: 204 });
+        const made = () => { server.rows = server.rows.filter((r) => `invoices/${r.id}/` !== url); return { status: 204 }; };
+        if (!server.holdDeletes) return Promise.resolve(made());
+        return new Promise((resolve) => server.heldDeletes.push(() => resolve(made())));
       },
     },
   };
@@ -80,6 +84,8 @@ beforeEach(() => {
   server.hold = false;
   server.held = [];
   server.failNext = 0;
+  server.holdDeletes = false;
+  server.heldDeletes = [];
 });
 afterEach(() => { vi.restoreAllMocks(); localStorage.removeItem("gst_access_token"); });
 
@@ -275,6 +281,35 @@ describe("A delete while the page-1 reload is on its way (review of B-37, S1)", 
     await waitFor(() => expect(shown()).toHaveLength(58));
     expect(shown()).not.toContain("KGH/2026-27/59");
     expect(screen.getByText("58 invoices · FY 2026-27")).toBeInTheDocument();
+  });
+});
+
+describe("A delete still on its way when the list is sorted (review of B-37, F6)", () => {
+  // The sort's answer was cut before the delete reached the server: it counts the bill, and brings it, after the delete
+  // is done. Without it counted out, the heading said 60 over 59 bills, and "Load More (49 of 60)".
+  it("counts the bills without it, and pages on to every bill once", { timeout: 30000 }, async () => {
+    server.rows = bills(60).reverse();
+    renderList();
+    await heading("60 invoices");
+    server.holdDeletes = true;
+    await deleteFromItsRow("KGH/2026-27/11");
+    await waitFor(() => expect(server.heldDeletes).toHaveLength(1));
+    server.hold = true;
+    fireEvent.click(screen.getByRole("button", { name: /^Invoice #/ })); // bills 1 to 50, 11 among them
+    await waitFor(() => expect(server.held).toHaveLength(1));
+    server.heldDeletes[0]();
+    await heading("59 invoices");
+    server.held[0].go();
+    await waitFor(() => expect(shown()[0]).toBe("KGH/2026-27/1"));
+    expect(shown()).toHaveLength(49);
+    expect(shown()).not.toContain("KGH/2026-27/11");
+    expect(screen.getByText("59 invoices · FY 2026-27")).toBeInTheDocument();
+    expect(loadMore()).toHaveTextContent("Load More (49 of 59)");
+    server.hold = false;
+    fireEvent.click(loadMore()!);
+    await waitFor(() => expect(shown()).toHaveLength(59));
+    expect(new Set(shown()).size).toBe(59);
+    expect(loadMore()).toBeNull();
   });
 });
 
