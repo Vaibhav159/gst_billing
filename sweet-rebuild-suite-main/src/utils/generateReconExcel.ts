@@ -3,17 +3,23 @@ import { paymentModeLabel } from "./mockData";
 
 /**
  * Sales Reconciliation workbook — the CA's year-end working, one sheet:
- * three side-by-side blocks (GSTR-3B | GSTR-1 B2B | GSTR-1 B2C), a row per
- * quarter plus TOTAL, optionally followed by the payment-mode split and
- * the tie-out check list. Layout mirrors the spreadsheet the CA keeps.
+ * side-by-side blocks (GSTR-3B | GSTR-1 B2B | GSTR-1 B2C, and "Less: credit
+ * notes" in a year that has any), a row per quarter plus TOTAL, optionally
+ * followed by the payment-mode split and the tie-out check list. Layout
+ * mirrors the spreadsheet the CA keeps.
  */
 
 interface Cell4 { taxable: string; cgst: string; sgst: string; igst: string }
-interface QuarterRow { label: string; gstr3b: Cell4; b2b: Cell4; b2c: Cell4 }
+/** GSTR-3B is net of the credit notes dated in the period; they are in all, and against B2B and B2C bills (I5). */
+interface ReconCells {
+  gstr3b: Cell4; b2b: Cell4; b2c: Cell4;
+  credit_notes: Cell4; credit_notes_b2b: Cell4; credit_notes_b2c: Cell4;
+}
+interface QuarterRow extends ReconCells { label: string }
 export interface ReconPayload {
   fy: string;
   quarters: QuarterRow[];
-  total: { gstr3b: Cell4; b2b: Cell4; b2c: Cell4 };
+  total: ReconCells;
   payment_split: { mode: string; gross: string; taxable: string; cgst: string; sgst: string; igst: string; round_off?: string; share_pct: string }[];
   checks: { id: string; label: string; period: string; expected: string; actual: string; difference: string; status: string }[];
 }
@@ -39,7 +45,11 @@ const n = (s: string) => Number(s) || 0;
 export function buildReconWorkbook(data: ReconPayload, includePayment: boolean) {
   const ws: any = {};
   const merges: any[] = [];
-  const COLS = 13; // period + 3 blocks × 4
+  // The credit notes' block only in a year that has them: one without looks as it did (I5).
+  const hasNotes = data.quarters.some((q) => Object.values(q.credit_notes).some((v) => n(v) !== 0));
+  const sections: (keyof ReconCells)[] = ["gstr3b", "b2b", "b2c", ...(hasNotes ? ["credit_notes" as const] : [])];
+  const BLOCKS = ["GSTR-3B", "GSTR-1 B2B", "GSTR-1 B2C", "Less: credit notes"].slice(0, sections.length);
+  const COLS = 1 + sections.length * 4; // period + 3 or 4 blocks × 4: 13, or 17 with notes
   let r = 0;
 
   sc(ws, r, 0, `SALES RECONCILIATION — FY ${data.fy}`, { font: { bold: true, sz: 14, name: "Arial", color: { rgb: DARK } }, fill: { fgColor: { rgb: LIGHT } }, alignment: { horizontal: "center" } });
@@ -48,17 +58,17 @@ export function buildReconWorkbook(data: ReconPayload, includePayment: boolean) 
   r += 2;
 
   sc(ws, r, 0, "", block());
-  (["GSTR-3B", "GSTR-1 B2B", "GSTR-1 B2C"] as const).forEach((b, i) => {
+  BLOCKS.forEach((b, i) => {
     sc(ws, r, 1 + i * 4, b, block());
     for (let k = 1; k < 4; k++) sc(ws, r, 1 + i * 4 + k, "", block());
     merges.push({ s: { r, c: 1 + i * 4 }, e: { r, c: 4 + i * 4 } });
   });
   r++;
   sc(ws, r, 0, "PERIOD", hdr());
-  for (let i = 0; i < 3; i++) ["TAXABLE VALUE", "IGST", "CGST", "SGST"].forEach((h, k) => sc(ws, r, 1 + i * 4 + k, h, hdr()));
+  for (let i = 0; i < sections.length; i++) ["TAXABLE VALUE", "IGST", "CGST", "SGST"].forEach((h, k) => sc(ws, r, 1 + i * 4 + k, h, hdr()));
   r++;
 
-  const writeRow = (label: string, cells: [Cell4, Cell4, Cell4], style: () => any) => {
+  const writeRow = (label: string, cells: Cell4[], style: () => Record<string, unknown>) => {
     sc(ws, r, 0, label, { ...style(), alignment: { horizontal: "left" } });
     cells.forEach((cell, i) => {
       sc(ws, r, 1 + i * 4, n(cell.taxable), style(), NF);
@@ -68,8 +78,8 @@ export function buildReconWorkbook(data: ReconPayload, includePayment: boolean) 
     });
     r++;
   };
-  data.quarters.forEach((q) => writeRow(q.label, [q.gstr3b, q.b2b, q.b2c], () => dataS()));
-  writeRow("TOTAL", [data.total.gstr3b, data.total.b2b, data.total.b2c], totS);
+  data.quarters.forEach((q) => writeRow(q.label, sections.map((sec) => q[sec]), () => dataS()));
+  writeRow("TOTAL", sections.map((sec) => data.total[sec]), totS);
   r += 2;
 
   if (includePayment && data.payment_split.length) {
@@ -117,7 +127,7 @@ export function buildReconWorkbook(data: ReconPayload, includePayment: boolean) 
 
   ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r, c: COLS - 1 } });
   ws["!merges"] = merges;
-  ws["!cols"] = [{ wch: 14 }, ...Array.from({ length: 12 }, () => ({ wch: 13 }))];
+  ws["!cols"] = [{ wch: 14 }, ...Array.from({ length: COLS - 1 }, () => ({ wch: 13 }))];
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, `Reconciliation ${data.fy}`);

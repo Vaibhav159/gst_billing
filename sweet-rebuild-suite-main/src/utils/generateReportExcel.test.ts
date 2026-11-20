@@ -215,6 +215,8 @@ describe("generateReportExcel cash/bank toggle", () => {
 });
 
 describe("buildReconWorkbook", () => {
+  const none = { taxable: "0.00", cgst: "0.00", sgst: "0.00", igst: "0.00" };
+  const noNotes = { credit_notes: none, credit_notes_b2b: none, credit_notes_b2c: none };
   const payload: ReconPayload = {
     fy: "2025-26",
     quarters: [1, 2, 3, 4].map((q) => ({
@@ -222,11 +224,13 @@ describe("buildReconWorkbook", () => {
       gstr3b: { taxable: "100.00", cgst: "1.50", sgst: "1.50", igst: "0.00" },
       b2b: { taxable: "40.00", cgst: "0.60", sgst: "0.60", igst: "0.00" },
       b2c: { taxable: "60.00", cgst: "0.90", sgst: "0.90", igst: "0.00" },
+      ...noNotes,
     })),
     total: {
       gstr3b: { taxable: "400.00", cgst: "6.00", sgst: "6.00", igst: "0.00" },
       b2b: { taxable: "160.00", cgst: "2.40", sgst: "2.40", igst: "0.00" },
       b2c: { taxable: "240.00", cgst: "3.60", sgst: "3.60", igst: "0.00" },
+      ...noNotes,
     },
     payment_split: [{ mode: "bank", gross: "411.60", taxable: "400.00", cgst: "6.00", sgst: "6.00", igst: "0.00", round_off: "-0.40", share_pct: "100.0000" }],
     checks: [{ id: "x", label: "B2B + B2C = 3B", period: "FY", expected: "400.00", actual: "400.00", difference: "0.00", status: "pass" }],
@@ -261,6 +265,38 @@ describe("buildReconWorkbook", () => {
     const ws = Object.values(buildReconWorkbook({ ...payload, payment_split: [mode("bank"), mode("cash"), mode("(not set)")] }, true).Sheets)[0];
     const head = rowOf(ws, "MODE");
     expect([1, 2, 3].map((n) => at(ws, head + n, 0))).toEqual(["Bank", "Cash", "(not set)"]);
+  });
+
+  // I5: GSTR-3B is net of the credit notes; without their block its column didn't equal B2B + B2C, though the check passed.
+  it("takes the credit notes off beside GSTR-3B, in a fourth block, when the year has any", () => {
+    const note = { taxable: "10.00", cgst: "0.15", sgst: "0.15", igst: "0.00" };
+    const withNotes: ReconPayload = {
+      ...payload,
+      quarters: payload.quarters.map((q, i) => (i === 2
+        ? { ...q, gstr3b: { taxable: "90.00", cgst: "1.35", sgst: "1.35", igst: "0.00" }, credit_notes: note, credit_notes_b2c: note }
+        : q)),
+      total: { ...payload.total, gstr3b: { taxable: "390.00", cgst: "5.85", sgst: "5.85", igst: "0.00" }, credit_notes: note, credit_notes_b2c: note },
+    };
+    const ws = Object.values(buildReconWorkbook(withNotes, false).Sheets)[0];
+    const blocks = rowOf(ws, "GSTR-3B");
+    expect([1, 5, 9, 13].map((c) => at(ws, blocks, c))).toEqual(["GSTR-3B", "GSTR-1 B2B", "GSTR-1 B2C", "Less: credit notes"]);
+    expect([13, 14, 15, 16].map((c) => at(ws, blocks + 1, c))).toEqual(["TAXABLE VALUE", "IGST", "CGST", "SGST"]);
+    const row = (label: string) => [1, 5, 9, 13, 14, 15, 16].map((c) => at(ws, rowOf(ws, label), c));
+    // Taxable of 3B, B2B, B2C, then the notes' taxable, IGST, CGST, SGST: B2B + B2C − notes = 3B.
+    expect(row("Q3")).toEqual([90, 40, 60, 10, 0, 0.15, 0.15]);
+    expect(row("Q1")).toEqual([100, 40, 60, 0, 0, 0, 0]);
+    expect(row("TOTAL")).toEqual([390, 160, 240, 10, 0, 0.15, 0.15]);
+    // The sheet and its title run to the 17th column.
+    expect(XLSX.utils.decode_range(ws["!ref"]!).e.c).toBe(16);
+    expect(ws["!merges"]).toContainEqual({ s: { r: 0, c: 0 }, e: { r: 0, c: 16 } });
+    expect(ws["!merges"]).toContainEqual({ s: { r: blocks, c: 13 }, e: { r: blocks, c: 16 } });
+  });
+
+  it("looks as it did in a year without credit notes", () => {
+    const ws = Object.values(buildReconWorkbook(payload, false).Sheets)[0];
+    expect(rowOf(ws, "Less: credit notes")).toBe(-1);
+    expect(XLSX.utils.decode_range(ws["!ref"]!).e.c).toBe(12);
+    expect(ws["!merges"]).toContainEqual({ s: { r: 0, c: 0 }, e: { r: 0, c: 12 } });
   });
 });
 
