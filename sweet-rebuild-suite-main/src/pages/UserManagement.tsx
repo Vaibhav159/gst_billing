@@ -100,9 +100,10 @@ function UserCard({ u, lockedAs, onRole, onToggle, onSetPassword }: {
       </div>
       {!lockedAs && (
         // Set password as on the table's row (D-24), in its gold outline, and like the row offered only where the
-        // other buttons are: the phone had no way to set a password.
+        // other buttons are: the phone had no way to set a password. Its name starts with the words it shows, as its
+        // neighbours' do, so "Tap Set password" in Voice Control finds it (M-3).
         <div className="flex gap-2">
-          <button type="button" onClick={() => onSetPassword(u)} aria-label={`Set ${name}'s password`}
+          <button type="button" onClick={() => onSetPassword(u)} aria-label={`Set password, ${name}`}
             className="flex-1 h-11 rounded-xl border border-primary/50 text-primary text-[13px] font-medium hover:bg-primary/10 transition-colors">
             Set password
           </button>

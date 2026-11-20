@@ -140,14 +140,16 @@ describe("setting a person's password from their card on a phone (D-24, P1-f)", 
   beforeEach(() => { phone.on = true; });
   const card = async (name: string) => (await screen.findByText(name)).closest("li")!;
   const setOn = async (name: string) => {
-    fireEvent.click(within(await card(name)).getByRole("button", { name: `Set ${name}'s password` }));
+    fireEvent.click(within(await card(name)).getByRole("button", { name: `Set password, ${name}` }));
     return screen.getByRole("dialog", { name: "Set Ravi's password" });
   };
 
   it("is offered beside Deactivate, 44 px in the table's gold outline, but not on your own card or the owner's", async () => {
     open();
     const ravi = await card("Ravi Sharma");
-    const set = within(ravi).getByRole("button", { name: "Set Ravi Sharma's password" });
+    // Named from the words it shows, as "Deactivate Ravi Sharma" is: Voice Control's "Tap Set password" missed
+    // "Set Ravi Sharma's password" (M-3).
+    const set = within(ravi).getByRole("button", { name: "Set password, Ravi Sharma" });
     expect(set).toHaveTextContent("Set password");
     expect(set).toHaveClass("flex-1", "h-11", "border-primary/50", "text-primary");
     expect(set.parentElement).toContainElement(within(ravi).getByRole("button", { name: "Deactivate Ravi Sharma" }));
