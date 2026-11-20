@@ -21,6 +21,8 @@ interface UserData {
   role: string;
   is_active: boolean;
   is_owner?: boolean;
+  // Signs in to the Django admin (review 4's S4); only the owner changes such an account.
+  is_staff?: boolean;
   date_joined: string;
   last_login: string | null;
 }
@@ -37,17 +39,19 @@ const roleOf = (u: UserData) => ROLE_CONFIG[u.role as keyof typeof ROLE_CONFIG] 
 const initialOf = (u: UserData) => (u.full_name || u.username || "?").trim().charAt(0).toUpperCase();
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 
-// No change the server refuses (D-03): your own role and status, and the owner's account but for the owner.
+// No change the server refuses (D-03): your own role and status, and unless you are the owner, the owner's account or
+// one with Django admin access (is_staff: another admin could set its password and enter the Django admin as it; S4).
 const lockedFor = (u: UserData, me: { id: string; isOwner?: boolean } | null | undefined) =>
-  String(u.id) === String(me?.id) ? "You" : u.is_owner && !me?.isOwner ? "Owner" : "";
+  String(u.id) === String(me?.id) ? "You" : me?.isOwner ? "" : u.is_owner ? "Owner" : u.is_staff ? "Owner only" : "";
 const LOCKED_WHY: Record<string, string> = {
   You: "Another admin changes your role or status",
   Owner: "Only the owner can change the owner's account",
+  "Owner only": "Only the owner can change an account with Django admin access",
 };
 
-/** "You" or "Owner" where the buttons would be. Said to a screen reader too: a tooltip never reaches a keyboard or a
- *  touch (review of G7). `relative` holds the absolutely placed sr-only text inside the table's scroller: with no
- *  positioned ancestor it escaped the scroller's clip and widened the page to 827 px at 768 (measured). */
+/** "You", "Owner" or "Owner only" where the buttons would be. Said to a screen reader too: a tooltip never reaches a
+ *  keyboard or a touch (review of G7). `relative` holds the absolutely placed sr-only text inside the table's scroller:
+ *  with no positioned ancestor it escaped the scroller's clip and widened the page to 827 px at 768 (measured). */
 function LockedNote({ who, className }: { who: string; className?: string }) {
   return (
     <span className={cn("relative text-[11px] text-muted-foreground", className)} title={LOCKED_WHY[who]}>
