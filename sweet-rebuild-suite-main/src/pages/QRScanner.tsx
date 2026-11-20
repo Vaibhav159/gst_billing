@@ -157,6 +157,9 @@ export default function QRScanner() {
 
   const startScanner = async () => {
     if (!containerRef.current) return;
+    // A lookup on its way is retired, here and in resetScan: a typed number's "Invoice Verified" landed under the
+    // camera started after it, with Stop Scanner and Scan Again both showing (review of B-40, F2).
+    lookupRef.current += 1;
     setCameraError(false);
     try {
       const scanner = new Html5Qrcode("qr-reader");
@@ -209,6 +212,7 @@ export default function QRScanner() {
   };
 
   const resetScan = () => {
+    lookupRef.current += 1;
     setVerifyState({ status: "idle" });
     stopScanner();
   };
