@@ -59,6 +59,19 @@ class PasswordBoundJWTAuthentication(JWTAuthentication):
         return user
 
 
+def end_sessions(user):
+    """Blacklist every refresh token the person holds: none of their sessions renews. A new password does it, and the
+    users page's Deactivate and Activate (R4, S6), in their transactions."""
+    from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+
+    # Only tokens still live, and only their ids (review): nothing flushes expired ones, so this read every token
+    # the person ever held, the JWT text included, and blacklisted long-dead ones.
+    held = OutstandingToken.objects.filter(
+        user=user, blacklistedtoken__isnull=True, expires_at__gt=timezone.now()
+    ).only("pk")
+    BlacklistedToken.objects.bulk_create([BlacklistedToken(token=t) for t in held], ignore_conflicts=True)
+
+
 class SignOutOtherSessions:
     """Not a check on the password: its ``password_changed()`` blacklists every refresh token the person holds."""
 
@@ -68,14 +81,7 @@ class SignOutOtherSessions:
     def password_changed(self, password, user=None):
         if user is None or user.pk is None:
             return
-        from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
-
-        # Only tokens still live, and only their ids (review): nothing flushes expired ones, so this read every token
-        # the person ever held, the JWT text included, and blacklisted long-dead ones.
-        held = OutstandingToken.objects.filter(
-            user=user, blacklistedtoken__isnull=True, expires_at__gt=timezone.now()
-        ).only("pk")
-        BlacklistedToken.objects.bulk_create([BlacklistedToken(token=t) for t in held], ignore_conflicts=True)
+        end_sessions(user)
 
     def get_help_text(self):
         # Shown only in the Django admin's password forms, where it is often someone else's password (review).

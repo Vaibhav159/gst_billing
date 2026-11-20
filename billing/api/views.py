@@ -73,6 +73,7 @@ from billing.utils import (
 from .auth import fresh_tokens
 from .inward_bills_service import find_duplicate, fy_start, lock_firms
 from .mixins import AuditLogMixin, ProtectedDeleteMixin
+from .password_sessions import end_sessions
 from .permissions import AdminOnlyPermission, RoleBasedPermission, get_user_role
 from .serializers import (
     AuditLogSerializer,
@@ -3394,6 +3395,11 @@ class UserManagementView(APIView):
                 user.save(update_fields=["is_active"])
                 if active != was_active:
                     done.append(("Activated" if active else "Deactivated", None))
+                # Deactivate ends every session the person has, so Activate brings none back (R4, S6). Activate ends
+                # them too, for an account turned off before this, whose sessions nothing ended; an account sent as on
+                # while it is on keeps its sessions.
+                if not (active and was_active):
+                    end_sessions(user)
 
             # Update password: it ends every session the person has (D-24, password_sessions); the admin's own is
             # untouched.

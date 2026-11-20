@@ -364,6 +364,15 @@ class AllOrNothingTests(TransactionTestCase):
                                          {"user_id": self.asha.pk, "role": "viewer", "password": NEW}, format="json")
         self.assertNothingChanged(phone)
 
+    def test_a_failure_ending_the_sessions_at_deactivate_leaves_the_account_on(self):
+        # R4, S6: the sweep is in the deactivation's transaction.
+        phone, boss = sign_in("asha"), sign_in("boss")
+        with dropping_at("token_blacklist_blacklistedtoken"), self.assertRaises(OperationalError):
+            device(boss["access"]).patch(reverse("user-management"), {"user_id": self.asha.pk, "is_active": False},
+                                         format="json")
+        self.assertTrue(User.objects.get(pk=self.asha.pk).is_active)
+        self.assertNothingChanged(phone)
+
     def test_a_failure_ending_the_sessions_in_the_django_admin_puts_the_old_password_back(self):
         # R4, M1 (b): its password form saved in autocommit, so the new password stayed set with nothing swept, and an
         # unmarked session renewed into the new password's mark.
@@ -522,5 +531,46 @@ class SignOutTests(TestCase):
         r = APIClient().post(reverse("token_blacklist"), {"refresh": counter_pc["refresh"]}, format="json")
         self.assertEqual(r.status_code, 200, getattr(r, "data", None))
         self.assertFalse(renews(counter_pc["refresh"]))
+        self.assertTrue(works(phone["access"]))
+        self.assertTrue(renews(phone["refresh"]))
+
+
+class DeactivationEndsSessionsTests(TestCase):
+    """R4, S6: Deactivate ended no session, it only refused them while the account was off, so Activate brought every
+    one back: the stolen phone an account was turned off for was signed in again. Its access token, refused while the
+    account is off, works again for what is left of its 12 hours, as nothing marks it; it can't renew."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        for name in ("admin", "editor", "viewer"):
+            Group.objects.get_or_create(name=name)
+        self.asha = User.objects.create_user(username="asha", password=OLD)
+        self.asha.groups.add(Group.objects.get(name="editor"))
+        self.boss = User.objects.create_user(username="boss", password=OLD)
+        self.boss.groups.add(Group.objects.get(name="admin"))
+        self.admin = device(sign_in("boss")["access"])
+
+    def status(self, **data):
+        r = self.admin.patch(reverse("user-management"), {"user_id": self.asha.pk, **data}, format="json")
+        self.assertEqual(r.status_code, 200, getattr(r, "data", None))
+
+    def test_activate_brings_back_no_session_deactivate_stopped(self):
+        phone = sign_in("asha")
+        self.status(is_active=False)
+        self.assertFalse(works(phone["access"]))
+        self.status(is_active=True)
+        self.assertFalse(renews(phone["refresh"]))
+        self.assertTrue(works(sign_in("asha")["access"]), "signed in afresh")
+
+    def test_activating_an_account_turned_off_before_this_ends_its_old_sessions_too(self):
+        phone = sign_in("asha")
+        User.objects.filter(pk=self.asha.pk).update(is_active=False)  # as a deactivation before this fix left it
+        self.status(is_active=True)
+        self.assertFalse(renews(phone["refresh"]))
+
+    def test_a_change_that_leaves_the_account_on_ends_nothing(self):
+        phone = sign_in("asha")
+        self.status(role="viewer", is_active=True)
         self.assertTrue(works(phone["access"]))
         self.assertTrue(renews(phone["refresh"]))
