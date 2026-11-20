@@ -8,9 +8,38 @@
  * amount-only line (quantity x rate of 0) was zeroed by any edit. So each draft
  * holds the stored name, HSN and rate, and only picking a product replaces them.
  */
-import { rateToPercent } from "./gstRate";
+import { lineItemToStoredRate, rateToPercent } from "./gstRate";
 import type { ItemUnit } from "./mockData";
 import { halveTax, round2 } from "./money";
+import type { LinePayload } from "@/hooks/useDocuments";
+
+/** The bill form's header, as it edits, autosaves and keeps a saved draft or a practice bill. */
+export type BillHeader = {
+  businessId: string;
+  customerId: string;
+  invoiceNumber: string;
+  date: string;
+  type: string;
+  paymentMode: string;
+  isIGST: boolean;
+  placeOfSupply: string;
+};
+
+/** The challan a bill is made from: its pieces are marked billed when the bill is made. */
+export type ChallanSource = { challanId: number; challanNumber: string };
+
+/**
+ * The form as the local autosave keeps it, and as a saved draft's `data` holds it, so one restore serves both. The
+ * challan a bill is made from, and the saved draft it was opened from, go with it: restored without them, the bill
+ * would be made while the pieces stayed with the buyer, or the draft stayed to be billed twice.
+ */
+export type SavedForm = {
+  form?: Partial<BillHeader>;
+  items?: Array<Omit<Partial<DraftLine>, "qty" | "rate"> & { qty?: string | number; rate?: string | number }>;
+  numberTyped?: boolean;
+  fromChallan?: ChallanSource;
+  serverDraft?: { id: number; version: number; by: string; at: string };
+};
 
 export type DraftLine = {
   _key: string;
@@ -39,6 +68,8 @@ export type DraftLine = {
     // The amount as stored, to the thousandth the server keeps (review of G8, M1). A draft saved before has none.
     amount?: number;
   };
+  /** A challan's piece this line bills: Create marks it billed, at the line's quantity then. */
+  challanLineId?: number;
 };
 
 /** A stored line's dropdown key. Never equal to a catalog product's id. */
@@ -155,6 +186,44 @@ export function draftFromDuplicate(it: DuplicateItem, key: string): DraftLine {
     gstRate: it.gstRate || 0,
     ...qtyAndRate(it.qty || it.quantity || 0, it.rate || 0, it.amount || 0, tax),
     unit: (it.unit || "gms") as ItemUnit,
+  };
+}
+
+type ChallanLine = {
+  id: number; product_name: string; hsn_code: string; gst_tax_rate: unknown; quantity: string; rate: string; unit: string;
+};
+
+/**
+ * A piece kept from a challan, as a new bill's line: its name, HSN, unit, rate and GST rate, at the quantity kept. Its
+ * money is worked out as for any typed line, and the line remembers the piece it bills.
+ */
+export function draftFromChallanLine(li: ChallanLine, kept: string | number | undefined, key: string): DraftLine {
+  return {
+    _key: key,
+    productId: storedLineKey(`dc-${li.id}`),
+    productName: li.product_name,
+    hsn: li.hsn_code || "",
+    gstRate: rateToPercent(li.gst_tax_rate),
+    qty: String(Number(kept ?? li.quantity) || Number(li.quantity) || ""),
+    rate: String(Number(li.rate) || ""),
+    unit: (li.unit || "gms") as ItemUnit,
+    challanLineId: li.id,
+  };
+}
+
+/** A line as the bill form saves it (lineToSave), in the shape a challan's lines are sent in. */
+export function linePayload(line: ReturnType<typeof lineToSave>): LinePayload {
+  return {
+    product_name: line.productName,
+    hsn_code: line.hsn,
+    gst_tax_rate: lineItemToStoredRate(line),
+    quantity: line.qty,
+    rate: line.rate,
+    unit: line.unit,
+    cgst: line.cgst,
+    sgst: line.sgst,
+    igst: line.igst,
+    amount: line.amount,
   };
 }
 

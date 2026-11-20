@@ -513,7 +513,9 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
 
   /**
    * `intentKey` is the bill's key (walkthrough W-1; CONTRACT.md §1): every create of one bill sends the same, and the
-   * server books it once. `overrideWarnings` records a purchase the server called a duplicate (W-2).
+   * server books it once. `overrideWarnings` records a purchase the server called a duplicate (W-2). `draftId`: the
+   * saved draft the bill is made from, removed with it; `challanLines`: the challan pieces it bills, marked billed with
+   * it (billing/api/documents.py consume_for_bill), in the same transaction.
    */
   const create = async (data: InvoiceToSend) => {
     // Single-round-trip create: invoice fields + line items in one POST.
