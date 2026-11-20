@@ -8,6 +8,7 @@ contract.
 
 import contextlib
 import logging
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 
@@ -19,11 +20,15 @@ from rest_framework.response import Response
 from billing.api.inward_bills_service import fy_start, gstin_conflict, inward_number_key, supplier_key
 from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD, normalize_payment_mode
 from billing.models import AuditLog, Business, Customer, Invoice, LineItem, Product
+from billing.party import is_same, on_bill
 from billing.period_lock import locked_period_or_none
+from billing.services.line_items import given_unit, known_unit
 from billing.tax_rules import (
+    GST_SLABS,
     HEADS,
     LINE_MONEY_TOLERANCE,
     clean_gstin,
+    default_place_of_supply,
     gstin_problem,
     has_gstin,
     is_one_lot,
@@ -34,6 +39,8 @@ from billing.tax_rules import (
     place_of_supply_problem,
     rate_as_percent,
     rounded_bill,
+    slab_names,
+    slab_of_tax,
     split_tax,
     state_name_from_gstin,
     supply_direction_known,
@@ -44,17 +51,26 @@ from billing.tax_rules import (
 logger = logging.getLogger(__name__)
 
 
+# A line's figures in words, as its messages name them: "qty 'ten'" was the row's own field (review of P2-G3a, S3).
+FIGURE_WORDS = {"qty": "quantity", "taxable": "taxable value", "cgst": "CGST", "sgst": "SGST", "igst": "IGST"}
+
+
 def _figure(item, key):
     """A line's figure as a Decimal ("1,00,000" reads as 100000), or a ValueError
     naming it. A value that isn't a number used to raise in the write phase: a
-    500 that lost the good rows too (review of M11)."""
+    500 that lost the good rows too (review of M11). Nor is "NaN" or "Infinity",
+    though Decimal reads them: taken as figures, they raised in the money checks,
+    "[<class 'decimal.InvalidOperation'>]" for the row (re-review 3 of P2-G3a, N-1)."""
     raw = item.get(key)
     if raw in (None, ""):
         return Decimal("0")
     try:
-        return Decimal(str(raw).strip().replace(",", ""))
+        figure = Decimal(str(raw).strip().replace(",", ""))
     except InvalidOperation:
-        raise ValueError(f"{key} {raw!r} isn't a number") from None
+        figure = None
+    if figure is None or not figure.is_finite():
+        raise ValueError(f"its {FIGURE_WORDS.get(key, key)} {raw!r} isn't a number")
+    return figure
 
 
 def _rate_in(raw):
@@ -63,8 +79,27 @@ def _rate_in(raw):
     text = str(raw).strip()
     try:
         return normalize_rate(text[:-1].strip() if text.endswith("%") else raw, assume="percent")
-    except (InvalidOperation, TypeError, ValueError):
-        raise ValueError(f"gstRate {raw!r} isn't a rate") from None
+    except (ArithmeticError, TypeError, ValueError):  # InvalidOperation, or a rate past Decimal's range
+        raise ValueError(f"its GST rate {raw!r} isn't a rate") from None
+
+
+def _tax_slab(item):
+    """The slab a line's own tax is at (slab_of_tax), for a rate off the slabs: its CGST, SGST and IGST, when they come
+    to more than 0, on its taxable value as build_lines books it (quantity x rate, else its taxable value, else its
+    amount less that tax). None when it gives no tax, or a figure that isn't a number (refused as off the slabs)."""
+    try:
+        qty, rate, taxable, amount, *heads = (_figure(item, key) for key in ("qty", "rate", "taxable", "amount", *HEADS))
+    except ValueError:
+        return None
+    tax = sum(heads)
+    if tax <= 0:
+        return None
+    return slab_of_tax(qty * rate or to_paise(taxable if taxable > 0 else amount - tax), tax)
+
+
+def _day(day):
+    """A date as the messages give it, as the sheets type it: DD-MM-YYYY, not 2026-05-10 (review of P2-G3a, S3)."""
+    return day.strftime("%d-%m-%Y")
 
 
 def _row_place(inv_data, business, customer):
@@ -72,7 +107,11 @@ def _row_place(inv_data, business, customer):
 
     A restored backup's own place, else the one the row's heads give: the bill
     as issued is what the returns must match. A head that isn't a number is
-    left to the line checks, which name it.
+    left to the line checks, which name it. A row with neither is supplied
+    where the goods were handed over, as AI import and the bill form take it
+    (default_place_of_supply): a Kerala walk-in at a Chhattisgarh shop was
+    booked IGST by its address, not CGST + SGST at the counter (P2-G4 review,
+    M-7).
     """
     place = str(inv_data.get("placeOfSupply") or "").strip()
     if place:
@@ -82,6 +121,8 @@ def _row_place(inv_data, business, customer):
         for head in HEADS:
             with contextlib.suppress(ValueError):
                 heads[head] += _figure(item, head)
+    if not any(heads.values()):
+        return default_place_of_supply(business, customer), ""
     return place_from_heads(business, customer, heads["cgst"], heads["sgst"], heads["igst"]), ""
 
 
@@ -154,6 +195,19 @@ ROW_EWAY = {"ewayBillNumber": "eway_bill_number", "transporterName": "transporte
             "transportMode": "transport_mode"}
 
 
+def _row_date(inv_data):
+    """The row's date, and why it isn't one, if it isn't (A-02): an Excel date
+    cell came as "45184-01-01", and its raw text, sent to the batch queries, was
+    a 500 that refused every row of the sheet."""
+    raw = str(inv_data.get("invoice_date") or "").strip()
+    if not raw:
+        return None, "it has no date."
+    try:
+        return date.fromisoformat(raw), ""
+    except ValueError:
+        return None, f"its date '{raw}' isn't a date. Type it in the sheet as DD-MM-YYYY."
+
+
 def _row_eway(inv_data):
     """The row's e-way details as Invoice fields, and what the columns can't hold, if anything. bulk_create runs no
     checks of its own; a row without them (an Excel sheet) keeps the columns' defaults."""
@@ -209,6 +263,36 @@ def _inward_identity(business_id, supplier, number, day):
     return (business_id, supplier_key(supplier), start, key) if key and start else None
 
 
+def _bill_gstin(inv_data, row_gstin, customer):
+    """The GSTIN the bill will carry: a restore's own copy when it is one, else the row's, else its record's (B-27).
+    Read off the record alone, a purchase whose supplier's GSTIN was corrected since was booked again, its credit
+    with it (review of P2-G3a's fix round 2, N1)."""
+    copy = str(inv_data.get("partyGstin") or "").strip()
+    copy = "" if gstin_problem(copy) else clean_gstin(copy)
+    return copy or clean_gstin(row_gstin) or clean_gstin(customer.gst_number)
+
+
+def _on_file(inv):
+    """A bill on file as the duplicate checks read it: its party as the bill has it (its record's, for a bill with no
+    copy: B-27), and what it was, for the message."""
+    party = on_bill(inv)
+    return SimpleNamespace(pk=party.pk, name=party.name, gst_number=party.gst_number,
+                           said=f"{inv.invoice_number or '(no number)'} of {_day(inv.invoice_date)} from {party.name}")
+
+
+def _same_party(bill, customer, name, gstin):
+    """Whether a bill on file is the row's party's: by its record, else by the bill's own copy, its name (case and
+    spaces aside) or its GSTIN. After a rename or a merge the row finds the same party under a new record, and beside
+    a case twin or a second record of one GSTIN, under the other: by the record alone, a restore over current data
+    booked purchases again and refused the app's own sales (review of P2-G3a's fix round 2, N1 and N2). A name counts
+    only when the GSTINs don't disagree: a trade name holds a registration in each State, and the Mumbai branch's bill
+    1, typed under the name both branches print, was the Jaipur branch's (re-review of P2-G3a's fix round 2, M-1)."""
+    on_file, row = clean_gstin(bill.gst_number), clean_gstin(gstin)
+    return (bill.pk == customer.pk
+            or (is_same("party_name", bill.name, name) and not (on_file and row and on_file != row))
+            or is_same("party_gstin", bill.gst_number, gstin))
+
+
 
 
 
@@ -224,7 +308,12 @@ def run_bulk_import(request):
 
     created_count = 0
     skipped_count = 0
+    # Refusals, and bills on file already apart: a restore run again over what it restored was all "errors", which
+    # the Backup page shows as a failed restore (review of P2-G3a, I1).
     errors = []
+    already_on_file = []
+    # Each bill by its place in the rows sent, for created_bills (review of P2-G3a, M9).
+    row_of = {id(inv_data): n for n, inv_data in enumerate(invoices_data)}
 
     # ---------- PHASE 1: bulk lookups (one query each) ----------
 
@@ -283,8 +372,8 @@ def run_bulk_import(request):
     for inv_data in invoices_data:
         cn = (inv_data.get("customerName") or "").strip()
         cg = (inv_data.get("customerGST") or "").strip()
-        if not cn or ("(PAN)" not in cg and gstin_problem(cg)):
-            continue  # a mistyped GSTIN refuses the row below; no party for it
+        if not cn or ("(PAN)" not in cg and gstin_problem(cg)) or _row_date(inv_data)[1]:
+            continue  # a mistyped GSTIN or date refuses the row below; no party for it
         key = cn.lower()
         # Already in cache (pre-existing)? skip
         if key in cust_by_name:
@@ -325,24 +414,31 @@ def run_bulk_import(request):
     wanted_inv_keys = set()
     for inv_data in invoices_data:
         inv_no = str(inv_data.get("invoiceNumber", "") or "")
-        inv_date = inv_data.get("invoice_date", "") or ""
-        wanted_inv_keys.add((inv_no, inv_date))
+        inv_date, problem = _row_date(inv_data)
+        if not problem:
+            wanted_inv_keys.add((inv_no, str(inv_date)))
     # Dedup key includes type_of_invoice — sales bill #1 and purchase bill #1
     # are different documents, even with the same number/date/firm.
-    existing_invoice_keys = set()
+    # Every bill of a key, each with its party: a sale on file of that number
+    # and date to another party is a clash, not the same bill (below). Keyed
+    # to one bill, the last read, two drafts of a day were each other's
+    # (review of P2-G3a's fix round 2, N2).
+    existing_invoice_keys = {}
     if wanted_inv_keys:
         inv_no_list = list({k[0] for k in wanted_inv_keys})
         inv_date_list = list({k[1] for k in wanted_inv_keys if k[1]})
         for inv in Invoice.objects.filter(
             invoice_number__in=inv_no_list,
             invoice_date__in=inv_date_list,
-        ).only("id", "invoice_number", "invoice_date", "business_id", "type_of_invoice"):
-            existing_invoice_keys.add(
+        ).select_related("customer").only("id", "invoice_number", "invoice_date", "business_id", "type_of_invoice",
+                                           "party_name", "party_address", "party_gstin", "party_state",
+                                           "customer__id", "customer__name", "customer__gst_number"):
+            existing_invoice_keys.setdefault(
                 (inv.business_id, str(inv.invoice_number), str(inv.invoice_date),
-                 (inv.type_of_invoice or INVOICE_TYPE_OUTWARD).lower())
-            )
+                 (inv.type_of_invoice or INVOICE_TYPE_OUTWARD).lower()), []
+            ).append(_on_file(inv))
 
-    # Outward numbers already used in each FY (the database refuses a second
+    # Outward numbers on file in each FY (the database refuses a second
     # one, uniq_outward_number_per_business_fy). A row reusing one on another
     # date passed the duplicate check and failed the whole batch (M11).
     numbers_used = {
@@ -361,7 +457,7 @@ def run_bulk_import(request):
         # The supplier as on each bill, as find_duplicate reads it (B-27).
         if biz_id not in inward_seen:
             inward_seen[biz_id] = {
-                ident: f"{inv.invoice_number} of {inv.invoice_date} from {inv.party_name}"
+                ident: f"{inv.invoice_number} of {_day(inv.invoice_date)} from {inv.party_name}"
                 for inv in Invoice.objects.filter(business_id=biz_id, type_of_invoice=INVOICE_TYPE_INWARD)
                 .only("invoice_number", "invoice_date", "customer", "party_name", "party_gstin")
                 if (ident := _inward_identity(biz_id, SimpleNamespace(pk=inv.customer_id, gst_number=inv.party_gstin),
@@ -420,6 +516,14 @@ def run_bulk_import(request):
                 except ValueError as unreadable:
                     problems.append(f"Invoice {inv_data.get('invoiceNumber', '?')} item '{product_name}': {unreadable}.")
                     continue
+                # A slab as read, never read again: "1800", a tax amount in the rate column, was booked at 1800%, and
+                # "7%" at 7%; the product import refuses them so (P2-G1, I3; review of P2-G3a's fix round 2). Off the
+                # slabs, the slab the line's own tax is at, its tax kept: the GSTR-2A import stored Rs 22 + 22 on Rs 245
+                # at 17.96%, and a backup holding that bill wasn't restored (re-review of P2-G3a's fix round 2, I-1).
+                if gst_rate * 100 not in GST_SLABS and (gst_rate := _tax_slab(item)) is None:
+                    problems.append(f"Invoice {inv_data.get('invoiceNumber', '?')} item '{product_name}': its GST rate "
+                                    f"'{gst_rate_raw_in}' isn't a GST slab ({slab_names()}).")
+                    continue
                 if not hsn_code and product:
                     hsn_code = product.hsn_code or ""
 
@@ -431,9 +535,11 @@ def run_bulk_import(request):
                 problems.append(f"Invoice {inv_data.get('invoiceNumber', '?')} item '{product_name}': {unreadable}.")
                 continue
 
-            # The line's own unit (D-05): saved without one, a backup's 2.5 ct of diamonds came back as 2.5 gms.
-            # A sheet's row gives none: its product's, as the product list keeps it (A-15).
-            unit = str(item.get("unit") or "").strip() or (product.default_unit if product else "") or "gms"
+            # The line's own unit (D-05): saved without one, a backup's 2.5 ct of diamonds came back as 2.5 gms. Spelled
+            # the app's way ("Cts" is ct) or kept as given, a placeholder ("-", "N/A") none, as AI import's are. A
+            # sheet's row gives none: its product's, as the product list keeps it (A-15).
+            given = given_unit(item)
+            unit = (known_unit(given) or given) if given else ((product.default_unit if product else "") or "gms")
             if len(unit) > LineItem._meta.get_field("unit").max_length:
                 problems.append(f"Invoice {inv_data.get('invoiceNumber', '?')} item '{product_name}': its unit "
                                 f"'{unit}' is longer than {LineItem._meta.get_field('unit').max_length} characters.")
@@ -553,19 +659,17 @@ def run_bulk_import(request):
                 (
                     (name, value)
                     for name, value, limit in (
-                        ("quantity", qty, OVERFLOW_10), ("cgst", cgst, OVERFLOW_10), ("sgst", sgst, OVERFLOW_10),
-                        ("igst", igst, OVERFLOW_10), ("rate", rate, OVERFLOW_12), ("amount", amount, OVERFLOW_12),
+                        ("quantity", qty, OVERFLOW_10), ("CGST", cgst, OVERFLOW_10), ("SGST", sgst, OVERFLOW_10),
+                        ("IGST", igst, OVERFLOW_10), ("rate", rate, OVERFLOW_12), ("amount", amount, OVERFLOW_12),
                     )
                     if abs(value) >= limit
                 ),
                 None,
             )
             if bad:
-                problems.append(
-                    f"Invoice {inv_data.get('invoiceNumber','?')} item '{product_name}': "
-                    f"{bad[0]} value {bad[1]} exceeds DB limit. "
-                    f"Likely qty×rate computation error — check input."
-                )
+                # In words, as the round-off's and total's: "cgst value ... exceeds DB limit" (review of P2-G3a, S3).
+                problems.append(f"Invoice {inv_data.get('invoiceNumber','?')} item '{product_name}': its {bad[0]} "
+                                f"{bad[1]} is too large.")
                 continue
 
             lines.append({
@@ -588,6 +692,10 @@ def run_bulk_import(request):
     # message reflects the persisted total, not the stale in-memory value.
     pending_invoice_audits: list[dict] = []
     new_customers_added_to_biz = []  # (customer, business) pairs
+    # The upload's own bills, apart from those on file, so a repeat in it isn't said to be on file (review of P2-G3a,
+    # M3): each bill as its duplicate check reads it, and each sale's number in its FY with the bill that took it.
+    bills_in_file = set()
+    numbers_in_file = {}
 
     with transaction.atomic():
         for inv_data in invoices_data:
@@ -596,6 +704,11 @@ def run_bulk_import(request):
                 # outer transaction, so the documented "good rows still land"
                 # only ever worked on SQLite, which is what the tests use.
                 with transaction.atomic():
+                    invoice_date, problem = _row_date(inv_data)
+                    if problem:
+                        errors.append(f"Invoice {inv_data.get('invoiceNumber', '?')}: {problem}")
+                        skipped_count += 1
+                        continue
                     firm_name = (inv_data.get("firmName") or "").strip()
                     firm_gstin = (inv_data.get("firmGSTIN") or "").strip()
 
@@ -653,7 +766,9 @@ def run_bulk_import(request):
                         # registration (review of M26); without one, it takes
                         # the row's, as the inward form and AI import keep it.
                         if customer is not None and clean_gst:
-                            if problem := gstin_conflict(customer, clean_gst):
+                            if problem := gstin_conflict(
+                                    customer, clean_gst,
+                                    who="the supplier" if inv_data.get("type") == "INWARD" else "the buyer"):
                                 errors.append(f"Invoice {inv_data.get('invoiceNumber', '?')}: {problem}")
                                 skipped_count += 1
                                 continue
@@ -687,17 +802,54 @@ def run_bulk_import(request):
 
                     # Resolve invoice type first so duplicate key includes it.
                     invoice_number = str(inv_data.get("invoiceNumber", ""))
-                    invoice_date = inv_data.get("invoice_date", "")
                     inv_type = inv_data.get("type", "OUTWARD")
                     type_of_invoice = (
                         INVOICE_TYPE_INWARD
                         if inv_type == "INWARD"
                         else INVOICE_TYPE_OUTWARD
                     )
+                    bill = f"Invoice {invoice_number or '(no number)'} of {_day(invoice_date)}"
 
-                    # Duplicate check — must match on business + bill# + date AND type
+                    # Duplicate check: business + bill# + date AND type, and the same party, by the bill's own copy
+                    # of it as a restore sends it back (review of P2-G3a's fix round 2, N1 and N2). Said, not
+                    # silent: "0 imported, 1 skipped" gave no reason (A-23). A bill on file is no refusal (review
+                    # of P2-G3a, I1).
+                    bill_name = str(inv_data.get("partyName") or "").strip() or customer_name
+                    bill_gstin = _bill_gstin(inv_data, customer_gst, customer)
                     dup_key = (business.pk, invoice_number, str(invoice_date), type_of_invoice.lower())
-                    if dup_key in existing_invoice_keys:
+                    filed = existing_invoice_keys.get(dup_key, [])
+                    match = next((b for b in filed if _same_party(b, customer, bill_name, bill_gstin)), None)
+                    inward_ident = None
+                    if type_of_invoice == INVOICE_TYPE_INWARD:
+                        # A purchase is also its supplier's bill by the one inward rule (M28), "SJ/101" the inward
+                        # form's "SJ-101": by number and date alone, two suppliers' bill 1 of one day were one, and a
+                        # restore lost the second and its credit (review of P2-G3a, I4). By the GSTIN the bill will
+                        # carry, as the bills on file are read.
+                        supplier = SimpleNamespace(pk=customer.pk, gst_number=bill_gstin)
+                        inward_ident = _inward_identity(business.pk, supplier, invoice_number, str(invoice_date))
+                        said = inward_on_file(business.pk).get(inward_ident) if inward_ident else None
+                        if said or match:
+                            # A number read as another bill's would otherwise lose its credit without a trace. A bill
+                            # with no number is named so: "Invoice : ... as  of" (re-review of P2-G3a's fix round 2, M-2).
+                            already_on_file.append(f"Invoice {invoice_number or '(no number)'}: skipped, already on "
+                                                   f"file as {said or match.said}.")
+                            skipped_count += 1
+                            continue
+                    elif match:
+                        already_on_file.append(f"{bill}: skipped, already on file for {business.name}.")
+                        skipped_count += 1
+                        continue
+                    elif filed and invoice_number:
+                        # Another party's: a typo, 54 typed as 53, was "already on file", and the sale never booked. A
+                        # draft with no number has none to clash.
+                        errors.append(f"{bill}: {business.name} has another bill {invoice_number} of that date "
+                                      f"on file, to {filed[0].name}. Renumber it in the sheet.")
+                        skipped_count += 1
+                        continue
+                    # The upload's own repeat: a sale is one bill a number, date and party (A-03).
+                    same_bill = inward_ident or (*dup_key, customer.pk)
+                    if same_bill in bills_in_file:
+                        errors.append(f"{bill}: the file has it twice; the second was left out.")
                         skipped_count += 1
                         continue
                     # C1b at this door too: no supplier GSTIN, no input tax.
@@ -727,15 +879,11 @@ def run_bulk_import(request):
                         )
                         skipped_count += 1
                         continue
-                    inward_ident = None
-                    if type_of_invoice == INVOICE_TYPE_INWARD:
-                        inward_ident = _inward_identity(business.pk, customer, invoice_number, str(invoice_date))
-                        if inward_ident and (matched := inward_on_file(business.pk).get(inward_ident)):
-                            # Said, not silent: a number read as another bill's
-                            # would otherwise lose its credit without a trace.
-                            errors.append(f"Invoice {invoice_number}: skipped, already on file as {matched}.")
-                            skipped_count += 1
-                            continue
+                    if type_of_invoice == INVOICE_TYPE_OUTWARD and (first := numbers_in_file.get(number_key)):
+                        errors.append(f"{bill} for {customer_name}: the file numbers another bill {invoice_number} "
+                                      f"in the same financial year ({first}). Renumber one of them.")
+                        skipped_count += 1
+                        continue
 
                     # Filed-and-locked month: never silently mutate a filed
                     # period from a bulk sheet — surface it as a row error.
@@ -805,13 +953,10 @@ def run_bulk_import(request):
                     if backfill_gstin:
                         customer.save(update_fields=["gst_number"])
                         cust_by_gst[backfill_gstin] = customer
-                    # Mark as seen so a duplicate row in the same payload is skipped
-                    existing_invoice_keys.add(dup_key)
+                    # Mark as seen so a repeat in the same payload is said as one
+                    bills_in_file.add(same_bill)
                     if type_of_invoice == INVOICE_TYPE_OUTWARD and invoice_number:
-                        numbers_used.add(number_key)
-                    if inward_ident:
-                        inward_on_file(business.pk)[inward_ident] = (
-                            f"{invoice_number} of {invoice_date} from {customer.name}, earlier in this import")
+                        numbers_in_file[number_key] = f"{_day(invoice_date)}, {customer_name}"
                     created_count += 1
 
             except Exception as e:
@@ -969,11 +1114,25 @@ def run_bulk_import(request):
             if m2m_rows:
                 Through.objects.bulk_create(m2m_rows, ignore_conflicts=True, batch_size=200)
 
+    # The bills created, for the summary to total: it added up skipped and
+    # failed rows too (A-24).
+    gone = set(empty_inv_ids)
+    created_bills = [
+        {"row": row_of[id(inv_data)], "id": inv.pk, "invoiceNumber": inv.invoice_number,
+         "invoice_date": str(inv.invoice_date), "firmName": inv.business.name,
+         "type": "INWARD" if inv.type_of_invoice == INVOICE_TYPE_INWARD else "OUTWARD"}
+        for inv, inv_data, _lines in invoices_to_create if inv.pk and inv.pk not in gone
+    ]
     return Response(
         {
             "created": created_count,
+            "created_bills": created_bills,
             "skipped": skipped_count,
+            # 20 of each, with their totals: 20 bills on file hid the refusal after them (review of P2-G3a, I1).
             "errors": errors[:20],
+            "error_count": len(errors),
+            "already_on_file": already_on_file[:20],
+            "already_on_file_count": len(already_on_file),
             "message": f"Successfully imported {created_count} invoices. {skipped_count} skipped.",
         },
         status=status.HTTP_201_CREATED,

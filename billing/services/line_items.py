@@ -75,7 +75,7 @@ def known_unit(raw) -> str:
 _NO_UNIT = {"-", "--", "—", "–", "na", "n/a", "n.a", "nil", "none", "null"}
 
 
-def _given_unit(item) -> str:
+def given_unit(item) -> str:
     """The line's unit as given, or "" for none: a placeholder is none."""
     given = str(item.get("unit") or "").strip()
     return "" if given.lower().rstrip(".") in _NO_UNIT else given
@@ -91,7 +91,7 @@ def _default_units(items) -> tuple[dict, dict]:
 
     from billing.models import Product
 
-    names = {str(item.get("product_name") or "").strip().lower() for item in items if not _given_unit(item)}
+    names = {str(item.get("product_name") or "").strip().lower() for item in items if not given_unit(item)}
     names.discard("")
     if not names:
         return {}, {}
@@ -108,7 +108,7 @@ def _line_unit(item, exact_units, lower_units) -> str:
     given when the app doesn't know it ("Pkt": turned into grams, an edit
     rewrote a restored line, review of P2-G1, M4); with none, its product's,
     else grams (A-15)."""
-    given = _given_unit(item)
+    given = given_unit(item)
     if given:
         return known_unit(given) or given[:20]
     name = str(item.get("product_name") or "").strip()

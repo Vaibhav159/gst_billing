@@ -215,7 +215,9 @@ def create_from_ai(request):
                     )
             # Matched by name under another GSTIN: another branch, or a misread
             # GSTIN. Booked there, the bill followed the record's GSTIN.
-            if customer is not None and (problem := gstin_conflict(customer, extracted_gstin)):
+            if customer is not None and (problem := gstin_conflict(
+                    customer, extracted_gstin,
+                    who="the supplier" if type_of_invoice == INVOICE_TYPE_INWARD else "the buyer")):
                 return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
         # The firm itself: by the bill's GSTIN, by the GSTIN of a record found by
         # name, or a party named as the firm with no valid GSTIN (a misread one

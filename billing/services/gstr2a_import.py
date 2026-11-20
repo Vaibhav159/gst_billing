@@ -58,6 +58,7 @@ from billing.constants import INVOICE_TYPE_INWARD
 from billing.management.commands._repair import log_repair
 from billing.models import Business, Customer, Invoice, LineItem
 from billing.period_lock import locked_period_or_none
+from billing.tax_rules import slab_of_tax
 
 logger = logging.getLogger(__name__)
 
@@ -90,13 +91,18 @@ class GSTR2ARow:
 
     @property
     def gst_tax_rate(self) -> Decimal:
-        """Derive the effective GST rate as a decimal (e.g. 0.03 for 3%).
-
-        Computed from total_tax / taxable_value. Falls back to 0 if
-        taxable_value is zero (rare — exempt supplies).
+        """The row's GST rate as a decimal (e.g. 0.03 for 3%): the slab its
+        lot's tax is at (slab_of_tax), as the portal gives a supplier's tax to
+        the rupee. Rs 22 + 22 on Rs 245 is 18%; read as their ratio, 17.96%, no
+        return filed it and no backup of the bill restored (re-review of P2-G3a's
+        fix round 2, I-1). The lot's tax is its CGST, SGST and IGST: cess goes
+        to the round-off (_amount), and a restore reads the lot's heads. Its
+        total_tax / taxable_value only when no slab is that near. Falls back to
+        0 if taxable_value is zero (rare — exempt supplies).
         """
         if self.taxable_value > 0:
-            return (self.total_tax / self.taxable_value).quantize(Decimal("0.0001"))
+            slab = slab_of_tax(self.taxable_value, self.cgst + self.sgst + self.igst)
+            return slab if slab is not None else (self.total_tax / self.taxable_value).quantize(Decimal("0.0001"))
         return Decimal("0")
 
 

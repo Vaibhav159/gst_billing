@@ -11,12 +11,22 @@ from decimal import Decimal
 import google.genai as genai
 import pandas as pd
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import transaction
 from google.genai import types
 
-from billing.period_lock import assert_period_unlocked
-from billing.services.line_items import build_line_items, rate_for_product
-from billing.tax_rules import bill_total, clean_gstin, gstin_problem, normalize_rate, slab_names, slab_rate
+from billing.api.inward_bills_service import gstin_conflict
+from billing.constants import GST_CODE, GST_TAX_RATE
+from billing.tax_rules import (
+    GST_SLABS,
+    clean_gstin,
+    gstin_problem,
+    normalize_state_name,
+    slab_names,
+    slab_rate,
+    state_name_from_gstin,
+)
 
 GEMINI_TIMEOUT_MS = 45_000  # extraction of a 10MB photo takes ~10-20s; 45s is generous
 
@@ -106,583 +116,354 @@ class CSVImportError(Exception):
     pass
 
 
+# The headings the import pages show, beside each field's own name: the pages'
+# own sample files were refused for theirs (A-09). Tally's "GSTIN/UIN" was
+# dropped in silence (review of P2-G3a, S1).
+CUSTOMER_HEADINGS = {
+    "name": ("customer name", "party name"),
+    "gst_number": ("gst number", "gstin", "gst no", "gst", "gstin uin"),
+    "pan_number": ("pan", "pan number", "pan no"),
+    "mobile_number": ("mobile", "mobile number", "mobile no", "phone"),
+    "email": ("email", "e mail"),
+    "state_name": ("state", "state name"),
+    "address": (),
+}
+PRODUCT_HEADINGS = {
+    "name": ("product name", "product", "commodity"),
+    "hsn_code": ("hsn code", "hsn", "hsn sac"),
+    "gst_tax_rate": ("gst rate", "gst"),
+    "description": (),
+}
+
+
+def _heading(text):
+    """A heading as compared: its case, punctuation and "₹" aside ("Rate (₹/gm)" is "rate gm")."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(text).lower()).split())
+
+
+def _words(model, field):
+    """A field as a person reads it: "Mobile Number" is "mobile number", "GST Number" "GST number"."""
+    return " ".join(w if w.isupper() else w.lower() for w in str(model._meta.get_field(field).verbose_name).split())
+
+
+def _sheet(file_content):
+    """A file's cells as text, and what to say when it has sheets that weren't
+    read. A .xlsx (a zip) is read as its first sheet, as the pages say it may be
+    (A-09); a CSV as UTF-8, with or without a BOM, else as Windows saves one: an
+    en dash in a name refused the file whole (review of P2-G3a, M6 and S6)."""
+    if file_content[:4] == b"\xd0\xcf\x11\xe0":
+        # An old .xls, or a workbook with a password, under another name: read as a CSV, its bytes were a heading, and
+        # then it "couldn't be read" (review of P2-G3a's fix round 2, S-b).
+        raise CSVImportError("This file is an old .xls, or a workbook locked with a password. Remove its password, or "
+                             "save it as .xlsx or CSV, then upload it.")
+    if file_content[:4] == b"PK\x03\x04":
+        book = pd.ExcelFile(io.BytesIO(file_content), engine="openpyxl")
+        first = book.sheet_names[0]
+        sheets = f"Only the first sheet, '{first}', was read." if len(book.sheet_names) > 1 else ""
+        return book.parse(first, header=None, dtype=str, keep_default_na=False), sheets
+    try:
+        text = file_content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = file_content.decode("cp1252")
+    return pd.read_csv(io.StringIO(text), header=None, dtype=str, keep_default_na=False), ""
+
+
+def _read_table(file_content, headings, model, required):
+    """A file's rows as text by the fields its columns are read as ("" when
+    blank), and notes on what wasn't read; or a refusal, said plainly. As
+    numbers, a mobile came back "9000000101.0" and an HSN lost its leading 0
+    (A-26).
+
+    Two columns read as one field refuse the file: the later one won in
+    silence, and "Mobile,Phone" stored no mobile when Phone was blank. So does
+    a file that can't be read, its reason in the log: it was the codec's
+    (review of P2-G3a, M1 and M6). Columns not read are said, and a wholly blank
+    row (Excel's ",,,") is no row (S1, S2). A file with no rows, or none of the
+    `required` heading, is refused, with the sheet read when it had others
+    (round 2, S-d)."""
+    names = {}
+    for field, aliases in headings.items():
+        for alias in (field.replace("_", " "), *aliases):
+            names.setdefault(alias, field)
+    try:
+        df, sheets = _sheet(file_content)
+    except CSVImportError:
+        raise
+    except pd.errors.EmptyDataError:
+        raise CSVImportError("The file is empty") from None
+    except Exception as e:
+        # A line with more cells than the headings, by the parser's own count, which holds no one's details (round 2,
+        # S-a): an unquoted comma in an address refused the file with no word of where.
+        if isinstance(e, pd.errors.ParserError) and (line := re.search(r"Expected \d+ fields in line (\d+)", str(e))):
+            raise CSVImportError(f"Line {line[1]} has more cells than the headings. Put a value with a comma in it in "
+                                 "quotes, or take out the extra cell.") from None
+        logger.warning("An import file couldn't be read: %s: %s", type(e).__name__, e)
+        raise CSVImportError("This file couldn't be read as a CSV or an .xlsx file.") from None
+    cells = [[str(value).strip() for value in row] for row in df.fillna("").itertuples(index=False)]
+    headings_read = cells[0] if cells else []
+    fields, unread, unheaded = {}, [], []
+    for column, heading in enumerate(headings_read):
+        field = names.get(_heading(heading))
+        if field is None:
+            (unread if heading else unheaded).append(heading or column)
+        elif field in fields:
+            raise CSVImportError(f"The columns '{headings_read[fields[field]]}' and '{heading}' are both read as the "
+                                 f"{_words(model, field)}. Keep one of them.")
+        else:
+            fields[field] = column
+    notes = [sheets] if sheets else []
+    if unread:
+        notes.append(f"Not read: the column{'s' if len(unread) > 1 else ''} {', '.join(unread)}.")
+    # A column with no heading is nothing (Excel's trailing ",,") unless it holds something (round 2, N5).
+    if held := sum(1 for column in unheaded if any(row[column] for row in cells[1:])):
+        notes.append(f"Not read: {'a column' if held == 1 else f'{held} columns'} with no heading.")
+    rows = [{field: row[column] for field, column in fields.items()} for row in cells[1:] if any(row)]
+    if not rows or "name" not in fields:
+        why = "The file is empty" if not rows else f"Missing required fields in the file: {required}"
+        raise CSVImportError(f"{why}. {sheets}" if sheets else why)
+    return rows, notes
+
+
+def _too_long(model, values):
+    """What a value won't fit, or "": past its column, Postgres refused the row
+    and the file rolled back after the rest were counted (A-26). Shown whole
+    when short, "..." only where it was cut (review of P2-G3a, S3)."""
+    for name, value in values.items():
+        column = model._meta.get_field(name)
+        if isinstance(value, str) and column.max_length and len(value) > column.max_length:
+            shown = value if len(value) <= 20 else f"{value[:20]}..."
+            return f"its {column.verbose_name} '{shown}' is longer than {column.max_length} characters."
+    return ""
+
+
+def _gst_state(raw):
+    """A State as the GST list spells it, or "" when the list doesn't know it:
+    stored as typed, "Maharashtra" was refused by the API as no valid choice
+    (A-26). A State code is its State: "27", or "8" as a sheet keeps 08
+    (review of P2-G3a, S4)."""
+    if raw.isdigit():
+        return GST_CODE.get(raw.zfill(2), "")
+    state = normalize_state_name(raw)
+    return state if state in GST_CODE.values() else ""
+
+
+def _product_rate(raw):
+    """A product file's GST rate as the stored fraction, or None when it isn't a
+    slab. Blank is 3%. Read once, as its text says: "3%" is a percent outright,
+    and a number is read by the slab list, as the app reads one (0.25 is 0.25%,
+    3 and 0.03 are 3%). Read a second time, "10%" and "10" were saved as 0.1 and
+    shown as 0.1%, and "300%" as 3% (review of P2-G3a's fix round 2)."""
+    if not raw:
+        return GST_TAX_RATE
+    if not raw.endswith("%"):
+        return slab_rate(raw)
+    try:
+        percent = Decimal(raw[:-1].strip())
+        return percent / 100 if percent in GST_SLABS else None
+    except ArithmeticError:  # not a number, or a signalling NaN
+        return None
+
+
+def _mobile(raw):
+    """A mobile as the app keeps one, or "" when it isn't one: its digits as
+    the web's phoneDigits takes them ("+91 98765 43210" and "098765 43210" are
+    9876543210), then 10 of them, the first 6 to 9, as its mobileProblem asks.
+    "+91 98765 43210" was past the column and cost the customer; "098765
+    43210", stored as typed, kept the edit form from saving it (review of
+    P2-G3a, M7)."""
+    digits = re.sub(r"[^0-9]", "", raw)
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    return digits if re.fullmatch(r"[6-9][0-9]{9}", digits) else ""
+
+
+def _email(raw):
+    """An email as the API takes one, or "": stored unchecked, "raj@mail" kept
+    the customer from being saved again (review of P2-G3a, M7)."""
+    try:
+        validate_email(raw)
+    except ValidationError:
+        return ""
+    return raw
+
+
 def process_customer_csv(
     file_content: bytes, business_id: int
 ) -> dict[str, int | list[str]]:
     """
-    Process a CSV file containing customer data and create customers.
+    Process a CSV or .xlsx file of customers and create them, linked to the
+    business: the customer import page's headings ("Name", "GST Number",
+    "Mobile", "State"...) or the fields' own (name, gst_number...).
 
-    Expected CSV format:
-    name,address,gst_number,mobile_number,pan_number,state_name
-
-    Returns a dictionary with counts of created customers and any errors encountered.
+    Returns the count of customers created, the rows refused (`errors`) and
+    what was saved with a caveat (`notes`): the web shows any error as a
+    failure (review of P2-G3a).
     """
+    from django.db.models.functions import Lower
+
     from billing.models import Business, Customer
 
-    # Initialize result counters
-    result = {
-        "customers_created": 0,
-        "errors": [],
-    }
-
-    # Get the business
     try:
         business = Business.objects.get(id=business_id)
     except Business.DoesNotExist:
         raise CSVImportError(f"Business with ID {business_id} does not exist")
 
-    # Parse CSV file using pandas
-    try:
-        # Read CSV with pandas
-        csv_file = io.BytesIO(file_content)
-        try:
-            df = pd.read_csv(csv_file)
-        except Exception as e:
-            raise CSVImportError(f"Error reading CSV file: {e}")
+    rows, notes = _read_table(file_content, CUSTOMER_HEADINGS, Customer, "Name")
+    result = {"customers_created": 0, "errors": [], "notes": notes}
 
-        # Check if dataframe is empty
-        if df.empty:
-            raise CSVImportError("CSV file is empty")
+    # A customer on file, by its name case-blind as a restore finds it, is
+    # linked to this firm, its details left as they are: "already exists. Row
+    # skipped." left it off the firm, whose bills then couldn't find it
+    # (review of P2-G3a, S5). Its exact name first: beside "RAM LAL", a row
+    # "Ram Lal" was linked as the other (round 2, N3).
+    exact, on_file = {}, {}
+    for c in Customer.objects.annotate(key=Lower("name")).filter(key__in={row["name"].lower() for row in rows}):
+        exact[c.name] = c
+        on_file.setdefault(c.name.lower(), c)
+    linked = set(Customer.businesses.through.objects.filter(business=business, customer__in=exact.values())
+                 .values_list("customer_id", flat=True))
+    taken = set()  # the file's names taken so far, case-blind
 
-        # Validate required fields
-        required_fields = ["name"]
-
-        # Check if all required fields are present in the CSV
-        missing_fields = [field for field in required_fields if field not in df.columns]
-        if missing_fields:
-            raise CSVImportError(
-                f"Missing required fields in CSV: {', '.join(missing_fields)}"
-            )
-
-        # Clean and validate data
-        # Convert to dict of records for easier processing
-        records = df.to_dict("records")
-
-        # Extract all unique customer names from the CSV
-        all_customer_names = set(str(row["name"]).strip() for row in records)
-
-        # Get all existing customers in a single query
-        existing_customers = {}
-        for customer in Customer.objects.filter(name__in=all_customer_names):
-            existing_customers[customer.name] = customer
-
-        # Process each customer
-        with transaction.atomic():
-            for row in records:
-                # Skip if name is missing
-                if pd.isna(row["name"]) or str(row["name"]).strip() == "":
-                    result["errors"].append("Missing customer name. Row skipped.")
-                    continue
-
-                customer_name = str(row["name"]).strip()
-
-                # A mistyped GSTIN is the row's error; stored blank like "NA",
-                # the party turned B2C (review of H12).
-                raw_gstin = "" if pd.isna(row.get("gst_number", "")) else str(row.get("gst_number", ""))
-                if problem := gstin_problem(raw_gstin):
+    with transaction.atomic():
+        for row in rows:
+            customer_name = row["name"]
+            if not customer_name:
+                result["errors"].append("Missing customer name. Row skipped.")
+                continue
+            if customer_name.lower() in taken:
+                result["errors"].append(f"Customer '{customer_name}': the file has it twice; the second was left out.")
+                continue
+            if customer := exact.get(customer_name) or on_file.get(customer_name.lower()):
+                # Under another GSTIN it is another registration, as bulk import refuses it (review of M26): the Mumbai
+                # branch was linked as the Jaipur record, its GSTIN dropped without a word (round 2, N3). In a
+                # customer's words: "this bill's GSTIN" and "the supplier" read wrong in a customer file (S-1).
+                if problem := gstin_conflict(customer, row.get("gst_number", ""), given="the file gives",
+                                             who="this customer"):
                     result["errors"].append(f"Customer '{customer_name}': {problem} Row skipped.")
                     continue
-
-                # Skip if customer already exists
-                if customer_name in existing_customers:
-                    result["errors"].append(
-                        f"Customer '{customer_name}' already exists. Row skipped."
-                    )
-                    continue
-
-                # Create new customer
-                try:
-                    customer = Customer.objects.create(
-                        name=customer_name,
-                        address=(
-                            str(row.get("address", "")).strip()
-                            if not pd.isna(row.get("address", ""))
-                            else None
-                        ),
-                        # "NA"/"URP" columns are no GSTIN (H12).
-                        gst_number=(
-                            clean_gstin(str(row.get("gst_number", "")))
-                            if not pd.isna(row.get("gst_number", ""))
-                            else None
-                        ),
-                        mobile_number=(
-                            str(row.get("mobile_number", "")).strip()
-                            if not pd.isna(row.get("mobile_number", ""))
-                            else None
-                        ),
-                        pan_number=(
-                            str(row.get("pan_number", "")).strip()
-                            if not pd.isna(row.get("pan_number", ""))
-                            else None
-                        ),
-                        state_name=(
-                            str(row.get("state_name", "")).strip()
-                            if not pd.isna(row.get("state_name", ""))
-                            else None
-                        ),
-                        workspace_id=1,
-                    )
-
-                    # Add business to customer
+                said = f"{customer.name} is on file already."
+                if customer.pk not in linked:
                     customer.businesses.add(business)
+                    said = f"{customer.name} is on file already; linked to {business.name}."
+                result["notes"].append(said)
+                taken.add(customer_name.lower())
+                continue
 
-                    # Add to existing customers dict to prevent duplicates
-                    existing_customers[customer_name] = customer
+            # A mistyped GSTIN is the row's error; stored blank like "NA",
+            # the party turned B2C (review of H12).
+            raw_gstin = row.get("gst_number", "")
+            if problem := gstin_problem(raw_gstin):
+                result["errors"].append(f"Customer '{customer_name}': {problem} Row skipped.")
+                continue
+            gstin = clean_gstin(raw_gstin)  # "NA"/"URP" columns are no GSTIN (H12).
 
-                    result["customers_created"] += 1
-                except Exception as e:
-                    result["errors"].append(
-                        f"Error creating customer '{customer_name}': {e}"
-                    )
-
-    except Exception as e:
-        if isinstance(e, CSVImportError):
-            raise
-        raise CSVImportError(f"Error processing CSV file: {e}")
+            # A value the app would refuse later is left blank and said, once
+            # the row is saved (review of P2-G3a, M7). With no State given, the
+            # GSTIN's, as bulk import takes it (S4).
+            caveats = []
+            raw_state = row.get("state_name", "")
+            state = _gst_state(raw_state) if raw_state else state_name_from_gstin(gstin)
+            if raw_state and not state:
+                caveats.append(f"Customer '{customer_name}': its State '{raw_state}' isn't one the GST list knows; "
+                               "left blank.")
+            raw_mobile, raw_email = row.get("mobile_number", ""), row.get("email", "")
+            mobile, email = _mobile(raw_mobile), _email(raw_email)
+            if raw_mobile and not mobile:
+                caveats.append(f"Customer '{customer_name}': its mobile '{raw_mobile}' isn't a 10-digit mobile number "
+                               "starting with 6, 7, 8 or 9; left blank.")
+            if raw_email and not email:
+                caveats.append(f"Customer '{customer_name}': its email '{raw_email}' isn't an email address; "
+                               "left blank.")
+            values = {
+                "name": customer_name,
+                "address": row.get("address") or None,
+                "gst_number": gstin or None,
+                "mobile_number": mobile or None,
+                "pan_number": row.get("pan_number") or None,
+                "email": email or None,
+                "state_name": state or None,
+            }
+            if problem := _too_long(Customer, values):
+                result["errors"].append(f"Customer '{customer_name}': {problem} Row skipped.")
+                continue
+            try:
+                with transaction.atomic():  # a savepoint a row (A-26)
+                    customer = Customer.objects.create(**values, workspace_id=1)
+                    customer.businesses.add(business)
+            except Exception as e:
+                result["errors"].append(
+                    f"Error creating customer '{customer_name}': {e}"
+                )
+                continue
+            taken.add(customer_name.lower())
+            result["notes"].extend(caveats)
+            result["customers_created"] += 1
 
     return result
 
 
 def process_product_csv(file_content: bytes) -> dict[str, int | list[str]]:
     """
-    Process a CSV file containing product data and create products.
+    Process a CSV or .xlsx file of products and create them: the product
+    import page's headings ("Product Name", "HSN Code", "GST Rate (%)",
+    "Description") or the fields' own (name, hsn_code, gst_tax_rate...).
 
-    Expected CSV format:
-    name,hsn_code,gst_tax_rate,description
-
-    Returns a dictionary with counts of created products and any errors encountered.
+    Returns the count of products created, the rows refused (`errors`) and
+    what wasn't read (`notes`).
     """
     from billing.models import Product
 
-    # Initialize result counters
-    result = {
-        "products_created": 0,
-        "errors": [],
-    }
+    rows, notes = _read_table(file_content, PRODUCT_HEADINGS, Product, "Product Name")
+    result = {"products_created": 0, "errors": [], "notes": notes}
 
-    # Parse CSV file using pandas
-    try:
-        # Read CSV with pandas
-        csv_file = io.BytesIO(file_content)
-        try:
-            df = pd.read_csv(csv_file)
-        except Exception as e:
-            raise CSVImportError(f"Error reading CSV file: {e}")
+    on_file = set(Product.objects.filter(name__in={row["name"] for row in rows}).values_list("name", flat=True))
+    taken = set()  # the file's names taken so far
 
-        # Check if dataframe is empty
-        if df.empty:
-            raise CSVImportError("CSV file is empty")
-
-        # Validate required fields
-        required_fields = ["name"]
-
-        # Check if all required fields are present in the CSV
-        missing_fields = [field for field in required_fields if field not in df.columns]
-        if missing_fields:
-            raise CSVImportError(
-                f"Missing required fields in CSV: {', '.join(missing_fields)}"
-            )
-
-        # Clean and validate data
-        # Convert to dict of records for easier processing
-        records = df.to_dict("records")
-
-        # Extract all unique product names from the CSV
-        all_product_names = set(str(row["name"]).strip() for row in records)
-
-        # Get all existing products in a single query
-        existing_products = {}
-        for product in Product.objects.filter(name__in=all_product_names):
-            existing_products[product.name] = product
-
-        # Process each product
-        with transaction.atomic():
-            for row in records:
-                # Skip if name is missing
-                if pd.isna(row["name"]) or str(row["name"]).strip() == "":
-                    result["errors"].append("Missing product name. Row skipped.")
-                    continue
-
-                product_name = str(row["name"]).strip()
-
-                # Skip if product already exists
-                if product_name in existing_products:
-                    result["errors"].append(
-                        f"Product '{product_name}' already exists. Row skipped."
-                    )
-                    continue
-
-                # Create new product
-                try:
-                    # Handle gst_tax_rate - convert from percentage to decimal if needed
-                    gst_tax_rate = row.get("gst_tax_rate", 0.03)  # Default to 3%
-                    if not pd.isna(gst_tax_rate):
-                        # A "%" suffix declares percent form outright; without
-                        # one the column name (gst_tax_rate) is the contract.
-                        # Either way the slab allowlist gets first say, so a
-                        # 0.25 no longer imports as 25%.
-                        if isinstance(gst_tax_rate, str) and "%" in gst_tax_rate:
-                            gst_tax_rate = normalize_rate(
-                                gst_tax_rate.replace("%", "").strip(), assume="percent"
-                            )
-                        else:
-                            gst_tax_rate = normalize_rate(
-                                gst_tax_rate, assume="fraction"
-                            )
-                    else:
-                        gst_tax_rate = 0.03  # Default to 3%
-                    # A slab, as the API takes one (review of P2-G1, I3): off it,
-                    # 0.0003, 0.3 and "7%" were saved at 0.03%, 30% and 7%.
-                    if slab_rate(gst_tax_rate) is None:
-                        raw = row.get("gst_tax_rate")
-                        result["errors"].append(
-                            f"Product '{product_name}': its GST rate '{raw}' isn't a GST slab ({slab_names()}). Row skipped."
-                        )
-                        continue
-
-                    product = Product.objects.create(
-                        name=product_name,
-                        hsn_code=(
-                            str(row.get("hsn_code", "")).strip()
-                            if not pd.isna(row.get("hsn_code", ""))
-                            else None
-                        ),
-                        gst_tax_rate=gst_tax_rate,
-                        description=(
-                            str(row.get("description", "")).strip()
-                            if not pd.isna(row.get("description", ""))
-                            else None
-                        ),
-                        workspace_id=1,
-                    )
-
-                    # Add to existing products dict to prevent duplicates
-                    existing_products[product_name] = product
-
-                    result["products_created"] += 1
-                except Exception as e:
-                    result["errors"].append(
-                        f"Error creating product '{product_name}': {e}"
-                    )
-
-    except Exception as e:
-        if isinstance(e, CSVImportError):
-            raise
-        raise CSVImportError(f"Error processing CSV file: {e}")
-
-    return result
-
-
-def _csv_rate(text):
-    """A CSV gst_tax_rate cell as the stored fraction. The column holds
-    fractions (0.0025); "3%" is a percent, as the product CSV reads it."""
-    if text.endswith("%"):
-        return normalize_rate(text[:-1].strip(), assume="percent")
-    return normalize_rate(text, assume="fraction")
-
-
-def _csv_cell(value):
-    """A CSV cell as stripped text, or "" when pandas read it as blank (NaN)."""
-    if value is None or (isinstance(value, float) and pd.isna(value)):
-        return ""
-    return str(value).strip()
-
-
-def process_invoice_csv(
-    file_content: bytes, business_id: int
-) -> dict[str, int | list[str]]:
-    """
-    Process a CSV file containing invoice data and create invoices and line items.
-
-    Expected CSV format:
-    invoice_number,invoice_date,customer_name,product_name,quantity,rate,hsn_code,gst_tax_rate
-
-    Returns a dictionary with counts of created invoices and any errors encountered.
-
-    Improvements:
-    1. Uses pandas for more robust CSV handling
-    2. Validates that customers exist in the database (doesn't create new ones)
-    3. Filters customers by business association to ensure data integrity
-    """
-    from billing.constants import HSN_CODE
-    from billing.models import Business, Customer, Invoice, LineItem, Product
-
-    # Initialize result counters
-    logger.info(f"Processing invoices from CSV file: {file_content}")
-    result = {
-        "invoices_created": 0,
-        "line_items_created": 0,
-        "errors": [],
-    }
-
-    # Get the business
-    try:
-        business = Business.objects.get(id=business_id)
-    except Business.DoesNotExist:
-        raise CSVImportError(f"Business with ID {business_id} does not exist")
-
-    logger.info(
-        f"Processing invoices from CSV file: {file_content} for business: {business}"
-    )
-
-    # Parse CSV file using pandas
-    try:
-        # Read CSV with pandas
-        csv_file = io.BytesIO(file_content)
-        try:
-            # Numbers and HSN codes as text: one blank cell made pandas read the
-            # column as floats, so bill "101" was stored as "101.0" (M27).
-            df = pd.read_csv(csv_file, dtype={"invoice_number": str, "hsn_code": str})
-        except Exception as e:
-            raise CSVImportError(f"Error reading CSV file: {e}")
-
-        logger.info(f"Processing number of invoices: {len(df)}")
-
-        # Check if dataframe is empty
-        if df.empty:
-            logger.info(f"No invoices found for business: {business}")
-            raise CSVImportError("CSV file is empty")
-
-        # Validate required fields
-        required_fields = [
-            "invoice_number",
-            "invoice_date",
-            "customer_name",
-            "product_name",
-            "quantity",
-            "rate",
-        ]
-
-        # Check if all required fields are present in the CSV
-        missing_fields = [field for field in required_fields if field not in df.columns]
-        if missing_fields:
-            raise CSVImportError(
-                f"Missing required fields in CSV: {', '.join(missing_fields)}"
-            )
-
-        # Clean and validate data
-        # Convert to dict of records for easier processing
-        records = df.to_dict("records")
-
-        # Extract all unique customer names from the CSV
-        all_customer_names = set(str(row["customer_name"]).strip() for row in records)
-
-        # Get all existing customers associated with this business in a single query
-        existing_customers = {}
-        for customer in Customer.objects.filter(
-            name__in=all_customer_names, businesses=business
-        ):
-            existing_customers[customer.name] = customer
-
-        logger.info(f"Customers fetched: {len(existing_customers)}")
-
-        # Check if any customers are missing or not associated with this business
-        missing_customers = all_customer_names - set(existing_customers.keys())
-        if missing_customers:
-            for customer_name in missing_customers:
-                result["errors"].append(
-                    f"Customer '{customer_name}' does not exist or is not associated with business '{business.name}'. Related invoices will be skipped."
-                )
-
-        # Group rows by invoice number to handle multiple line items per invoice
-        invoice_data = {}
-        invoice_dates = {}
-
-        # First pass: collect invoice data and dates
-        for row in records:
-            # Validate invoice number is provided
-            if (
-                pd.isna(row["invoice_number"])
-                or str(row["invoice_number"]).strip() == ""
-            ):
-                result["errors"].append(
-                    f"Missing invoice number for row with customer '{str(row['customer_name']).strip()}' and product '{str(row['product_name']).strip()}'. All rows must have an invoice number."
-                )
+    with transaction.atomic():
+        for row in rows:
+            product_name = row["name"]
+            if not product_name:
+                result["errors"].append("Missing product name. Row skipped.")
+                continue
+            if product_name in taken:
+                result["errors"].append(f"Product '{product_name}': the file has it twice; the second was left out.")
+                continue
+            if product_name in on_file:
+                # A note, as a customer on file is: the same list uploaded again showed as failed.
+                result["notes"].append(f"{product_name} is on file already; left as it is.")
+                taken.add(product_name)  # named again, it is the file's repeat: the same note twice (round 2, S-c)
                 continue
 
-            invoice_number = str(row["invoice_number"]).strip()
-            customer_name = str(row["customer_name"]).strip()
-            invoice_date = row["invoice_date"]
-
-            # Skip if customer doesn't exist
-            if customer_name not in existing_customers:
+            # A slab, as the API takes one (review of P2-G1, I3): off it,
+            # 0.0003, 0.3 and "7%" were saved at 0.03%, 30% and 7%.
+            raw = row.get("gst_tax_rate", "")
+            gst_tax_rate = _product_rate(raw)
+            if gst_tax_rate is None:
+                result["errors"].append(
+                    f"Product '{product_name}': its GST rate '{raw}' isn't a GST slab ({slab_names()}). Row skipped."
+                )
                 continue
-
-            customer = existing_customers[customer_name]
-
-            if invoice_number not in invoice_data:
-                invoice_data[invoice_number] = {
-                    "invoice_info": {
-                        "invoice_number": invoice_number,
-                        "invoice_date": invoice_date,
-                        "customer_name": customer_name,
-                        "customer": customer,
-                    },
-                    "line_items": [],
-                }
-                # Store the date for financial year checking
-                invoice_dates[invoice_number] = invoice_date
-
-            # Add line item data
-            line_item = {
-                "product_name": str(row["product_name"]).strip(),
-                "quantity": row["quantity"],
-                "rate": row["rate"],
-                "hsn_code": row.get("hsn_code", None),  # Optional field
-                "gst_tax_rate": row.get("gst_tax_rate", None),  # Optional field
-            }
-            invoice_data[invoice_number]["line_items"].append(line_item)
-
-        logger.info(f"Invoices fetched: {len(invoice_data)}")
-
-        # Check for duplicate invoice numbers within the same financial year
-        duplicate_invoice_numbers = []
-
-        # Process each invoice date to determine its financial year
-        for invoice_number, date_str in invoice_dates.items():
+            hsn_code = row.get("hsn_code", "")
+            if not hsn_code:
+                # A raw database error, and the file's other rows lost (A-26).
+                result["errors"].append(f"Product '{product_name}': its HSN code is blank. Row skipped.")
+                continue
+            values = {"name": product_name, "hsn_code": hsn_code, "description": row.get("description", "")}
+            if problem := _too_long(Product, values):
+                result["errors"].append(f"Product '{product_name}': {problem} Row skipped.")
+                continue
             try:
-                # Parse the date
-                invoice_date = datetime.strptime(
-                    date_str, DATE_FORMAT_YEAR_MONTH_DATE
-                ).date()
-
-                # Determine financial year start date
-                fy_start_date = datetime(invoice_date.year, 4, 1).date()
-                if invoice_date.month < 4:  # Before April, use previous year's April
-                    fy_start_date = datetime(invoice_date.year - 1, 4, 1).date()
-
-                # Determine financial year end date
-                fy_end_date = datetime(fy_start_date.year + 1, 3, 31).date()
-
-                # Check if this invoice number already exists in the same financial year
-                existing = Invoice.objects.filter(
-                    business=business,
-                    invoice_number=invoice_number,
-                    invoice_date__gte=fy_start_date,
-                    invoice_date__lte=fy_end_date,
-                ).exists()
-
-                if existing:
-                    duplicate_invoice_numbers.append(invoice_number)
-
-            except ValueError:
-                # If date parsing fails, we'll catch it later in the validation
-                pass
-
-        # Report duplicate invoice numbers
-        if duplicate_invoice_numbers:
-            result["errors"].append(
-                f"Duplicate invoice numbers found in the same financial year: {', '.join(duplicate_invoice_numbers)}"
-            )
-
-        # Remove duplicate invoice numbers from invoice_data
-        invoice_data = {
-            k: v for k, v in invoice_data.items() if k not in duplicate_invoice_numbers
-        }
-
-        # Process each invoice with its line items in a transaction
-        with transaction.atomic():
-            # One catalog read for the whole file (Product.name is unique) —
-            # the old per-line helper SELECTed the product and the invoice
-            # again for every row. The exact name first, then case-blind, as
-            # bulk import finds one: "diamond" for "Diamond" took grams and the
-            # default HSN and rate (review of P2-G1, N4).
-            products = list(Product.objects.order_by("name"))
-            products_by_name = {p.name: p for p in products}
-            products_by_lower = {}
-            for p in products:
-                products_by_lower.setdefault(p.name.lower(), p)
-            for invoice_number, data in invoice_data.items():
-                invoice_info = data["invoice_info"]
-                line_items_data = data["line_items"]
-
-                # Validate and parse invoice date
-                try:
-                    invoice_date = datetime.strptime(
-                        invoice_info["invoice_date"], DATE_FORMAT_YEAR_MONTH_DATE
-                    ).date()
-                except ValueError:
-                    logger.warning(
-                        f"Invalid date format for invoice {invoice_number}. Expected format: YYYY-MM-DD"
-                    )
-                    result["errors"].append(
-                        f"Invalid date format for invoice {invoice_number}. Expected format: YYYY-MM-DD"
-                    )
-                    continue
-
-                # Create invoice with the customer (already validated)
-                assert_period_unlocked(business.id, invoice_date, "create")
-                invoice = Invoice.objects.create(
-                    business=business,
-                    customer=invoice_info["customer"],
-                    invoice_number=invoice_number,
-                    invoice_date=invoice_date,
-                    type_of_invoice="outward",  # Default to outward invoice
-                    workspace_id=1,
+                with transaction.atomic():  # a savepoint a row (A-26)
+                    Product.objects.create(**values, gst_tax_rate=gst_tax_rate, workspace_id=1)
+            except Exception as e:
+                result["errors"].append(
+                    f"Error creating product '{product_name}': {e}"
                 )
-
-                print(f"Invoice {invoice_number} created with {invoice=}")
-
-                result["invoices_created"] += 1
-
-                # Line items are built in memory and bulk_created so the
-                # per-line resync signal doesn't re-sum the invoice once per
-                # row — imports are the largest n this code ever sees. Same
-                # math as LineItem.create_line_item_for_invoice, minus its
-                # two per-row SELECTs (product, invoice).
-                new_lis = []
-                new_total = Decimal("0")
-                for item_data in line_items_data:
-                    try:
-                        name = str(item_data["product_name"] or "")
-                        product = products_by_name.get(name) or products_by_lower.get(name.lower())
-                        # The row's own rate and HSN first, the product master
-                        # only for what the row leaves blank: a 0.0025 diamond
-                        # not in the master was booked at 3% under 711319 (M27).
-                        row_rate = _csv_cell(item_data.get("gst_tax_rate"))
-                        lines, line_total = build_line_items(
-                            invoice,
-                            [{
-                                "product_name": item_data["product_name"],
-                                "quantity": item_data["quantity"],
-                                "rate": item_data["rate"],
-                                "hsn_code": _csv_cell(item_data.get("hsn_code"))
-                                or (product.hsn_code if product else HSN_CODE),
-                                "gst_tax_rate": _csv_rate(row_rate) if row_rate else rate_for_product(product),
-                                # Its product's, as held here: looked up again, a query a line (review of P2-G1, M5).
-                                "unit": product.default_unit if product else "gms",
-                            }],
-                            source="csv",
-                        )
-                        new_lis.extend(lines)
-                        new_total += line_total
-                        result["line_items_created"] += 1
-                    except Exception as e:
-                        logger.warning(
-                            f"Error creating line item for invoice {invoice_number}: {e!s}"
-                        )
-                        result["errors"].append(
-                            f"Error creating line item for invoice {invoice_number}: {e!s}"
-                        )
-
-                if not new_lis:
-                    # Every line failed: an empty invoice would count in the
-                    # dashboards and file nothing (M27).
-                    invoice.delete()
-                    result["invoices_created"] -= 1
-                    result["errors"].append(
-                        f"Invoice {invoice_number}: no line could be imported, so it wasn't created."
-                    )
-                    continue
-                LineItem.objects.bulk_create(new_lis, batch_size=100)
-                # Bills worked out from quantity and rate, as the form makes them: a sale to the rupee (B-42).
-                invoice.round_off, invoice.total_amount = bill_total(invoice, new_total)
-                Invoice.objects.filter(pk=invoice.pk).update(total_amount=invoice.total_amount, round_off=invoice.round_off)
-
-    except Exception as e:
-        if isinstance(e, CSVImportError):
-            raise
-        raise CSVImportError(f"Error processing CSV file: {e!s} as {result}")
+                continue
+            taken.add(product_name)
+            result["products_created"] += 1
 
     return result
 

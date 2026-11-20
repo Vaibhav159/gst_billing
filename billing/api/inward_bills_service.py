@@ -71,19 +71,22 @@ def gstin_matches(bill_gstin, firm_gstin):
     )
 
 
-def gstin_conflict(party, gstin):
+def gstin_conflict(party, gstin, given="this bill's GSTIN is", who="the supplier"):
     """Why a bill carrying `gstin` can't be booked on `party`, found by name.
 
     A trade name can hold a registration in each state, and a scan can misread
     a GSTIN. Booked on a record with another GSTIN, the bill's head and its
     credit followed that GSTIN instead of the bill's (review of M26).
+    `given` and `who` word it for a file of customers, not a bill (re-review
+    of P2-G3a's fix round 2, S-1), and `who` for a sale, whose party is its
+    buyer (re-review 3 of P2-G3a, S-a).
     """
     on_file = clean_gstin(getattr(party, "gst_number", ""))
     gstin = clean_gstin(gstin)
     if gstin and on_file and gstin != on_file:
         return (
-            f"{party.name} is on file with GSTIN {on_file}, but this bill's GSTIN is {gstin}. "
-            "If the GSTIN was misread, correct it; if this is another branch, give the supplier its own name."
+            f"{party.name} is on file with GSTIN {on_file}, but {given} {gstin}. "
+            f"If the GSTIN was misread, correct it; if this is another branch, give {who} its own name."
         )
     return None
 

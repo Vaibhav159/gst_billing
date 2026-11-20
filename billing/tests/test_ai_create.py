@@ -197,6 +197,17 @@ class AICreateTests(TestCase):
                 self.assertIn("27AAAAA0000A1Z5", r.data["error"])
                 self.assertFalse(Invoice.objects.filter(invoice_number="AI-1").exists())
 
+    def test_the_refusal_names_a_sales_buyer_and_a_purchases_supplier(self):
+        # On a sale the party on file is the buyer, the shop the supplier: "give the supplier its own name" named the
+        # shop (re-review 3 of P2-G3a, S-a).
+        Customer.objects.create(name="MUMBAI BUYER", gst_number="27AAAAA0000A1Z5").businesses.add(self.seller)
+        for kind, who in (("outward", "buyer"), ("inward", "supplier")):
+            with self.subTest(kind=kind):
+                r = self.client.post(reverse("ai-invoice-create"), self._payload(type_of_invoice=kind), format="json")
+                self.assertEqual((r.status_code, r.data["error"]), (400, (
+                    "MUMBAI BUYER is on file with GSTIN 27AAAAA0000A1Z5, but this bill's GSTIN is 27ABCDE1234A1Z5. If "
+                    f"the GSTIN was misread, correct it; if this is another branch, give the {who} its own name.")))
+
     def test_re_uploading_the_same_bill_returns_the_existing_invoice(self):
         first = self._post()
         second = self._post()

@@ -432,3 +432,83 @@ class TwoRateBillEdgesTest(TestCase):
         self.assertEqual(result.skipped_duplicates, 1)
         self.assertTrue(any("J-2R" in d and "1 of the file's 2 GST rates" in d and "changed since" in d
                             and "amended by the supplier" in d for d in result.skipped_detail), result.skipped_detail)
+
+
+# PACKING HOUSE's bill PH-9: Rs 245 taxable and Rs 22 + 22, the supplier's tax to the rupee as the portal gives it (18%
+# is Rs 44.10).
+PH9 = ["08CCCCC0000C1Z5", "PACKING HOUSE", "PH-9", date(2026, 5, 14), 289, 245, 0, 22, 22, 0, "Filed", "No", "Rajasthan",
+       "08-Rajasthan"]
+
+
+class OwnTaxRateTests(TestCase):
+    """A row's rate is the slab its tax is at (tax_rules.slab_of_tax), its ratio only when no slab is that near. Stored
+    as its ratio, PH-9 was 17.96%: no return files it, and a backup holding it wasn't restored (re-review of P2-G3a's
+    fix round 2, I-1). Bills on file at their ratio are found by their money, as before."""
+
+    def setUp(self):
+        from billing.models import LineItem
+
+        self.LineItem = LineItem
+        self.biz = Business.objects.create(name="LODHA JEWELLERS", gst_number="08ABCDE1234A1Z5", state_name="RAJASTHAN")
+
+    def _bill_at_its_ratio(self, number, value, *lots):
+        # As the import before this fix booked it: each lot (taxable, CGST, SGST) at its ratio, the rest the round-off.
+        supplier = Customer.objects.create(name="PACKING HOUSE", gst_number="08CCCCC0000C1Z5", state_name="RAJASTHAN")
+        inv = Invoice.objects.create(business=self.biz, customer=supplier, invoice_number=number,
+                                     invoice_date=date(2026, 5, 14), type_of_invoice=INVOICE_TYPE_INWARD)
+        for taxable, cgst, sgst in lots:
+            self.LineItem.objects.create(invoice=inv, customer=supplier, product_name="GSTR-2A import · PACKING HOUSE",
+                                         hsn_code="", gst_tax_rate=((cgst + sgst) / taxable).quantize(Decimal("0.0001")),
+                                         quantity=Decimal("1"), rate=taxable, cgst=cgst, sgst=sgst, igst=Decimal("0"),
+                                         amount=taxable + cgst + sgst, unit="lot")
+        lines = sum(taxable + cgst + sgst for taxable, cgst, sgst in lots)
+        Invoice.objects.filter(pk=inv.pk).update(total_amount=Decimal(value), round_off=Decimal(value) - lines)
+        return inv
+
+    def _rates(self, inv):
+        return sorted(self.LineItem.objects.filter(invoice=inv).values_list("gst_tax_rate", flat=True))
+
+    def test_a_bill_whose_tax_is_rounded_to_the_rupee_is_booked_at_its_slab(self):
+        result = import_file(portal_file(rows=[PH9]), filename="2A.xlsx", dry_run=False)
+        self.assertEqual(result.errors, [])
+        li = Invoice.objects.get(invoice_number="PH-9").lineitem_set.get()
+        self.assertEqual((li.gst_tax_rate, li.rate, li.cgst, li.sgst, li.igst, li.amount),
+                         (Decimal("0.18"), Decimal("245"), Decimal("22"), Decimal("22"), Decimal("0"), Decimal("289")))
+
+    def test_a_rows_cess_is_no_part_of_its_rate(self):
+        # Cess isn't GST: it goes to the round-off, as the lot is booked, and a restore reads the lot's own tax. Counted,
+        # 28% IGST and 12% cess read as the 40% slab, and the bill's backup was refused.
+        row = ["27AAAAA0000A1Z5", "SOLANKI JEWELLERS", "S-28", date(2026, 5, 10), 14000, 10000, 2800, 0, 0, 1200, "Filed",
+               "No", "Maharashtra", "08-Rajasthan"]
+        import_file(portal_file(rows=[row]), filename="2A.xlsx", dry_run=False)
+        self.assertEqual(self._rates(Invoice.objects.get(invoice_number="S-28")), [Decimal("0.28")])
+
+    def test_a_row_with_no_tax_is_booked_at_0(self):
+        # No tax is 0%'s: only a tax above 0 is at no 0% slab (re-review 3 of P2-G3a, S-b). On Rs 800, 0.1%'s tax is
+        # within a rupee of none too.
+        row = PH9[:2] + ["PH-0", PH9[3], 800, 800, 0, 0, 0] + PH9[9:]
+        import_file(portal_file(rows=[row]), filename="2A.xlsx", dry_run=False)
+        self.assertEqual(self._rates(Invoice.objects.get(invoice_number="PH-0")), [Decimal("0")])
+
+    def test_a_ratio_near_no_slab_is_kept(self):
+        # Rs 700 on Rs 10,000 is at no slab: its ratio, as before, which check_inward_rates lists for a person to check.
+        row = PH9[:2] + ["PH-7", PH9[3], 10700, 10000, 0, 350, 350] + PH9[9:]
+        import_file(portal_file(rows=[row]), filename="2A.xlsx", dry_run=False)
+        self.assertEqual(self._rates(Invoice.objects.get(invoice_number="PH-7")), [Decimal("0.07")])
+
+    def test_a_bill_on_file_at_its_ratio_is_still_on_file(self):
+        inv = self._bill_at_its_ratio("PH-9", "289", (Decimal("245"), Decimal("22"), Decimal("22")))
+        result = import_file(portal_file(rows=[PH9]), filename="2A.xlsx", dry_run=False)
+        self.assertEqual((result.created_invoices, result.repaired_invoices, result.skipped_duplicates), (0, 0, 1))
+        self.assertEqual(self._rates(inv), [Decimal("0.1796")])  # no second lot, and no repair of the first
+
+    def test_an_old_bill_at_its_ratio_is_given_the_rate_it_left_out(self):
+        # Its first rate's lot, at its ratio, is found by its money: the rate the import before the two-rate fix left
+        # out is added at its slab.
+        second = PH9[:4] + [10589, 10000, 0, 150, 150] + PH9[9:]
+        inv = self._bill_at_its_ratio("PH-9", "10589", (Decimal("245"), Decimal("22"), Decimal("22")))
+        result = import_file(portal_file(rows=[PH9[:4] + [10589] + PH9[5:], second]), filename="2A.xlsx", dry_run=False)
+        self.assertEqual((result.repaired_invoices, result.created_invoices, result.skipped_duplicates), (1, 0, 0))
+        self.assertEqual(self._rates(inv), [Decimal("0.03"), Decimal("0.1796")])
+        inv.refresh_from_db()
+        self.assertEqual((inv.round_off, inv.total_amount), (Decimal("0"), Decimal("10589")))

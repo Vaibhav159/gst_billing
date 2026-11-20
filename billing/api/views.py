@@ -67,7 +67,6 @@ from billing.utils import (
     AIInvoiceProcessor,
     CSVImportError,
     process_customer_csv,
-    process_invoice_csv,
     process_product_csv,
 )
 
@@ -2644,7 +2643,8 @@ class ReportView(APIView):
 class CSVImportView(APIView):
     """
     API endpoint for importing data from CSV files.
-    Supports importing invoices, customers, and products.
+    Supports importing customers and products. Invoices come in through bulk
+    import, as an .xlsx's do (review of P2-G3a, R0).
     """
     permission_classes = [RoleBasedPermission]
 
@@ -2655,10 +2655,6 @@ class CSVImportView(APIView):
         return Response({"message": "CSV Import API ready"})
 
     def post(self, request):
-        # Log the request for debugging
-        logger.info(f"Received CSV import request: {request.data}")
-        logger.info(f"Files in request: {request.FILES}")
-
         # Check if file is provided
         if "file" not in request.FILES:
             return Response(
@@ -2669,49 +2665,55 @@ class CSVImportView(APIView):
         # Get the import type. The app's import screen sends it as `type`:
         # read only as `import_type`, every product or customer CSV uploaded
         # from the app was processed as invoices.
-        import_type = request.data.get("import_type") or request.data.get("type") or "invoice"
-        if import_type not in ["invoice", "customer", "product"]:
+        import_type = request.data.get("import_type") or request.data.get("type")
+        if import_type not in ["customer", "product"]:
             return Response(
                 {
-                    "error": "Invalid import type. Must be one of: invoice, customer, product"
+                    "error": "Invalid import type. Must be one of: customer, product"
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Check if business_id is provided for invoice and customer imports
+        # The firm, for customers, asked for in plain words (A-09).
         business_id = request.data.get("business_id")
-        if import_type in ["invoice", "customer"] and not business_id:
+        if import_type == "customer" and not business_id:
             return Response(
-                {"error": "Business ID is required for invoice"},
+                {"error": "Pick the firm these customers belong to."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Get the uploaded file
+        # Get the uploaded file. Its name, size and counts are all that's
+        # logged: the whole file went in, names and GSTINs (A-44).
         csv_file = request.FILES["file"]
-        logger.info(f"Received file: {csv_file.name}, size: {csv_file.size}")
+        logger.info("CSV import of %s: %s, %s bytes", import_type, csv_file.name, csv_file.size)
 
-        # Check file extension
-        if not csv_file.name.endswith(".csv"):
+        # CSV, or Excel as the import pages say it may be (A-09). An .xls
+        # can't be read here, and was refused in its codec's words (review of
+        # P2-G3a, M6).
+        if csv_file.name.lower().endswith(".xls"):
             return Response(
-                {"error": "File must be a CSV file"},
+                {"error": "Save it as .xlsx or CSV, then upload it."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not csv_file.name.lower().endswith((".csv", ".xlsx")):
+            return Response(
+                {"error": "The file must be a CSV or an Excel (.xlsx) file."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         # Process the CSV file
         try:
-            # Read the file content
             file_content = csv_file.read()
-            logger.info(f"File content length: {len(file_content)}")
 
             # Process the CSV file based on import type
-            if import_type == "invoice":
-                result = process_invoice_csv(file_content, int(business_id))
-            elif import_type == "customer":
+            if import_type == "customer":
                 result = process_customer_csv(file_content, int(business_id))
-            elif import_type == "product":
+            else:
                 result = process_product_csv(file_content)
 
-            logger.info(f"Import result for {import_type}: {result}")
+            # Counts only: the errors and notes name the parties (A-44; review of P2-G3a, M5).
+            logger.info("CSV import of %s: %s", import_type,
+                        {key: (len(value) if isinstance(value, list) else value) for key, value in result.items()})
 
             return Response(result, status=status.HTTP_201_CREATED)
         except CSVImportError as e:
