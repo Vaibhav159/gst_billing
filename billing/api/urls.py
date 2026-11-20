@@ -1,6 +1,6 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-from rest_framework_simplejwt.views import TokenVerifyView
+from rest_framework_simplejwt.views import TokenBlacklistView, TokenVerifyView
 
 from .auth import ThrottledTokenObtainPairView, ThrottledTokenRefreshView
 from .gstin_lookup import GstinLookupView
@@ -84,5 +84,7 @@ urlpatterns = [
     # JWT Authentication endpoints
     path("token/", ThrottledTokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("token/refresh/", ThrottledTokenRefreshView.as_view(), name="token_refresh"),
+    # Sign out, on the server too (R4, S2): the refresh token sent is blacklisted, so a copy of it renews nothing.
+    path("token/blacklist/", TokenBlacklistView.as_view(), name="token_blacklist"),
     path("token/verify/", TokenVerifyView.as_view(), name="token_verify"),
 ]
