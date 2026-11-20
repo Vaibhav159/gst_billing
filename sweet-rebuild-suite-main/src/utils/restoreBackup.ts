@@ -24,7 +24,8 @@ export interface RestoreReport {
   // current data, the usual case, was reported as failed (review of P2-G3a, I1).
   invoices: { created: number; skipped: number; errors: string[]; errorCount: number; alreadyOnFile: number };
   // Firms the server wouldn't add, or a prefix it wouldn't take, and why: a restore by someone who may not add a firm
-  // stopped at the first (D-16), and so did a firm whose prefix predates the prefix check (review of G8, I3).
+  // stopped at the first (D-16), and so did a firm whose prefix predates the prefix check (review of G8, I3). The
+  // products and customers it refused, likewise (review of P2-G1, I1; full review of PR 2, R3-I2).
   skipped: string[];
 }
 
@@ -155,10 +156,20 @@ export async function restoreBackup(
   const haveCust = await existingNames(api, "customers/");
   for (const c of data.customers || []) {
     if (!c?.name || haveCust.has(lower(c.name))) continue;
-    await api.post("customers/", {
-      name: c.name, gst_number: c.gst_number || "", state_name: c.state_name || "", address: c.address || "",
-      mobile_number: c.mobile_number || "", pan_number: c.pan_number || "", email: c.email || "",
-    });
+    try {
+      await api.post("customers/", {
+        name: c.name, gst_number: c.gst_number || "", state_name: c.state_name || "", address: c.address || "",
+        mobile_number: c.mobile_number || "", pan_number: c.pan_number || "", email: c.email || "",
+      });
+    } catch (e) {
+      // A customer the server refuses (a State, email or GSTIN saved before today's checks) is left out and said, the
+      // rest still restored, as a firm and a product are: thrown, no later customer and not one bill came back, and a
+      // backup couldn't be restored after a loss (full review of PR 2, R3-I2). Its bills still come: bulk import makes
+      // their party.
+      if ((e as { response?: { status?: number } })?.response?.status !== 400) throw e;
+      report.skipped.push(`${c.name}: ${formatApiError(e)}`);
+      continue;
+    }
     report.customers++;
   }
 
