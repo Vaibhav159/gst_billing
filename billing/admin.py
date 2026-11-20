@@ -1,5 +1,8 @@
 from django.contrib import admin
+from django.contrib.auth.admin import UserAdmin
+from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
+from django.db import router, transaction
 from django.utils.safestring import mark_safe
 from rest_framework.exceptions import APIException
 from simple_history.admin import SimpleHistoryAdmin
@@ -42,6 +45,18 @@ class PeriodLockAdminMixin:
         super().save_formset(request, form, formset, change)
 
 from billing.models import Business, Customer, Invoice, LineItem
+
+# Saving a new password blacklists the person's refresh tokens (billing.api.password_sessions). Django's password form
+# saved in autocommit, so a sweep that failed left the new password set and the sessions going (R4, M1).
+admin.site.unregister(User)
+
+
+@admin.register(User)
+class AllOrNothingUserAdmin(UserAdmin):
+    def user_change_password(self, request, id, form_url=""):  # noqa: A002 - Django's name, passed by keyword
+        # Django's own view, its sensitive_post_parameters included, in one transaction with the sweep.
+        with transaction.atomic(using=router.db_for_write(self.model)):
+            return super().user_change_password(request, id, form_url)
 
 
 @admin.register(Business)

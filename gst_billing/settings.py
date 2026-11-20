@@ -57,12 +57,13 @@ ALLOWED_HOSTS = ["localhost", "127.0.0.1", "192.168.68.111", "*"]
 
 INSTALLED_APPS = [
     "django.contrib.admin",
+    # Before django.contrib.auth, so manage.py changepassword is billing's, all or nothing (R4, M1).
+    "billing",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    "billing",
     "explorer",
     "simple_history",
     "rest_framework",
