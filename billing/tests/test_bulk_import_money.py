@@ -880,3 +880,36 @@ class RowUnitTest(BulkImportMoneyCase):
         self._import(*rows)
         units = [Invoice.objects.get(invoice_number=f"U-{i}").lineitem_set.get().unit for i in range(4)]
         self.assertEqual(units, ["ct", "Pkt", "ct", "ct"])
+
+
+class RowFirmTest(BulkImportMoneyCase):
+    """A row sent with no firm picked is booked under the firm its GSTIN names, else its name. A GSTIN that is none of
+    ours goes by the exact name only: an editor's restore of a backup holding AARAV JEWELLERS MUMBAI (27), not in the
+    book, booked Mumbai's sale under AARAV JEWELLERS (08), its CGST + SGST re-filed as IGST, with no word (full review
+    of PR 2, R1-I2). A name inside another's counts only when it is one firm's."""
+
+    ITEM = {**SheetRowsTest.ITEM, "cgst": 0, "sgst": 0, "igst": 300}
+
+    def _sent(self, firm, gstin, number="M-1"):
+        Customer.objects.get_or_create(name="MUMBAI BUYER", gst_number="27AAACM1234A1Z5", state_name="MAHARASHTRA")
+        row = {**self._row(number, self.ITEM, customer="MUMBAI BUYER", gst="27AAACM1234A1Z5"), "firmName": firm,
+               "firmGSTIN": gstin}
+        r = self.client.post(reverse("bulk-invoice-import"), {"invoices": [row]}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        booked = Invoice.objects.filter(invoice_number=number).first()
+        return (booked.business.name if booked else None), r.data["errors"]
+
+    def test_a_firm_whose_gstin_is_none_of_ours_isnt_booked_under_a_namesake(self):
+        self.assertEqual(self._sent("LODHA JEWELLERS MUMBAI", "27AAACA1234A1Z5"), (None, [
+            "Invoice M-1: its firm's GSTIN 27AAACA1234A1Z5 (LODHA JEWELLERS MUMBAI) is none of ours. Add the firm, "
+            "then import it again."]))
+
+    def test_a_firm_of_that_name_whose_gstin_was_corrected_since_is_it(self):
+        self.assertEqual(self._sent("Lodha Jewellers", "08ABCDE1234A1Z9"), ("LODHA JEWELLERS", []))
+
+    def test_a_name_inside_one_firms_is_that_firm(self):
+        self.assertEqual(self._sent("LODHA", ""), ("LODHA JEWELLERS", []))
+
+    def test_a_name_inside_two_firms_is_neither(self):
+        Business.objects.create(name="LODHA GEMS", gst_number="08AAACL1234A1Z5", state_name="RAJASTHAN")
+        self.assertEqual(self._sent("LODHA", ""), (None, ["Business not found for invoice M-1: LODHA ()"]))
