@@ -157,11 +157,17 @@ describe("setting a person's password from their card on a phone (D-24, P1-f)", 
     expect(within(await card("The Owner")).queryByRole("button")).toBeNull();
   });
 
-  it("sets it with the one dialog, typed twice, its boxes 16 px so iOS doesn't zoom", async () => {
+  it("sets it with the one dialog, typed twice, its boxes 44 px to tap", async () => {
     api.patch.mockResolvedValue({ data: { message: "User updated" } });
     open();
     const dialog = await setOn("Ravi Sharma");
-    for (const label of ["New password", "Again"]) expect(within(dialog).getByLabelText(label)).toHaveClass("h-11", "text-[16px]");
+    for (const label of ["New password", "Again"]) {
+      const box = within(dialog).getByLabelText(label);
+      expect(box).toHaveClass("premium-input", "h-11");
+      // The boxes' own 14 px text, as the bill form's phone boxes: index.html's maximum-scale=1 already keeps iOS
+      // from zooming in on a focused box (S-2).
+      expect(box).not.toHaveClass("text-[16px]");
+    }
     expect(dialog.querySelector<HTMLInputElement>('input[autocomplete="username"]')?.value).toBe("ravi");
     type(dialog, "New password", "Teak-Drawer-77");
     type(dialog, "Again", "Teak-Drawer-77");

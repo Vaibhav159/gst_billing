@@ -135,10 +135,10 @@ function wrappableEmail(email: string) {
  */
 function SetPasswordDialog({ person, onClose }: { person: UserData | null; onClose: () => void }) {
   const { toast } = useToast();
-  // A phone's boxes are 44 px with 16 px text, as the app's other phone boxes (D-07): iOS Safari zooms in on a box
-  // whose text is smaller as it takes the focus.
+  // A phone's boxes are 44 px to tap, with the boxes' own 14 px text, as the bill form's phone boxes. iOS Safari
+  // doesn't zoom in on a focused box under 16 px here: index.html's viewport has maximum-scale=1 for that (S-2).
   const isMobile = useIsMobile();
-  const box = cn("premium-input", isMobile ? "h-11 text-[16px]" : "text-[13px]");
+  const box = cn("premium-input", isMobile ? "h-11" : "text-[13px]");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const [problem, setProblem] = useState("");
