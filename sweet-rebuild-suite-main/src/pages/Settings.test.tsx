@@ -5,7 +5,7 @@
  */
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/hooks/usePreferences", () => ({
   fetchPreferences: () => Promise.resolve({}), patchPreferences: vi.fn(), SETTINGS_STORAGE_KEY: "gst_app_settings",
@@ -13,12 +13,15 @@ vi.mock("@/hooks/usePreferences", () => ({
 const { businesses } = vi.hoisted(() => ({ businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE" }] } }));
 vi.mock("@/hooks/useDataStore", () => ({ useBusinesses: () => businesses }));
 vi.mock("@/contexts/MobileModeContext", () => ({ useMobileMode: () => ({ mobileMode: "expert", setMobileMode: () => {} }) }));
+const { device } = vi.hoisted(() => ({ device: { phone: false } }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => device.phone }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: { next_invoice_number: "SGJ/2026-27/41" } })) } }));
 
 import Settings from "./Settings";
 
 const open = () => render(<MemoryRouter><Settings /></MemoryRouter>);
+afterEach(() => { device.phone = false; });
 
 describe("what Settings offers (D-13)", () => {
   it("says the preferences are saved to the person's account", () => {
@@ -46,5 +49,15 @@ describe("what Settings offers (D-13)", () => {
     expect(within(data).getByText("Backup & Restore")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Keyboard Shortcuts" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Danger Zone" })).toBeInTheDocument();
+  });
+
+  // The page says its preferences go with the account, and a phone's first card, Mobile Mode, is kept by the phone
+  // alone: it didn't say so (review of D-13, S-6).
+  it("says a phone's Mobile Mode is kept on this phone, under the board's subtitle", () => {
+    device.phone = true;
+    open();
+    const card = screen.getByRole("heading", { name: "Mobile Mode" }).closest(".elevated-card") as HTMLElement;
+    expect(within(card).getByText("Full features & reports · On this phone")).toBeInTheDocument();
+    expect(screen.getByText("Preferences are saved to your account")).toBeInTheDocument();
   });
 });
