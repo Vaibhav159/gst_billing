@@ -69,6 +69,13 @@ describe("invoicePdfName — firm, financial year and number (UX2)", () => {
       .toBe(`${name.replace(" ", "-")}_2026-27_30.pdf`);
   });
 
+  it("names a practice PDF by its number alone, and a challan or credit note as a bill (new prints)", () => {
+    const firm = { name: "KIRAN JEWELLERS" };
+    expect(invoicePdfName({ invoiceNumber: "PRACTICE-3", invoice_date: "2026-11-20" }, firm, "practice")).toBe("PRACTICE-3.pdf");
+    expect(invoicePdfName({ invoiceNumber: "DC/2026-27/14", invoice_date: "2026-11-18" }, firm, "challan")).toBe("KIRAN-JEWELLERS_2026-27_DC-2026-27-14.pdf");
+    expect(invoicePdfName({ invoiceNumber: "CN/2026-27/3", invoice_date: "2026-11-20" }, firm, "credit_note")).toBe("KIRAN-JEWELLERS_2026-27_CN-2026-27-3.pdf");
+  });
+
   it("reads the financial year off the date string, April to March", () => {
     expect([fyOf("2026-04-01"), fyOf("2027-03-31"), fyOf("2025-12-31"), fyOf("")]).toEqual(["2026-27", "2026-27", "2025-26", ""]);
   });
