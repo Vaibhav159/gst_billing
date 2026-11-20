@@ -193,7 +193,12 @@ export default function ImportPage({ type }: ImportPageProps) {
           }
         } catch (err) {
           logger.error("Excel parse error:", err);
-          toast({ title: "Parse Error", description: "Could not read this file. Check the format.", variant: "destructive" });
+          // A workbook locked with a password is said so, with what to do, as the server says it for the customer and
+          // product files: "Check the format" said nothing of it (full review of PR 2, R3-M1).
+          const locked = /password/i.test(String((err as Error)?.message ?? err));
+          toast({ title: "Parse Error", variant: "destructive", description: locked
+            ? "This workbook is locked with a password. Remove its password, or save it as .xlsx or CSV, then upload it."
+            : "Could not read this file. Check the format." });
         }
       };
       reader.readAsArrayBuffer(f);

@@ -243,6 +243,19 @@ describe("the page's words for a file (review of P2-G3b, S-3)", () => {
     await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
       title: "Parse Error", description: "Could not read this file. Check the format." })));
   });
+
+  it("says a workbook locked with a password is locked, and what to do, as the server says it (full review of PR 2, R3-M1)", async () => {
+    // An .xlsx saved with a password is a container of its encrypted package: "Could not read this file. Check the
+    // format." said nothing of the password.
+    toast.mockClear();
+    const cfb = XLSX.CFB.utils.cfb_new();
+    XLSX.CFB.utils.cfb_add(cfb, "/EncryptionInfo", new Uint8Array([4, 0, 4, 0, 0x40, 0, 0, 0]));
+    XLSX.CFB.utils.cfb_add(cfb, "/EncryptedPackage", new Uint8Array(64));
+    page();
+    pick(new File([new Uint8Array(XLSX.CFB.write(cfb, { type: "array" }) as number[])], "bills.xlsx"));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Parse Error",
+      description: "This workbook is locked with a password. Remove its password, or save it as .xlsx or CSV, then upload it." })));
+  });
 });
 
 describe("the page's column help (A-15's Excel half)", () => {
