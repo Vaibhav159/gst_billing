@@ -3,7 +3,8 @@
  * 44×44 box would make each row 10 px taller and its hover square bigger, so each button gets an invisible ::after
  * instead: 9 px above and below, 16 px outward across the cell's 16 px padding (20 px before I-1), and 2 px into the
  * 4 px between two, where the areas meet without overlapping. Set password (D-24) sits between them, 32 px tall: its
- * area reaches 6 px above and below and 2 px into each gap. jsdom lays nothing out, so this checks the classes.
+ * area reaches 6 px above and below and 2 px into each gap. An ::after starts inside its 1 px border, so its insets are
+ * 1 px more (S-1; they were not, and it had 42 px). jsdom lays nothing out, so this checks the classes.
  */
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -30,7 +31,7 @@ describe("the users table's buttons (D-25)", () => {
     expect(within(row).getByTitle("Change role")).toHaveClass(
       "relative", "after:absolute", "after:-inset-y-[9px]", "after:-left-4", "after:-right-0.5");
     expect(within(row).getByRole("button", { name: "Set password" })).toHaveClass(
-      "relative", "after:absolute", "after:-inset-y-1.5", "after:-inset-x-0.5", "h-8");
+      "relative", "after:absolute", "after:-inset-y-[7px]", "after:-inset-x-[3px]", "h-8", "border");
     expect(within(row).getByTitle("Deactivate")).toHaveClass(
       "relative", "after:absolute", "after:-inset-y-[9px]", "after:-left-0.5", "after:-right-4");
     // Drawn as before: the same 26 px buttons, 4 px apart.

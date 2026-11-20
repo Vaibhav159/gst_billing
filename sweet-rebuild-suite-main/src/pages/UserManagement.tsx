@@ -489,12 +489,13 @@ export default function UserManagement() {
                       ) : (
                       // 44 px to tap, drawn as before (D-25): the 26 px pencil and Deactivate reach 16 px out across
                       // the cell's padding and 9 px up and down, the 32 px Set password 6 px up and down, and each 2 px
-                      // into the 4 px between two, where they meet.
+                      // into the 4 px between two, where they meet. Set password's insets are 1 px more, as an ::after
+                      // starts inside its 1 px border (S-1).
                       <div className="flex items-center gap-1">
                         <button onClick={() => setEditingId(u.id)} className="relative after:absolute after:-inset-y-[9px] after:-left-4 after:-right-0.5 p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Change role">
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        <button onClick={() => setSettingPasswordFor(u)} className="relative after:absolute after:-inset-y-1.5 after:-inset-x-0.5 h-8 px-2.5 rounded-[10px] border border-primary/50 text-primary text-[12px] font-medium whitespace-nowrap hover:bg-primary/10 transition-colors">
+                        <button onClick={() => setSettingPasswordFor(u)} className="relative after:absolute after:-inset-y-[7px] after:-inset-x-[3px] h-8 px-2.5 rounded-[10px] border border-primary/50 text-primary text-[12px] font-medium whitespace-nowrap hover:bg-primary/10 transition-colors">
                           Set password
                         </button>
                         <button onClick={() => handleToggleActive(u.id, u.is_active, u.username)} className="relative after:absolute after:-inset-y-[9px] after:-left-0.5 after:-right-4 p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground transition-colors" title={u.is_active ? "Deactivate" : "Activate"}>
