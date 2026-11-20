@@ -384,6 +384,16 @@ def create_from_ai(request):
                                   "that GSTIN if it's theirs, or the walk-in a name of their own."},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
+            # A purchase's supplier where the read finds it (bill_on_file): a
+            # namesake in no firm's list, when the GSTINs don't disagree, is the
+            # supplier entered before its GSTIN was known. The card said its bill
+            # was on file, and Create, looking only among this firm's parties,
+            # made a second supplier and booked the bill again, its credit too
+            # (full review of PR 2, R2-M5).
+            if customer is None and extracted_gstin and type_of_invoice == INVOICE_TYPE_INWARD:
+                namesake = Customer.objects.filter(name__iexact=extracted_name).first()
+                if namesake is not None and not gstins_disagree(namesake.gst_number, extracted_gstin):
+                    customer = namesake
             # Matched by name under another GSTIN: another branch, or a misread
             # GSTIN. Booked there, the bill followed the record's GSTIN.
             if customer is not None and (problem := gstin_conflict(
