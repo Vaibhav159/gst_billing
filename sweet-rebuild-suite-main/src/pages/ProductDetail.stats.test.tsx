@@ -132,7 +132,7 @@ describe("the product page's figures (D-11)", () => {
     const sale = (await screen.findByText("KGH/2026-27/091")).closest("a")!;
     expect(sale).toHaveAttribute("href", "/billing/invoice/64");
     expect(sale).toHaveTextContent("ASHA DEVI");
-    expect(screen.queryByText("No invoices yet")).toBeNull();
+    expect(screen.queryByText(/^No sales in FY/)).toBeNull();
     expect(screen.queryByText("SB-60")).toBeNull();
     expect(screen.getByText(/^Recent Invoices/)).toHaveTextContent("Recent Invoices (1)");
   });
@@ -142,5 +142,43 @@ describe("the product page's figures (D-11)", () => {
     open();
     await waitFor(() => expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(3));
     expect(screen.getByText("SB-55")).toBeInTheDocument();
+  });
+});
+
+// They said "Recent Invoices (0)" and, on a phone, "No invoices yet" while the figures loaded, when they didn't come, and
+// in a year without sales, under tiles saying "—"; the desktop's table said nothing (review of D-11, M1).
+describe.each([["on a phone", true], ["on a desktop", false]])("the product page's Recent Invoices, %s", (_where, on) => {
+  const answer = get.getMockImplementation()!;
+  const salesAnswer = (sales: () => Promise<{ data: unknown }>) =>
+    get.mockImplementation((url: string) => (url === SALES ? sales() : answer(url)));
+  afterEach(() => { get.mockImplementation(answer); });
+  const heading = () => screen.getByText(/^Recent Invoices/);
+  const card = () => heading().closest(".elevated-card") as HTMLElement;
+
+  it("say they're loading while they load, with no count", async () => {
+    phone.on = on;
+    salesAnswer(() => new Promise(() => {}));
+    open();
+    await screen.findByText("Gold Ornaments 22K", { selector: "h1" });
+    expect(heading()).toHaveTextContent("Recent Invoices (—)");
+    expect(card()).toHaveTextContent("Loading…");
+  });
+
+  it("say they couldn't be loaded, not that there were none", async () => {
+    phone.on = on;
+    salesAnswer(() => Promise.reject(new Error("offline")));
+    open();
+    await waitFor(() => expect(card()).toHaveTextContent("Couldn't load this product's bills."));
+    expect(heading()).toHaveTextContent("Recent Invoices (—)");
+    expect(card()).not.toHaveTextContent(/No sales|No invoices|Loading/);
+  });
+
+  it("say the year had no sales, for a product sold in others", async () => {
+    phone.on = on;
+    answers[SALES] = { total_revenue: 0, qty_sold: 0, usage_count: 0, tax: 0, monthly: [], top_customers: [],
+      recent_invoices: [], recent_sales: [] };
+    open();
+    await waitFor(() => expect(card()).toHaveTextContent("No sales in FY 2026-27"));
+    expect(heading()).toHaveTextContent("Recent Invoices (0)");
   });
 });
