@@ -29,6 +29,7 @@ from billing.tax_rules import (
     line_taxable,
     line_taxable_expr,
     listed_state_code,
+    normalize_state_name,
     place_unsettled,
     rate_as_percent,
     recorded_place_of_supply,
@@ -77,6 +78,14 @@ def _is_service(hsn):
     return (hsn or "").startswith("99")
 
 
+def stray_character(number):
+    """The first character of a document's number the portal refuses, in
+    words ("a space", '"#"'), or None: it takes letters, digits, "-" and "/"
+    only (CGST Rule 46(b); review of C-04)."""
+    stray = re.search(r"[^A-Za-z0-9/-]", number or "")
+    return None if stray is None else "a space" if stray.group() == " " else f'"{stray.group()}"'
+
+
 # ── Credit notes in the returns (C-30) ─────────────────────────────────────
 # A note is filed in its own month, against the bill it credits: CDNR when the
 # bill's party has a GSTIN; CDNUR when the bill was B2CL; otherwise taken off
@@ -88,13 +97,19 @@ def _is_service(hsn):
 _BILL_DRILLDOWNS = ("invoice_number", "gst_rate", "segment", "payment_mode", "empty", "no_hsn", "bad_hsn", "dups")
 
 
+def _takes_notes(request):
+    """Whether the GST page's filters take credit notes in: a purchases-only
+    view, or a drill-down into bills, takes none."""
+    params = request.query_params
+    return params.get("type_of_invoice") in (None, "", "outward") and not any(params.get(k) for k in _BILL_DRILLDOWNS)
+
+
 def notes_for(request):
-    """The credit notes the GST page's filters take in, by the note's date.
-    A purchases-only view, or a drill-down into bills, takes none."""
+    """The credit notes the GST page's filters take in, by the note's date."""
     from billing.models import CreditNote
 
     params = request.query_params
-    if params.get("type_of_invoice") not in (None, "", "outward") or any(params.get(k) for k in _BILL_DRILLDOWNS):
+    if not _takes_notes(request):
         return CreditNote.objects.none()
     notes = CreditNote.objects.select_related("business", "invoice").prefetch_related("lines")
     if params.get("business_id"):
@@ -109,9 +124,28 @@ def notes_for(request):
 
 def note_table(note):
     """(table, interstate, pos) a note files under, by the bill it credits:
-    "cdnr", "cdnur" or "b2cs"."""
+    "cdnr", "cdnur" or "b2cs". A note is filed wholly by its bill's party as
+    on the bill, its `ctin` and Table 12 tab too (C2): a GSTIN filled in on
+    the customer reaches the bill, not the note."""
     table, inter, pos, _ = classify_b2c(note.business, note.invoice)
     return {"b2b": "cdnr", "b2cl": "cdnur"}.get(table, "b2cs"), inter, pos
+
+
+def note_party_change(note):
+    """How the party on a note's own copy, which it prints, differs from its
+    bill's in what files it (GSTIN, State), in words; "" when they agree."""
+    bill = note.invoice
+    said, filed = clean_gstin(note.party_gstin), clean_gstin(bill.party_gstin)
+    changes = []
+    if said != filed:
+        changes.append(f"GSTIN {said or 'none'} on the note, {filed or 'none'} on the bill")
+    if normalize_state_name(note.party_state or "") != normalize_state_name(bill.party_state or ""):
+        changes.append(f"State {note.party_state.strip() or 'none'} on the note, "
+                       f"{bill.party_state.strip() or 'none'} on the bill")
+    if not changes:
+        return ""
+    return (f"the party of bill {bill.invoice_number} changed after the note ({'; '.join(changes)}). The note is "
+            "filed as the bill is now, but prints as it was made")
 
 
 def note_slabs(note):
@@ -139,10 +173,11 @@ def _note_months(note_lines):
     return {date(r["y"], r["m"], 1): {h: r[h] for h in HEADS} for r in rows}
 
 
-def _less_notes(months, notes):
+def _less_notes(months, notes, carried=None):
     """Each month's output tax less its credit notes. A month whose notes
     exceed its sales owes nothing, and the rest lowers the next months' tax,
-    as the portal's negative liability statement carries it."""
+    as the portal's negative liability statement carries it. `carried`, if
+    given, gets what is still carried on after the last month, per head."""
     by_month = {month: (dict(out), dict(credit)) for month, out, credit in months}
     for month in notes:
         by_month.setdefault(month, ({}, {}))
@@ -153,7 +188,13 @@ def _less_notes(months, notes):
             value = Decimal(str(out.get(h) or 0)) - notes.get(month, {}).get(h, Decimal("0")) + owed[h]
             owed[h] = min(value, Decimal("0"))
             out[h] = max(value, Decimal("0"))
+    if carried is not None:
+        carried.update({h: -owed[h] for h in HEADS})
     return [(month, *by_month[month]) for month in sorted(by_month)]
+
+
+def _with_total(heads):
+    return {**{h: float(heads[h]) for h in HEADS}, "total": float(sum((heads[h] for h in HEADS), Decimal("0")))}
 
 
 _DIGITS = re.compile(r"\d+")
@@ -276,11 +317,14 @@ def _credit(business_id, items, start, end):
     notes = CreditNoteLine.objects.filter(note__business_id=business_id)
     if end:
         notes = notes.filter(note__note_date__lte=end)
-    months = _less_notes(_months(before) + _months(items), _note_months(notes))
+    carried = {}
+    months = _less_notes(_months(before) + _months(items), _note_months(notes), carried)
     before_months = [m for m in months if start and m[0] < start]
     period_months = [m for m in months if not (start and m[0] < start)]
-    return credit_chain(before_months, period_months, start, end or timezone.localdate(), opening,
-                        business.opening_credit_month if business else None)
+    chain = credit_chain(before_months, period_months, start, end or timezone.localdate(), opening,
+                         business.opening_credit_month if business else None)
+    # The notes' tax beyond the sales, carried on past the period (R1-F10).
+    return {**chain, "negative_carried": _with_total(carried)}
 
 
 def _figures(heads):
@@ -457,6 +501,10 @@ def gst_summary(view, request):
         # netted one firm's credit against another's tax (M29).
         "net_payable": None,
         "itc_carry_forward": None,
+        # The part of the notes' tax beyond the sales, carried on to lower the
+        # next month's (R1-F10): the period's own, or, for one firm's whole
+        # months, what the chain carries on past the period.
+        "negative_carried": _with_total({h: max(-outward_tax[h], Decimal("0")) for h in HEADS}),
     }
     # The credit the period begins with, per firm and whole months only (C-01),
     # and the portal balance when it falls inside the period (review of C-06).
@@ -465,6 +513,8 @@ def gst_summary(view, request):
     brought = applied = None
     if business_id and whole:
         chain = _credit(business_id, items, start, end)
+        if _takes_notes(request):
+            gstr3b["negative_carried"] = chain["negative_carried"]
         gstr3b["net_payable"] = _figures(chain["cash"])
         gstr3b["itc_carry_forward"] = _figures(chain["carry_forward"])
         brought = _figures(chain["brought_forward"])
@@ -832,8 +882,10 @@ def gstr_export(view, request):
             "itms": [{"num": i + 1, "itm_det": {"rt": rt, **{k: float(v) for k, v in slab.items()}}}
                      for i, (rt, slab) in enumerate(sorted(slabs.items()))],
         }
+        if change := note_party_change(note):
+            warnings.append(f"Credit note {note.note_number}: {change}.")
         if table == "cdnr":
-            ctin = clean_gstin(note.party_gstin)
+            ctin = clean_gstin(note.invoice.party_gstin)
             cdnr_data.setdefault(ctin, {"ctin": ctin, "nt": []})["nt"].append({**entry, "rchrg": "N", "inv_typ": "R"})
         elif table == "cdnur":
             cdnur.append({**entry, "typ": "B2CL"})
@@ -866,7 +918,7 @@ def gstr_export(view, request):
             h["samt"] += float(li.sgst)
             h["iamt"] += float(li.igst)
     for note in notes:
-        tab = hsn_agg[_hsn_tab(note.party)]
+        tab = hsn_agg[_hsn_tab(note.invoice.party)]
         for line in note.lines.all():
             code = line.hsn_code or "0"
             h = tab.setdefault(code, {"hsn_sc": code, "qty": 0, "txval": 0, "camt": 0, "samt": 0, "iamt": 0})
@@ -903,9 +955,17 @@ def gstr_export(view, request):
             ot["txval"] -= line_taxable(line)
             for h in HEADS:
                 ot[h] -= getattr(line, h) or 0
+    # 3.1(a) is never below 0: the notes' tax beyond the sales is carried to
+    # the next month's, as the portal's negative liability statement (R1-F10).
+    if any(ot[h] < 0 for h in ("txval", *HEADS)):
+        beyond = ", ".join(f"{h.upper()} ₹{-ot[h]:,.2f}" for h in HEADS if ot[h] < 0)
+        warnings.append("GSTR-3B 3.1(a): the period's credit notes are more than its sales, so it shows 0"
+                        + (f" and {beyond} is carried to the next month's tax." if beyond else "."))
+    osup = {k: float(max(ot[h], Decimal("0"))) for k, h in (("txval", "txval"), ("camt", "cgst"), ("samt", "sgst"),
+                                                            ("iamt", "igst"))}
     gstr3b = {
         "sup_details": {
-            "osup_det": {"txval": float(ot["txval"]), "camt": float(ot["cgst"]), "samt": float(ot["sgst"]), "iamt": float(ot["igst"])},
+            "osup_det": osup,
         },
         "itc_elg": {
             # "OTH" = all other ITC (GSTR-3B table 4(A)(5)). This used to say
@@ -1065,9 +1125,8 @@ def gstr1_portal_json(view, request):
             # CGST Rule 46(b): the portal rejects a longer number.
             issue("check", label, f"the number is {len(inv.invoice_number)} characters; the portal takes 16 at most "
                   "(CGST Rule 46(b))", inv)
-        if stray := re.search(r"[^A-Za-z0-9/-]", inv.invoice_number):
+        if char := stray_character(inv.invoice_number):
             # ...and letters, digits, "-" and "/" only (review of C-04).
-            char = "a space" if stray.group() == " " else f'"{stray.group()}"'
             issue("check", label, f'the number has {char}; the portal takes letters, digits, "-" and "/" only '
                   "(CGST Rule 46(b))", inv)
 
@@ -1179,8 +1238,12 @@ def gstr1_portal_json(view, request):
         rates = note_slabs(note)
         head = {"ntty": "C", "nt_num": note.note_number, "nt_dt": note.note_date.strftime("%d-%m-%Y"),
                 "val": r2(note.total_amount)}
+        if change := note_party_change(note):
+            issue("check", f"Credit note {note.note_number}", f"{change}. " + (
+                FILED_FIX if filed else "To print it the same, an admin deletes the note and makes it again."),
+                note.invoice)
         if table == "cdnr":
-            ctin = clean_gstin(note.party_gstin)
+            ctin = clean_gstin(note.invoice.party_gstin)
             itms = [{"num": i + 1, "itm_det": {"txval": r2(s["txval"]), "rt": rt, "camt": r2(s["camt"]),
                                                "samt": r2(s["samt"]), "iamt": r2(s["iamt"]), "csamt": 0}}
                     for i, (rt, s) in enumerate(sorted(rates.items()))]
@@ -1229,9 +1292,9 @@ def gstr1_portal_json(view, request):
                 issue("check", inv.invoice_number, f'the line "{li.product_name}" has no HSN code', inv)
             elif problem := hsn_problem(hsn):
                 issue("check", inv.invoice_number, f'the line "{li.product_name}": {problem}', inv)
-    # Net of the month's credit notes, in the tab of the bill each credits (C-30).
+    # Net of the month's credit notes, in the tab of the bill each credits (C-30, C2).
     for note in notes:
-        tab = hsn_agg[_hsn_tab(note.party)]
+        tab = hsn_agg[_hsn_tab(note.invoice.party)]
         for li in note.lines.all():
             hsn = (li.hsn_code or "").strip()
             service = _is_service(hsn)

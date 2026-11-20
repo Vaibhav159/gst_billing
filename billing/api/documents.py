@@ -15,7 +15,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
-from django.db.models import Exists, OuterRef, Q, Sum
+from django.db.models import Count, Exists, Func, IntegerField, OuterRef, Q, Sum
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import serializers, viewsets
@@ -38,8 +38,8 @@ from billing.models import (
 )
 from billing.party import PARTY_FIELDS
 from billing.period_lock import assert_period_unlocked
-from billing.services.credit_notes import credit_deadline, line_share, note_total
-from billing.services.gstr1 import document_series
+from billing.services.credit_notes import credit_deadline, line_rest, line_share, note_total
+from billing.services.gstr1 import document_series, stray_character
 from billing.services.line_items import build_line_items
 from billing.tax_rules import line_taxable, place_of_supply_problem
 
@@ -51,6 +51,14 @@ SIX_MONTHS = 6
 class Conflict(APIException):
     status_code = 409
     default_code = "conflict"
+
+
+class Locked(Conflict):
+    """The lock's 409 (C1, I1), its lists as sent: ids stay numbers."""
+
+    def __init__(self, data):
+        super().__init__()
+        self.detail = data
 
 
 class Pages(PageNumberPagination):
@@ -100,10 +108,38 @@ def _who(user):
 
 
 def _decimal(value, field):
+    """A number from a request, or a 400 naming the field: NaN and infinity
+    aren't numbers (R1-F8)."""
     try:
-        return Decimal(str(value))
+        number = Decimal(str(value))
     except (InvalidOperation, TypeError, ValueError):
-        raise ValidationError({field: f"{value!r} isn't a number."}) from None
+        number = None
+    if number is None or not number.is_finite():
+        raise ValidationError({field: f"{value!r} isn't a number."})
+    return number
+
+
+def _id(value, field):
+    """An id from a request, or a 400 naming the field (R2-F7): "abc" was a 500."""
+    try:
+        if isinstance(value, bool):
+            raise TypeError
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ValidationError({field: f"{value!r} isn't an id."}) from None
+
+
+def _three_places(quantity):
+    """Whether a quantity is to 3 decimals at most; one too big to say is not."""
+    try:
+        return quantity == quantity.quantize(Decimal("0.001"))
+    except InvalidOperation:
+        return False
+
+
+def _today():
+    """Today in IST: no note, and no piece back, is dated after it (R2-F10)."""
+    return timezone.localdate()
 
 
 def _line_snapshot(lines):
@@ -146,6 +182,33 @@ class BillDraftSerializer(serializers.ModelSerializer):
         return value
 
 
+class BillDraftListSerializer(BillDraftSerializer):
+    """A draft in the list: its form left out, its lines counted (R2-F19)."""
+
+    item_count = serializers.IntegerField(read_only=True)
+
+    class Meta(BillDraftSerializer.Meta):
+        fields = [f for f in BillDraftSerializer.Meta.fields if f != "data"] + ["item_count"]
+
+
+class ItemCount(Func):
+    """How many lines a draft's form holds (`data.items`), counted in the
+    database: the list never reads a draft's form from it."""
+
+    template = ("COALESCE(CASE WHEN json_type(%(expressions)s, '$.items') = 'array' "
+                "THEN json_array_length(%(expressions)s, '$.items') END, 0)")
+    output_field = IntegerField()
+
+    def as_postgresql(self, compiler, connection, **extra):
+        return self.as_sql(compiler, connection, **extra, template=(
+            "COALESCE(CASE WHEN jsonb_typeof(%(expressions)s -> 'items') = 'array' "
+            "THEN jsonb_array_length(%(expressions)s -> 'items') END, 0)"))
+
+
+DRAFT_GONE = {"error": "draft_gone",
+              "detail": "This draft is gone: someone made it into a bill or deleted it. Check the bills first."}
+
+
 class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
     """Bills saved part-made by the Save draft button, shared by the shop.
     A save sends the version it opened: one made over someone else's is a 409."""
@@ -156,6 +219,14 @@ class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
     pagination_class = None
     audit_entity = "bill_draft"
 
+    def get_queryset(self):
+        if self.action == "list":
+            return super().get_queryset().defer("data").annotate(item_count=ItemCount("data"))
+        return super().get_queryset()
+
+    def get_serializer_class(self):
+        return BillDraftListSerializer if self.action == "list" else BillDraftSerializer
+
     def perform_create(self, serializer):
         serializer.validated_data.update(created_by=self.request.user, updated_by=self.request.user)
         super().perform_create(serializer)
@@ -165,8 +236,11 @@ class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
         if sent in (None, ""):
             raise ValidationError({"version": "Send the version of the draft you opened."})
         with transaction.atomic():
-            current = BillDraft.objects.select_for_update(of=("self",)).select_related("updated_by").get(
-                pk=serializer.instance.pk)
+            # Billed or deleted since it was opened (R2-F14): the 409 a Create gets, not a 500.
+            current = BillDraft.objects.select_for_update(of=("self",)).select_related("updated_by").filter(
+                pk=serializer.instance.pk).first()
+            if current is None:
+                raise Conflict(DRAFT_GONE)
             if str(sent) != str(current.version):
                 when = timezone.localtime(current.updated_at).strftime("%-I:%M %p, %-d %b").replace("AM", "am").replace("PM", "pm")
                 raise Conflict({
@@ -183,10 +257,9 @@ def use_draft(draft_id):
     """The draft a bill was made from goes, in the bill's transaction. One
     already gone was billed or deleted by someone else: stop, so a draft is
     never billed twice."""
-    draft = BillDraft.objects.select_for_update().filter(pk=draft_id).first()
+    draft = BillDraft.objects.select_for_update().filter(pk=_id(draft_id, "draft_id")).first()
     if draft is None:
-        raise Conflict({"error": "draft_gone",
-                        "detail": "This draft is gone: someone made it into a bill or deleted it. Check the bills first."})
+        raise Conflict(DRAFT_GONE)
     draft.delete()
 
 
@@ -228,11 +301,14 @@ class ChallanSerializer(serializers.ModelSerializer):
     def get_created_by_name(self, obj):
         return _who(obj.created_by)
 
+    # A piece is a position: a part billed splits its line, the rest keeping
+    # the piece's position, and the piece is with the buyer while any part of
+    # it is (R2-F11).
     def get_pieces(self, obj):
-        return len(obj.lines.all())
+        return len({line.position for line in obj.lines.all()})
 
     def get_with_buyer(self, obj):
-        return sum(1 for line in obj.lines.all() if line.state == "with_buyer")
+        return len({line.position for line in obj.lines.all() if line.state == "with_buyer"})
 
     def get_value(self, obj):
         return str(sum((line_taxable(line) for line in obj.lines.all()), Decimal("0")))
@@ -304,9 +380,9 @@ class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
         qs = DeliveryChallan.objects.select_related("business", "created_by").prefetch_related("lines__invoice")
         p = self.request.query_params
         if p.get("business"):
-            qs = qs.filter(business_id=p["business"])
+            qs = qs.filter(business_id=_id(p["business"], "business"))
         if p.get("customer"):
-            qs = qs.filter(customer_id=p["customer"])
+            qs = qs.filter(customer_id=_id(p["customer"], "customer"))
         if p.get("date_from"):
             qs = qs.filter(challan_date__gte=_day(p["date_from"], "date_from"))
         if p.get("date_to"):
@@ -329,8 +405,12 @@ class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
         data["lines"] = _line_snapshot(instance.lines.all())
         return data
 
-    def _settled(self, challan):
-        return any(line.state != "with_buyer" for line in challan.lines.all())
+    def _refuse_settled(self, challan, detail):
+        """Inside the write's transaction, with its pieces locked: a bill made
+        for one between a check and the write lost its link (R2-F14)."""
+        if any(line.state != "with_buyer"
+               for line in DeliveryChallanLine.objects.select_for_update().filter(challan=challan)):
+            raise Conflict({"error": "challan_settled", "detail": detail})
 
     def create(self, request, *args, **kwargs):
         header = ChallanHeaderSerializer(data=request.data)
@@ -347,15 +427,13 @@ class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
     def update(self, request, *args, **kwargs):
         challan = self.get_object()
-        if self._settled(challan):
-            raise Conflict({"error": "challan_settled",
-                            "detail": "A piece on this challan is billed or came back, so it can't be changed. "
-                                      "Make a new challan for anything else."})
         header = ChallanHeaderSerializer(challan, data=request.data, partial=kwargs.get("partial", False))
         header.is_valid(raise_exception=True)
         before = self._full_snapshot(challan)
         try:
             with transaction.atomic():
+                self._refuse_settled(challan, "A piece on this challan is billed or came back, so it can't be "
+                                              "changed. Make a new challan for anything else.")
                 moved = "customer" in header.validated_data and header.validated_data["customer"].pk != challan.customer_id
                 for field, value in header.validated_data.items():
                     setattr(challan, field, value)
@@ -371,10 +449,10 @@ class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
         return Response(ChallanSerializer(self.get_queryset().get(pk=challan.pk)).data)
 
     def perform_destroy(self, instance):
-        if self._settled(instance):
-            raise Conflict({"error": "challan_settled",
-                            "detail": "A piece on this challan is billed or came back, so the challan stays on file."})
-        super().perform_destroy(instance)
+        with transaction.atomic():
+            self._refuse_settled(instance, "A piece on this challan is billed or came back, so the challan stays "
+                                           "on file.")
+            super().perform_destroy(instance)
 
     @action(detail=False, methods=["get"])
     def next_number(self, request):
@@ -383,7 +461,7 @@ class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
             raise ValidationError({"business_id": "Pick the firm."})
         day = _day(request.query_params.get("date") or timezone.localdate(), "date")
         return Response({"next_number": next_number(DeliveryChallan, "challan_number", "challan_date",
-                                                    business_id, day, "DC")})
+                                                    _id(business_id, "business_id"), day, "DC")})
 
     @action(detail=True, methods=["post"])
     def return_lines(self, request, pk=None):
@@ -392,14 +470,19 @@ class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
         challan = self.get_object()
         raw = request.data.get("returned_on", "missing")
         undo = raw is None
-        returned_on = None if undo else _day(raw if raw != "missing" else timezone.localdate(), "returned_on")
+        returned_on = None if undo else _day(raw if raw != "missing" else _today(), "returned_on")
         if returned_on and returned_on < challan.challan_date:
             raise ValidationError({"returned_on": f"Pieces can't come back before the challan's date, "
                                                   f"{challan.challan_date:%d %b %Y}."})
+        if returned_on and returned_on > _today():
+            raise ValidationError({"returned_on": f"Pieces can't come back after today, {_today():%d %b %Y}."})
         with transaction.atomic():
             lines = DeliveryChallanLine.objects.select_for_update().filter(challan=challan, invoice__isnull=True)
             if not request.data.get("all"):
-                ids = [int(i) for i in request.data.get("line_ids") or []]
+                sent = request.data.get("line_ids") or []
+                if not isinstance(sent, list):
+                    raise ValidationError({"line_ids": "Send the pieces as a list of ids."})
+                ids = [_id(i, "line_ids") for i in sent]
                 if not ids:
                     raise ValidationError({"line_ids": "Tick the pieces that came back."})
                 lines = lines.filter(id__in=ids)
@@ -418,27 +501,34 @@ class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
         business_id = request.query_params.get("business")
         if not business_id:
             raise ValidationError({"business": "Pick the firm."})
-        qs = DeliveryChallan.objects.filter(business_id=business_id)
-        if request.query_params.get("date_from"):
-            qs = qs.filter(challan_date__gte=_day(request.query_params["date_from"], "date_from"))
-        if request.query_params.get("date_to"):
-            qs = qs.filter(challan_date__lte=_day(request.query_params["date_to"], "date_to"))
+        firm = DeliveryChallan.objects.filter(business_id=_id(business_id, "business"))
+        p = request.query_params
+        first = _day(p["date_from"], "date_from") if p.get("date_from") else None
+        last = _day(p["date_to"], "date_to") if p.get("date_to") else None
+        qs = firm.filter(**({"challan_date__gte": first} if first else {}),
+                         **({"challan_date__lte": last} if last else {}))
         numbers = list(qs.order_by("challan_date", "id").values_list("challan_number", flat=True))
-        return Response({"count": len(numbers), "series": document_series(numbers)})
+        # The FY's other challans, as the portal file's series take its other
+        # months: a back-dated one isn't a cancelled number here (R1-F12).
+        elsewhere = ()
+        if first or last:
+            start = fy_start(first or last)
+            elsewhere = (firm.filter(challan_date__gte=start, challan_date__lt=date(start.year + 1, 4, 1))
+                         .exclude(id__in=qs.values("id")).values_list("challan_number", flat=True))
+        return Response({"count": len(numbers), "series": document_series(numbers, elsewhere)})
 
 
 def bill_challan_lines(invoice, wanted):
     """Mark the pieces a bill was made for as billed, in the bill's
     transaction. Part of a piece kept splits it: the kept part is billed, the
     rest stays with the buyer, their money adding up to the piece's."""
-    try:
-        ids = [int(w["id"]) for w in wanted]
-    except (KeyError, TypeError, ValueError):
-        raise ValidationError({"challan_lines": "Each piece needs its id."}) from None
+    if not isinstance(wanted, list) or not all(isinstance(w, dict) and "id" in w for w in wanted):
+        raise ValidationError({"challan_lines": "Each piece needs its id."})
+    ids = [_id(w["id"], "challan_lines") for w in wanted]
     found = {line.id: line for line in
              DeliveryChallanLine.objects.select_for_update().select_related("challan").filter(id__in=ids)}
-    for want in wanted:
-        line = found.get(int(want["id"]))
+    for line_id, want in zip(ids, wanted, strict=True):
+        line = found.get(line_id)
         if line is None:
             raise ValidationError({"challan_lines": "A piece on the challan is no longer on file. Reload the challan."})
         challan = line.challan
@@ -454,8 +544,10 @@ def bill_challan_lines(invoice, wanted):
         if invoice.invoice_date < challan.challan_date:
             raise ValidationError({"challan_lines": f"The bill can't be dated before challan {challan.challan_number} "
                                                     f"({challan.challan_date:%d %b %Y})."})
-        kept = _decimal(want.get("quantity") or line.quantity, "challan_lines")
-        if kept <= 0 or kept > line.quantity or kept != kept.quantize(Decimal("0.001")):
+        # None sent bills the whole piece; a 0 is refused, not taken as all of it (R2-F7).
+        sent = want.get("quantity")
+        kept = line.quantity if sent in (None, "") else _decimal(sent, "challan_lines")
+        if kept <= 0 or kept > line.quantity or not _three_places(kept):
             raise ValidationError({"challan_lines": f'"{line.product_name}": keep more than 0 and at most '
                                                     f"{line.quantity} {line.unit}, to 3 decimals."})
         if kept < line.quantity:
@@ -472,13 +564,32 @@ def bill_challan_lines(invoice, wanted):
         line.save()
 
 
+def relink_challan_lines(invoice, pieces):
+    """A deleted bill, restored, takes back the challan pieces it billed
+    (its delete snapshot's `challan_lines`), in the restore's transaction.
+    One billed, marked back or gone since stops the restore: a piece would
+    be on two bills, or billed though it came back (I2)."""
+    ids = [piece["id"] for piece in pieces]
+    found = {line.id: line for line in DeliveryChallanLine.objects.select_for_update().filter(id__in=ids)}
+    for piece in pieces:
+        line = found.get(piece["id"])
+        if line is None or line.state != "with_buyer":
+            since = ("is no longer on the challan" if line is None else "was billed again since" if line.invoice_id
+                     else "came back since")
+            raise Conflict({"error": "challan_piece_taken",
+                            "detail": f'"{piece["product_name"]}" on challan {piece["challan"]} {since}, so bill '
+                                      f"{invoice.invoice_number} can't come back as it was. Make a new bill for what "
+                                      "the buyer kept."})
+    DeliveryChallanLine.objects.filter(id__in=ids).update(invoice=invoice, updated_at=timezone.now())
+
+
 def consume_for_bill(data, invoice):
     """What a new bill was made from, settled in its transaction: the draft
     it was finished from goes, and the challan pieces it bills are marked."""
     if data.get("draft_id"):
         use_draft(data["draft_id"])
     if data.get("challan_lines"):
-        bill_challan_lines(invoice, list(data["challan_lines"]))
+        bill_challan_lines(invoice, data["challan_lines"])
 
 
 # ── Credit notes ───────────────────────────────────────────────────────────
@@ -548,7 +659,7 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
         p = self.request.query_params
         for param, field in (("business", "business_id"), ("customer", "customer_id"), ("invoice", "invoice_id")):
             if p.get(param):
-                qs = qs.filter(**{field: p[param]})
+                qs = qs.filter(**{field: _id(p[param], param)})
         if p.get("date_from"):
             qs = qs.filter(note_date__gte=_day(p["date_from"], "date_from"))
         if p.get("date_to"):
@@ -569,8 +680,9 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         data = request.data
-        invoice = (Invoice.objects.select_related("business", "customer")
-                   .filter(pk=data.get("invoice") or 0, type_of_invoice=INVOICE_TYPE_OUTWARD).first())
+        sent = data.get("invoice")
+        invoice = (Invoice.objects.filter(pk=_id(sent, "invoice"), type_of_invoice=INVOICE_TYPE_OUTWARD).first()
+                   if sent not in (None, "") else None)
         if invoice is None:
             raise ValidationError({"invoice": "Pick the sale the goods came back from."})
         note_date = _day(data.get("note_date"), "note_date")
@@ -582,48 +694,34 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
             raise ValidationError({"note_date": f"GST on a sale of {invoice.invoice_date:%d %b %Y} can't be reduced "
                                                 f"after {deadline:%d %b %Y} (CGST Act s.34(2)). Ask your CA about "
                                                 "a credit note outside GST."})
+        if note_date > _today():
+            # A year typed wrong filed it in another year's GSTR-1 (R2-F10).
+            raise ValidationError({"note_date": f"A credit note can't be dated after today ({_today():%d %b %Y})."})
         assert_period_unlocked(invoice.business_id, note_date, "credit note")
-        number = (data.get("note_number") or "").strip() or next_number(
-            CreditNote, "note_number", "note_date", invoice.business_id, note_date, "CN")
-        if len(number) > 16:
+        typed = str(data.get("note_number") or "").strip()
+        if len(typed) > 16:
             raise ValidationError({"note_number": "A credit note's number is at most 16 characters (Rule 53(1A))."})
-
-        bill_lines = {line.id: line for line in invoice.lineitem_set.all()}
-        taken = dict(CreditNoteLine.objects.filter(note__invoice=invoice).values("source_line_id")
-                     .annotate(q=Sum("quantity")).values_list("source_line_id", "q"))
-        rows = []
-        for item in data.get("lines") or []:
-            back = _decimal(item.get("quantity") or 0, "lines")
-            if back == 0:
-                continue
-            try:
-                line = bill_lines.get(int(item.get("source_line_id") or 0))
-            except (TypeError, ValueError):
-                line = None
-            if line is None:
-                raise ValidationError({"lines": "The bill changed since the form opened. Reload it."})
-            left = line.quantity - (taken.get(line.id) or 0)
-            if back < 0 or back > left or back != back.quantize(Decimal("0.001")):
-                earlier = f", {taken[line.id].quantize(Decimal('0.001'))} on earlier notes" if taken.get(line.id) else ""
-                raise ValidationError({"lines": f'"{line.product_name}": at most {left} {line.unit} can come back '
-                                                f"({line.quantity} billed{earlier}), to 3 decimals."})
-            money = line_share(line, back)
-            rows.append(CreditNoteLine(
-                source_line_id=line.id, position=len(rows), workspace_id=invoice.workspace_id,
-                product_name=line.product_name, hsn_code=line.hsn_code, unit=line.unit,
-                gst_tax_rate=line.gst_tax_rate, quantity=back, rate=line.rate,
-                cgst=money["cgst"], sgst=money["sgst"], igst=money["igst"], amount=money["amount"],
-            ))
-        if not rows:
-            raise ValidationError({"lines": "Say how much came back of at least one line."})
-        round_off, total = note_total(row.amount for row in rows)
-        earlier = CreditNote.objects.filter(invoice=invoice).aggregate(t=Sum("total_amount"))["t"] or Decimal("0")
-        # Each note rounds to the rupee on its own: a rupee's leeway each.
-        if earlier + total > (invoice.total_amount or 0) + 1:
-            raise ValidationError({"lines": f"With the notes before it, this would credit more than bill "
-                                            f"{invoice.invoice_number}'s total."})
+        if char := stray_character(typed):
+            # As the portal file checks a bill's (I6): the upload refuses any other.
+            raise ValidationError({"note_number": f'The number has {char}; the portal takes letters, digits, "-" '
+                                                  'and "/" only (CGST Rule 46(b)).'})
+        wanted = self._wanted(data.get("lines") or [])
         try:
             with transaction.atomic():
+                # The bill first, then what its earlier notes took: two notes
+                # at once both read none before them (I4).
+                invoice = (Invoice.objects.select_for_update(of=("self",)).select_related("business", "customer")
+                           .get(pk=invoice.pk))
+                rows = self._rows(invoice, wanted)
+                round_off, total = note_total(row.amount for row in rows)
+                earlier = CreditNote.objects.filter(invoice=invoice).aggregate(t=Sum("total_amount"), n=Count("id"))
+                # Each note rounds to the rupee on its own: 50 paise of leeway
+                # a note, this one included (R1-F6).
+                if (earlier["t"] or 0) + total > (invoice.total_amount or 0) + Decimal("0.50") * (earlier["n"] + 1):
+                    raise ValidationError({"lines": f"With the notes before it, this would credit more than bill "
+                                                    f"{invoice.invoice_number}'s total."})
+                number = typed or next_number(CreditNote, "note_number", "note_date", invoice.business_id,
+                                              note_date, "CN")
                 note = CreditNote(business=invoice.business, customer=invoice.customer, invoice=invoice,
                                   note_number=number, note_date=note_date, reason="returned",
                                   place_of_supply=invoice.place_of_supply, round_off=round_off,
@@ -640,6 +738,54 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
         self._log("created", note, request.user, snapshot=self._full_snapshot(note))
         return Response(CreditNoteSerializer(self.get_queryset().get(pk=note.pk)).data, status=201)
 
+    @staticmethod
+    def _wanted(items):
+        """{bill line id: [quantities back]} from the request, the lines of none left out."""
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise ValidationError({"lines": "Send the bill's lines, each with how much of it came back."})
+        wanted = {}
+        for item in items:
+            back = _decimal(item.get("quantity") or 0, "lines")
+            if back == 0:
+                continue
+            try:
+                line_id = int(item.get("source_line_id") or 0)
+            except (TypeError, ValueError):
+                line_id = None
+            wanted.setdefault(line_id, []).append(back)
+        return wanted
+
+    @staticmethod
+    def _rows(invoice, wanted):
+        """The note's lines, each checked against what is left of its bill
+        line. A line listed twice is one line back, added up (I4)."""
+        bill_lines = {line.id: line for line in invoice.lineitem_set.all()}
+        credited = {}
+        for earlier in CreditNoteLine.objects.filter(note__invoice=invoice):
+            credited.setdefault(earlier.source_line_id, []).append(earlier)
+        rows = []
+        for line_id, backs in wanted.items():
+            line = bill_lines.get(line_id)
+            if line is None:
+                raise ValidationError({"lines": "The bill changed since the form opened. Reload it."})
+            before = credited.get(line.id, [])
+            taken = sum((c.quantity for c in before), Decimal("0"))
+            left, back = line.quantity - taken, sum(backs, Decimal("0"))
+            if back > left or any(b < 0 or not _three_places(b) for b in backs):
+                earlier = f", {taken.quantize(Decimal('0.001'))} on earlier notes" if before else ""
+                raise ValidationError({"lines": f'"{line.product_name}": at most {left} {line.unit} can come back '
+                                                f"({line.quantity} billed{earlier}), to 3 decimals."})
+            money = line_rest(line, before) if back == left else line_share(line, back)
+            rows.append(CreditNoteLine(
+                source_line_id=line.id, position=len(rows), workspace_id=invoice.workspace_id,
+                product_name=line.product_name, hsn_code=line.hsn_code, unit=line.unit,
+                gst_tax_rate=line.gst_tax_rate, quantity=back, rate=line.rate,
+                cgst=money["cgst"], sgst=money["sgst"], igst=money["igst"], amount=money["amount"],
+            ))
+        if not rows:
+            raise ValidationError({"lines": "Say how much came back of at least one line."})
+        return rows
+
     def perform_destroy(self, instance):
         assert_period_unlocked(instance.business_id, instance.note_date, "delete")
         super().perform_destroy(instance)
@@ -650,7 +796,8 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
         if not business_id:
             raise ValidationError({"business_id": "Pick the firm."})
         day = _day(request.query_params.get("date") or timezone.localdate(), "date")
-        return Response({"next_number": next_number(CreditNote, "note_number", "note_date", business_id, day, "CN")})
+        return Response({"next_number": next_number(CreditNote, "note_number", "note_date",
+                                                    _id(business_id, "business_id"), day, "CN")})
 
 
 def bill_has_notes(invoice):
@@ -660,6 +807,39 @@ def bill_has_notes(invoice):
         raise Conflict({"error": "bill_has_credit_notes",
                         "detail": f"Bill {invoice.invoice_number} has credit note(s) {', '.join(numbers)} against it. "
                                   "Delete them first."})
+
+
+def bill_documents(invoice):
+    """What is filed against a bill: its credit notes, and the challans whose
+    pieces it billed. Either makes it locked (C1, I1)."""
+    return {
+        "credit_notes": list(CreditNote.objects.filter(invoice=invoice).order_by("note_date", "id")
+                             .values("id", "note_number")),
+        "challans": list(DeliveryChallan.objects.filter(
+            id__in=DeliveryChallanLine.objects.filter(invoice=invoice).values("challan_id"))
+            .order_by("challan_date", "id").values("id", "challan_number")),
+    }
+
+
+def bill_locked(invoice):
+    """Refuse a change to a bill something is filed against (C1, I1): its
+    lines, party, firm, type and date are what its notes credit and its
+    pieces were billed by. The 409 names them and says how to go on."""
+    documents = bill_documents(invoice)
+    notes, challans = documents["credit_notes"], documents["challans"]
+    if not (notes or challans):
+        return
+    why, how = [], []
+    if notes:
+        why.append(f"credit note(s) {', '.join(n['note_number'] for n in notes)} are filed against it")
+        how.append("Delete its credit notes first.")
+    if challans:
+        why.append(f"it billed pieces of challan(s) {', '.join(c['challan_number'] for c in challans)}")
+        how.append(f"{'Then delete' if notes else 'Delete'} the bill (its pieces go back with the buyer) "
+                   "and bill them again from the challan.")
+    raise Locked({"error": "bill_locked",
+                  "detail": f"Bill {invoice.invoice_number} can't be changed: {' and '.join(why)}. {' '.join(how)}",
+                  **documents})
 
 
 def move_party_documents(source, target):

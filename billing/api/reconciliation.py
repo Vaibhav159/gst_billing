@@ -6,7 +6,7 @@ from django.utils.dateparse import parse_date
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from billing.models import Invoice
+from billing.models import CreditNote, Invoice
 from billing.reconciliation import QUARTER_LABELS, fy_bounds, payment_split, reconcile
 from billing.tax_rules import line_taxable
 
@@ -43,6 +43,23 @@ def _rows(qs):
     ]
 
 
+def _note_rows(qs):
+    """Each credit note as the reconciliation reads it: by its own date, in
+    the B2B or B2C of the bill it credits, as it is filed (I5, C2)."""
+    return [
+        {
+            "note_date": note.note_date,
+            "customer_gstin": note.invoice.party_gstin,
+            "lines": [
+                {"taxable": line_taxable(li), "cgst": li.cgst or 0, "sgst": li.sgst or 0, "igst": li.igst or 0,
+                 "rate": li.gst_tax_rate or 0}
+                for li in note.lines.all()
+            ],
+        }
+        for note in qs.select_related("invoice").prefetch_related("lines")
+    ]
+
+
 class ReconciliationView(APIView):
     permission_classes = [RoleBasedPermission]
 
@@ -54,11 +71,13 @@ class ReconciliationView(APIView):
         start, end = fy_bounds(fy)
 
         sales = Invoice.objects.filter(type_of_invoice="outward")
+        notes = CreditNote.objects.filter(note_date__gte=start, note_date__lte=end)
         business_id = request.query_params.get("business_id")
         if business_id:
             sales = sales.filter(business_id=business_id)
+            notes = notes.filter(business_id=business_id)
 
-        result = reconcile(fy, _rows(sales.filter(invoice_date__gte=start, invoice_date__lte=end)))
+        result = reconcile(fy, _rows(sales.filter(invoice_date__gte=start, invoice_date__lte=end)), _note_rows(notes))
         # The cash/bank split of the dates asked for, when they are, whatever
         # the year: the GST page's monthly CSV carried the whole year's (C-22).
         # The year's figures and checks stay the year's.
@@ -77,12 +96,15 @@ class ReconciliationView(APIView):
             d = c.as_dict()
             return {k: str(v) for k, v in d.items()}
 
+        # GSTR-3B is net of the credit notes, the rows that take them off
+        # beside it: in all, and against B2B and B2C bills (I5).
+        def cells(period):
+            return {sec: cell(result.rollup[sec][period]) for sec in result.rollup}
+
         quarters = [
             {
                 "label": f"{QUARTER_LABELS[q]} {str(start.year)[2:] if q < 4 else str(end.year)[2:]}",
-                "gstr3b": cell(result.rollup["gstr3b"][q]),
-                "b2b": cell(result.rollup["b2b"][q]),
-                "b2c": cell(result.rollup["b2c"][q]),
+                **cells(q),
                 "invoice_count": result.invoice_counts[q]["in"],
             }
             for q in (1, 2, 3, 4)
@@ -91,12 +113,7 @@ class ReconciliationView(APIView):
         return Response({
             "fy": fy,
             "quarters": quarters,
-            "total": {
-                "gstr3b": cell(result.rollup["gstr3b"]["FY"]),
-                "b2b": cell(result.rollup["b2b"]["FY"]),
-                "b2c": cell(result.rollup["b2c"]["FY"]),
-                "invoice_count": result.invoice_counts["FY"]["in"],
-            },
+            "total": {**cells("FY"), "invoice_count": result.invoice_counts["FY"]["in"]},
             "payment_split": [
                 {
                     "mode": b.mode,

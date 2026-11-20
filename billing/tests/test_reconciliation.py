@@ -103,6 +103,23 @@ class ServiceMathTest(BaseAPITestCase):
         self.assertEqual(len(rate_checks), 2)
         self.assertTrue(all(c.status == "pass" for c in rate_checks))
 
+    def test_credit_notes_come_off_gstr3b_in_their_own_quarter(self):
+        # A note in Q3 against a Q1 B2B bill and one against a Q2 B2C bill (I5).
+        notes = [{"note_date": date(2025, 10, 5), "customer_gstin": "27ABCDE1234A1Z5", "lines": [line("40000")]},
+                 {"note_date": date(2025, 12, 1), "customer_gstin": "", "lines": [line("10000")]}]
+        res = reconcile("2025-26", self._fixture(), notes)
+        self.assertFalse([c for c in res.checks if c.status != "pass"],
+                         [f"{c.id}@{c.period}:{c.difference}" for c in res.checks if c.status != "pass"])
+        q3, fy = res.rollup["gstr3b"][3], res.rollup["gstr3b"]["FY"]
+        self.assertEqual((q3.taxable, q3.cgst), (D("250000"), D("3750")))
+        self.assertEqual(fy.taxable, D("950000"))
+        self.assertEqual(res.rollup["credit_notes"]["FY"].taxable, D("50000"))
+        self.assertEqual(res.rollup["credit_notes_b2b"][3].taxable, D("40000"))
+        self.assertEqual(res.rollup["credit_notes_b2c"][3].taxable, D("10000"))
+        self.assertEqual(res.rollup["b2b"]["FY"].taxable, D("500000"))  # the bills, as GSTR-1 files them
+        gross = next(c for c in res.checks if c.id == "mode_gross")
+        self.assertEqual(gross.expected, D("1030000.00"))  # the bills' cash and bank
+
     def test_empty_invoice_surfaces_in_coverage(self):
         rows = self._fixture() + [row(9, date(2025, 6, 1), "", "bank", [])]
         res = reconcile("2025-26", rows)

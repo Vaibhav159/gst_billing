@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 
-from billing.services.credit_notes import credit_deadline, line_share, note_total
+from billing.services.credit_notes import credit_deadline, line_rest, line_share, note_total
 
 
 def line(quantity, rate, cgst="0", sgst="0", igst="0", amount=None):
@@ -35,6 +35,17 @@ def test_a_share_rounds_each_head_to_the_paisa():
     got = line_share(sold, "1.000")
     assert got["taxable"] == Decimal("1000.33")
     assert got["cgst"] == got["sgst"] == Decimal("15.00")
+
+
+def test_the_last_of_a_line_credits_what_its_earlier_notes_left():
+    sold = line("3.000", "1000.444", cgst="45.02", sgst="45.02", amount="3091.372")
+    first, second = line_share(sold, "1.000"), line_share(sold, "1.000")
+    assert first["cgst"] == Decimal("15.01")  # a third rounded up: three of them were 45.03
+    credited = [SimpleNamespace(quantity=Decimal("1"), rate=sold.rate, unit="gms", **share)
+                for share in (first, second)]
+    rest = line_rest(sold, credited)
+    assert (rest["cgst"], rest["sgst"], rest["taxable"]) == (Decimal("15.00"), Decimal("15.00"), Decimal("1000.45"))
+    assert first["taxable"] + second["taxable"] + rest["taxable"] == Decimal("3001.33")
 
 
 def test_a_line_kept_at_its_own_taxable_credits_from_it():
