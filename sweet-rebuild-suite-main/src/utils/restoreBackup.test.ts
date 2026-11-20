@@ -293,3 +293,23 @@ describe("a customer the server won't take as the backup has it (full review of 
     expect(posts.some((p) => p.url === "invoices/bulk-import/")).toBe(false);
   });
 });
+
+describe("a restored customer's firms (full review of PR 2, R3-M6)", () => {
+  // Posted without its firms, a customer added for a firm but not yet billed came back in no firm's list.
+  it("are linked again: each backup firm, by name, to the firm on file or the one just restored", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const api = {
+      get: vi.fn(async (url: string) => ({ data: { next: null,
+        results: url.startsWith("businesses/") ? [{ id: 7, name: "Kiran Gold House" }] : [] } })),
+      post: vi.fn(async (url: string, body: Record<string, unknown>) => {
+        if (url === "customers/") bodies.push(body);
+        return { data: url === "businesses/" ? { id: 12 } : { id: 1, created: 0, skipped: 0, errors: [] } };
+      }),
+    };
+    await restoreBackup({ businesses: [{ id: 1, name: "AARAV JEWELLERS" }, { id: 2, name: "KIRAN GOLD HOUSE" }],
+      customers: [{ id: "c1", name: "NO BILL YET", businesses: [1, 2] }, { id: "c2", name: "OLD BACKUP" }, { id: "c3", name: "GONE FIRM", businesses: [9] }],
+      products: [], invoices: [] }, api as never);
+    expect(bodies.map((b) => [b.name, b.businesses])).toEqual([["NO BILL YET", [12, 7]], ["OLD BACKUP", undefined],
+                                                               ["GONE FIRM", undefined]]);
+  });
+});
