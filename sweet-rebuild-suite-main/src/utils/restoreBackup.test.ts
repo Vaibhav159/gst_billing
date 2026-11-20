@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
-import { restoreBackup, backupInvoiceToImportRow } from "./restoreBackup";
+import { restoreBackup, backupInvoiceToImportRow, restoreSummary } from "./restoreBackup";
 import fx from "@/test/fixtures/backup-restore.json";
 
-function fakeApi(existing: Record<string, string[]>, bulk = { created: 0, skipped: 0, errors: [] as string[] }) {
+function fakeApi(existing: Record<string, string[]>, bulk: object = { created: 0, skipped: 0, errors: [] as string[] }) {
   const posts: { url: string; body: any }[] = [];
   const api = {
     get: vi.fn(async (url: string) => {
@@ -37,7 +37,7 @@ describe("restoreBackup — through the API, with the server's counts (E1)", () 
     expect([report.businesses, report.products, report.customers]).toEqual([1, 1, 1]);
     const created = posts.filter((p) => !p.url.includes("bulk-import")).map((p) => [p.url, p.body.name]);
     expect(created).toEqual([["businesses/", "LODHA JEWELLERS"], ["products/", "Diamond"], ["customers/", "New Buyer"]]);
-    expect(report.invoices).toEqual({ created: 1, skipped: 0, errors: [] });
+    expect(report.invoices).toEqual({ created: 1, skipped: 0, errors: [], errorCount: 0, alreadyOnFile: 0 });
   });
 
   it("posts a product's rate as the stored fraction, not the percent", async () => {
@@ -48,11 +48,36 @@ describe("restoreBackup — through the API, with the server's counts (E1)", () 
 
   it("sends invoices through bulk-import in chunks and sums what the server says", async () => {
     const invoices = Array.from({ length: 250 }, (_, i) => ({ ...backup.invoices[0], invoiceNumber: String(i + 1) }));
-    const { api, posts } = fakeApi({}, { created: 90, skipped: 10, errors: ["Row 3: bad"] });
+    const { api, posts } = fakeApi({}, { created: 90, skipped: 10, errors: ["Row 3: bad"], error_count: 4,
+                                         already_on_file: ["Invoice 7 of 2026-04-01: skipped, already on file"],
+                                         already_on_file_count: 6 });
     const report = await restoreBackup({ businesses: backup.businesses, invoices }, api);
     const bulk = posts.filter((p) => p.url === "invoices/bulk-import/");
     expect(bulk.map((p) => p.body.invoices.length)).toEqual([100, 100, 50]);
-    expect(report.invoices).toEqual({ created: 270, skipped: 30, errors: ["Row 3: bad", "Row 3: bad", "Row 3: bad"] });
+    // The server sends 20 messages of each kind a request, and how many there were.
+    expect(report.invoices).toEqual({ created: 270, skipped: 30, errors: ["Row 3: bad", "Row 3: bad", "Row 3: bad"],
+                                      errorCount: 12, alreadyOnFile: 18 });
+  });
+
+  it("counts the messages when a reply gives no error_count, as a server from before it does (review of P2-G3b, M-6)", async () => {
+    const { api } = fakeApi({}, { created: 0, skipped: 2, errors: ["Invoice 1: bad", "Invoice 2: bad"] });
+    const report = await restoreBackup({ businesses: backup.businesses, invoices: backup.invoices }, api);
+    expect(report.invoices.errorCount).toBe(2);
+  });
+
+  it("says a restore over current data is complete: a bill already on file is no failure (review of P2-G3a, I1)", () => {
+    const report = { businesses: 0, products: 0, customers: 0, skipped: [],
+                     invoices: { created: 0, skipped: 30, errors: [], errorCount: 0, alreadyOnFile: 30 } };
+    expect(restoreSummary(report)).toEqual({ failed: 0, title: "Restore Complete",
+      description: "Created 0 businesses, 0 products, 0 customers · 0 invoices imported, 30 already on file" });
+  });
+
+  it("counts every refusal, past the messages the server sent, and names the first", () => {
+    const report = { businesses: 1, products: 0, customers: 2, skipped: ["OLD FIRM: refused"],
+                     invoices: { created: 5, skipped: 30, errors: ["Invoice 9: bad"], errorCount: 25, alreadyOnFile: 5 } };
+    expect(restoreSummary(report)).toMatchObject({ failed: 26, title: "Restore finished with errors",
+      description: "Created 1 businesses, 0 products, 2 customers · 5 invoices imported, 5 already on file · 26 failed: "
+        + "OLD FIRM: refused | Invoice 9: bad" });
   });
 
   it("never writes the gst_data_* localStorage keys the old restore used", async () => {

@@ -2,7 +2,7 @@ import { logger } from "@/utils/logger";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Upload, Download, FileText, ArrowLeft, CheckCircle2, AlertTriangle,
-  FileSpreadsheet, Info, Package, Users, Receipt, Building2, Eye,
+  FileSpreadsheet, Info, Package, Users, Receipt, Eye,
   UserPlus, X, Plus, AlertCircle, Check, Copy, Pencil,
 } from "lucide-react";
 import { useState, useEffect, useMemo, useCallback } from "react";
@@ -12,7 +12,8 @@ import Breadcrumbs from "@/components/Breadcrumbs";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/utils/utils";
 import { useToast } from "@/hooks/use-toast";
-import { parseInvoiceExcel, toImportReadyInvoices } from "@/utils/parseInvoiceExcel";
+import { matchFirm, parseInvoiceExcel, toImportReadyInvoices } from "@/utils/parseInvoiceExcel";
+import { hasGstin } from "@/utils/gstin";
 import { applyRowEdit } from "@/utils/importRowEdit";
 import { csvImportSummary } from "@/utils/csvImportSummary";
 import type { ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
@@ -21,7 +22,8 @@ import { downloadSampleExcel } from "@/utils/generateSampleExcel";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
 
-interface ImportPageProps { type: "customer" | "product" | "invoice" | "business" }
+// Firms aren't imported: the page never worked, and the user chose on 26 Oct to remove it (A-09).
+interface ImportPageProps { type: "customer" | "product" | "invoice" }
 
 const configs = {
   customer: {
@@ -30,9 +32,11 @@ const configs = {
     breadcrumb: [{ label: "Customers", href: "/billing/customer/list" }, { label: "Import" }],
     columns: [
       { name: "Name", required: true, example: "Rajesh Kumar" },
-      { name: "GST Number", required: false, example: "27AABCK5461H1ZO" },
-      { name: "PAN", required: false, example: "AABCK5461H" },
-      { name: "Mobile", required: true, example: "9876543210" },
+      // The PAN tax forms give as their example: the GSTIN shown failed its check digit, as the template's did (A-25).
+      { name: "GST Number", required: false, example: "27ABCDE1234F1Z0" },
+      { name: "PAN", required: false, example: "ABCDE1234F" },
+      // The server needs a name only (A-27).
+      { name: "Mobile", required: false, example: "9876543210" },
       { name: "Email", required: false, example: "raj@mail.com" },
       { name: "State", required: false, example: "Maharashtra" },
       { name: "Address", required: false, example: "123 Main St" },
@@ -67,46 +71,26 @@ const configs = {
       { name: "Bill No.", required: true, example: "100", note: "" },
       { name: "Invoice Date", required: true, example: "06-02-2026", note: "DD-MM-YYYY" },
       { name: "Party Name", required: true, example: "Rajesh Kumar", note: "" },
-      { name: "GST Number", required: false, example: "08AABCK5461H1ZO", note: "blank cell allowed (= unregistered)" },
+      { name: "GST Number", required: false, example: "08ABCDE1234F1Z0", note: "blank cell allowed (= unregistered)" },
       { name: "Commodity", required: true, example: "Gold Ornaments", note: "must match a product in your Product list" },
-      { name: "Qty (gm)", required: true, example: "37.740", note: "" },
-      { name: "Rate (\u20b9/gm)", required: true, example: "16397.00", note: "" },
+      // In each line's own unit, its product's (A-15): "Qty (gm)" and "Rate (₹/gm)" said grams for every line.
+      { name: "Qty", required: true, example: "37.740", note: "in its product's unit" },
+      { name: "Rate (\u20b9 per unit)", required: true, example: "16397.00", note: "" },
       // Auto-derived (won't be shown as required in UI, but parser reads them
       // if the file does include them \u2014 useful when re-importing existing exports)
       { name: "HSN Code", required: false, example: "711319", note: "from Product list" },
       { name: "GST Rate", required: false, example: "3%", note: "from Product list" },
-      { name: "Taxable Value (\u20b9)", required: false, example: "618661.80", note: "= Qty \u00d7 Rate" },
-      { name: "CGST (\u20b9)", required: false, example: "9279.93", note: "computed" },
-      { name: "SGST (\u20b9)", required: false, example: "9279.93", note: "computed" },
+      // As the example's Qty x Rate makes them: 618661.80 isn't 37.740 x 16397, a row the import refuses (review of P2-G3a, M8).
+      { name: "Taxable Value (\u20b9)", required: false, example: "618822.78", note: "= Qty \u00d7 Rate" },
+      { name: "CGST (\u20b9)", required: false, example: "9282.34", note: "computed" },
+      { name: "SGST (\u20b9)", required: false, example: "9282.34", note: "computed" },
       { name: "IGST (\u20b9)", required: false, example: "0.00", note: "computed (inter-state)" },
-      { name: "Total Invoice Value (\u20b9)", required: false, example: "637221.66", note: "= Taxable + tax" },
+      { name: "Total Invoice Value (\u20b9)", required: false, example: "637387.46", note: "= Taxable + tax" },
     ],
     showBusiness: true,
     icon: Receipt,
     color: "text-chart-1",
     bg: "bg-chart-1/10",
-  },
-  business: {
-    title: "Import Businesses",
-    back: "/billing/business/list",
-    breadcrumb: [{ label: "Businesses", href: "/billing/business/list" }, { label: "Import" }],
-    columns: [
-      { name: "Business Name", required: true, example: "Sharma Gold Pvt Ltd" },
-      { name: "GST Number", required: false, example: "27AABCS1429B1Z1" },
-      { name: "PAN", required: false, example: "AABCS1429B" },
-      { name: "Mobile", required: true, example: "9876543210" },
-      { name: "Email", required: false, example: "info@sharma.com" },
-      { name: "State", required: false, example: "Maharashtra" },
-      { name: "Address", required: false, example: "123 Zaveri Bazaar" },
-      { name: "Bank Name", required: false, example: "State Bank of India" },
-      { name: "Account No", required: false, example: "1234567890" },
-      { name: "IFSC", required: false, example: "SBIN0001234" },
-      { name: "Branch", required: false, example: "Zaveri Bazaar" },
-    ],
-    showBusiness: false,
-    icon: Building2,
-    color: "text-chart-4",
-    bg: "bg-chart-4/10",
   },
 };
 
@@ -468,7 +452,8 @@ export default function ImportPage({ type }: ImportPageProps) {
 
   const Icon = config.icon;
 
-  const isExcelFile = (f: File) => f.name.endsWith(".xlsx") || f.name.endsWith(".xls");
+  // In any case: "BILLS.CSV" was refused, and "BILLS.XLSX" would be taken for a CSV.
+  const isExcelFile = (f: File) => /\.xlsx?$/i.test(f.name);
 
   // ─── Validate parsed invoices against existing data ───
   const validationResults: ValidationResult[] = useMemo(() => {
@@ -560,8 +545,14 @@ export default function ImportPage({ type }: ImportPageProps) {
   }, [validationResults]);
 
   const handleFile = (f: File | null) => {
-    if (f && !f.name.endsWith(".csv") && !isExcelFile(f)) {
+    if (f && !/\.csv$/i.test(f.name) && !isExcelFile(f)) {
       toast({ title: "Invalid File", description: "Please upload a CSV or Excel (.xlsx) file.", variant: "destructive" });
+      return;
+    }
+    // A CSV of invoices is reviewed as a sheet is, under the firm picked: it names none (review of P2-G3a, R0).
+    const picked = businesses.find(b => String(b.id) === bizFilter);
+    if (f && type === "invoice" && !isExcelFile(f) && !picked) {
+      toast({ title: "Pick the firm these invoices are for", description: "A CSV names no firm: pick it above, then upload the file again.", variant: "destructive" });
       return;
     }
     setFile(f);
@@ -572,13 +563,36 @@ export default function ImportPage({ type }: ImportPageProps) {
     setNewlyCreatedCustomers([]);
     setAddingCustomerFor(null);
 
-    // If Excel file and invoice type, parse for preview
-    if (f && isExcelFile(f) && type === "invoice") {
+    // Invoices, from a sheet or a CSV, are parsed for the review
+    if (f && type === "invoice") {
       const reader = new FileReader();
       reader.onload = (e) => {
         try {
           const data = e.target?.result as ArrayBuffer;
           const result = parseInvoiceExcel(data);
+          // A sheet that names a GSTIN not the firm picked's is refused, a CSV's "GSTIN:" row too: the server books
+          // every bill under the firm picked, and the review showed the sheet's firm, ticked, with its State's heads. A
+          // bill is the seller's named on it, whatever the file type (review of P2-G3b's fix round, M-a).
+          if (picked) {
+            const own = (gstin: string) => gstin.trim().toUpperCase();
+            const other = result.firms.find(sheet => hasGstin(sheet.gstin) && own(sheet.gstin) !== own(picked.gst_number || ""));
+            if (other) {
+              toast({ title: "This file is for another firm", variant: "destructive", duration: 15000,
+                      description: `Its sheet ${other.firmName} is for GSTIN ${other.gstin}, not ${picked.name} (${picked.gst_number}). `
+                        + `Pick that firm, or "Auto-detect (match GSTIN)" to import each sheet under its own firm, then upload the file again.` });
+              return;
+            }
+          }
+          // Each sheet's firm goes on it before the heads are worked out against its State: on a CSV, and on a sheet
+          // that names no GSTIN, the firm picked, else the one the review matches by the sheet's name (its tab, or a
+          // title row). Put on after, or under "Auto-detect" not at all, a sale to another State's buyer was CGST +
+          // SGST, and the server takes the place of supply from the heads (review of P2-G3b, C-1; of its fix round,
+          // I-a). A sheet that names its GSTIN keeps it.
+          result.firms.forEach(sheet => {
+            if (isExcelFile(f) && hasGstin(sheet.gstin)) return;
+            const firm = matchFirm(businesses, sheet.firmName, sheet.gstin, bizFilter);
+            if (firm) { sheet.firmName = firm.name; sheet.gstin = firm.gst_number || ""; }
+          });
           // mapDjangoProduct in useDataStore renames the API fields to
           // `hsn` (string) and `gstRate` (percentage form, e.g. 3 = 3%).
           // toImportReadyInvoices accepts either name shape, but passing the
@@ -589,10 +603,13 @@ export default function ImportPage({ type }: ImportPageProps) {
               name: p.name,
               hsn: p.hsn,
               gstRate: p.gstRate,
+              // Its lines' unit, which the preview shows and the server stores (A-15).
+              defaultUnit: p.defaultUnit,
             })),
           );
+          // "File", not "Excel file", here and below: a CSV comes this way too (review of P2-G3b, S-3).
           if (invoices.length > 0) {
-            toast({ title: "Excel Parsed", description: `Found ${invoices.length} invoices from ${result.firms.length} firm(s)` });
+            toast({ title: "File Read", description: `Found ${invoices.length} invoices from ${result.firms.length} firm(s)` });
             // Navigate to full-screen review page
             navigate("/billing/import/review", {
               state: {
@@ -602,11 +619,14 @@ export default function ImportPage({ type }: ImportPageProps) {
               },
             });
           } else {
-            toast({ title: "No Invoices Found", description: "Could not parse invoices from this Excel file.", variant: "destructive" });
+            // A file that reads as nothing (UTF-16 with no byte-order mark, say) is said to be unreadable (review of
+            // P2-G3b, S-4).
+            toast({ title: "No Invoices Found", description: "Couldn't read any invoices from this file. Save it from Excel as "
+                    + ".xlsx or CSV, with the template's headings.", variant: "destructive" });
           }
         } catch (err) {
           logger.error("Excel parse error:", err);
-          toast({ title: "Parse Error", description: "Could not read this Excel file. Check the format.", variant: "destructive" });
+          toast({ title: "Parse Error", description: "Could not read this file. Check the format.", variant: "destructive" });
         }
       };
       reader.readAsArrayBuffer(f);
@@ -884,6 +904,7 @@ export default function ImportPage({ type }: ImportPageProps) {
               <ul className="px-3 pb-3 grid grid-cols-1 gap-1.5 text-[11px] text-muted-foreground">
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />* fields are required; the rest get sensible defaults.</li>
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />CSV and Excel (.xlsx) both work — one sheet per firm or all-in-one.</li>
+                {type === "invoice" && <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Qty and Rate are in each line's own unit, its product's (gms, ct, pcs…).</li>}
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Duplicates (same Bill No. + Business + FY) are detected automatically.</li>
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Missing customers can be added inline on the review screen.</li>
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Nothing is committed until you confirm on the preview.</li>
@@ -973,8 +994,10 @@ export default function ImportPage({ type }: ImportPageProps) {
                   </motion.div>
                 )}
               </AnimatePresence>
+              {/* Cleared after each pick, so "Remove file" or a refused pick lets the same file be picked again: a browser
+                  sends no change for the file the box holds (review of P2-G3b, M-1). */}
               <input id="file-input" type="file" accept=".csv,.xlsx,.xls" className="hidden"
-                onChange={(e) => handleFile(e.target.files?.[0] || null)} />
+                onChange={(e) => { handleFile(e.target.files?.[0] || null); e.target.value = ""; }} />
             </div>
           </div>
 
@@ -1319,8 +1342,8 @@ export default function ImportPage({ type }: ImportPageProps) {
                 <button
                   onClick={handleImport}
                   disabled={
-                    !file || importing || importDone ||
-                    (isExcelFile(file) && type === "invoice" && selectedInvoices.size === 0)
+                    // Invoices import from the review page only, a CSV's too.
+                    !file || importing || importDone || type === "invoice"
                   }
                   className={cn(
                     "flex-1 h-10 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-2 transition-all",

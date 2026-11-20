@@ -6,9 +6,21 @@ import { csvImportSummary } from "./csvImportSummary";
 // reached anyone.
 describe("the CSV import's toast says what the server did", () => {
   it("counts what was created", () => {
-    expect(csvImportSummary({ invoices_created: 2, line_items_created: 5, errors: [] }, "invoices.csv")).toEqual({
-      ok: true, title: "Import done", description: "invoices.csv: 2 invoices, 5 line items imported.",
+    expect(csvImportSummary({ customers_created: 2, errors: [] }, "customers.csv")).toEqual({
+      ok: true, title: "Import done", description: "customers.csv: 2 customers imported.",
     });
+  });
+
+  it("says what was saved with a caveat, and is still a success (review of P2-G3a, S1)", () => {
+    const s = csvImportSummary({ customers_created: 2, errors: [], notes: [
+      "ANIL GUPTA is on file already; linked to AARAV JEWELLERS.", "Not read: the columns Opening Balance."] }, "c.csv");
+    expect(s).toEqual({ ok: true, title: "Import done", description: "c.csv: 2 customers imported. "
+      + "ANIL GUPTA is on file already; linked to AARAV JEWELLERS. Not read: the columns Opening Balance." });
+  });
+
+  it("shows the refusals before the notes", () => {
+    const s = csvImportSummary({ products_created: 1, errors: ["Row 4: no name"], notes: ["a", "b", "c"] }, "p.csv");
+    expect(s.description).toBe("p.csv: 1 products imported. Row 4: no name a b …and 1 more.");
   });
 
   it("says what was refused, and is not a success when nothing came in", () => {

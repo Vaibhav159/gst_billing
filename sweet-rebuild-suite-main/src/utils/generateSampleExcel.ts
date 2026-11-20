@@ -105,8 +105,10 @@ const REQUIRED_HEADERS = [
   "Party Name",
   "GST Number",
   "Commodity",
-  "Qty (gm)",
-  "Rate (₹/gm)",
+  // In each line's own unit, its product's (A-15): "Qty (gm)" and "Rate (₹/gm)" said grams for every line. The parser
+  // reads both, for the templates shops already hold.
+  "Qty",
+  "Rate (₹ per unit)",
 ] as const;
 // Optional column the user can fill if they want to lock in a final total
 // (otherwise the parser auto-computes Taxable / CGST / SGST / Total).
@@ -120,8 +122,8 @@ const COL_W = [
   { wch: 30 }, // Party Name
   { wch: 22 }, // GST Number
   { wch: 22 }, // Commodity
-  { wch: 12 }, // Qty (gm)
-  { wch: 14 }, // Rate (₹/gm)
+  { wch: 12 }, // Qty
+  { wch: 18 }, // Rate (₹ per unit)
   { wch: 24 }, // Total Invoice Value (optional)
   { wch: 24 }, // Payment (optional)
 ];
@@ -183,23 +185,25 @@ function buildFirmSheet(opts: {
   const headerRowIdx = r - 1; // for data validation reference
   const dataStartRow = r;
 
-  // Sample rows (up to 3) — only if requested
+  // Sample rows (up to 3) — only if requested. Marked SAMPLE in the bill and the party, which the import skips:
+  // uploaded unchanged they were six real bills, ticked (A-25).
   if (opts.withSamples && opts.productNames.length > 0) {
     const samples = [
       {
-        bill: "1",
+        bill: "SAMPLE-1",
         date: todayDDMMYYYY(),
-        party: "Sample Customer A",
+        party: "SAMPLE Customer A",
         gst: "",
         commodity: opts.productNames[0],
         qty: 10.0,
         rate: 6500.0,
       },
       {
-        bill: "2",
+        bill: "SAMPLE-2",
         date: todayDDMMYYYY(),
-        party: "Sample Customer B (with GSTIN)",
-        gst: "08AABCK5461H1ZO",
+        party: "SAMPLE Customer B (with GSTIN)",
+        // The PAN tax forms give as their example; the old one failed its check digit.
+        gst: "08ABCDE1234F1Z0",
         commodity: opts.productNames[Math.min(1, opts.productNames.length - 1)],
         qty: 50.0,
         rate: 120.0,
@@ -310,8 +314,8 @@ function buildInstructionsSheet(opts: { businessCount: number; productCount: num
    "3.  Party Name          — customer / supplier name",
    "4.  GST Number          — leave blank for unregistered customers",
    "5.  Commodity           — pick from the dropdown (must be a product in your Product list)",
-   "6.  Qty (gm)            — quantity in grams",
-   "7.  Rate (₹/gm)     — price per gram",
+   "6.  Qty                 — the quantity, in its product's unit (gms, ct, pcs...)",
+   "7.  Rate (₹ per unit)   — the price of one unit",
   ].forEach((line) => { PARA(line); r++; });
 
   r++;
@@ -333,8 +337,9 @@ function buildInstructionsSheet(opts: { businessCount: number; productCount: num
   ].forEach((line) => { PARA(line); r++; });
 
   r++;
+  NOTE("Rows marked SAMPLE (Bill No. SAMPLE-1, SAMPLE-2) are examples: the import skips them. Type your bills over them or below."); r++;
   NOTE("If a Commodity isn't in your Product list, the row will fail at import — add the product first via Products → Add Product."); r++;
-  NOTE("If a row doesn't have either (Qty + Rate) or a Total Invoice Value, the import skips it.");
+  NOTE("If a row doesn't have either (Qty + Rate) or a Total Invoice Value, the import skips it."); r++;
   NOTE("Payment column is optional: Bank / Cash / Credit / Mixed (aliases like UPI, NEFT, cheque count as Bank). Anything else imports as 'not recorded'.");
 
   ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: r + 1, c: 3 } });

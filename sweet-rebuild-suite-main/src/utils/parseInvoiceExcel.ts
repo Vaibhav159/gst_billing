@@ -1,4 +1,7 @@
 import * as XLSX from "xlsx-js-style";
+import { partyKey } from "./billedTo";
+import { fileText } from "./csv";
+import { hasGstin } from "./gstin";
 import { lineItemPercent } from "./gstRate";
 import { halveTax, round2 } from "./money";
 import { stateCode } from "./taxRules";
@@ -92,34 +95,59 @@ export function gstPercentOf(value: unknown, shown = ""): number | null {
   return Number.isFinite(n) ? lineItemPercent({ gstRate: n }) : null;
 }
 
-/**
- * Convert DD-MM-YYYY or other date formats to YYYY-MM-DD for API
- */
 /** Section rows the report writes verbatim; recap rows carry a suffix and must not match. */
 const SECTION_MARKERS = new Set(["outward supply", "inward supply", "outward", "inward"]);
 
+/**
+ * A date as the API takes it (YYYY-MM-DD), or the text as written when it isn't one, for the review to mark (A-02).
+ */
 export function normalizeDate(dateStr: string): string {
   const s = strVal(dateStr);
-  // DD-MM-YYYY
-  const m1 = s.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
-  if (m1) return `${m1[3]}-${m1[2].padStart(2, "0")}-${m1[1].padStart(2, "0")}`;
-  // YYYY-MM-DD already
-  const m2 = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (m2) return s;
-  // DD/MM/YYYY
-  const m3 = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (m3) return `${m3[3]}-${m3[2].padStart(2, "0")}-${m3[1].padStart(2, "0")}`;
-  // Try as Date object
-  try {
-    const d = new Date(s);
-    if (!isNaN(d.getTime())) {
-      const yyyy = d.getFullYear();
-      const mm = String(d.getMonth() + 1).padStart(2, "0");
-      const dd = String(d.getDate()).padStart(2, "0");
-      return `${yyyy}-${mm}-${dd}`;
-    }
-  } catch { /* ignore */ }
+  if (!s) return "";
+  // An Excel date cell, as its serial number (45184 is 15 Sep 2023): read as text it was sent as the year 45184, and
+  // the import was a 500 (A-02). A number outside the years a bill could carry stays as written.
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const serial = parseFloat(s);
+    if (serial < 20000 || serial >= 80000) return s;
+    const d = XLSX.SSF.parse_date_code(serial);
+    return calendarDate(d.y, d.m, d.d) ?? s;
+  }
+  // YYYY-MM-DD already, or a sheet's date and time.
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T].*)?$/);
+  if (m) return calendarDate(+m[1], +m[2], +m[3]) ?? s;
+  // DD-MM-YYYY, DD/MM/YYYY or DD.MM.YYYY, the year in four digits or two, with a time after it or none: "15/09/2023
+  // 10:30" was "Fix date" (review of P2-G3b, S-5).
+  m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?:[ T]\d{1,2}:\d{2}(?::\d{2})?(?: ?[ap]m)?)?$/i);
+  if (m) return calendarDate(m[3].length === 2 ? 2000 + +m[3] : +m[3], +m[2], +m[1]) ?? s;
+  // A month named, with its year: "15-Sep-23" and "6 Feb 2026" day first, "Feb 6, 2026" month first. Read by
+  // new Date(), any text with a letter and a number was a day, of 2001 with no year: "01-Apr", Excel's CSV of a date
+  // typed 1/4, went in ticked and was booked in FY 2001-02 (review of P2-G3b, I-2).
+  m = s.match(/^(\d{1,2})[-/. ]([a-z]{3,9})\.?[-/. ,]+(\d{4}|\d{2})$/i);
+  if (m) return calendarDate(m[3].length === 2 ? 2000 + +m[3] : +m[3], monthNamed(m[2]), +m[1]) ?? s;
+  m = s.match(/^([a-z]{3,9})\.?[ -](\d{1,2}),?[ -](\d{4}|\d{2})$/i);
+  if (m) return calendarDate(m[3].length === 2 ? 2000 + +m[3] : +m[3], monthNamed(m[1]), +m[2]) ?? s;
   return s;
+}
+
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+  "november", "december"];
+
+/** 1-12 for a month's name or a start of it three letters or longer ("Sep", "Sept"), else 0, no month. */
+function monthNamed(word: string): number {
+  return MONTHS.findIndex((month) => month.startsWith(word.toLowerCase())) + 1;
+}
+
+/** YYYY-MM-DD when y-m-d is a day of the calendar, else null: "31-02-2023" was sent as 2023-02-31. */
+function calendarDate(y: number, m: number, d: number): string | null {
+  const day = new Date(Date.UTC(y, m - 1, d));
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== m - 1 || day.getUTCDate() !== d) return null;
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+/** Whether a bill's date is one the import takes: what `normalizeDate` couldn't read is left as written. */
+export function isImportDate(s: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  return !!m && calendarDate(+m[1], +m[2], +m[3]) === s;
 }
 
 /**
@@ -247,6 +275,15 @@ function parseSheet(ws: XLSX.WorkSheet, sheetName: string): ParsedFirmSheet {
       continue;
     }
 
+    // Column header row. Before the firm's name: a CSV's heading row in capitals, "BILL NO.,INVOICE DATE,...", was
+    // taken for the firm's name, and the file gave "No Invoices Found" (review of P2-G3b, S-3).
+    if (isHeaderRow(row)) {
+      headerFound = true;
+      seenHeader = true;
+      colMap = detectColumnMap(row);
+      continue;
+    }
+
     // Parse header metadata rows
     if (!headerFound) {
       if (first.toLowerCase().startsWith("gstin:")) {
@@ -264,14 +301,6 @@ function parseSheet(ws: XLSX.WorkSheet, sheetName: string): ParsedFirmSheet {
         firmName = first;
         continue;
       }
-    }
-
-    // Column header row
-    if (isHeaderRow(row)) {
-      headerFound = true;
-      seenHeader = true;
-      colMap = detectColumnMap(row);
-      continue;
     }
 
     // Skip total rows
@@ -355,6 +384,10 @@ function parseSheet(ws: XLSX.WorkSheet, sheetName: string): ParsedFirmSheet {
       lastPartyName = partyName;
       lastGstNumber = gstNumber;
 
+      // The template's examples, marked so in the bill and the party, are skipped with their lines: uploaded
+      // unchanged they were six real bills (A-25).
+      if (/^sample-\d+$/i.test(billNo) && /^sample\b/i.test(partyName)) continue;
+
       invoices.push({
         supplyType: currentSupplyType,
         sNo: sNo || invoices.length + 1,
@@ -381,12 +414,25 @@ function parseSheet(ws: XLSX.WorkSheet, sheetName: string): ParsedFirmSheet {
 }
 
 /**
+ * An .xlsx or .xls as its sheets, a CSV as one sheet (the invoice page's CSV comes here too, review of P2-G3a): its
+ * cells as typed, since SheetJS read "06-02-2026" in a CSV as 2 June; its text UTF-8, else Windows-1252, as Excel on
+ * Windows saves a CSV.
+ */
+function readWorkbook(data: ArrayBuffer): XLSX.WorkBook {
+  const head = new Uint8Array(data.slice(0, 2));
+  if ((head[0] === 0x50 && head[1] === 0x4b) || (head[0] === 0xd0 && head[1] === 0xcf)) {
+    return XLSX.read(data, { type: "array" });
+  }
+  return XLSX.read(fileText(data), { type: "string", raw: true });
+}
+
+/**
  * Parse an Excel file (ArrayBuffer) matching the user's invoice format.
  * Supports both multi-firm workbooks (one sheet per firm + summary sheet) and
  * single-firm workbooks (one sheet with all invoices).
  */
 export function parseInvoiceExcel(data: ArrayBuffer): ParsedExcelResult {
-  const wb = XLSX.read(data, { type: "array" });
+  const wb = readWorkbook(data);
   const firms: ParsedFirmSheet[] = [];
   const summary: ParsedExcelResult["summary"] = [];
 
@@ -460,6 +506,21 @@ export interface ImportReadyInvoice {
   totalFromSheet: boolean;
 }
 
+/**
+ * The firm on file a sheet or a bill is for, as the import's review matches it: the firm picked, else the one of its
+ * GSTIN, else the first whose name holds its firm's name (its tab, or its title row). The review and the import page
+ * both match through this: a sheet named by its tab, under "Auto-detect", kept no firm GSTIN, and a sale to another
+ * State was worked out as CGST + SGST (review of P2-G3b's fix round, I-a).
+ */
+export function matchFirm<F extends { id: string | number; name: string; gst_number?: string | null }>(
+  firms: F[], name: string, gstin: string, picked?: string,
+): F | null {
+  return (picked && picked !== "all" ? firms.find(f => String(f.id) === picked) : undefined)
+    ?? (hasGstin(gstin) ? firms.find(f => f.gst_number?.toLowerCase() === gstin.toLowerCase()) : undefined)
+    ?? (name ? firms.find(f => f.name.toLowerCase().includes(name.toLowerCase())) : undefined)
+    ?? null;
+}
+
 /** Optional Product master used to resolve HSN + GST rate from Commodity name. */
 export interface ProductLookup {
   /** Product name (case is preserved; lookup is case-insensitive) */
@@ -469,6 +530,9 @@ export interface ProductLookup {
   /** GST rate as decimal (0.03) or percentage (3) — both accepted */
   gstRate?: number;
   gst_tax_rate?: number | string;
+  /** The unit its lines start in (ct, pcs...). */
+  defaultUnit?: string;
+  default_unit?: string;
 }
 
 function buildProductMap(products?: ProductLookup[]) {
@@ -476,8 +540,8 @@ function buildProductMap(products?: ProductLookup[]) {
   // Surfaces conflicts (e.g. master has BOTH "GOLD COIN" and "gold coin"
   // with different GST rates) so the import doesn't silently use the wrong
   // tax rate.
-  const exact: Record<string, { hsn: string; gstPercent: number }> = {};
-  const ci: Record<string, { hsn: string; gstPercent: number }> = {};
+  const exact: Record<string, { hsn: string; gstPercent: number; unit: string }> = {};
+  const ci: Record<string, { hsn: string; gstPercent: number; unit: string }> = {};
   if (!products) return { exact, ci };
 
   // Sort by lowercased name with locale-independent comparison so the
@@ -495,15 +559,16 @@ function buildProductMap(products?: ProductLookup[]) {
     // gstRate is a percent, gst_tax_rate a stored fraction; pick by key.
     const gstPercent = lineItemPercent({ gstRate: p.gstRate, gst_tax_rate: p.gst_tax_rate });
 
+    const unit = p.defaultUnit || p.default_unit || "";
     const exactKey = p.name.trim();
     const ciKey = exactKey.toLowerCase();
-    if (!(exactKey in exact)) exact[exactKey] = { hsn, gstPercent };
+    if (!(exactKey in exact)) exact[exactKey] = { hsn, gstPercent, unit };
     // First-seen wins for case-insensitive lookup. Combined with the
     // exact-case map above, a row with "GOLD COIN" gets the upper-case
     // entry; "gold coin" gets the lower-case entry; "Gold Coin" falls back
     // to whichever sorted alphabetically first (since products[] is
     // pre-sorted by name above for determinism).
-    if (!(ciKey in ci)) ci[ciKey] = { hsn, gstPercent };
+    if (!(ciKey in ci)) ci[ciKey] = { hsn, gstPercent, unit };
   }
   return { exact, ci };
 }
@@ -511,7 +576,7 @@ function buildProductMap(products?: ProductLookup[]) {
 function lookupProduct(
   commodity: string,
   maps: ReturnType<typeof buildProductMap>,
-): { hsn: string; gstPercent: number } | undefined {
+): { hsn: string; gstPercent: number; unit: string } | undefined {
   if (!commodity) return undefined;
   const key = commodity.trim();
   return maps.exact[key] || maps.ci[key.toLowerCase()];
@@ -533,7 +598,11 @@ export function toImportReadyInvoices(
     // purchase under an Outward-first sheet was posted as a sale.
     const byBill = new Map<string, ParsedInvoiceRow[]>();
     for (const row of firm.invoices) {
-      const key = `${row.supplyType}|${row.billNo || `auto-${row.sNo}`}`;
+      // And by date and party: two bills of one number, typed together across April's restart, were merged into
+      // one invoice and the second party's bill lost (A-03). The party as the server compares two names: by its
+      // spelling, a register's "Anil Gupta" and "ANIL GUPTA" lines were two bills, and the server left the second
+      // out as the file's twice (review of P2-G3b, S-2).
+      const key = `${row.supplyType}|${row.billNo || `auto-${row.sNo}`}|${row.invoiceDate}|${partyKey(row.partyName)}`;
       if (!byBill.has(key)) byBill.set(key, []);
       byBill.get(key)!.push(row);
     }
@@ -584,7 +653,9 @@ export function toImportReadyInvoices(
           gstRate: gstPercent,
           qty: row.qty,
           rate: row.rate,
-          unit: "gms",
+          // Its product's, or none for the server to give it its product's: all grams, a diamond's carats were lost
+          // (A-15).
+          unit: lookup?.unit ?? "",
           amount: Math.round((taxable + cgst + sgst + igst) * 100) / 100, // GROSS
           cgst,
           sgst,

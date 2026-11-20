@@ -9,3 +9,6 @@ export function billedTo<C extends object>(inv: { party?: BilledParty }, record:
   if (!inv.party) return record ?? undefined;
   return { ...(record ?? {}), ...inv.party } as C & BilledParty;
 }
+
+/** A party's name as the server compares two (party.is_same): "Anil  Gupta" is "ANIL GUPTA". */
+export const partyKey = (name: string) => name.trim().split(/\s+/).join(" ").toLowerCase();
