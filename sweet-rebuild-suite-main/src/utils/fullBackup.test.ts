@@ -37,11 +37,14 @@ const lists: Record<string, Record<string, { results: unknown[]; next: string | 
     "2": { results: [{ id: 8, name: "B BUYER", gst_number: "" }], next: null },
   },
   "products/": { "1": { results: [{ id: 3, name: "Gold Chain", hsn_code: "711319", gst_tax_rate: "0.0300" }], next: null } },
+  // Their own lists since 4.2 (C-30); none here (backupDocuments.test.ts has some).
+  "delivery-challans/": { "1": { results: [], next: null } },
+  "credit-notes/": { "1": { results: [], next: null } },
 };
 
 const requested = () => get.mock.calls.map(([url]) => new URL(url as string, "http://testserver/api/"));
 // What the server says it holds, per list (DRF's `count`, on every page).
-const counts: Record<string, number> = { "invoices/": 5, "businesses/": 1, "customers/": 2, "products/": 1 };
+const counts: Record<string, number> = { "invoices/": 5, "businesses/": 1, "customers/": 2, "products/": 1, "delivery-challans/": 0, "credit-notes/": 0 };
 
 beforeEach(() => {
   get.mockReset();
@@ -76,7 +79,7 @@ describe("buildFullBackup — everything on file, whatever the page's filters sa
 
   it("counts what the file holds, purchases included", async () => {
     const backup = await buildFullBackup();
-    expect(backup.counts).toEqual({ businesses: 1, customers: 2, products: 1, invoices: 5, inwardBills: 2 });
+    expect(backup.counts).toEqual({ businesses: 1, customers: 2, products: 1, invoices: 5, inwardBills: 2, challans: 0, creditNotes: 0 });
     expect(backup.totalRecords).toBe(9);
     expect(describeCounts(backup.counts)).toBe("1 business, 2 customers, 1 product, 5 invoices (2 inward bills)");
   });

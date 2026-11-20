@@ -379,3 +379,59 @@ export interface ChallanSummary {
   count: number;
   series: DocumentSeriesRow[];
 }
+
+// ── Credit notes in the returns (billing/services/gstr1.py, C-30) ──
+// Challans and drafts reach none of these (the user's choice, 20 Nov 2026).
+
+/** gst_summary's gstr3b.credit_notes: the period's notes, which gstr3b.output_tax is already net of. */
+export interface CreditNoteHeads {
+  count: number;
+  taxable: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+  total: number;
+}
+
+/** One credit note as gstr_export's gstr1.credit_notes lists it: the table it files under, its figures positive. */
+export interface Gstr1CreditNoteRow {
+  id: number;
+  nt_num: string;
+  /** YYYY-MM-DD. */
+  nt_dt: string;
+  party_name: string;
+  invoice_id: number;
+  inum: string;
+  /** CDNR (registered buyer), CDNUR (a B2CL bill), or taken off the B2CS row for its State and rate. */
+  table: "cdnr" | "cdnur" | "b2cs";
+  pos: string;
+  val: number;
+  txval: number;
+  camt: number;
+  samt: number;
+  iamt: number;
+}
+
+/** The portal file's Table 13: doc_num 1 is invoices for outward supply, 5 credit notes. */
+export interface PortalDocIssue {
+  doc_det: { doc_num: number; docs: DocumentSeriesRow[] }[];
+}
+
+/** The portal file's own taxable value by table; the notes' tables as minus figures. */
+export interface PortalTaxableByTable {
+  b2b: number;
+  b2cl: number;
+  b2cs: number;
+  cdnr?: number;
+  cdnur?: number;
+}
+
+/** What the portal file counted: bills by table, and the month's notes by where they were filed. */
+export interface PortalInvoiceCounts {
+  b2b: number;
+  b2cl: number;
+  b2cs: number;
+  cdnr?: number;
+  cdnur?: number;
+  b2cs_notes?: number;
+}

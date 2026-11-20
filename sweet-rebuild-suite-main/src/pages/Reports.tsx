@@ -8,6 +8,7 @@ import type { InvoiceFilters } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { FileSpreadsheet, ExternalLink, TrendingUp, Receipt, ArrowRight, ArrowUpRight, ArrowDownLeft, BarChart3, PieChart, FileText, Database, FileDown, Loader2, Package, Clock, Users } from "lucide-react";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
+import { creditNotesForExport } from "@/utils/creditNotesForExport";
 import ReportPreviewModal from "@/components/ReportPreviewModal";
 import type { Invoice } from "@/hooks/useDataStore";
 import DateRangePicker from "@/components/DateRangePicker";
@@ -233,9 +234,15 @@ export default function Reports() {
     const filename = fileName("GST-report", "xlsx");
     setPreparingExcel(true);
     try {
-      const all = await everyCustomer(customers, !!moreCustomers);
-      const period = narrowPeriod({ startDate: format(startDate, "yyyy-MM-dd"), endDate: format(endDate, "yyyy-MM-dd") }) ?? undefined;
-      downloadReportExcel({ invoices: previewInvoices, businesses, customers: all, firm: firmName, period }, filename, { includePayment: includeSplit });
+      const from = format(startDate, "yyyy-MM-dd");
+      const to = format(endDate, "yyyy-MM-dd");
+      // The period's credit notes, for the same firm and dates (C-30): their own sheet, and off the sales in the summaries.
+      const [all, creditNotes] = await Promise.all([
+        everyCustomer(customers, !!moreCustomers),
+        creditNotesForExport({ businessId: bizFilter, startDate: from, endDate: to, typeFilter }),
+      ]);
+      const period = narrowPeriod({ startDate: from, endDate: to }) ?? undefined;
+      downloadReportExcel({ invoices: previewInvoices, businesses, customers: all, firm: firmName, period, creditNotes }, filename, { includePayment: includeSplit });
     } catch (e) {
       // It made no file and no message (C-10).
       logger.error("Excel export failed", e);

@@ -10,6 +10,11 @@
  * (by name), then sends invoices through invoices/bulk-import/ (which
  * auto-creates any remaining customers and skips numbers that already exist),
  * and reports what the server actually did.
+ *
+ * Credit notes come back after the bills, each against its own bill and lines
+ * (C-30). Delivery challans are not restored: they are working papers, and most
+ * pieces on them come back. Neither is ever sent to the bulk import, which
+ * books any row not marked inward as a sale.
  */
 import { mapDjangoInvoice } from "@/hooks/useDataStore";
 import type { AxiosInstance } from "axios";
@@ -34,6 +39,10 @@ export interface RestoreReport {
   // stopped at the first (D-16), and so did a firm whose prefix predates the prefix check (review of G8, I3). The
   // products and customers it refused, likewise (review of P2-G1, I1; full review of PR 2, R3-I2).
   skipped: string[];
+  /** Credit notes posted against their bills, those already on file, and those that couldn't be, with why (C-30). */
+  creditNotes?: { created: number; alreadyOnFile: number; errors: string[] };
+  /** Delivery challans in the file: kept there, not restored. */
+  challansKept?: number;
 }
 
 const lower = (v: unknown) => String(v ?? "").trim().toLowerCase();
@@ -41,19 +50,104 @@ const lower = (v: unknown) => String(v ?? "").trim().toLowerCase();
 /** A backup's firm the restore will add (firmsToAdd). */
 export interface FirmToAdd { name: string; gstin: string; bills: number }
 
+/** Every row of a list, page by page. */
+async function everyRow<T>(api: AxiosInstance, first: string): Promise<T[]> {
+  const all: T[] = [];
+  let url: string | null = first;
+  while (url) {
+    const res: { data?: T[] | { results?: T[]; next?: string | null } } = await api.get(url);
+    const data = res.data;
+    all.push(...(Array.isArray(data) ? data : data?.results || []));
+    url = !Array.isArray(data) && data?.next ? String(data.next).replace(/^.*\/api\//, "") : null;
+  }
+  return all;
+}
+
 /** The rows on file at `path`, each name (lower-cased) to its id; each row to `each` too. */
 async function existingNames(api: AxiosInstance, path: string,
                              each?: (row: { id?: unknown; name?: unknown; hsn_code?: unknown; gst_number?: unknown }) => void,
 ): Promise<Map<string, unknown>> {
   const names = new Map<string, unknown>();
-  let url: string | null = `${path}?page_size=500`;
-  while (url) {
-    const res: { data: any } = await api.get(url);
-    const rows = Array.isArray(res.data) ? res.data : res.data?.results || [];
-    for (const r of rows) { names.set(lower(r.name), r.id); each?.(r); }
-    url = res.data?.next ? String(res.data.next).replace(/^.*\/api\//, "") : null;
+  for (const r of await everyRow<{ id?: unknown; name?: unknown; hsn_code?: unknown }>(api, `${path}?page_size=500`)) {
+    names.set(lower(r.name), r.id);
+    each?.(r);
   }
   return names;
+}
+
+/** A credit note as the backup saved it (credit-notes/): its firm, its bill, its lines. */
+export interface SavedCreditNote {
+  id?: number | string;
+  business?: number | string;
+  business_name?: string;
+  invoice?: number | string;
+  invoice_number?: string;
+  invoice_date?: string;
+  note_number?: string;
+  note_date?: string;
+  lines?: { source_line_id?: number | string | null; quantity?: number | string }[];
+}
+type Keyed = { id?: number | string };
+type ListedBill = { id: number; business?: number | string; invoice_number?: string; invoice_date?: string; line_items?: { id: number }[] };
+
+/**
+ * The backup's credit notes, posted after the bills (C-30). Each finds its bill on file by firm, number and date, and
+ * each line the bill's line at the same place as on the backup's copy of that bill (a restored bill's lines are new
+ * rows, made in that order). A note whose bill or line can't be found is reported, not guessed; one already on file is
+ * left alone.
+ */
+async function restoreCreditNotes(notes: SavedCreditNote[], data: { businesses?: (Keyed & { name?: string })[]; invoices?: (Keyed & { line_items?: Keyed[] })[] },
+  api: AxiosInstance) {
+  const result = { created: 0, alreadyOnFile: 0, errors: [] as string[] };
+  const firmIds = new Map((await everyRow<{ id: number; name?: string }>(api, "businesses/?page_size=500")).map((b) => [lower(b.name), b.id]));
+  const onFile = new Set((await everyRow<SavedCreditNote>(api, "credit-notes/?page_size=200"))
+    .map((n) => `${n.business}|${n.note_number}|${n.note_date}`));
+  const backupFirms = new Map((data.businesses || []).map((b) => [String(b.id), b]));
+  const backupBills = new Map((data.invoices || []).map((inv) => [String(inv.id), inv]));
+  const sorted = [...notes].sort((a, b) => String(a.note_date).localeCompare(String(b.note_date)) || Number(a.id) - Number(b.id));
+  for (const note of sorted) {
+    const label = `Credit note ${note.note_number} (bill ${note.invoice_number} of ${note.invoice_date})`;
+    const firmName = backupFirms.get(String(note.business))?.name || note.business_name || "";
+    const firmId = firmIds.get(lower(firmName));
+    if (firmId == null) {
+      result.errors.push(`${label}: its firm ${firmName || "(unnamed)"} isn't on file, so it wasn't restored.`);
+      continue;
+    }
+    if (onFile.has(`${firmId}|${note.note_number}|${note.note_date}`)) {
+      result.alreadyOnFile++;
+      continue;
+    }
+    const query = new URLSearchParams({
+      business_id: String(firmId), invoice_number: String(note.invoice_number ?? ""), start_date: String(note.invoice_date ?? ""),
+      end_date: String(note.invoice_date ?? ""), type_of_invoice: "outward", include_items: "true", page_size: "10",
+    });
+    const found = (await everyRow<ListedBill>(api, `invoices/?${query.toString()}`)).filter((inv) =>
+      inv.invoice_number === note.invoice_number && inv.invoice_date === note.invoice_date && String(inv.business) === String(firmId));
+    if (found.length !== 1) {
+      result.errors.push(`${label}: ${found.length ? "more than one bill matches it" : "its bill isn't on file"}, so it wasn't restored.`);
+      continue;
+    }
+    const saved = backupBills.get(String(note.invoice))?.line_items || [];
+    const restored = [...(found[0].line_items || [])].sort((a, b) => Number(a.id) - Number(b.id));
+    const lines = (note.lines || []).map((line) => {
+      const at = saved.findIndex((s) => String(s.id) === String(line.source_line_id));
+      return at >= 0 && saved.length === restored.length ? { source_line_id: restored[at].id, quantity: String(line.quantity) } : null;
+    });
+    if (!lines.length || lines.some((line: unknown) => line === null)) {
+      result.errors.push(`${label}: its bill on file doesn't have the lines the backup's copy has, so it wasn't restored.`);
+      continue;
+    }
+    try {
+      await api.post("credit-notes/", { invoice: found[0].id, note_date: note.note_date, note_number: note.note_number, lines });
+    } catch (e) {
+      const status = (e as { response?: { status?: number } })?.response?.status;
+      if (status !== 400 && status !== 409) throw e;
+      result.errors.push(`${label}: ${formatApiError(e)}`);
+      continue;
+    }
+    result.created++;
+  }
+  return result;
 }
 
 /**
@@ -125,7 +219,7 @@ export function firmsToAdd(data: { businesses?: Array<{ id?: unknown; name?: str
 }
 
 export async function restoreBackup(
-  data: { businesses?: any[]; customers?: any[]; products?: any[]; invoices?: any[] },
+  data: { businesses?: any[]; customers?: any[]; products?: any[]; invoices?: any[]; challans?: unknown[]; creditNotes?: SavedCreditNote[] },
   api: AxiosInstance,
   onProgress?: (label: string) => void,
 ): Promise<RestoreReport> {
@@ -288,6 +382,14 @@ export async function restoreBackup(
   report.invoices.notes!.unshift(...firmNotes);
   report.invoices.notes!.push(...hsnNotes);
   report.invoices.noteCount! += firmNotes.length + hsnNotes.length;
+
+  // After the bills, which they are against (C-30). Never through the bulk import: it would make each a sale.
+  if (data.creditNotes?.length) {
+    onProgress?.("credit notes");
+    report.creditNotes = await restoreCreditNotes(data.creditNotes, data, api);
+  }
+  // Kept in the file: working papers, not restored.
+  if (data.challans?.length) report.challansKept = data.challans.length;
   return report;
 }
 
@@ -298,8 +400,9 @@ export async function restoreBackup(
  */
 export function restoreSummary(report: RestoreReport) {
   const bills = Math.max(report.invoices.skipped - report.invoices.alreadyOnFile, 0) || report.invoices.errorCount;
-  const failed = report.skipped.length + bills;
-  const first = [...report.skipped, ...report.invoices.errors].slice(0, 3);
+  const credit = report.creditNotes;
+  const failed = report.skipped.length + bills + (credit?.errors.length ?? 0);
+  const first = [...report.skipped, ...report.invoices.errors, ...(credit?.errors ?? [])].slice(0, 3);
   // Notes apart, after the failures, and no failure: the bill was booked (R1-M4).
   const notes = report.invoices.notes ?? [];
   const noteCount = Math.max(report.invoices.noteCount ?? 0, notes.length);
@@ -309,6 +412,8 @@ export function restoreSummary(report: RestoreReport) {
     title: failed ? "Restore finished with errors" : "Restore Complete",
     description: `Created ${report.businesses} businesses, ${report.products} products, ${report.customers} customers · `
       + `${report.invoices.created} invoices imported, ${report.invoices.alreadyOnFile} already on file`
+      + (credit ? ` · ${credit.created} credit notes restored, ${credit.alreadyOnFile} already on file` : "")
+      + (report.challansKept ? ` · ${report.challansKept} delivery challans are in the file and kept there, not restored` : "")
       + (failed ? ` · ${failed} failed: ${first.join(" | ")}` : "")
       + (notes.length ? ` · Notes: ${notes.slice(0, 3).join(" | ")}${more}` : ""),
   };
