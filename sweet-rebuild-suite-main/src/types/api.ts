@@ -262,3 +262,120 @@ export interface ProfileResponse {
   full_name: string;
   date_joined?: string;
 }
+
+// ── Documents beside the bills: drafts, delivery challans, credit notes ──
+// billing/api/documents.py. Money arrives as decimal strings, as a bill's does.
+export interface DocumentLine {
+  id: number;
+  product_name: string;
+  hsn_code: string;
+  unit: string;
+  gst_tax_rate: string;
+  quantity: string;
+  rate: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  amount: string;
+  taxable: string;
+  position: number;
+}
+
+export interface DocumentParty {
+  party_name: string;
+  party_address: string;
+  party_gstin: string;
+  party_state: string;
+  place_of_supply: string;
+}
+
+export type ChallanLineState = "with_buyer" | "billed" | "returned";
+
+export interface DjangoChallanLine extends DocumentLine {
+  state: ChallanLineState;
+  invoice: number | null;
+  invoice_number: string;
+  invoice_date: string | null;
+  returned_on: string | null;
+}
+
+export interface DjangoChallan extends DocumentParty {
+  id: number;
+  business: number;
+  business_name: string;
+  customer: number;
+  challan_number: string;
+  challan_date: string;
+  note: string;
+  lines: DjangoChallanLine[];
+  pieces: number;
+  with_buyer: number;
+  value: string;
+  value_with_buyer: string;
+  status: "open" | "closed";
+  /** Six months from the challan's date: a bill is due then for pieces not back (s.31(7)). */
+  due_date: string;
+  created_by_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DjangoCreditNoteLine extends DocumentLine {
+  source_line_id: number | null;
+}
+
+export interface DjangoCreditNote extends DocumentParty {
+  id: number;
+  business: number;
+  business_name: string;
+  customer: number;
+  invoice: number;
+  invoice_number: string;
+  invoice_date: string;
+  note_number: string;
+  note_date: string;
+  reason: "returned";
+  round_off: string;
+  total_amount: string;
+  taxable: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  lines: DjangoCreditNoteLine[];
+  created_by_name: string;
+  created_at: string;
+}
+
+export interface DjangoBillDraft {
+  id: number;
+  business: number | null;
+  business_name: string;
+  customer: number | null;
+  label: string;
+  invoice_number: string;
+  invoice_date: string | null;
+  /** The bill form as it was saved: its header and lines. */
+  data: Record<string, unknown>;
+  total: string;
+  /** Sent back with a save; a save over someone else's is a 409. */
+  version: number;
+  created_by_name: string;
+  updated_by_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One number series of a period, as GSTR-1's Table 13 lists it. */
+export interface DocumentSeriesRow {
+  num: number;
+  from: string;
+  to: string;
+  totnum: number;
+  cancel: number;
+  net_issue: number;
+}
+
+export interface ChallanSummary {
+  count: number;
+  series: DocumentSeriesRow[];
+}
