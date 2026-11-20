@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import QRScanner from "./QRScanner";
 import { invoiceQrText } from "@/utils/printDocument";
 
-const { scan, asked, held, firms, bills, bill, reset } = vi.hoisted(() => {
+const { scan, asked, held, stops, firms, bills, bill, reset } = vi.hoisted(() => {
   const names: Record<number, string> = { 14: "KIRAN GOLD HOUSE", 15: "MEERA JEWELS", 16: "KIRAN SILVER" };
   const bill = (id: number, invoice_number: string, business: number, invoice_date: string, total_amount: string, customer_name: string) => ({
     id, invoice_number, business, business_name: names[business], invoice_date,
@@ -18,10 +18,12 @@ const { scan, asked, held, firms, bills, bill, reset } = vi.hoisted(() => {
   const fixture = {
     // The code the camera reads, and whether the browser gives the page a camera.
     // firmsFail: how many firms requests fail before one is answered.
-    scan: { text: "", camera: "ok" as "ok" | "denied", starts: 0, offline: false, hold: false, firmsFail: 0 },
+    scan: { text: "", camera: "ok" as "ok" | "denied", starts: 0, offline: false, hold: false, firmsFail: 0, holdStop: false },
     asked: [] as string[],
     // While scan.hold is on, bill lookups wait here until a test lets them go.
     held: [] as Array<{ url: string; go: () => void }>,
+    // While scan.holdStop is on, the camera takes its time to stop: each stop waits here until a test lets it go.
+    stops: [] as Array<() => void>,
     firms: [
       { id: 14, name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" },
       { id: 15, name: "MEERA JEWELS", gst_number: "08AABCM1234C1Z5" },
@@ -53,7 +55,7 @@ vi.mock("html5-qrcode", () => ({
       setTimeout(() => onScan(scan.text), 0);
       return Promise.resolve();
     }
-    stop() { return Promise.resolve(); }
+    stop() { return scan.holdStop ? new Promise<void>((resolve) => stops.push(resolve)) : Promise.resolve(); }
     clear() {}
   },
 }));
@@ -86,7 +88,11 @@ vi.mock("@/utils/api", () => {
   };
 });
 
-beforeEach(() => { asked.length = 0; held.length = 0; scan.camera = "ok"; scan.starts = 0; scan.offline = false; scan.hold = false; scan.firmsFail = 0; reset(); });
+beforeEach(() => {
+  asked.length = 0; held.length = 0; stops.length = 0;
+  scan.camera = "ok"; scan.starts = 0; scan.offline = false; scan.hold = false; scan.firmsFail = 0; scan.holdStop = false;
+  reset();
+});
 
 async function scanCode(text: string) {
   scan.text = text;
@@ -305,5 +311,43 @@ describe("Two bill numbers typed one after the other (review of B-40, S3)", () =
     await new Promise((r) => setTimeout(r, 1000));
     expect(screen.queryByText(/invoices numbered 12/)).toBeNull();
     expect(screen.getByText("FIRST BUYER")).toBeInTheDocument();
+  });
+});
+
+describe("A lookup still on its way when the camera starts or stops (review of B-40, F2)", () => {
+  // R1's probe. A typed number's "Invoice Verified" landed under the camera started after it, with Stop Scanner and
+  // Scan Again both showing: it read as if a scan had verified the bill.
+  it("isn't shown under the camera started after it", async () => {
+    scan.camera = "denied";
+    await scanCode("");
+    const box = await screen.findByRole("textbox", { name: "Bill number" });
+    scan.hold = true;
+    fireEvent.change(box, { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+    await waitFor(() => expect(held).toHaveLength(1));
+    // She gives up waiting and allows the camera.
+    scan.camera = "ok";
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(scan.starts).toBe(2));
+    expect(await screen.findByRole("button", { name: /Stop Scanner/ })).toBeInTheDocument();
+    held[0].go();
+    await new Promise((r) => setTimeout(r, 500));
+    expect(screen.queryByText("Invoice Verified")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Scan Again/ })).toBeNull();
+  });
+
+  // The camera takes a moment to stop after it reads a code, and Stop Scanner shows meanwhile: pressed then, it went
+  // back to the start, and the code's bill came up after.
+  it("isn't shown after Stop Scanner", async () => {
+    scan.hold = true;
+    scan.holdStop = true;
+    await scanCode("5|08AAGPL3375F1ZO|2025-04-10|1000");
+    await waitFor(() => expect(held).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: /Stop Scanner/ }));
+    held[0].go();
+    for (const stop of stops) stop();
+    await new Promise((r) => setTimeout(r, 500));
+    expect(screen.queryByText("Invoice Verified")).toBeNull();
+    expect(screen.getByRole("button", { name: /Start Scanner/ })).toBeInTheDocument();
   });
 });
