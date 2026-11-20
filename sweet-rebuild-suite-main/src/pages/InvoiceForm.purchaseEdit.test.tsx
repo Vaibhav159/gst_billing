@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 import { renderAt } from "@/test/renderRoutes";
 
-const { update, stored } = vi.hoisted(() => ({
+const { update, stored, phone } = vi.hoisted(() => ({
+  phone: { on: false },
   update: vi.fn().mockResolvedValue({}),
   stored: {
     id: 21, business: 1, customer: 5, invoice_number: "SUP-77", invoice_date: "2026-09-14", type_of_invoice: "inward",
@@ -21,6 +22,7 @@ const { update, stored } = vi.hoisted(() => ({
   },
 }));
 
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 vi.mock("@/hooks/useDataStore", () => ({
   useInvoices: () => ({ create: vi.fn(), update }),
   useBusinesses: () => ({ items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" }] }),
@@ -35,7 +37,7 @@ vi.mock("@/utils/api", () => ({
   },
 }));
 
-afterEach(() => { update.mockClear(); stored.type_of_invoice = "inward"; });
+afterEach(() => { update.mockClear(); stored.type_of_invoice = "inward"; phone.on = false; });
 
 // The purchase page's Edit says where it was opened from; any other way in doesn't.
 async function openEdit(fromPurchase: boolean) {
@@ -60,6 +62,14 @@ describe("an edit opened from a purchase's own page (C-24, review S-6)", () => {
   it("goes back to that page on Cancel", async () => {
     await openEdit(true);
     fireEvent.click(screen.getAllByRole("button", { name: /Cancel/ })[0]);
+    expect(await screen.findByText("Landed on /billing/inward-bills/21")).toBeInTheDocument();
+  });
+
+  // A phone has its own bar, with its own Cancel: sent to the Invoices list, it passed every test (review of C-24, F4).
+  it("goes back to that page on the phone's Cancel too", async () => {
+    phone.on = true;
+    await openEdit(true);
+    fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
     expect(await screen.findByText("Landed on /billing/inward-bills/21")).toBeInTheDocument();
   });
 
