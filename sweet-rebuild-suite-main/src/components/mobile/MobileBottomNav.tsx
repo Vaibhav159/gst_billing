@@ -22,7 +22,7 @@ export default function MobileBottomNav() {
     return location.pathname.startsWith(href);
   };
 
-  const moreActive = ["/billing/reports", "/billing/gst-summary", "/billing/backup", "/billing/settings", "/billing/audit-log", "/billing/business"].some(
+  const moreActive = ["/billing/reports", "/billing/gst-summary", "/billing/backup", "/billing/settings", "/billing/audit-log", "/billing/business", "/billing/practice"].some(
     (p) => location.pathname.startsWith(p)
   );
 
