@@ -1064,8 +1064,10 @@ Rules:
             raise AIInvoiceProcessingError(_UNOPENABLE)
         # Upright, as the phone shows it: stored on its side, a photo was read
         # sideways, the gross weight taken for the net (A-10). pillow-heif turns a
-        # HEIC itself and resets its tag, so this turns it no further.
-        img = ImageOps.exif_transpose(img)
+        # HEIC itself and resets its tag, so this turns it no further. In place:
+        # a copy of every image, tagged or not, took a 48 MP photo's read from 44
+        # to 186 MB (full review of PR 2, R2-S1).
+        ImageOps.exif_transpose(img, in_place=True)
         if img.mode != "RGB":
             img = img.convert("RGB")
         max_dim = AIInvoiceProcessor.MAX_IMAGE_DIM
