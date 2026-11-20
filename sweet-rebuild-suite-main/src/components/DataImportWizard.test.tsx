@@ -3,7 +3,7 @@
  * saved as "Shop 4,"; "Maharashtra" refused as no valid choice; Mobile required; no customer linked to a firm; and
  * "2 of 4 imported" under a green "Import Complete!".
  */
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 const { store, createCustomer, createProduct, createBusiness } = vi.hoisted(() => {
@@ -238,5 +238,26 @@ describe("a GSTIN whose check digit fails (full review of PR 2, R3-I4)", () => {
     expect(screen.getByText("Row 2: the GSTIN '08ABCDE1234F1Z9' looks misread (Check digit doesn't match — likely a typo.); "
       + "saved as typed: check it against their bill.")).toBeInTheDocument();
     expect(screen.queryByText(/Row [34]: the GSTIN/)).toBeNull();
+  });
+});
+
+describe("the wizard while it imports (full review of PR 2, R3-M5)", () => {
+  // "Import N Records" stayed live through the row-by-row loop: pressed again, every row was sent twice, and the second
+  // run's refusals ("already exists") became the result over an import that worked.
+  it("turns its button off, says how far it is, and sends each row once", async () => {
+    await load("customers", "Name\nANIL GUPTA\nKAMLA DEVI\n");
+    fireEvent.click(screen.getByRole("button", { name: /Map Columns/ }));
+    fireEvent.change(await screen.findByLabelText("Link the customers to"), { target: { value: "1" } });
+    let finish: (value: unknown) => void = () => {};
+    createCustomer.mockClear();
+    createCustomer.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve as (value: unknown) => void; }));
+    const button = screen.getByRole("button", { name: /Import 2 Records/ });
+    fireEvent.click(button);
+    const busy = await screen.findByRole("button", { name: /Importing 0 of 2/ });
+    expect(busy).toBeDisabled();
+    fireEvent.click(busy);
+    await act(async () => finish({ id: "9" }));
+    expect(await screen.findByText("2 of 2 imported")).toBeInTheDocument();
+    expect(createCustomer).toHaveBeenCalledTimes(2);
   });
 });

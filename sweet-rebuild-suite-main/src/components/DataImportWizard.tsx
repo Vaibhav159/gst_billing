@@ -112,6 +112,9 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
   // number only (A-27).
   const [importResult, setImportResult] = useState<{ success: number; failures: string[]; notes: string[] }>({ success: 0, failures: [], notes: [] });
   const [dragOver, setDragOver] = useState(false);
+  // How many rows are done while it imports, its button off: live, a second press sent every row again, and that run's
+  // "already exists" became the result (full review of PR 2, R3-M5).
+  const [progress, setProgress] = useState<number | null>(null);
   // The firm the customers are linked to: imported, none was in any firm's list (A-27). The only one, when there is one.
   const [firmId, setFirmId] = useState("");
   const linkFirm = firmId || (firms.length === 1 ? String(firms[0].id) : "");
@@ -172,6 +175,8 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
   }, [entity, columns, toast]);
 
   const handleImport = async () => {
+    if (progress !== null) return;
+    setProgress(0);
     let success = 0;
     let errors = 0;
     const failures: string[] = [];
@@ -193,6 +198,7 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
       if (missingRequired.length > 0) {
         errors++;
         failures.push(`Row ${idx + 2}: missing ${missingRequired.map((c) => c.label).join(", ")}`);
+        setProgress(idx + 1);
         continue;
       }
       const rowNotes: string[] = [];
@@ -257,8 +263,10 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
         errors++;
         failures.push(`Row ${idx + 2}: ${formatApiError(e, "rejected by the server")}`);
       }
+      setProgress(idx + 1);
     }
 
+    setProgress(null);
     setImportResult({ success, failures, notes });
     setStep("result");
     toast({
@@ -385,10 +393,12 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
               <button onClick={() => setStep("preview")} className="premium-btn-ghost flex-1"><ArrowLeft className="w-3.5 h-3.5" /> Back</button>
               <button
                 onClick={handleImport}
-                disabled={!columns.filter((c) => c.required).every((c) => mapping[c.key]) || (entity === "customers" && !linkFirm)}
+                disabled={progress !== null || !columns.filter((c) => c.required).every((c) => mapping[c.key])
+                  || (entity === "customers" && !linkFirm)}
                 className="premium-btn-primary flex-1 disabled:opacity-40"
               >
-                Import {rows.length} Records <ArrowRight className="w-3.5 h-3.5" />
+                {progress !== null ? `Importing ${progress} of ${rows.length}…` : `Import ${rows.length} Records`}
+                {progress === null && <ArrowRight className="w-3.5 h-3.5" />}
               </button>
             </div>
           </motion.div>
