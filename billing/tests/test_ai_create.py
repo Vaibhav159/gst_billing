@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 from billing.constants import INVOICE_TYPE_INWARD
 from billing.models import AuditLog, Business, Customer, Invoice
 from billing.services.line_items import known_unit
+from billing.tax_rules import slab_names
 
 
 def _client_as(role):
@@ -106,6 +107,32 @@ class AICreateTests(TestCase):
         li = Invoice.objects.get(id=data["invoice_id"]).lineitem_set.get()
         self.assertEqual(li.gst_tax_rate, Decimal("0.0025"))
         self.assertEqual(li.igst, Decimal("250"))
+
+    def test_a_figure_that_isnt_a_rate_or_a_number_is_refused_before_anything_is_written(self):
+        # Concern 6's AI twin (full review of PR 2, R1-M6, and round 4's NaN twin): 0.07 was booked at 7%, and "abc",
+        # "NaN" or "Infinity" as a rate, a quantity or the total was a 500. The card offers only slabs and sends
+        # numbers, so only a script sends these.
+        line = self._payload()["invoice_data"]["line_items"][0]
+        cases = [*((("line", {"gst_tax_rate": rate}), f"Line 1's GST rate '{rate}' isn't a GST slab ({slab_names()}).")
+                   for rate in (0.07, 7, "0.5")),
+                 *((("line", {"gst_tax_rate": rate}), f"Line 1's GST rate '{rate}' isn't a rate.")
+                   for rate in ("abc", "NaN", "Infinity")),
+                 *((("line", {field: figure}), (f"Line 1's {word} '{figure}' isn't a number: type digits and a decimal "
+                                                 "point only."))
+                   for field, word in (("quantity", "quantity"), ("rate", "rate")) for figure in ("abc", "NaN", "-Infinity")),
+                 *((("total_amount", figure), (f"The bill's total '{figure}' isn't a number: type digits and a decimal "
+                                               "point only.")) for figure in ("abc", "NaN"))]
+        for (where, value), said in cases:
+            with self.subTest(where=where, value=value):
+                data = {**self._payload()["invoice_data"]}
+                if where == "line":
+                    data["line_items"] = [{**line, **value}]
+                else:
+                    data[where] = value
+                r = self.client.post(reverse("ai-invoice-create"), self._payload(invoice_data=data), format="json")
+                self.assertEqual((r.status_code, r.data.get("error")), (400, said))
+        self.assertFalse(Invoice.objects.exists())
+        self.assertFalse(Customer.objects.filter(name="MUMBAI BUYER").exists())
 
     def test_a_sale_line_read_at_0_stays_0(self):
         """M19: the 3% default for sales fired on an explicit 0 as well as a

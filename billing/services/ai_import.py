@@ -23,6 +23,7 @@ from billing.models import AuditLog, Business, Customer, Invoice, LineItem
 from billing.period_lock import assert_period_unlocked
 from billing.services.line_items import build_line_items, given_unit, known_unit
 from billing.tax_rules import (
+    GST_SLABS,
     HEADS,
     bill_total,
     clean_gstin,
@@ -30,8 +31,10 @@ from billing.tax_rules import (
     gstin_problem,
     has_gstin,
     itc_refusal,
+    normalize_rate,
     place_code,
     place_from_heads,
+    slab_names,
     state_name_from_gstin,
 )
 from billing.utils import AIInvoiceProcessor, bill_date
@@ -54,6 +57,38 @@ def _printed_total(value):
     except (InvalidOperation, ValueError):
         return None
     return total if total.is_finite() and total > 0 else None
+
+
+def _figures_problem(invoice_data):
+    """Why a card's figures can't be booked, or "": a line's GST rate off the slabs, or a rate, quantity or total
+    that isn't a finite number. 0.07 was booked at 7%, and "abc", "NaN" or "Infinity" was a 500 (full review of PR 2,
+    R1-M6, concern 6's AI twin; round 4's NaN twin). Asked before anything is written, as Inward Bills asks. The card
+    offers only slabs and sends numbers; a rate not given takes the door's own default."""
+    def number(raw):
+        try:
+            figure = Decimal(str(raw))
+        except (ArithmeticError, ValueError):
+            return False
+        return figure.is_finite()
+
+    for n, line in enumerate(invoice_data.get("line_items") or [], start=1):
+        raw = line.get("gst_tax_rate")
+        if raw not in (None, ""):
+            try:
+                rate = normalize_rate(raw, assume="fraction")
+            except (ArithmeticError, TypeError, ValueError):
+                rate = None
+            if rate is None or not rate.is_finite():
+                return f"Line {n}'s GST rate '{raw}' isn't a rate."
+            if rate * 100 not in GST_SLABS:
+                return f"Line {n}'s GST rate '{raw}' isn't a GST slab ({slab_names()})."
+        for field in ("quantity", "rate"):
+            if line.get(field) not in (None, "") and not number(line[field]):
+                return f"Line {n}'s {field} '{line[field]}' isn't a number: type digits and a decimal point only."
+    total = invoice_data.get("total_amount")
+    if total not in (None, "") and not number(total):
+        return f"The bill's total '{total}' isn't a number: type digits and a decimal point only."
+    return ""
 
 
 def match_products(lines):
@@ -224,6 +259,8 @@ def create_from_ai(request):
                 {"error": "Its date is missing: type the bill's date on its card."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        if problem := _figures_problem(invoice_data):
+            return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
 
         # Inter-firm: both parties on the bill are our businesses.
         # The primary invoice (business_id/type above — the seller's
