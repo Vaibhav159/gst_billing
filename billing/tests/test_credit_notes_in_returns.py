@@ -3,7 +3,7 @@
 import json
 from decimal import Decimal
 
-from billing.models import Customer
+from billing.models import CreditNote, Customer, Invoice
 from billing.services.gstr1 import _less_notes
 from billing.tests.test_documents_api import DocumentsTestCase, piece
 
@@ -131,6 +131,109 @@ class PortalFileTests(ReturnsTestCase):
         assert after == before
         assert "DC/2026-27" not in json.dumps(after) and '"57"' not in json.dumps(after["file"])
         assert all(d["doc_num"] != 10 for d in after["file"]["doc_issue"]["doc_det"])
+
+
+class FiledByTheBillTests(DocumentsTestCase):
+    """A note is filed wholly by its bill's party as on the bill (C2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(self.admin)
+        self.walkin = Customer.objects.create(name="Walk-in Anita", state_name="RAJASTHAN", address="Udaipur")
+        self.walkin.businesses.add(self.firm)
+        bill = self.bill(number="305", customer=self.walkin, lines=[piece("Gold earrings 22K", "4.200")]).data
+        line = bill["line_items"][0]["id"]
+        assert self.client.post("/api/credit-notes/", {"invoice": bill["id"], "note_date": "2026-11-20", "lines": [
+            {"source_line_id": line, "quantity": "2.100"}]}, format="json").status_code == 201
+
+    def test_a_gstin_filled_in_after_the_note_files_it_as_cdnr_to_that_gstin(self):
+        # A fill-in reaches the open month's bill by itself, never the note (C2's ruling).
+        assert self.client.patch(f"/api/customers/{self.walkin.id}/", {"gst_number": "08AABFM2231K1ZC"},
+                                 format="json").status_code == 200
+        assert (Invoice.objects.get().party_gstin, CreditNote.objects.get().party_gstin) == ("08AABFM2231K1ZC", "")
+        portal = self.client.get("/api/invoices/gstr1-portal-json/",
+                                 {"business_id": self.firm.id, "month": 11, "year": 2026}).data
+        (group,) = portal["file"]["cdnr"]
+        assert group["ctin"] == "08AABFM2231K1ZC"
+        (row,) = portal["file"]["hsn"]["hsn_b2b"]
+        assert (row["qty"], row["txval"]) == (2.1, 15540.0)
+        assert "hsn_b2c" not in portal["file"]["hsn"]
+        (check,) = [i for i in portal["meta"]["issues"] if i["title"] == "Credit note CN/2026-27/1"]
+        assert check["level"] == "check" and check["invoice_id"] == Invoice.objects.get().id
+        assert "GSTIN none on the note, 08AABFM2231K1ZC on the bill" in check["detail"]
+        export = self.client.get("/api/invoices/gstr_export/", {"business_id": self.firm.id,
+                                                               "start_date": "2026-11-01",
+                                                               "end_date": "2026-11-30"}).data
+        assert export["gstr1"]["cdnr"][0]["ctin"] == "08AABFM2231K1ZC"
+        assert [h["qty"] for h in export["gstr1"]["hsn"]["hsn_b2b"]] == [2.1]
+        assert export["gstr1"]["hsn"]["hsn_b2c"] == []
+        assert any(w.startswith("Credit note CN/2026-27/1: the party of bill 305 changed") for w in export["warnings"])
+
+    def test_no_check_while_they_agree(self):
+        portal = self.client.get("/api/invoices/gstr1-portal-json/",
+                                 {"business_id": self.firm.id, "month": 11, "year": 2026}).data
+        assert portal["meta"]["issues"] == []
+
+
+class NegativeCarryTests(DocumentsTestCase):
+    """A month whose notes are more than its sales carries the rest on, and says so (R1-F10)."""
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(self.admin)
+        walkin = Customer.objects.create(name="Walk-in", state_name="RAJASTHAN", address="Udaipur")
+        walkin.businesses.add(self.firm)
+        nov = self.bill(number="501", day="2026-11-13", customer=walkin, lines=[piece("Gold earrings 22K", "4.200")])
+        line = nov.data["line_items"][0]["id"]
+        assert self.client.post("/api/credit-notes/", {"invoice": nov.data["id"], "note_date": "2026-12-03", "lines": [
+            {"source_line_id": line, "quantity": "4.200"}]}, format="json").status_code == 201
+        assert self.bill(number="502", day="2027-01-05", customer=walkin,
+                         lines=[piece("Ring", "1.000")]).status_code == 201
+
+    def carried(self, start, end, **params):
+        return self.client.get("/api/invoices/gst_summary/", {"business_id": self.firm.id, "start_date": start,
+                                                              "end_date": end, **params}).data["gstr3b"]
+
+    def test_the_carry_is_named_month_by_month(self):
+        none = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0, "total": 0.0}
+        assert self.carried("2026-11-01", "2026-11-30")["negative_carried"] == none
+        december = self.carried("2026-12-01", "2026-12-31")
+        assert december["negative_carried"] == {"cgst": 466.2, "sgst": 466.2, "igst": 0.0, "total": 932.4}
+        # The output tax stays net of the notes and isn't floored: the page floors "To report" itself.
+        assert (december["output_tax"]["cgst"], december["output_tax"]["total"]) == (-466.2, -932.4)
+        january = self.carried("2027-01-01", "2027-01-31")
+        assert january["negative_carried"] == {"cgst": 355.2, "sgst": 355.2, "igst": 0.0, "total": 710.4}
+        assert january["net_payable"]["total"] == 0.0
+        # All firms, or part of a month: the period's own notes beyond its sales.
+        assert self.client.get("/api/invoices/gst_summary/", {"start_date": "2026-12-01", "end_date": "2026-12-31"}
+                               ).data["gstr3b"]["negative_carried"]["total"] == 932.4
+        assert self.carried("2027-01-01", "2027-01-15")["negative_carried"] == none
+        assert self.carried("2026-12-01", "2026-12-31", type_of_invoice="inward")["negative_carried"] == none
+
+    def test_the_exports_3b_is_never_below_0(self):
+        data = self.client.get("/api/invoices/gstr_export/", {"business_id": self.firm.id, "start_date": "2026-12-01",
+                                                             "end_date": "2026-12-31"}).data
+        assert data["gstr3b"]["sup_details"]["osup_det"] == {"txval": 0.0, "camt": 0.0, "samt": 0.0, "iamt": 0.0}
+        assert ("GSTR-3B 3.1(a): the period's credit notes are more than its sales, so it shows 0 and CGST ₹466.20, "
+                "SGST ₹466.20 is carried to the next month's tax.") in data["warnings"]
+
+
+class ReconciliationTests(ReturnsTestCase):
+    """The Reconciliation's GSTR-3B is net of the notes, as the GST page's (I5)."""
+
+    def test_its_3b_is_the_gst_pages_and_every_check_ties(self):
+        self.notes()
+        recon = self.client.get("/api/reconciliation/", {"fy": "2026-27", "business_id": self.firm.id}).data
+        q3 = recon["quarters"][2]
+        page = self.summary("2026-10-01", "2026-12-31")
+        for head in ("cgst", "sgst", "igst"):
+            assert float(q3["gstr3b"][head]) == round(page["gstr3b"]["output_tax"][head], 2)
+        assert float(q3["gstr3b"]["taxable"]) == round(sum(s["taxable"] for s in page["rate_slabs"]["outward"]), 2)
+        assert q3["credit_notes"] == {"taxable": "204240.00", "cgst": "466.20", "sgst": "466.20", "igst": "5194.80"}
+        assert q3["credit_notes_b2b"]["taxable"] == "136160.00" and q3["credit_notes_b2c"]["taxable"] == "68080.00"
+        assert recon["total"]["credit_notes"] == q3["credit_notes"]
+        assert float(q3["b2b"]["taxable"]) + float(q3["b2c"]["taxable"]) - 204240 == float(q3["gstr3b"]["taxable"])
+        assert [c for c in recon["checks"] if c["status"] != "pass"] == []
 
 
 class SummaryTests(ReturnsTestCase):

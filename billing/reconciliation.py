@@ -17,6 +17,12 @@ Row shape:
              "igst": Decimal, "rate": Decimal},   # rate as fraction, e.g. 0.03
         ],
     }
+
+A credit note's row (I5) has its "note_date", the "customer_gstin" of the
+bill it credits (it files by the bill's party, C2) and its "lines". GSTR-3B
+is filed net of the notes, by the note's date, as the GST page shows it:
+GSTR-3B = B2B + B2C − credit notes. B2B, B2C and the payment split are the
+bills'.
 """
 
 from collections import defaultdict
@@ -55,11 +61,11 @@ class Cell:
     sgst: Decimal = Z
     igst: Decimal = Z
 
-    def add_line(self, line):
-        self.taxable += line["taxable"]
-        self.cgst += line["cgst"]
-        self.sgst += line["sgst"]
-        self.igst += line["igst"]
+    def add_line(self, line, sign=1):
+        self.taxable += sign * line["taxable"]
+        self.cgst += sign * line["cgst"]
+        self.sgst += sign * line["sgst"]
+        self.igst += sign * line["igst"]
 
     def as_dict(self):
         return {
@@ -97,7 +103,8 @@ class Check:
 @dataclass
 class ReconResult:
     fy: str
-    # section -> period -> Cell ; sections: gstr3b, b2b, b2c
+    # section -> period -> Cell ; sections: gstr3b, b2b, b2c, and the credit
+    # notes in all and against B2B and B2C bills
     rollup: dict = field(default_factory=dict)
     modes: list = field(default_factory=list)
     checks: list = field(default_factory=list)
@@ -105,11 +112,14 @@ class ReconResult:
     rate_buckets: dict = field(default_factory=dict)    # period -> rate -> Cell
 
 
+SECTIONS = ("gstr3b", "b2b", "b2c", "credit_notes", "credit_notes_b2b", "credit_notes_b2c")
+
+
 def _blank_rollup():
-    return {sec: {p: Cell() for p in PERIODS} for sec in ("gstr3b", "b2b", "b2c")}
+    return {sec: {p: Cell() for p in PERIODS} for sec in SECTIONS}
 
 
-def rollup(rows) -> ReconResult:
+def rollup(rows, notes=()) -> ReconResult:
     r = ReconResult(fy="")
     r.rollup = _blank_rollup()
     counts = {p: {"in": 0, "rolled": 0, "empty": 0} for p in PERIODS}
@@ -131,6 +141,16 @@ def rollup(rows) -> ReconResult:
                 r.rollup["gstr3b"][p].add_line(line)
                 r.rollup[seg][p].add_line(line)
                 rate_buckets[p][line["rate"]].add_line(line)
+
+    # Credit notes in the quarter of their own date: off GSTR-3B (I5).
+    for note in notes:
+        q = quarter_of(note["note_date"])
+        seg = "credit_notes_b2b" if has_gstin(note.get("customer_gstin")) else "credit_notes_b2c"
+        for line in note["lines"]:
+            for p in (q, "FY"):
+                r.rollup["gstr3b"][p].add_line(line, -1)
+                r.rollup["credit_notes"][p].add_line(line)
+                r.rollup[seg][p].add_line(line)
 
     r.invoice_counts = counts
     r.rate_buckets = {p: dict(b) for p, b in rate_buckets.items()}
@@ -203,12 +223,12 @@ def run_checks(result: ReconResult, modes: list[ModeBucket]) -> list[Check]:
 
     for p in PERIODS:
         plabel = QUARTER_LABELS.get(p, "FY")
-        # 1+2: B2B + B2C = GSTR-3B, per column
+        # 1+2: B2B + B2C − credit notes = GSTR-3B, per column (I5)
         for col in ("taxable", "cgst", "sgst", "igst"):
             checks.append(_check(
-                f"b2b_b2c_{col}", f"B2B + B2C {col} = GSTR-3B {col}", plabel,
+                f"b2b_b2c_{col}", f"B2B + B2C − credit notes {col} = GSTR-3B {col}", plabel,
                 getattr(R["gstr3b"][p], col),
-                getattr(R["b2b"][p], col) + getattr(R["b2c"][p], col),
+                getattr(R["b2b"][p], col) + getattr(R["b2c"][p], col) - getattr(R["credit_notes"][p], col),
             ))
         # 4: tax charged = taxable × rate, per rate bucket
         for rate, cell in sorted(result.rate_buckets.get(p, {}).items()):
@@ -227,7 +247,7 @@ def run_checks(result: ReconResult, modes: list[ModeBucket]) -> list[Check]:
         ))
 
     # 3: quarters sum to FY, every section and column
-    for sec in ("gstr3b", "b2b", "b2c"):
+    for sec in ("gstr3b", "b2b", "b2c", "credit_notes"):
         for col in ("taxable", "cgst", "sgst", "igst"):
             qsum = sum((getattr(R[sec][q], col) for q in (1, 2, 3, 4)), Z)
             checks.append(_check(
@@ -236,23 +256,25 @@ def run_checks(result: ReconResult, modes: list[ModeBucket]) -> list[Check]:
             ))
 
     # 5+6: payment buckets tie to the whole (FY level; the "(not set)"
-    # bucket participates so the identity is honest even for old years)
-    fy_cell = R["gstr3b"]["FY"]
-    total_tax = fy_cell.cgst + fy_cell.sgst + fy_cell.igst
+    # bucket participates so the identity is honest even for old years).
+    # The split is the bills': GSTR-3B before its credit notes (I5).
+    bills = Cell(**{col: getattr(R["b2b"]["FY"], col) + getattr(R["b2c"]["FY"], col)
+                    for col in ("taxable", "cgst", "sgst", "igst")})
+    total_tax = bills.cgst + bills.sgst + bills.igst
     # A bill's gross holds its round-off too (B-42): a sale's rounding to the rupee, a purchase's as billed.
     checks.append(_check(
-        "mode_gross", "Σ mode gross = GSTR-3B taxable + GST + round-off", "FY",
-        fy_cell.taxable + total_tax + sum((b.round_off for b in modes), Z), sum((b.gross for b in modes), Z),
+        "mode_gross", "Σ mode gross = B2B + B2C taxable + GST + round-off", "FY",
+        bills.taxable + total_tax + sum((b.round_off for b in modes), Z), sum((b.gross for b in modes), Z),
     ))
     checks.append(_check(
-        "mode_taxable", "Σ mode taxable = GSTR-3B taxable", "FY",
-        fy_cell.taxable, sum((b.taxable for b in modes), Z),
+        "mode_taxable", "Σ mode taxable = B2B + B2C taxable", "FY",
+        bills.taxable, sum((b.taxable for b in modes), Z),
     ))
     return checks
 
 
-def reconcile(fy: str, rows) -> ReconResult:
-    result = rollup(rows)
+def reconcile(fy: str, rows, notes=()) -> ReconResult:
+    result = rollup(rows, notes)
     result.fy = fy
     result.modes = payment_split(rows)
     result.checks = run_checks(result, result.modes)

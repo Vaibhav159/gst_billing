@@ -3,7 +3,8 @@
 A note's line is a share of the bill's line that came back: the same rate and
 the same heads, each worked out pro rata from what the bill stored and rounded
 to the paisa, so a note for everything that came back credits exactly what was
-charged. The note's total is rounded to the rupee as the bill's was.
+charged. The last of a line, after earlier notes, credits what they left of it.
+The note's total is rounded to the rupee as the bill's was.
 """
 
 from __future__ import annotations
@@ -30,6 +31,18 @@ def line_share(line, quantity_back) -> dict:
         share = quantity_back / quantity
         taxable = to_paise(taxable * share)
         cgst, sgst, igst = (to_paise(head * share) for head in heads)
+    return {"taxable": taxable, "cgst": cgst, "sgst": sgst, "igst": igst,
+            "amount": taxable + cgst + sgst + igst}
+
+
+def line_rest(line, credited) -> dict:
+    """The last of a ``line``, all that earlier notes' lines ``credited`` left
+    of it: what is left of its taxable value and of each head, so its notes
+    add up to the line exactly. Shares rounded each to the paisa credited
+    paise more tax than was charged (R1-F7)."""
+    taxable = line_taxable(line) - sum((line_taxable(c) for c in credited), ZERO)
+    cgst, sgst, igst = (Decimal(str(getattr(line, head) or 0)) - sum((getattr(c, head) or 0 for c in credited), ZERO)
+                        for head in ("cgst", "sgst", "igst"))
     return {"taxable": taxable, "cgst": cgst, "sgst": sgst, "igst": igst,
             "amount": taxable + cgst + sgst + igst}
 
