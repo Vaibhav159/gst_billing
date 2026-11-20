@@ -386,16 +386,18 @@ export default function ImportPage({ type }: ImportPageProps) {
           {/* Step 1 · Business filter */}
           {config.showBusiness && (
             <div className="elevated-card rounded-2xl p-4">
-              <div className="flex items-center gap-3">
+              {/* On a phone the select goes under its label: beside a 260 px select, the label and its help wrapped a
+                  word a line in what was left (full review of PR 2, R3-M9). */}
+              <div className="flex flex-wrap items-center gap-3">
                 <span className="w-7 h-7 rounded-full bg-primary/15 text-primary flex items-center justify-center text-[12px] font-bold shrink-0">1</span>
-                <div className="flex-1 min-w-0">
+                <div className="flex-1 min-w-[12rem]">
                   <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider block">Target Business</label>
                   {/* Customers are added to the firm picked: "Auto-detect" meant nothing there, and the server answered "Pick the
                       firm these customers belong to" (R3-S2). */}
                   <p className="text-[10px] text-muted-foreground">{type === "customer" ? "The firm these customers are added to."
                     : "Auto-detect matches by GSTIN in the file; override to force one business."}</p>
                 </div>
-                <select value={bizFilter} onChange={(e) => setBizFilter(e.target.value)} className="premium-select w-auto min-w-[260px] text-[12px]">
+                <select value={bizFilter} onChange={(e) => setBizFilter(e.target.value)} className="premium-select w-full sm:w-auto sm:min-w-[260px] text-[12px]">
                   <option value="all">{type === "customer" ? "Pick the firm these customers belong to…" : "Auto-detect (match GSTIN)"}</option>
                   {businesses.map((b) => <option key={b.id} value={b.id}>{b.name} — {b.gst_number}</option>)}
                 </select>
