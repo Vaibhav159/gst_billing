@@ -86,7 +86,8 @@ describe("a bill made from a challan's kept pieces", () => {
     expect([qty(1).value, qty(2).value]).toEqual(["24.18", "10.4"]);
     expect(screen.getByRole("textbox", { name: "Rate, line 2" })).toHaveValue("7400");
     // Sent to Maharashtra from Rajasthan: IGST, as the challan's place of supply says.
-    expect(screen.getAllByText("Inter-state · IGST").length).toBeGreaterThan(0);
+    // Waited for: the badge follows the place once the firm's State is read, which a loaded machine reaches later.
+    await waitFor(() => expect(screen.getAllByText("Inter-state · IGST").length).toBeGreaterThan(0));
     // Today's date and the bill's own number, as for any bill.
     await waitFor(() => expect(screen.getByLabelText("Invoice Number")).toHaveValue("KGH/2026-27/22"));
     expect(screen.getByLabelText("Date")).toHaveValue(todayLocal());
