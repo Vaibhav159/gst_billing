@@ -3282,8 +3282,9 @@ class UserManagementView(APIView):
                 "full_name": u.get_full_name() or u.username,
                 "role": get_user_role(u),
                 "is_active": u.is_active,
-                # The owner's account is the owner's to change (D-03).
+                # The owner's account is the owner's to change (D-03), and so is a Django admin login (R4, S4).
                 "is_owner": u.is_superuser,
+                "is_staff": u.is_staff,
                 "date_joined": u.date_joined.isoformat(),
                 "last_login": u.last_login.isoformat() if u.last_login else None,
             }
@@ -3344,9 +3345,11 @@ class UserManagementView(APIView):
             return Response({"error": "User not found"}, status=404)
 
         # A staff admin reset the owner's password and locked the owner out of
-        # the app, Django admin and the SQL explorer (D-03).
-        if user.is_superuser and not request.user.is_superuser:
-            return Response({"error": "Only the owner can change the owner's account."}, status=403)
+        # the app, Django admin and the SQL explorer (D-03). A Django admin login (is_staff) too: a staff admin could
+        # set its password and sign in to the Django admin as that person (R4, S4).
+        if (user.is_superuser or user.is_staff) and not request.user.is_superuser:
+            whose = "the owner's account" if user.is_superuser else "a Django admin login"
+            return Response({"error": f"Only the owner can change {whose}."}, status=403)
         # Deactivating yourself, or demoting yourself as the last admin, left
         # the shop with no one to manage it (D-03).
         new_role = request.data.get("role")
