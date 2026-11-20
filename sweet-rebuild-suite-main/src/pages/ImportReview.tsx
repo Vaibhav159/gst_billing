@@ -14,7 +14,7 @@ import { toast } from "@/hooks/use-toast";
 import { isImportDate, matchFirm, type ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
-import { applyRowEdit, type EditableInvoice } from "@/utils/importRowEdit";
+import { applyRowEdit } from "@/utils/importRowEdit";
 import { partyKey } from "@/utils/billedTo";
 import { hasGstin } from "@/utils/gstin";
 
@@ -29,7 +29,9 @@ interface ValidationResult {
   businessMatch: Business | null;
   customerMatch: Customer | null;
   isDuplicate: boolean;
-  status: "ready" | "missing_business" | "bad_date" | "missing_customer" | "duplicate";
+  status: "ready" | "missing_business" | "bad_date" | "no_rate" | "missing_customer" | "duplicate";
+  /** Why a row to fix can't be imported, in its status's title. */
+  why?: string;
 }
 
 const canImport = (v: ValidationResult) => v.status === "ready" || v.status === "missing_customer";
@@ -299,14 +301,24 @@ export default function ImportReview() {
           sameParty(ei, inv.customerName, rowGstin)
       );
 
+      // A line no one gave a rate (no GST Rate in the sheet, and a commodity not in the product list) the server refuses:
+      // ticked, an edit of its weight made it 0%, and it was booked at 0% GST (full review of PR 2, R3-C1).
+      const noRate = inv.items.filter(i => i.gstRate === null || i.gstRate === undefined).map(i => i.productName);
+
       let status: ValidationResult["status"] = "ready";
+      let why: string | undefined;
       if (!businessMatch) status = "missing_business";
       // A date it couldn't read went through ticked, and the import was a 500 (A-02).
       else if (!isImportDate(inv.invoice_date)) status = "bad_date";
       else if (isDuplicate) status = "duplicate";
+      else if (noRate.length) {
+        status = "no_rate";
+        why = `${noRate.join(", ")} ${noRate.length === 1 ? "has" : "have"} no GST rate: not in your Product list, and the `
+          + "sheet gives none. Add the product, or a GST Rate column, then upload the file again.";
+      }
       else if (!customerMatch) status = "missing_customer";
 
-      return { invoice: inv, businessMatch, customerMatch, isDuplicate, status };
+      return { invoice: inv, businessMatch, customerMatch, isDuplicate, status, why };
     });
     // adoptTick: excelPreview rows are mutated in place when a suggestion
     // is adopted, so the reference doesn't change — the tick forces recompute.
@@ -317,6 +329,7 @@ export default function ImportReview() {
   const duplicateCount = validationResults.filter(v => v.status === "duplicate").length;
   const missingBizCount = validationResults.filter(v => v.status === "missing_business").length;
   const badDateCount = validationResults.filter(v => v.status === "bad_date").length;
+  const noRateCount = validationResults.filter(v => v.status === "no_rate").length;
 
   // Fuzzy suggestions for "New Customer" rows — best existing customer
   // above the confidence threshold. Suggest-only: the user clicks to
@@ -387,7 +400,8 @@ export default function ImportReview() {
     // Money math lives in utils/importRowEdit.ts, under test. Rebuilding it
     // here by hand is what produced A7: an unchanged save moved the total.
     // Every field it gives back: copied one by one, a new one was missed (review of P2-G1, N1).
-    Object.assign(inv, applyRowEdit(inv as unknown as EditableInvoice,
+    // As it is, no cast: cast, a line's rate of none (null) was typed a number, and an edit made it 0 (R3-C1).
+    Object.assign(inv, applyRowEdit(inv,
       editForm.lines.map(l => ({ qty: parseFloat(l.qty) || 0, rate: parseFloat(l.rate) || 0 }))));
     setAdoptTick(t => t + 1);  // a date fixed here is checked again (A-02)
     setEditingIdx(null);
@@ -404,6 +418,7 @@ export default function ImportReview() {
     if (s === "duplicate") return "Duplicate";
     if (s === "missing_customer") return "New Customer";
     if (s === "bad_date") return "Fix date";
+    if (s === "no_rate") return "No GST rate";
     return "No Business";
   };
 
@@ -530,6 +545,7 @@ export default function ImportReview() {
         <StatusChip label="Duplicates" count={duplicateCount} className="bg-amber-500/10 text-amber-600 dark:text-amber-400" />
         <StatusChip label="No business" count={missingBizCount} className="bg-destructive/10 text-destructive" />
         {badDateCount > 0 && <StatusChip label="Dates to fix" count={badDateCount} className="bg-destructive/10 text-destructive" />}
+        {noRateCount > 0 && <StatusChip label="No GST rate" count={noRateCount} className="bg-destructive/10 text-destructive" />}
       </div>
 
       <div className="rounded-xl border border-border/60 bg-card overflow-x-auto">
@@ -622,7 +638,7 @@ export default function ImportReview() {
                   <tr key={idx} className={cn(
                     "transition-colors border-t border-border/15",
                     v.status === "duplicate" && "bg-amber-500/5 text-muted-foreground line-through",
-                    (v.status === "missing_business" || v.status === "bad_date") && "bg-destructive/5",
+                    (v.status === "missing_business" || v.status === "bad_date" || v.status === "no_rate") && "bg-destructive/5",
                     v.status === "missing_customer" && "bg-blue-500/5",
                     v.status === "ready" && (idx % 2 === 0 ? "bg-background" : "bg-secondary/5"),
                   )}>
@@ -630,7 +646,7 @@ export default function ImportReview() {
                       <input type="checkbox" checked={isSelected} onChange={() => canSelect && toggleInvoice(idx)} disabled={!canSelect} className="rounded" />
                     </td>
                     <td className="px-3 py-2">
-                      <span className="inline-flex items-center gap-1">{statusIcon(v.status)}<span className="text-[10px]">{statusLabel(v.status)}</span></span>
+                      <span className="inline-flex items-center gap-1" title={v.why}>{statusIcon(v.status)}<span className="text-[10px]">{statusLabel(v.status)}</span></span>
                     </td>
                     <td className="px-3 py-2 font-medium text-primary">{inv.invoiceNumber}</td>
                     <td className={cn("px-3 py-2 tabular-nums whitespace-nowrap", v.status === "bad_date" && "text-destructive font-medium")}>
