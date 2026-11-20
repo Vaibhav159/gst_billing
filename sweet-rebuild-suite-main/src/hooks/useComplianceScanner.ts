@@ -5,6 +5,36 @@ import { pushNotification } from "@/hooks/useNotifications";
 import { currentFY } from "@/utils/mockData";
 import { todayLocal } from "@/utils/localDate";
 import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
+import { challanFlag } from "@/utils/challanAge";
+import type { DjangoChallan, PaginatedResponse } from "@/types/api";
+
+/**
+ * Open delivery challans whose pieces have been with the buyer over a week
+ * (buyers decide within one), and those past six months, when a bill is due
+ * (s.31(7)). Once a day, with the ITC scan: no timer.
+ */
+export async function scanChallans(today: string): Promise<void> {
+  const res = await api.get<PaginatedResponse<DjangoChallan>>("delivery-challans/?status=open&page_size=500");
+  const flags = (res.data?.results || []).map((c) => challanFlag(c.challan_date, c.due_date, today, c.status === "open"));
+  const late = flags.filter((f) => f !== "none").length;
+  const due = flags.filter((f) => f === "due").length;
+  if (late > 0) {
+    pushNotification({
+      stableId: `challans-late-${today}`,
+      type: "warning",
+      title: `${late} challan${late === 1 ? "" : "s"} with a buyer over a week`,
+      message: "Mark the pieces that came back, or bill the kept ones. Open Invoices → Challans.",
+    });
+  }
+  if (due > 0) {
+    pushNotification({
+      stableId: `challans-due-${today}`,
+      type: "error",
+      title: `${due} challan${due === 1 ? "" : "s"} past six months`,
+      message: "A bill is due now for pieces not back (Sec 31(7)). Open Invoices → Challans.",
+    });
+  }
+}
 
 /**
  * On-demand GST compliance scanner.
@@ -79,6 +109,7 @@ export function useComplianceScanner() {
 
         writeUserKey(USER_KEYS.complianceScan, today, owner);
       })
+      .then(() => scanChallans(today))
       .catch((e) => logger.warn("Compliance scan failed", e));
   }, []);
 }

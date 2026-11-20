@@ -8,9 +8,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/utils/api", () => ({ default: { get } }));
 
-import { useComplianceScanner } from "./useComplianceScanner";
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("@/hooks/useNotifications", () => ({ pushNotification: push }));
 
-afterEach(() => { localStorage.clear(); get.mockReset(); });
+import { scanChallans, useComplianceScanner } from "./useComplianceScanner";
+
+afterEach(() => { localStorage.clear(); get.mockReset(); push.mockReset(); });
 
 describe("useComplianceScanner", () => {
   it("marks the day done for the person it ran for", async () => {
@@ -32,5 +35,28 @@ describe("useComplianceScanner", () => {
     await waitFor(() => expect(get).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(localStorage.getItem("gst_compliance_scan_date")).toBeNull();
+  });
+
+
+  it("says how many open challans are over a week, and past six months", async () => {
+    const challan = (challan_date: string, due_date: string) => ({ challan_date, due_date, status: "open" });
+    get.mockResolvedValue({ data: { results: [
+      challan("2026-11-18", "2027-05-18"),
+      challan("2026-11-09", "2027-05-09"),
+      challan("2026-05-10", "2026-11-10"),
+    ] } });
+    await scanChallans("2026-11-20");
+    expect(get).toHaveBeenCalledWith("delivery-challans/?status=open&page_size=500");
+    const said = push.mock.calls.map(([n]) => [n.stableId, n.title]);
+    expect(said).toEqual([
+      ["challans-late-2026-11-20", "2 challans with a buyer over a week"],
+      ["challans-due-2026-11-20", "1 challan past six months"],
+    ]);
+  });
+
+  it("says nothing when every open challan is fresh", async () => {
+    get.mockResolvedValue({ data: { results: [{ challan_date: "2026-11-18", due_date: "2027-05-18", status: "open" }] } });
+    await scanChallans("2026-11-20");
+    expect(push).not.toHaveBeenCalled();
   });
 });
