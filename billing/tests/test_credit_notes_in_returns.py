@@ -195,6 +195,9 @@ class ExportTests(ReturnsTestCase):
         assert group["nt"][0]["nt_num"] == "CN/2026-27/1" and group["nt"][0]["inum"] == "208"
         assert data["gstr1"]["cdnur"][0]["pos"] == "07"
         assert data["gstr1"]["b2cs"][0]["txval"] == 0.0
+        listed = [(n["nt_num"], n["table"], n["pos"], n["txval"]) for n in data["gstr1"]["credit_notes"]]
+        assert listed == [("CN/2026-27/1", "cdnr", "24", 136160.0), ("CN/2026-27/2", "b2cs", "08", 31080.0),
+                          ("CN/2026-27/3", "cdnur", "07", 37000.0)]
         osup = data["gstr3b"]["sup_details"]["osup_det"]
         assert round(osup["txval"], 2) == 149480.0
 
