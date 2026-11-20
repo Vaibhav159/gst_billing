@@ -317,6 +317,26 @@ def default_place_of_supply(business, customer):
     return buyer if buyer and buyer != firm else firm
 
 
+# Older or other names bills print, as the GST list names the State: each fell back to the counter's State. The
+# merged UT is the list's 26, its two old halves keeping their own (review of P2-G4, S-8).
+_STATE_ALIASES = {"ORISSA": "ODISHA", "PONDICHERRY": "PUDUCHERRY", "NCT OF DELHI": "DELHI", "UTTARANCHAL": "UTTARAKHAND",
+                  "DADRA AND NAGAR HAVELI AND DAMAN AND DIU": "DADRA AND NAGAR HAVELI"}
+
+
+def place_code(printed):
+    """A place of supply as a bill prints it ("Gujarat", "24", "24-Gujarat",
+    "Rajasthan (08)", "Orissa") as its 2-digit State code, or "" for none the GST list knows."""
+    from billing.constants import GST_CODE
+
+    text = str(printed or "").strip()
+    digits = re.search(r"(?<!\d)(\d{1,2})(?!\d)", text)
+    if digits and digits.group(1).zfill(2) in GST_CODE:
+        return digits.group(1).zfill(2)
+    name = normalize_state_name(re.sub(r"[\d()\-:]+", " ", text))
+    name = _STATE_ALIASES.get(name, name)
+    return next((code for code, state in GST_CODE.items() if normalize_state_name(state) == name), "")
+
+
 def hsn_problem(code):
     """Why an HSN or SAC code won't file in GSTR-1's Table 12 (C-19), or "".
 

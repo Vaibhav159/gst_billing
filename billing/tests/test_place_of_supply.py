@@ -349,10 +349,12 @@ class ImportedSalePlaceTest(BaseAPITestCase):
         self.assertEqual(self._heads(inv), (D("0"), D("0"), D("300")))
         self.assertEqual(inv.place_of_supply, "32")
 
-    def test_ai_import_of_a_bill_with_no_heads_goes_by_the_buyers_state_as_before(self):
+    def test_ai_import_of_a_bill_with_no_heads_is_a_counter_sale(self):
+        # No heads read and no Place of Supply printed: an unregistered buyer was handed the goods in the shop's
+        # State, as the owner answered on 25 Oct; the walk-in's address made it IGST (review of P2-G2, M5).
         inv = self._ai("AI-P-3", None, None, None)
-        self.assertEqual(self._heads(inv), (D("0"), D("0"), D("300")))
-        self.assertEqual(inv.place_of_supply, "")
+        self.assertEqual(self._heads(inv), (D("150"), D("150"), D("0")))
+        self.assertEqual(inv.place_of_supply, "22")
 
     def _bulk(self, number, heads, **row):
         item = {"productName": "Silver", "hsn": "711311", "qty": 100, "rate": 100, "gstRate": 3, "amount": 10300, **heads}

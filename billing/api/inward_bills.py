@@ -25,9 +25,9 @@ from billing.constants import INVOICE_TYPE_INWARD, normalize_payment_mode
 from billing.gstin import validate as gstin_valid
 from billing.models import AuditLog, Business, Customer, Invoice, InwardCapture, LineItem
 from billing.period_lock import assert_period_unlocked
-from billing.services.ai_import import firm_key, our_firm, spaceless
+from billing.services.ai_import import bill_on_file, firm_key, match_products, our_firm, spaceless
 from billing.tax_rules import GST_SLABS, gstin_problem, has_gstin, is_interstate, itc_refusal, normalize_rate
-from billing.utils import AIInvoiceProcessor
+from billing.utils import AIInvoiceProcessingError, AIInvoiceProcessor
 
 from .inward_bills_service import compute_lines, find_duplicate, gstin_conflict, gstin_matches
 from .mixins import AuditLogMixin
@@ -37,11 +37,13 @@ from .serializers import InwardBillListSerializer, InwardBillSerializer
 logger = logging.getLogger(__name__)
 
 WORKSPACE_ID = 1
+# What the reader takes: a PDF is read as one too, it fell back to typing (A-33).
 _IMAGE_TYPES = {
-    "image/jpeg", "image/jpg", "image/png", "image/heic", "image/heif",
+    "image/jpeg", "image/jpg", "image/png", "image/heic", "image/heif", "image/webp",
     "application/octet-stream",  # some browsers send .heic as this
 }
 _ALLOWED_TYPES = _IMAGE_TYPES | {"application/pdf"}
+_NOT_READABLE = "This kind of file can't be read. Upload a photo (JPEG, PNG, HEIC, WebP) or a PDF."
 _MAX_SIZE = 20 * 1024 * 1024
 
 
@@ -413,20 +415,21 @@ class InwardBillExtractView(APIView):
         if file is None and capture_id:
             cap = InwardCapture.objects.filter(id=capture_id).first()
             if cap is None or not cap.image:
-                return Response({"error": "Capture not found."}, status=status.HTTP_404_NOT_FOUND)
+                return Response({"error": "Capture not found.", "retry": False}, status=status.HTTP_404_NOT_FOUND)
             from django.core.files.uploadedfile import SimpleUploadedFile
             with cap.image.open("rb") as fh:
                 file = SimpleUploadedFile(
                     cap.image.name.rsplit("/", 1)[-1], fh.read(), content_type="image/jpeg")
+        # Each refusal says whether trying again can help: never, for these (review of P2-G4, S-5).
         if file is None:
-            return Response({"error": "No file provided."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "No file provided.", "retry": False}, status=status.HTTP_400_BAD_REQUEST)
         if file.content_type not in _ALLOWED_TYPES:
             return Response(
-                {"error": f"Unsupported file type '{file.content_type}'. Upload PDF, JPEG, PNG, or HEIC."},
+                {"error": _NOT_READABLE, "retry": False},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if file.size > _MAX_SIZE:
-            return Response({"error": "File too large. Maximum size is 20MB."},
+            return Response({"error": "File too large. Maximum size is 20MB.", "retry": False},
                             status=status.HTTP_400_BAD_REQUEST)
 
         business = Business.objects.filter(id=request.data.get("business_id")).first()
@@ -437,18 +440,18 @@ class InwardBillExtractView(APIView):
             "tax_type": "cgst_sgst",
             "warnings": {"gstin_mismatch": False, "duplicate": False, "extraction_failed": True},
         }
-        # PDF / AI extraction only runs on images; PDFs fall back to manual entry
-        # (the file is still stored + viewable on create).
-        if file.content_type not in _IMAGE_TYPES:
-            return Response(blank)
-
         try:
             data = AIInvoiceProcessor().process_invoice_image(
                 file, business_id=(business.id if business else None)
             )
         except Exception as e:
+            # Why, in the reader's plain words: "try again in a minute" and "type
+            # it in" read the same, "Couldn't auto-read this file" (A-29).
             logger.warning("inward-bill extraction failed: %s", e)
-            return Response(blank)
+            reason = str(e) if isinstance(e, AIInvoiceProcessingError) else "The bill couldn't be read."
+            # Whether reading it again can help: "Read again" was offered after "isn't set up", "used up" and
+            # "couldn't be opened" (review of P2-G4, S-5).
+            return Response({**blank, "reason": reason, "retry": isinstance(e, AIInvoiceProcessingError) and e.retry})
 
         # The buyer as read: the customer fields are the other party, here the
         # supplier (the prompt's rule 7): their GSTIN was flagged as not this
@@ -472,6 +475,18 @@ class InwardBillExtractView(APIView):
             business, SimpleNamespace(gst_number=seller_gstin, state_name="")
         )
         invoice_number = data.get("invoice_number") or ""
+        # The read is paid for: a failure matching it is logged, the read kept (review of P2-G4, S-11).
+        try:
+            # As the product list has its goods, each unit the app's way (A-15, A-16).
+            lines = match_products(data.get("line_items") or [])
+            # The supplier's own bill of that number and year: it took any
+            # supplier's, of any year, walking every purchase (A-33).
+            duplicate = bool(business and bill_on_file(business.id, INVOICE_TYPE_INWARD, {
+                "invoice_number": invoice_number, "invoice_date": data.get("invoice_date"),
+                "customer_gst_number": seller_gstin, "customer_name": seller_name}))
+        except Exception:
+            logger.exception("inward-bill extract: matching a paid read failed; the read is kept")
+            lines, duplicate = data.get("line_items") or [], False
 
         return Response({
             "supplier": {
@@ -481,7 +496,7 @@ class InwardBillExtractView(APIView):
             },
             "invoice_number": invoice_number,
             "invoice_date": data.get("invoice_date") or "",
-            "line_items": data.get("line_items") or [],
+            "line_items": lines,
             "tax_type": "cgst_sgst" if intra else "igst",
             "warnings": {
                 # Only flag a mismatch when the AI actually read a buyer GSTIN
@@ -492,8 +507,7 @@ class InwardBillExtractView(APIView):
                 "gstin_mismatch": bool(business) and bool(buyer_gstin)
                 and not gstin_matches(buyer_gstin, firm_gstin)
                 and our_firm([business], spaceless(buyer_gstin), buyer_name)[0] is None,
-                "duplicate": bool(business and invoice_number
-                                  and find_duplicate(business, invoice_number)),
+                "duplicate": duplicate,
                 "extraction_failed": False,
             },
         })
@@ -535,7 +549,7 @@ class InwardCaptureListCreateView(APIView):
         # the app origin where the JWT lives.
         if image.content_type not in _ALLOWED_TYPES:
             return Response(
-                {"error": f"Unsupported file type '{image.content_type}'. Upload PDF, JPEG, PNG, or HEIC."},
+                {"error": _NOT_READABLE},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if image.size > _MAX_SIZE:

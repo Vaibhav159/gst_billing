@@ -168,12 +168,27 @@ class InwardBillAPITest(BaseAPITestCase):
                                     {"file": f, "business_id": self.business.id})
         self.assertFalse(resp.data["warnings"]["gstin_mismatch"])
 
-    def test_extract_pdf_falls_back_to_manual(self):
+    def test_extract_reads_a_pdf_too(self):
+        # A supplier's PDF is read as a photo is; it fell back to typing (A-33).
+        fake = {"seller_gst_number": "27AABCR1718E1ZP", "seller_name": "ACME SUPPLIES", "invoice_number": "AC-3",
+                "invoice_date": "2026-05-01", "line_items": []}
         f = SimpleUploadedFile("b.pdf", b"%PDF-1.4", content_type="application/pdf")
-        resp = self.client.post(reverse("inward-bill-extract"),
-                                {"file": f, "business_id": self.business.id})
-        self.assertEqual(resp.status_code, 200)
-        self.assertTrue(resp.data["warnings"]["extraction_failed"])
+        with patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image", return_value=fake) as read:
+            resp = self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
+        self.assertEqual((resp.status_code, resp.data["warnings"]["extraction_failed"], read.call_count), (200, False, 1))
+
+    def test_a_read_that_fails_says_why(self):
+        # "Try again in a minute" and "type it in" read the same, "Couldn't auto-read this file" (A-29).
+        from billing.utils import AIInvoiceProcessingError
+
+        for raised, reason in ((AIInvoiceProcessingError("The bill reader is busy. Try again in a minute."),
+                                "The bill reader is busy. Try again in a minute."),
+                               (RuntimeError("boom"), "The bill couldn't be read.")):
+            f = SimpleUploadedFile("b.jpg", b"x", content_type="image/jpeg")
+            with self.subTest(reason), patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image",
+                                             side_effect=raised):
+                resp = self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
+                self.assertEqual((resp.data["warnings"]["extraction_failed"], resp.data["reason"]), (True, reason))
 
     def test_create_intra_tax_file_and_supplier(self):
         f = SimpleUploadedFile("b.jpg", b"\xff\xd8\xffdata", content_type="image/jpeg")

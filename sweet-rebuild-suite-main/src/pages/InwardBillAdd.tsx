@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { ToastAction } from "@/components/ui/toast";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
@@ -124,18 +125,22 @@ export default function InwardBillAdd() {
         setCapture(cap);
         if (cap.business) setBusiness(String(cap.business));
         if (cap.supplier_hint) setSupplierName(cap.supplier_hint);
-        setExtracting(true);
-        try {
-          const res = await extractInwardCapture(captureId, cap.business ? String(cap.business) : "");
-          if (!alive) return;
-          applyExtract(res);
-          if (cap.supplier_hint && !res.supplier.name) setSupplierName(cap.supplier_hint);
-        } catch {
-          setReady(true);
-          toast({ title: "Couldn't auto-read the photo", description: "Fill the details manually — the photo still attaches to the bill." });
-        } finally {
-          if (alive) setExtracting(false);
-        }
+        // Named, so a failed read can be tried again from its message (A-29).
+        const readCapture = async () => {
+          setExtracting(true);
+          try {
+            const res = await extractInwardCapture(captureId, cap.business ? String(cap.business) : "");
+            if (!alive) return;
+            applyExtract(res, () => void readCapture());
+            if (cap.supplier_hint && !res.supplier.name) setSupplierName(cap.supplier_hint);
+          } catch {
+            setReady(true);
+            toast({ title: "Couldn't auto-read the photo", description: "Fill the details manually — the photo still attaches to the bill." });
+          } finally {
+            if (alive) setExtracting(false);
+          }
+        };
+        await readCapture();
       } catch {
         toast({ title: "Capture not found", variant: "destructive" });
       }
@@ -144,7 +149,7 @@ export default function InwardBillAdd() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [captureId]);
 
-  function applyExtract(res: ExtractResult) {
+  function applyExtract(res: ExtractResult, readAgain?: () => void) {
     setSupplierName(res.supplier.name || "");
     setSupplierGstin((res.supplier.gstin || "").toUpperCase());
     setSupplierAddress(res.supplier.address || "");
@@ -158,7 +163,8 @@ export default function InwardBillAdd() {
             quantity: li.quantity ? String(li.quantity) : "",
             rate: li.rate ? String(li.rate) : "",
             gst_percent: aiRateChoice(li.gst_tax_rate),
-            unit: "gms",
+            // As read, or its product's: every line read went in grams (A-15).
+            unit: li.unit || "gms",
           }))
         : [{ ...emptyLine }],
     );
@@ -166,7 +172,12 @@ export default function InwardBillAdd() {
     setAckMismatch(false);
     setReady(true);
     if (res.warnings.extraction_failed) {
-      toast({ title: "Couldn't auto-read this file", description: "Fill the details in manually — the file is still saved with the bill." });
+      // Why, and a way to try again: "try again in a minute" and "type it in" read the same (A-29).
+      toast({
+        title: "Couldn't read this bill",
+        description: `${res.reason || "The bill couldn't be read."} Fill the details in by hand, or read it again.`,
+        ...(readAgain ? { action: <ToastAction altText="Read again" onClick={readAgain}>Read again</ToastAction> } : {}),
+      });
     }
   }
 
@@ -180,7 +191,7 @@ export default function InwardBillAdd() {
     setExtracting(true);
     try {
       const res = await extractInwardBill(f, business);
-      applyExtract(res);
+      applyExtract(res, () => void handleFile(f));
       return;
     } catch (e: any) {
       toast({ title: "Extraction failed", description: e?.response?.data?.error || "Upload a PDF, JPEG, PNG, or HEIC.", variant: "destructive" });
@@ -297,7 +308,7 @@ export default function InwardBillAdd() {
               <span className="truncate text-muted-foreground">{file ? file.name : "Choose a file…"}</span>
               <input
                 type="file"
-                accept="application/pdf,image/jpeg,image/png,image/heic,image/heif"
+                accept="application/pdf,image/jpeg,image/png,image/heic,image/heif,image/webp"
                 className="hidden"
                 onChange={(e) => handleFile(e.target.files?.[0] || null)}
               />
