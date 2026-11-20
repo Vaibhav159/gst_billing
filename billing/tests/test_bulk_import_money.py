@@ -901,8 +901,8 @@ class RowFirmTest(BulkImportMoneyCase):
 
     def test_a_firm_whose_gstin_is_none_of_ours_isnt_booked_under_a_namesake(self):
         self.assertEqual(self._sent("LODHA JEWELLERS MUMBAI", "27AAACA1234A1Z5"), (None, [
-            "Invoice M-1: its firm's GSTIN 27AAACA1234A1Z5 (LODHA JEWELLERS MUMBAI) is none of ours. Add the firm, "
-            "then import it again."]))
+            ("Invoice M-1: its firm's GSTIN 27AAACA1234A1Z5 (LODHA JEWELLERS MUMBAI) is none of ours. Add the firm, "
+             "then import it again.")]))
 
     def test_a_firm_of_that_name_whose_gstin_was_corrected_since_is_it(self):
         self.assertEqual(self._sent("Lodha Jewellers", "08ABCDE1234A1Z9"), ("LODHA JEWELLERS", []))
