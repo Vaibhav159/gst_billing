@@ -8,22 +8,32 @@ into a service with thin view adapters.
 import json
 import logging
 import re
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
-from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 
-from billing.api.inward_bills_service import find_duplicate, gstin_conflict
+from billing.api.inward_bills_service import find_duplicate, fy_start, gstin_conflict
 from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD
 from billing.gstin import validate as gstin_valid
 from billing.models import Business, Customer, Invoice, LineItem
 from billing.period_lock import assert_period_unlocked
-from billing.services.line_items import build_line_items
-from billing.tax_rules import HEADS, bill_total, clean_gstin, gstin_problem, has_gstin, itc_refusal, place_from_heads
-from billing.utils import AIInvoiceProcessor
+from billing.services.line_items import build_line_items, given_unit, known_unit
+from billing.tax_rules import (
+    HEADS,
+    bill_total,
+    clean_gstin,
+    default_place_of_supply,
+    gstin_problem,
+    has_gstin,
+    itc_refusal,
+    place_code,
+    place_from_heads,
+)
+from billing.utils import AIInvoiceProcessor, bill_date
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +53,94 @@ def _printed_total(value):
     except (InvalidOperation, ValueError):
         return None
     return total if total.is_finite() and total > 0 else None
+
+
+def match_products(lines):
+    """Each line read as one of the product list's goods, as the list has it: its
+    name, its HSN when the bill's is blank or the list's in short (7113 of
+    711319), its unit when the bill shows none. AI import stored "Gold Ornament /
+    7113" where every other door stores "Gold Ornaments 22K / 711319", and the
+    product counts left its bills out (A-16). Case and spacing aside; a
+    different HSN stays as the bill has it. A unit the bill shows is spelt the
+    app's way first ("Grams" is gms); a placeholder ("-") is none (A-15)."""
+    from billing.models import Product
+
+    key = lambda name: " ".join(str(name or "").split()).casefold()  # noqa: E731
+    # The exact name first, then the first in name order case aside, as the line builder's units (_default_units):
+    # "Gold Ring" read took "GOLD RING"'s HSN and unit, whichever was loaded last (review of P2-G4, M-6).
+    listed = list(Product.objects.only("name", "hsn_code", "default_unit").order_by("name", "id"))
+    exact = {p.name: p for p in listed}
+    blind = {key(p.name): p for p in reversed(listed)}
+    for line in lines:
+        given = given_unit(line)
+        line["unit"] = (known_unit(given) or given) if given else ""
+        product = exact.get(line.get("product_name")) or blind.get(key(line.get("product_name")))
+        if product is None:
+            continue
+        line["product_name"] = product.name
+        hsn = str(line.get("hsn_code") or "").strip()
+        if product.hsn_code and product.hsn_code.startswith(hsn):
+            line["hsn_code"] = product.hsn_code
+        if not line.get("unit") and product.default_unit:
+            line["unit"] = product.default_unit
+    return lines
+
+
+def gstins_disagree(on_file, read):
+    """Whether a party's GSTIN on file and the GSTIN read are two registrations. A name match counts only when they
+    don't disagree: one trade name holds a registration in each State, and Mumbai's new SHREE JEWELLERS was given its
+    Jaipur namesake's bill 1 (P2-G3a's _same_party; review of P2-G4, M-1). A GSTIN read that isn't valid is a misread,
+    no GSTIN; the one on file counts as it stands, as Create's gstin_conflict reads it."""
+    a, b = clean_gstin(on_file), clean_gstin(read)
+    return bool(a and b and a != b and gstin_valid(b)[0])
+
+
+def firm_party(business):
+    """A firm's own party record, as the other firm's purchase of an inter-firm bill names it: by its GSTIN, else its
+    name; None when it has none."""
+    return ((business.gst_number and Customer.objects.filter(gst_number=business.gst_number).first())
+            or Customer.objects.filter(name__iexact=business.name).first())
+
+
+def bill_on_file(business_id, kind, read, buyer_id=None):
+    """The bill on file a read is, as {"id", "message"}, or None: said once read,
+    bill #53 was read and reviewed again before Create said "Already Exists"
+    (A-33). A sale by its firm, number and financial year, one indexed query; a
+    purchase by its supplier's own numbering (find_duplicate), the supplier found
+    by the GSTIN read, else its name: one not on file has no bill on file. A date
+    not read matches nothing, a number alone being next April's bill too.
+
+    An inter-firm sale (`buyer_id`, the buying firm) is on file only with that
+    firm's purchase beside it: Create books a missing one (ensure_inward_mirror),
+    and said on file once read, KIRAN's purchase of AARAV's bill 77 and its
+    credit were never booked (review of P2-G4, I-1)."""
+    number = str(read.get("invoice_number") or "").strip()
+    day = bill_date(read.get("invoice_date"))
+    if not (business_id and kind and number and day):
+        return None
+    if kind == INVOICE_TYPE_OUTWARD:
+        start = fy_start(day)
+        bill = (Invoice.objects.filter(business_id=business_id, type_of_invoice=INVOICE_TYPE_OUTWARD,
+                                       invoice_number=number,
+                                       invoice_date__range=(start, date(start.year + 1, 3, 31)))
+                .only("id", "invoice_number", "invoice_date").first())
+        seller = bill and buyer_id and Business.objects.filter(id=business_id).first()
+        if seller:
+            party = firm_party(seller)
+            bill = party and find_duplicate(buyer_id, number, party, day) and bill
+    else:
+        gstin = clean_gstin(read.get("customer_gst_number"))
+        name = " ".join(str(read.get("customer_name") or "").split())
+        supplier = gstin and Customer.objects.filter(gst_number__iexact=gstin).first()
+        if not supplier and name:
+            # By its name when the GSTINs don't disagree: a namesake on file with none is the supplier entered before
+            # its GSTIN was known, as Create takes it; another valid GSTIN is another supplier (review of P2-G4, M-1).
+            namesake = Customer.objects.filter(name__iexact=name).first()
+            supplier = namesake if namesake and not gstins_disagree(namesake.gst_number, gstin) else None
+        bill = supplier and find_duplicate(business_id, number, supplier, day)
+    if not bill:
+        return None
+    return {"id": bill.id, "message": f"Bill {bill.invoice_number} of {bill.invoice_date:%d-%m-%Y} is already on file."}
 
 
 def create_from_ai(request):
@@ -96,6 +194,14 @@ def create_from_ai(request):
         if type_of_invoice not in (INVOICE_TYPE_OUTWARD, INVOICE_TYPE_INWARD):
             return Response(
                 {"error": "type_of_invoice must be 'outward' or 'inward'"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # The bill's own date, as it prints it, never today's: September's paper
+        # bills typed in October landed in October's return (A-18).
+        inv_date = bill_date(invoice_data.get("invoice_date"))
+        if inv_date is None:
+            return Response(
+                {"error": "Its date is missing: type the bill's date on its card."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -299,9 +405,6 @@ def create_from_ai(request):
         # second DB row. Returns the existing invoice instead so
         # the frontend can still link to it.
         inv_number = invoice_data.get("invoice_number", "") or ""
-        inv_date = (
-            invoice_data.get("invoice_date") or timezone.localdate()
-        )
         # Inter-firm mirror helper — creates (or finds) the INWARD
         # entry for the buyer firm, copying lines from the primary
         # invoice. Used on both the fresh-create path AND the
@@ -315,15 +418,8 @@ def create_from_ai(request):
             if buyer_business is None:
                 logger.warning("inter_firm buyer business %s not found", inter_firm_buyer_id)
                 return None, False
-            supplier_cust = None
-            if business.gst_number:
-                supplier_cust = Customer.objects.filter(
-                    gst_number=business.gst_number
-                ).first()
-            if supplier_cust is None:
-                supplier_cust = Customer.objects.filter(
-                    name__iexact=business.name
-                ).first()
+            # The selling firm's party record, as the read finds it (bill_on_file).
+            supplier_cust = firm_party(business)
             if supplier_cust is None:
                 supplier_cust = Customer.objects.create(
                     name=business.name[:255],
@@ -432,6 +528,10 @@ def create_from_ai(request):
         # B-05): the bill as issued is what the returns must match. A purchase
         # keeps none (Invoice.save).
         place = place_from_heads(business, customer, *(_tax_total(invoice_data.get(f"{h}_total")) for h in HEADS))
+        # No heads read: the Place of Supply the bill prints, else where the
+        # goods were handed over (review of P2-G2, M5).
+        if not place and type_of_invoice == INVOICE_TYPE_OUTWARD:
+            place = place_code(invoice_data.get("place_of_supply")) or default_place_of_supply(business, customer)
         invoice = Invoice.objects.create(
             customer=customer,
             business=business,
@@ -701,7 +801,11 @@ def detect_firm(extracted_data):
         if other_gstin:
             existing = Customer.objects.filter(gst_number=other_gstin).first()
         if existing is None and other_name:
-            existing = Customer.objects.filter(businesses__id=matched_business["id"], name__iexact=other_name).first()
+            # By name only when the GSTINs don't disagree, as the bill on file is found (gstins_disagree): Mumbai's
+            # card was filled with its Jaipur namesake's address, PAN and mobile (review of P2-G4, M-1's twin).
+            namesake = Customer.objects.filter(businesses__id=matched_business["id"], name__iexact=other_name).first()
+            if namesake and not gstins_disagree(namesake.gst_number, other_gstin):
+                existing = namesake
         if existing:
             extracted_data["customer_name"] = existing.name
             if not extracted_data.get("customer_gst_number") and existing.gst_number:

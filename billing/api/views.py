@@ -50,7 +50,7 @@ from billing.csv_cells import spreadsheet_safe
 from billing.models import AuditLog, Business, Customer, FiledPeriod, Invoice, LineItem, Product
 from billing.period_lock import assert_period_unlocked
 from billing.services import gstr1
-from billing.services.ai_import import create_from_ai, detect_firm
+from billing.services.ai_import import bill_on_file, create_from_ai, detect_firm, match_products
 from billing.services.bulk_import import run_bulk_import
 from billing.services.line_items import build_line_items
 from billing.tax_rules import (
@@ -2760,7 +2760,7 @@ class AIInvoiceProcessingView(APIView):
             # Validate request
             if "image" not in request.FILES:
                 return Response(
-                    {"error": "No image file provided"},
+                    {"error": "No image file provided", "retry": False},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
@@ -2774,19 +2774,16 @@ class AIInvoiceProcessingView(APIView):
             # `application/octet-stream` because the browser couldn't
             # sniff them — we let those through and rely on PIL to
             # validate during normalization.
+            # WebP decodes as the others; a PDF is read as one (A-33).
             allowed_types = [
                 "image/jpeg", "image/jpg", "image/png",
-                "image/heic", "image/heif",
+                "image/heic", "image/heif", "image/webp", "application/pdf",
                 "application/octet-stream",  # fallback for .heic from some browsers
             ]
             if image_file.content_type not in allowed_types:
                 return Response(
-                    {
-                        "error": (
-                            f"Unsupported image type '{image_file.content_type}'. "
-                            "Upload a JPEG, PNG, or HEIC."
-                        )
-                    },
+                    {"error": "This kind of file can't be read. Upload a photo (JPEG, PNG, HEIC, WebP) or a PDF.",
+                     "retry": False},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
@@ -2795,7 +2792,7 @@ class AIInvoiceProcessingView(APIView):
             if image_file.size > 20 * 1024 * 1024:
                 return Response(
                     {
-                        "error": "File too large. Maximum size is 20MB."
+                        "error": "File too large. Maximum size is 20MB.", "retry": False,
                     },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
@@ -2812,11 +2809,24 @@ class AIInvoiceProcessingView(APIView):
             extracted_data = processor.process_invoice_image(
                 image_file, business_id=business_id
             )
+            # The read is paid for: what follows only adds to it, and a failure
+            # there is logged, the read kept, where it was lost to a 500 (review
+            # of P2-G4, S-11).
+            found = {"matched_business": None, "detected_type": None, "inter_firm_buyer": None}
+            already_on_file = None
+            try:
+                # Goods named, coded and measured as the product list has them (A-16).
+                match_products(extracted_data.get("line_items") or [])
 
-            # Which of our firms the bill is for, and its direction, the other
-            # party promoted into the customer_* fields the review binds: by a
-            # firm's name too, its GSTIN often misread (A-04).
-            found = detect_firm(extracted_data)
+                # Which of our firms the bill is for, and its direction, the other
+                # party promoted into the customer_* fields the review binds: by a
+                # firm's name too, its GSTIN often misread (A-04).
+                found = detect_firm(extracted_data)
+                firm, buyer = found["matched_business"], found["inter_firm_buyer"]
+                already_on_file = bill_on_file(firm and firm["id"], found["detected_type"], extracted_data,
+                                               buyer and buyer["id"])
+            except Exception:
+                logger.exception("AI invoice processing: matching a paid read failed; the read is kept")
             matched_business, detected_type = found["matched_business"], found["detected_type"]
             inter_firm_buyer = found["inter_firm_buyer"]
 
@@ -2844,19 +2854,22 @@ class AIInvoiceProcessingView(APIView):
                     # key pool.
                     "key_index": key_index,
                     "key_total": key_total,
+                    # Said once read, not after the review and Create (A-33).
+                    "already_on_file": already_on_file,
                     "message": "Invoice data extracted successfully",
                 }
             )
 
         except AIInvoiceProcessingError as e:
             logger.error(f"AI invoice processing error: {e}")
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            # Whether reading it again can help, for the page to say (review of P2-G4, S-5).
+            return Response({"error": str(e), "retry": e.retry}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             logger.error(
                 f"Unexpected error during AI invoice processing: {e}", exc_info=True
             )
             return Response(
-                {"error": "An unexpected error occurred while processing the invoice"},
+                {"error": "An unexpected error occurred while processing the invoice", "retry": False},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 

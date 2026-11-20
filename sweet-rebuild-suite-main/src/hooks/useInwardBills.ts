@@ -56,6 +56,7 @@ export interface ExtractLine {
   hsn_code: string;
   gst_tax_rate: number | null; // null when the model read none
   amount: number;
+  unit?: string; // as the app spells it, or the product's, "" when the bill shows none (A-15)
 }
 
 export interface ExtractResult {
@@ -65,6 +66,7 @@ export interface ExtractResult {
   line_items: ExtractLine[];
   tax_type: "igst" | "cgst_sgst";
   warnings: { gstin_mismatch: boolean; duplicate: boolean; extraction_failed: boolean };
+  reason?: string; // why a read failed, in plain words (A-29)
 }
 
 export interface InwardFilters {

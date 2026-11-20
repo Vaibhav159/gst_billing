@@ -57,6 +57,48 @@ class AICreateTests(TestCase):
         self.assertEqual(inv.total_amount, Decimal("10300"))
         self.assertEqual(data["line_items_created"], 1)
 
+    def test_a_bill_with_no_date_is_refused_not_dated_today(self):
+        # September's paper bills, typed in October, landed in October's return (A-18).
+        for missing in ("", None):
+            with self.subTest(missing):
+                payload = self._payload()
+                payload["invoice_data"]["invoice_date"] = missing
+                r = self.client.post(reverse("ai-invoice-create"), payload, format="json")
+                self.assertEqual((r.status_code, r.data["error"]),
+                                 (400, "Its date is missing: type the bill's date on its card."))
+        self.assertFalse(Invoice.objects.exists())
+
+    def test_a_date_as_the_bill_prints_it_is_read(self):
+        # "15/09/2026" was an internal error (A-18).
+        payload = self._payload()
+        payload["invoice_data"]["invoice_date"] = "15/09/2026"
+        data = self._post(**payload)
+        self.assertEqual(str(Invoice.objects.get(id=data["invoice_id"]).invoice_date), "2026-09-15")
+
+    def _sale_to(self, name, gstin="", state="", **read):
+        Customer.objects.create(name=name, gst_number=gstin, state_name=state)
+        payload = self._payload()
+        payload["invoice_data"].update(customer_name=name, customer_gst_number=gstin, **read)
+        inv = Invoice.objects.get(id=self._post(**payload)["invoice_id"])
+        li = inv.lineitem_set.get()
+        return inv.place_of_supply, "IGST" if li.igst else "CGST+SGST"
+
+    def test_a_counter_sale_to_a_walk_in_from_another_state_is_local(self):
+        # No heads read: goods handed over at the counter are supplied in the shop's State, whatever the buyer's
+        # address says (IGST Act s.10(1)(a); review of P2-G2, M5).
+        self.assertEqual(self._sale_to("RAMESH (SURAT)", state="GUJARAT"), ("08", "CGST+SGST"))
+
+    def test_the_place_of_supply_the_bill_prints_is_taken_when_no_heads_were_read(self):
+        self.assertEqual(self._sale_to("RAMESH (SURAT)", state="GUJARAT", place_of_supply="24"), ("24", "IGST"))
+
+    def test_a_registered_buyer_from_another_state_is_sent_the_goods(self):
+        self.assertEqual(self._sale_to("PUNE TRADERS", gstin="27ABCDE1234A1Z5"), ("27", "IGST"))
+
+    def test_the_heads_read_come_first(self):
+        place = self._sale_to("PUNE TRADERS", gstin="27ABCDE1234A1Z5", place_of_supply="27", cgst_total=150,
+                              sgst_total=150)
+        self.assertEqual(place, ("08", "CGST+SGST"))
+
     def test_rate_from_the_model_goes_through_the_allowlist(self):
         """The model returns 3 as often as 0.03; unnormalised that billed 300%."""
         data = self._post(invoice_data={**self._payload()["invoice_data"], "invoice_number": "AI-2",

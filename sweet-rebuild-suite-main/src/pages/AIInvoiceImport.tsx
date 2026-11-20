@@ -40,6 +40,8 @@ type Extracted = {
   seller_name: string;
   invoice_number: string;
   invoice_date: string; // YYYY-MM-DD
+  invoice_date_as_read?: string; // the text, when it wasn't a date (A-18)
+  place_of_supply?: string;      // the 2-digit State the bill prints as its place of supply
   customer_name: string;       // backend promotes the "other" party here
   customer_address: string;
   customer_gst_number: string; // backend promotes the "other" party here
@@ -69,6 +71,8 @@ type FileEntry = {
   matchedBusiness: MatchedBusiness;
   businessOverrideId: string;
   errorMsg: string;
+  // The server's "Bill 53 of 11-09-2026 is already on file.", once read (A-33).
+  onFile: string;
   createdInvoiceId: number | null;
   expanded: boolean;
   // For Gemini multi-key rotation: which key (#1/2/3…) processed this
@@ -92,13 +96,29 @@ function billFirm(entry: FileEntry): string {
 // then re-encodes to JPEG before Gemini sees it. Browsers vary in MIME
 // reporting on .heic (Chrome: image/heic, Safari: blank) — we whitelist
 // by extension if the MIME comes through empty.
+// WebP and PDFs too: a supplier's PDF and a WebP photo were refused (A-33).
 const ACCEPTED_MIME = new Set([
   "image/jpeg", "image/jpg", "image/png",
-  "image/heic", "image/heif",
+  "image/heic", "image/heif", "image/webp", "application/pdf",
 ]);
-const ACCEPTED_EXT = /\.(jpe?g|png|heic|heif)$/i;
-const ACCEPT_ATTR = ".jpg,.jpeg,.png,.heic,.heif,image/jpeg,image/png,image/heic,image/heif";
+const ACCEPTED_EXT = /\.(jpe?g|png|heic|heif|webp|pdf)$/i;
+const ACCEPT_ATTR = ".jpg,.jpeg,.png,.heic,.heif,.webp,.pdf,image/jpeg,image/png,image/heic,image/heif,image/webp,application/pdf";
 const MAX_FILE_BYTES = 20 * 1024 * 1024; // 20MB
+
+const isPdf = (f: File) => f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+// One file is one file: dropped twice, a photo was read twice (A-35).
+const sameFile = (a: File, b: File) => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+
+/** What a failed read says: a viewer read "Request failed with status code 403" (A-20). The server in front giving up
+ * at 95 s (nginx's 502 or 504) is the reader not answering in time, as the page's own 120 s is (review of P2-G4, S-7). */
+function readError(e: unknown): string {
+  const err = e as { response?: { status?: number; data?: { error?: string } }; code?: string };
+  if (err?.response?.status === 403) return "You can view bills but not import them.";
+  if (err?.response?.data?.error) return err.response.data.error;
+  if (err?.code === "ECONNABORTED" || err?.response?.status === 502 || err?.response?.status === 504)
+    return "The bill reader didn't answer in time. Try again in a minute.";
+  return "The bill couldn't be read. Try again, or fill it in by hand.";
+}
 
 function isAcceptableFile(f: File): boolean {
   if (ACCEPTED_MIME.has(f.type)) return true;
@@ -113,6 +133,8 @@ export default function AIInvoiceImport() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [files, setFiles] = useState<FileEntry[]>([]);
+  const filesRef = useRef(files);
+  filesRef.current = files;
   // One customer list for every card's review and tax-warning tag, read when the first bill is ready to review: an
   // empty visit reads nothing, and a buyer added meanwhile is in it. The server refuses a sale to a buyer who isn't a
   // customer yet, and the owner adds them in another tab or window, so the list is read again when the page is looked
@@ -170,6 +192,10 @@ export default function AIInvoiceImport() {
     const accepted: FileEntry[] = [];
     const rejected: string[] = [];
     for (const f of arr) {
+      if (filesRef.current.some((e) => sameFile(e.file, f)) || accepted.some((e) => sameFile(e.file, f))) {
+        rejected.push(`${f.name}: already in the list`);
+        continue;
+      }
       if (!isAcceptableFile(f)) {
         rejected.push(`${f.name}: unsupported type`);
         continue;
@@ -191,6 +217,7 @@ export default function AIInvoiceImport() {
         matchedBusiness: null,
         businessOverrideId: "",
         errorMsg: "",
+        onFile: "",
         createdInvoiceId: null,
         expanded: false,
         keyIndex: null,
@@ -241,6 +268,7 @@ export default function AIInvoiceImport() {
         inter_firm_buyer_business?: { id: number; name: string; gst_number: string } | null;
         key_index: number | null;
         key_total: number | null;
+        already_on_file?: { id: number; message: string } | null;
       }>("ai/invoice/process/", fd, { timeout: 120_000 });
       updateFile(entry.id, {
         status: "ready",
@@ -258,11 +286,14 @@ export default function AIInvoiceImport() {
           ? { id: res.data.inter_firm_buyer_business.id, name: res.data.inter_firm_buyer_business.name }
           : null,
         expanded: true,
+        // Said once read, linked, not after the review and Create (A-33).
+        ...(res.data.already_on_file ? {
+          status: "duplicate" as const, createdInvoiceId: res.data.already_on_file.id,
+          onFile: res.data.already_on_file.message, expanded: false,
+        } : {}),
       });
     } catch (e: unknown) {
-      const err = e as { response?: { data?: { error?: string } }; message?: string };
-      const msg = err?.response?.data?.error || err?.message || "AI extraction failed.";
-      updateFile(entry.id, { status: "error", errorMsg: msg });
+      updateFile(entry.id, { status: "error", errorMsg: readError(e) });
     }
   }, [updateFile]);
 
@@ -322,6 +353,11 @@ export default function AIInvoiceImport() {
     }
     if (linesWithoutRate(entry.extracted.line_items)) {
       updateFile(entry.id, { errorMsg: "Pick a GST rate for every line before creating." });
+      return false;
+    }
+    // Its own date, never today's (A-18).
+    if (!entry.extracted.invoice_date) {
+      updateFile(entry.id, { errorMsg: "Type the bill's date." });
       return false;
     }
     for (let confirmFirm = false; ; confirmFirm = true) {
@@ -523,7 +559,7 @@ export default function AIInvoiceImport() {
               <p className="text-[14px] font-semibold text-foreground">
                 {hasFiles ? "Drop more or click to add" : "Drop invoice images here"}
               </p>
-              <p className="text-[11px] text-muted-foreground">JPEG, PNG, HEIC · max 20MB each · multi-select supported</p>
+              <p className="text-[11px] text-muted-foreground">JPEG, PNG, HEIC, WebP, PDF · max 20MB each · multi-select supported</p>
             </div>
             <input
               ref={fileInputRef}
@@ -531,7 +567,8 @@ export default function AIInvoiceImport() {
               accept={ACCEPT_ATTR}
               multiple
               className="hidden"
-              onChange={(e) => e.target.files && addFiles(e.target.files)}
+              // Cleared after each pick, or a file removed and picked again sends no change (A-35).
+              onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }}
             />
           </div>
 
@@ -678,12 +715,18 @@ function FileCard({ entry, businesses, customers, onRemove, onProcess, onCreate,
     >
       {/* Card header — always visible */}
       <div className="p-3 flex items-center gap-3">
-        <img
-          src={entry.previewUrl}
-          alt=""
-          className="w-12 h-12 rounded-lg object-cover shrink-0 bg-secondary/40"
-          onError={(e) => { (e.target as HTMLImageElement).style.visibility = "hidden"; }}
-        />
+        {isPdf(entry.file) ? (
+          <div aria-label="A PDF" className="w-12 h-12 rounded-lg shrink-0 bg-secondary/40 flex items-center justify-center">
+            <FileText className="w-5 h-5 text-muted-foreground" />
+          </div>
+        ) : (
+          <img
+            src={entry.previewUrl}
+            alt=""
+            className="w-12 h-12 rounded-lg object-cover shrink-0 bg-secondary/40"
+            onError={(e) => { (e.target as HTMLImageElement).style.visibility = "hidden"; }}
+          />
+        )}
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5">
             <p className="text-[13px] font-semibold text-foreground truncate">{entry.file.name}</p>
@@ -755,7 +798,7 @@ function FileCard({ entry, businesses, customers, onRemove, onProcess, onCreate,
             View →
           </Link>
         )}
-        {entry.status !== "processing" && entry.status !== "created" && entry.status !== "duplicate" && (
+        {entry.status !== "processing" && entry.status !== "created" && (
           <button
             onClick={onRemove}
             className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors"
@@ -770,6 +813,9 @@ function FileCard({ entry, businesses, customers, onRemove, onProcess, onCreate,
         <div className="px-3 pb-3 text-[11px] text-destructive bg-destructive/5 -mt-1">
           {entry.errorMsg}
         </div>
+      )}
+      {entry.status === "duplicate" && entry.onFile && (
+        <div className="px-3 pb-3 text-[11px] text-chart-3 -mt-1">{entry.onFile}</div>
       )}
 
       {/* Inline review form — appears when expanded */}
@@ -892,8 +938,14 @@ function ReviewForm({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Field label="Invoice Number" value={ex.invoice_number}
           onChange={(v) => onUpdateExtracted({ ...ex, invoice_number: v })} />
-        <Field label="Invoice Date" type="date" value={ex.invoice_date}
-          onChange={(v) => onUpdateExtracted({ ...ex, invoice_date: v })} />
+        <div>
+          <Field label="Invoice Date" type="date" value={ex.invoice_date}
+            onChange={(v) => onUpdateExtracted({ ...ex, invoice_date: v })} />
+          {/* What the reader saw, when it wasn't a date the box can hold (A-18). */}
+          {!ex.invoice_date && ex.invoice_date_as_read && (
+            <p className="mt-1 text-[10px] text-muted-foreground">Read as: {ex.invoice_date_as_read}</p>
+          )}
+        </div>
       </div>
 
       {/* Customer (supplier for purchase) */}
