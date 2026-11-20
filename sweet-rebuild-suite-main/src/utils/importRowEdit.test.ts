@@ -14,7 +14,7 @@ function line(taxable: number, interstate = false, gstRate = 3) {
   return {
     qty: 1,
     rate: taxable,
-    gstRate,
+    gstRate: gstRate as number | null,
     amount: +(taxable + tax).toFixed(2),
     cgst: interstate ? 0 : half,
     sgst: interstate ? 0 : +(tax - half).toFixed(2),
@@ -125,9 +125,9 @@ describe("A7 — `amount` stays tax-inclusive and totals stay consistent", () =>
 
 describe("A7 follow-up — the row shapes the first fix missed", () => {
   it("keeps the file's tax when the sheet could not resolve a rate", () => {
-    // No GST Rate column and a commodity not in the master: gstRate is 0 but
+    // No GST Rate column and a commodity not in the master: gstRate is none (null, as the parser sends it) but
     // the file still said CGST 150 / SGST 150. An unchanged save used to zero it.
-    const before = invoice([{ ...line(10000), gstRate: 0 }]);
+    const before = invoice([{ ...line(10000), gstRate: null }]);
     const after = applyRowEdit(before, [{ qty: 1, rate: 10000 }]);
     expect(after.total).toBe(10300);
     expect(after.items[0]).toEqual(before.items[0]); // unchanged, the line as the sheet has it (A-38)
@@ -141,6 +141,15 @@ describe("A7 follow-up — the row shapes the first fix missed", () => {
     const after = applyRowEdit(before, [{ qty: 0, rate: 0 }]);
     expect(after.subtotal).toBe(10000);
     expect(after.total).toBe(10300);
+  });
+
+  it("an edit keeps a rate no one gave unknown: never 0% (full review of PR 2, R3-C1)", () => {
+    // No GST Rate column, a commodity not in the product list, and no heads: the parser sends the line with no rate,
+    // which the server refuses. Made 0 by an edit of its weight, it was booked at 0% GST.
+    const none = { qty: 10, rate: 6000, gstRate: null, taxable: 60000, amount: 60000, cgst: 0, sgst: 0, igst: 0 };
+    const after = applyRowEdit(invoice([none]), [{ qty: 10.5, rate: 6000 }]);
+    expect(after.items[0]).toMatchObject({ gstRate: null, taxable: 63000, amount: 63000, cgst: 0, sgst: 0, igst: 0 });
+    expect(recomputeLine({ ...none, rate: 6100 }, true).gstRate).toBeNull();
   });
 
   it("a genuinely zero-tax line stays zero", () => {

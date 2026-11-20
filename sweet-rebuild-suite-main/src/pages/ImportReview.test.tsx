@@ -46,7 +46,7 @@ const onFile = (invoiceNumber: string, invoice_date: string, name: string, gst_n
   ({ invoiceNumber, businessId: "1", invoice_date, type, customerName: name,
      party: { name, address: "", gst_number, state_name: "" } });
 
-function review(...parsedInvoices: ReturnType<typeof bill>[]) {
+function review(...parsedInvoices: object[]) {
   render(<MemoryRouter initialEntries={[{ pathname: "/billing/import/review", state: { parsedInvoices } }]}>
     <ImportReview />
   </MemoryRouter>);
@@ -251,6 +251,45 @@ describe("the duplicate check's party (review of P2-G3b, I-1)", () => {
     review(bill("9", "2026-04-01", "SHREE JEWELLERS", { type: "INWARD" }));
     expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
     expect(screen.queryByText("Duplicate")).not.toBeInTheDocument();
+  });
+});
+
+describe("a line no one gave a GST rate (full review of PR 2, R3-C1)", () => {
+  // No GST Rate column (the Smart Template has none) and a commodity not in the product list: the parser sends the line
+  // with no rate, and the server refuses it. An edit of its weight made it 0%, and it was booked at 0% GST, no HSN.
+  const noRate = () => ({ ...bill("41", "2026-05-10"),
+    items: [{ productName: "Gold Ornament", hsn: "", gstRate: null as number | null, qty: 10, rate: 6000, unit: "",
+              taxable: 60000, amount: 60000, cgst: 0, sgst: 0, igst: 0 }],
+    subtotal: 60000, totalCGST: 0, totalSGST: 0, totalIGST: 0, total: 60000, totalFromSheet: false });
+
+  it("is a row to fix, unticked, saying why", async () => {
+    review(noRate(), bill("42", "2026-05-10"));
+    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    const row = rowOf("41");
+    expect(within(row).getByText("No GST rate")).toBeInTheDocument();
+    expect(within(row).getByRole("checkbox")).not.toBeChecked();
+    expect(within(row).getByRole("checkbox")).toBeDisabled();
+    expect(within(row).getByTitle(/Gold Ornament has no GST rate/)).toBeInTheDocument();
+  });
+
+  it("stays so after an edit of its weight, and the post never carries it at 0%", async () => {
+    review(noRate(), bill("42", "2026-05-10"));
+    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    const row = rowOf("41");
+    fireEvent.click(within(row).getByRole("button"));
+    fireEvent.change(within(row).getByLabelText("Line 1 quantity"), { target: { value: "10.5" } });
+    fireEvent.click(within(row).getAllByRole("button")[0]);
+    expect(within(row).getByText("?")).toBeInTheDocument();
+    expect(within(row).getByText("No GST rate")).toBeInTheDocument();
+    expect(within(row).getByRole("checkbox")).not.toBeChecked();
+    apiPost.mockClear();
+    apiPost.mockResolvedValueOnce({ data: { created: 1, skipped: 0, errors: [], error_count: 0, already_on_file: [],
+      already_on_file_count: 0, created_bills: [{ row: 0 }] } });
+    fireEvent.click(screen.getByRole("button", { name: "Import 1 Invoices" }));
+    await vi.waitFor(() => expect(apiPost).toHaveBeenCalled());
+    const sent = apiPost.mock.calls.at(-1)![1].invoices;
+    expect(sent.map((inv: { invoiceNumber: string }) => inv.invoiceNumber)).toEqual(["42"]);
+    expect(sent.flatMap((inv: { items: { gstRate: number | null }[] }) => inv.items.map((i) => i.gstRate))).not.toContain(0);
   });
 });
 

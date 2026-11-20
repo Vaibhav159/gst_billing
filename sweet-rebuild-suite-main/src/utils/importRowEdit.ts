@@ -21,7 +21,8 @@ export { lineTaxable };
 export interface EditableLine {
   qty: number;
   rate: number;
-  gstRate: number;
+  /** Percent; null when neither the sheet nor the product list gives one, which an edit keeps (full review of PR 2, R3-C1). */
+  gstRate: number | null;
   amount: number; // tax-inclusive
   cgst: number;
   sgst: number;
@@ -55,12 +56,13 @@ export function recomputeLine(line: EditableLine, interstate: boolean): Editable
   const taxable = fromQty > 0 ? fromQty : existingTaxable;
 
   // A rate the sheet could not resolve is still implied by its own heads.
-  // Defaulting it to 0 (or to 3, as before) rewrote money on an unchanged save.
-  let gstRate = line.gstRate || 0;
+  // Defaulting it to 0 (or to 3, as before) rewrote money on an unchanged save. With none, it stays none: made 0, an
+  // edited line the server refused for want of a rate was booked at 0% GST (full review of PR 2, R3-C1).
+  let gstRate = line.gstRate;
   if (!gstRate && existingTaxable > 0 && existingTax > 0) {
     gstRate = round2((existingTax / existingTaxable) * 100);
   }
-  const tax = round2((taxable * gstRate) / 100);
+  const tax = round2((taxable * (gstRate || 0)) / 100);
 
   const { cgst, sgst } = interstate ? { cgst: 0, sgst: 0 } : halveTax(tax);
   const igst = interstate ? tax : 0;
