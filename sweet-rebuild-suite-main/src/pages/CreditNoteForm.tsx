@@ -1,4 +1,341 @@
-// Placeholder: built in the features lane (notes/features/briefs/web-pages.md).
+/**
+ * A credit note against a sale (board 4): goods that came back after the bill. Each of the bill's lines takes what
+ * came back of it (0 to start, at most what was billed less earlier notes); its value and tax are the bill line's,
+ * pro rata, to the paisa (utils/lineShare, the server's line_share), and the note's total is rounded to the rupee
+ * as the bill's was. Review & save opens the bill form's review look; the server's refusals show as they come.
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeft, Loader2, Save, Undo2, X } from "lucide-react";
+import Breadcrumbs from "@/components/Breadcrumbs";
+import { monthName } from "@/components/documents/documentWords";
+import { creditNotesApi, useLoaded } from "@/hooks/useDocuments";
+import { useDialogFocus } from "@/hooks/useDialogFocus";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { usePermission } from "@/hooks/usePermission";
+import { useToast } from "@/hooks/use-toast";
+import api from "@/utils/api";
+import { formatApiError } from "@/utils/apiError";
+import { rateToPercent } from "@/utils/gstRate";
+import { hasGstin } from "@/utils/gstin";
+import { lineShare, type Share } from "@/utils/lineShare";
+import { todayLocal } from "@/utils/localDate";
+import { formatDate } from "@/utils/mockData";
+import { formatMoney, formatRate, formatRoundOff, roundedBill, roundOffLabel } from "@/utils/money";
+import { cn } from "@/utils/utils";
+import type { DjangoInvoice, DjangoLineItem } from "@/types/api";
+
+const NUMBER_LIMIT = 16; // Rule 53(1A)
+const thou = (n: string | number | undefined) => Math.round((Number(n) || 0) * 1000);
+
+/** What came back of a line, read: its share, or the problem with what was typed. */
+function readBack(text: string, left: number, unit: string): { share?: number; problem: string } {
+  const value = text.trim();
+  if (value === "" || /^0*\.?0*$/.test(value)) return { problem: "" };
+  if (!/^\d*(\.\d{0,3})?$/.test(value)) return { problem: "A number, to 3 decimals at most." };
+  if (thou(value) > left) return { problem: `At most ${(left / 1000).toFixed(3)} ${unit} can come back.` };
+  return { share: thou(value), problem: "" };
+}
+
 export default function CreditNoteForm() {
-  return null;
+  const { id = "" } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const { canCreate } = usePermission();
+  const { toast } = useToast();
+  const bill = useLoaded(async () => (await api.get<DjangoInvoice>(`invoices/${id}/`)).data, [id]);
+  const earlier = useLoaded(() => creditNotesApi.list({ invoice: id, page_size: 500 }), [id]);
+  const inv = bill.data;
+
+  const [date, setDate] = useState(todayLocal());
+  const [number, setNumber] = useState("");
+  const typed = useRef(false);
+  const [back, setBack] = useState<Record<number, string>>({});
+  const [reviewing, setReviewing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const reviewRef = useRef<HTMLDivElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  useDialogFocus(reviewing, reviewRef, confirmRef);
+  useEscapeKey(reviewing && !saving, () => setReviewing(false));
+
+  // The firm's next number for the note's date, asked again when the date moves; a typed one stands.
+  const business = inv ? String(typeof inv.business === "object" ? inv.business.id : inv.business) : "";
+  useEffect(() => {
+    if (!business || !date || typed.current) return;
+    let live = true;
+    creditNotesApi.nextNumber(business, date).then((n) => live && !typed.current && setNumber(n)).catch(() => {});
+    return () => { live = false; };
+  }, [business, date]);
+
+  // What earlier notes took of each line, in thousandths.
+  const taken = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const note of earlier.data?.results ?? []) {
+      for (const line of note.lines ?? []) {
+        if (line.source_line_id != null) map.set(line.source_line_id, (map.get(line.source_line_id) ?? 0) + thou(line.quantity));
+      }
+    }
+    return map;
+  }, [earlier.data]);
+
+  const lines = inv?.line_items ?? [];
+  const rows = lines.map((line) => {
+    const before = taken.get(line.id) ?? 0;
+    const left = Math.max(0, thou(line.quantity) - before);
+    const read = readBack(back[line.id] ?? "0", left, line.unit || "");
+    const share: Share | null = read.share ? lineShare({ ...line, unit: line.unit || "" }, read.share / 1000) : null;
+    return { line, before, left, problem: read.problem, share, quantity: read.share ? (read.share / 1000).toFixed(3) : "" };
+  });
+  const chosen = rows.filter((r) => r.share);
+  const sum = (pick: (s: Share) => number) => chosen.reduce((n, r) => n + thou(pick(r.share!)), 0) / 1000;
+  const taxable = sum((s) => s.taxable), cgst = sum((s) => s.cgst), sgst = sum((s) => s.sgst), igst = sum((s) => s.igst);
+  const { roundOff, total } = roundedBill(chosen.map((r) => r.share!.amount));
+  const igstBill = lines.some((l) => Number(l.igst) > 0);
+  const tax = (thou(cgst) + thou(sgst) + thou(igst)) / 1000;
+  const problems = rows.some((r) => r.problem);
+  const numberProblem = number.trim().length > NUMBER_LIMIT ? `At most ${NUMBER_LIMIT} characters (Rule 53(1A)).` : "";
+  const ready = chosen.length > 0 && !problems && !numberProblem && !!date;
+
+  if (!inv) {
+    return (
+      <div className={cn("animate-fade-in", isMobile ? "p-4" : "p-6 lg:p-8")}>
+        {bill.loading ? (
+          <div className="flex items-center gap-3 text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin text-primary" /><span className="text-[13px]">Loading the bill…</span></div>
+        ) : (
+          <div className="elevated-card rounded-2xl p-8 text-center space-y-3">
+            <p className="text-[15px] font-semibold text-foreground">Bill not found</p>
+            <p className="text-[12px] text-muted-foreground">{formatApiError(bill.error, "It may have been deleted.")}</p>
+            <Link to="/billing/invoice/list" className="premium-btn-outline text-[13px] inline-flex">All invoices</Link>
+          </div>
+        )}
+      </div>
+    );
+  }
+  const sale = (inv.type_of_invoice || "").toLowerCase() === "outward";
+  const party = inv.party_name || inv.customer_name || "";
+  const gstin = inv.party_gstin || "";
+  const billUrl = `/billing/invoice/${inv.id}`;
+  if (!sale || !canCreate) {
+    return (
+      <div className={cn("animate-fade-in", isMobile ? "p-4" : "p-6 lg:p-8")}>
+        <div className="elevated-card rounded-2xl p-8 text-center space-y-3">
+          <p className="text-[15px] font-semibold text-foreground">{sale ? "Only editors and admins make credit notes" : "A credit note is made against a sale"}</p>
+          <Link to={billUrl} className="premium-btn-outline text-[13px] inline-flex"><ArrowLeft className="w-4 h-4" /> Back to bill {inv.invoice_number}</Link>
+        </div>
+      </div>
+    );
+  }
+
+  const save = async () => {
+    if (saving) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      const note = await creditNotesApi.create({
+        invoice: inv.id, note_date: date, ...(typed.current && number.trim() ? { note_number: number.trim() } : {}),
+        lines: chosen.map((r) => ({ source_line_id: r.line.id, quantity: r.quantity })),
+      });
+      toast({ title: "Credit note saved", description: `${note.note_number} against bill ${inv.invoice_number}` });
+      navigate(`/billing/credit-note/${note.id}`);
+    } catch (e) {
+      const message = formatApiError(e, "Could not save the credit note.");
+      setSaveError(message);
+      toast({ title: "Credit note not saved", description: message, variant: "destructive" });
+      setSaving(false);
+    }
+  };
+
+  const month = monthName(date);
+  const returns = hasGstin(gstin)
+    ? `GSTR-1 for ${month}, as a credit note to a registered buyer (CDNR).`
+    : `GSTR-1 for ${month}, against the sales to unregistered buyers (B2C).`;
+  const heads = (s: Pick<Share, "cgst" | "sgst" | "igst">) => (igstBill ? formatMoney(s.igst) : `${formatMoney(s.cgst)} + ${formatMoney(s.sgst)}`);
+  const lineName = (line: DjangoLineItem) => line.product_name || line.item_name || "Item";
+  const backInput = (r: (typeof rows)[number], className?: string) => (
+    <span className="block">
+      <input type="text" inputMode="decimal" value={back[r.line.id] ?? "0"} aria-label={`Came back, ${lineName(r.line)}`}
+        aria-invalid={!!r.problem} onFocus={(e) => e.target.select()}
+        onChange={(e) => setBack((b) => ({ ...b, [r.line.id]: e.target.value }))}
+        className={cn("premium-input h-9 text-right tabular-nums", r.problem && "border-destructive", className)} />
+      {r.problem && <span role="alert" className="block text-[11px] text-destructive mt-0.5 text-right">{r.problem}</span>}
+    </span>
+  );
+  const billed = (r: (typeof rows)[number]) => (
+    <>
+      {(thou(r.line.quantity) / 1000).toFixed(3)} {r.line.unit}
+      {r.before > 0 && <span className="block text-[11px] text-muted-foreground">{(r.before / 1000).toFixed(3)} on earlier notes</span>}
+    </>
+  );
+
+  const fields = (
+    <div className={cn("grid gap-4", isMobile ? "grid-cols-1" : "grid-cols-2")}>
+      <label className="space-y-1.5 text-[12px] font-semibold text-muted-foreground">
+        Credit note no.
+        <input type="text" value={number} maxLength={NUMBER_LIMIT} aria-invalid={!!numberProblem}
+          onChange={(e) => { typed.current = true; setNumber(e.target.value); }}
+          className="premium-input font-mono text-foreground" placeholder="The next number" />
+        {numberProblem && <span role="alert" className="block text-[11px] text-destructive font-normal">{numberProblem}</span>}
+      </label>
+      <label className="space-y-1.5 text-[12px] font-semibold text-muted-foreground">
+        Date
+        <input type="date" value={date} min={inv.invoice_date} onChange={(e) => setDate(e.target.value)} className="premium-input text-foreground" />
+      </label>
+      <div className="space-y-1.5 text-[12px] font-semibold text-muted-foreground">
+        Party
+        <p className="h-10 flex items-center px-4 rounded-xl bg-secondary/30 text-[13px] font-medium text-foreground truncate">{[party, gstin].filter(Boolean).join(" · ")}</p>
+      </div>
+      <div className="space-y-1.5 text-[12px] font-semibold text-muted-foreground">
+        Reason
+        <p className="h-10 flex items-center px-4 rounded-xl bg-secondary/30 text-[13px] font-medium text-foreground">Goods returned</p>
+      </div>
+    </div>
+  );
+
+  const lineList = isMobile ? (
+    <div className="divide-y divide-border/30">
+      {rows.map((r) => (
+        <div key={r.line.id} className="py-3 space-y-2">
+          <div>
+            <p className="text-[13px] font-semibold text-foreground">{lineName(r.line)}</p>
+            <p className="text-[11px] text-muted-foreground">HSN {r.line.hsn_code} · {formatRate(Number(r.line.rate))} / {r.line.unit} · billed {billed(r)}</p>
+          </div>
+          <div className="flex items-center gap-3 text-[12px] text-muted-foreground">
+            <span className="shrink-0">Came back</span>{backInput(r, "w-28")}
+            <span className="ml-auto text-foreground font-semibold tabular-nums">{r.share ? formatMoney(r.share.amount) : "—"}</span>
+          </div>
+        </div>
+      ))}
+    </div>
+  ) : (
+    <table className="table-premium">
+      <thead><tr>
+        <th>Piece on the bill</th><th className="text-right">Billed</th><th className="text-right w-36">Came back</th>
+        <th className="text-right">Taxable</th><th className="text-right">{igstBill ? "IGST" : "CGST + SGST"}</th><th className="text-right">Amount</th>
+      </tr></thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.line.id}>
+            <td>
+              <span className="block text-foreground font-medium">{lineName(r.line)}</span>
+              <span className="block text-[11px] text-muted-foreground">HSN {r.line.hsn_code} · {formatRate(Number(r.line.rate))} / {r.line.unit} · {rateToPercent(r.line.gst_tax_rate)}%</span>
+            </td>
+            <td className="text-right tabular-nums whitespace-nowrap">{billed(r)}</td>
+            <td className="text-right">{backInput(r)}</td>
+            <td className="text-right tabular-nums whitespace-nowrap">{r.share ? formatMoney(r.share.taxable) : "—"}</td>
+            <td className="text-right tabular-nums whitespace-nowrap text-muted-foreground">{r.share ? heads(r.share) : "—"}</td>
+            <td className="text-right tabular-nums whitespace-nowrap font-semibold text-foreground">{r.share ? formatMoney(r.share.amount) : "—"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+
+  const totals = (
+    <div className="space-y-2 text-[13px] tabular-nums">
+      <div className="flex justify-between"><span className="text-muted-foreground">Taxable value</span><span>{formatMoney(taxable)}</span></div>
+      {igstBill ? (
+        <div className="flex justify-between"><span className="text-muted-foreground">IGST</span><span>{formatMoney(igst)}</span></div>
+      ) : (
+        <>
+          <div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{formatMoney(cgst)}</span></div>
+          <div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{formatMoney(sgst)}</span></div>
+        </>
+      )}
+      {roundOff !== 0 && <div className="flex justify-between"><span className="text-muted-foreground">{roundOffLabel(roundOff)}</span><span>{formatRoundOff(roundOff)}</span></div>}
+      <div className="flex justify-between items-baseline pt-2 border-t border-border/40">
+        <span className="font-semibold">Credited</span>
+        <span className="text-xl font-display font-bold text-primary">{formatMoney(total)}</span>
+      </div>
+    </div>
+  );
+
+  const summary = (
+    <div className="space-y-4">
+      <div className="elevated-card rounded-2xl p-5 space-y-3">
+        <h2 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">Credit</h2>
+        {totals}
+      </div>
+      <div className="elevated-card rounded-2xl p-5 space-y-2">
+        <h2 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">In the returns</h2>
+        <p className="text-[13px] text-foreground leading-relaxed">
+          {returns} {month.split(" ")[0]}'s output tax goes down by {formatMoney(tax)}; the CA's Excel lists it on a Credit Notes sheet.
+        </p>
+      </div>
+      <div className="flex gap-2">
+        <Link to={billUrl} className="premium-btn-ghost flex-1 text-[13px]">Cancel</Link>
+        <button type="button" onClick={() => { setSaveError(""); setReviewing(true); }} disabled={!ready}
+          className="premium-btn-primary flex-1 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed">Review &amp; save</button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className={cn("space-y-6 animate-fade-in", isMobile ? "p-4 pb-28" : "p-6 lg:p-8")}>
+      {!isMobile && <Breadcrumbs items={[{ label: "Invoices", href: "/billing/invoice/list" }, { label: inv.invoice_number, href: billUrl }, { label: "Credit note" }]} />}
+      <div className="flex items-center gap-3">
+        <div className={cn("rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0", isMobile ? "w-11 h-11" : "w-14 h-14")}>
+          <Undo2 className={cn("text-primary", isMobile ? "w-5 h-5" : "w-6 h-6")} />
+        </div>
+        <div>
+          <h1 className={cn("font-display font-bold text-foreground tracking-tight", isMobile ? "text-xl" : "text-3xl")}>Credit note against bill {inv.invoice_number}</h1>
+          <p className="text-[13px] text-muted-foreground mt-0.5">For goods that came back. Value and tax follow the bill's lines: same rate, same tax heads.</p>
+        </div>
+      </div>
+      <div className={cn("grid gap-6", isMobile ? "grid-cols-1" : "grid-cols-1 lg:grid-cols-3")}>
+        <div className={cn("space-y-5", !isMobile && "lg:col-span-2")}>
+          <div className="elevated-card rounded-2xl p-5">{fields}</div>
+          <div className={cn("elevated-card rounded-2xl overflow-x-auto", isMobile && "px-4")}>{lineList}</div>
+        </div>
+        {summary}
+      </div>
+
+      {reviewing && createPortal(
+        <div role="dialog" aria-modal="true" aria-label="Review credit note before saving"
+          className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4"
+          onClick={() => !saving && setReviewing(false)}>
+          <div ref={reviewRef} onClick={(e) => e.stopPropagation()}
+            className="bg-card border border-border/60 w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl shadow-xl">
+            <div className="px-5 py-4 border-b border-border/40 flex items-center justify-between">
+              <div>
+                <h2 className="text-[15px] font-display font-bold">Review &amp; confirm</h2>
+                <p className="text-[11px] text-muted-foreground">Credit note · {number || "the next number"} · {party} · against bill {inv.invoice_number}</p>
+              </div>
+              <button onClick={() => setReviewing(false)} disabled={saving} aria-label="Go back" className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/50"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="px-5 py-3 space-y-2">
+              {chosen.map((r) => (
+                <div key={r.line.id} className="py-2 border-b border-border/20 last:border-b-0">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[13px] font-medium truncate">{lineName(r.line)}</span>
+                    <span className="text-[13px] font-semibold tabular-nums whitespace-nowrap">{formatMoney(r.share!.amount)}</span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground tabular-nums">
+                    {r.quantity} {r.line.unit} back × {formatRate(Number(r.line.rate))} = {formatMoney(r.share!.taxable)} · tax {heads(r.share!)}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <div className="px-5 py-3 bg-secondary/20 space-y-1.5 text-[13px]">
+              <div className="flex justify-between"><span className="text-muted-foreground">Date</span><span>{formatDate(date)}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Reason</span><span>Goods returned</span></div>
+              {totals}
+            </div>
+            {saveError && <p role="alert" className="mx-5 mt-4 px-3 py-2 rounded-lg bg-destructive/10 text-destructive text-[12px]">{saveError}</p>}
+            <div className="px-5 py-4 flex items-center gap-2">
+              <button onClick={() => setReviewing(false)} disabled={saving} className="premium-btn-ghost flex-1 h-11 text-[13px] disabled:opacity-50">Go back</button>
+              <button ref={confirmRef} onClick={() => void save()} disabled={saving}
+                onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
+                className="premium-btn-primary flex-1 h-11 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed">
+                <Save className="w-4 h-4" /> {saving ? "Saving…" : "Confirm & Save"}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
 }

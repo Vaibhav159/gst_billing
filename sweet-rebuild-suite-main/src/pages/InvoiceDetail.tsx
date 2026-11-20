@@ -13,7 +13,7 @@ import {
   ArrowLeft, Pencil, Printer, Copy, Plus, Clock, Package, IndianRupee,
   Receipt, TrendingUp, Building2, User, MapPin, Hash,
   FileText, Share2, Download, MessageCircle, Truck, AlertTriangle, Link as LinkIcon, Check, Loader2,
-  Image as ImageIcon, MoreHorizontal, Trash2,
+  Image as ImageIcon, MoreHorizontal, Trash2, Undo2,
 } from "lucide-react";
 import EwayBillForm from "@/components/EwayBillForm";
 import DeleteConfirmDialog from "@/components/DeleteConfirmDialog";
@@ -26,6 +26,8 @@ import { motion } from "framer-motion";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { billedTo } from "@/utils/billedTo";
+import { creditNotesApi, useLoaded } from "@/hooks/useDocuments";
+import { signedIn } from "@/components/documents/documentWords";
 
 // A line's weight with its unit: the page showed "10.125" beside a figure that includes the tax (B-28).
 const withUnit = (item: { qty: number; unit?: string }) => (item.unit ? `${item.qty} ${item.unit}` : String(item.qty));
@@ -78,6 +80,11 @@ export default function InvoiceDetail() {
   // whose Delete must hit the invoice on screen).
   const dbId = inv ? String(inv.id) : "";
   const printUrl = `/billing/invoice/${dbId}/print`;
+  // A sale's credit notes (C-30): goods that came back after it. A purchase has none to ask for.
+  const sale = inv?.type === "OUTWARD";
+  const notes = useLoaded(() => creditNotesApi.list({ invoice: dbId }), [dbId], !!dbId && sale && signedIn());
+  const noteRows = sale ? notes.data?.results ?? [] : [];
+  const creditNoteUrl = `/billing/invoice/${dbId}/credit-note`;
 
   // Rewrite the URL bar to the most readable canonical form. We prefer
   // the fully-disambiguated path when the loaded record + its business +
@@ -311,6 +318,7 @@ export default function InvoiceDetail() {
           <>
             <DropdownMenuItem onClick={() => navigate("/billing/invoice/add")}><Plus className="w-4 h-4 mr-2" /> New bill</DropdownMenuItem>
             <DropdownMenuItem onClick={duplicate}><Copy className="w-4 h-4 mr-2" /> Duplicate</DropdownMenuItem>
+            {sale && <DropdownMenuItem onClick={() => navigate(creditNoteUrl)}><Undo2 className="w-4 h-4 mr-2" /> Credit note</DropdownMenuItem>}
           </>
         )}
         {canDelete && (
@@ -359,6 +367,10 @@ export default function InvoiceDetail() {
             </button>
             {canEdit && <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline text-[13px] border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>}
             {canCreate && <button onClick={duplicate} className="premium-btn-ghost text-[13px]"><Copy className="w-4 h-4" /> Duplicate</button>}
+            {/* Goods that came back after the sale (board 4). */}
+            {canCreate && sale && (
+              <Link to={creditNoteUrl} className="premium-btn-outline text-[13px] !font-semibold border-primary/50 bg-primary/10 text-primary"><Undo2 className="w-4 h-4" /> Credit note</Link>
+            )}
             {ewayOpens && <button onClick={() => setShowEway(!showEway)} className="premium-btn-ghost text-[13px]"><Truck className="w-4 h-4" /> E-way Bill</button>}
             <Link to={printUrl} className="premium-btn-primary text-[13px] bg-success"><Printer className="w-4 h-4" /> View Bill</Link>
             {canCreate && <Link to="/billing/invoice/add" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> New</Link>}
@@ -629,6 +641,23 @@ export default function InvoiceDetail() {
               </div>
             </div>
           </div>
+
+          {noteRows.length > 0 && (
+            <div className="elevated-card rounded-2xl p-5 space-y-3">
+              <h3 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">Credit notes on this bill</h3>
+              <div className="space-y-2">
+                {noteRows.map((n) => (
+                  <Link key={n.id} to={`/billing/credit-note/${n.id}`} className="flex items-center justify-between p-2.5 rounded-xl hover:bg-secondary/30 transition-colors group">
+                    <div>
+                      <p className="text-[12px] font-semibold text-primary group-hover:underline font-mono">{n.note_number}</p>
+                      <p className="text-[10px] text-muted-foreground">{formatDate(n.note_date)} · goods returned</p>
+                    </div>
+                    <span className="text-[12px] font-bold text-foreground tabular-nums">{formatMoney(Number(n.total_amount))}</span>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
 
           {!isMobile && (
             <>

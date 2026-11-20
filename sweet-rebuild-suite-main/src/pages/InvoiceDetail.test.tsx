@@ -203,15 +203,16 @@ describe("the bill page's ⋯ on a phone (B-22)", () => {
     return screen.getAllByRole("menuitem");
   };
 
+  // And a sale's Credit note (board 4), beside Duplicate.
   it("holds New bill and Duplicate above Delete", async () => {
     renderWithNewBill();
-    expect((await openMenu()).map((item) => item.textContent?.trim())).toEqual(["New bill", "Duplicate", "Delete invoice"]);
+    expect((await openMenu()).map((item) => item.textContent?.trim())).toEqual(["New bill", "Duplicate", "Credit note", "Delete invoice"]);
   });
 
   it("holds New bill and Duplicate for one who can't delete", async () => {
     perm.admin = false;
     renderWithNewBill();
-    expect((await openMenu()).map((item) => item.textContent?.trim())).toEqual(["New bill", "Duplicate"]);
+    expect((await openMenu()).map((item) => item.textContent?.trim())).toEqual(["New bill", "Duplicate", "Credit note"]);
   });
 
   it("opens a new bill from New bill", async () => {
