@@ -16,6 +16,8 @@ const { stats } = vi.hoisted(() => ({
         { name: "Diamond", total: 82050, qty: 1.641, hsn: "710239", unit: "ct" },
         { name: "Silver Utensils", total: 60912, qty: 520.614, hsn: "711411", unit: "gms" },
         { name: "Old Line", total: 100, qty: 2, hsn: "", unit: "" },
+        // Sold as 12.5 gms and as 1 pcs: 13.5 of no one unit (review of C-36, M-2).
+        { name: "Gold Ring", total: 90000, qty: 13.5, hsn: "711319", unit: "pcs", unit_variants: 2 },
       ],
     },
     isLoading: false,
@@ -64,6 +66,12 @@ describe("Reports' small things (C-36)", () => {
     expect(screen.getByText(/521 gms ·/)).toBeInTheDocument();
     // A line kept with no unit still says what the number is.
     expect(screen.getByText(/2\.00 units ·/)).toBeInTheDocument();
+  });
+
+  it("says units for a product sold in more than one unit, not the last of them", () => {
+    renderReports();
+    expect(screen.getByText(/^14 units · HSN 711319/)).toBeInTheDocument();
+    expect(screen.queryByText(/14 pcs/)).toBeNull();
   });
 
   it("opens the sales or the purchases of the period from their tiles", () => {

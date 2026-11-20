@@ -144,6 +144,17 @@ class TopProductsGroupingTest(BaseAPITestCase):
         row = [r for r in self._top() if r["name"] == "Anklet Pair"][0]
         self.assertEqual(row["unit"], "pcs")
 
+    def test_row_says_how_many_units_its_quantity_adds_up(self):
+        """Review of C-36, M-2: "Gold Ring" sold as 12.5 gms and as 1 pcs came back as 13.5 "pcs"; the row says it
+        added two units, so Reports can say "units"."""
+        inv = self._invoice_with("UNIT-3", [])
+        self._line(inv, "Gold Ring", "711319", "12.5", 6000, unit="gms")
+        self._line(inv, "Gold Ring", "711319", 1, 9000, unit="pcs")
+        self._line(inv, "Anklet Pair", "711311", 3, 500, unit="pcs")
+        rows = {r["name"]: r for r in self._top()}
+        self.assertEqual((rows["Gold Ring"]["unit_variants"], rows["Gold Ring"]["qty"]), (2, 13.5))
+        self.assertEqual(rows["Anklet Pair"]["unit_variants"], 1)
+
     def test_a_row_names_its_product_on_file_and_only_one_on_file(self):
         """A row opens its product's page (B-32): the dashboard linked every row to a made-up id ("p-0"), which showed
         "Product not found". A line names its product by text, matched as the product list matches it, in any case."""

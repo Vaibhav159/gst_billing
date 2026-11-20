@@ -2090,6 +2090,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 hsn_pick=_Max("hsn_code"),
                 unit_pick=_Max("unit"),
                 hsn_variants=Count("hsn_code", distinct=True),
+                # A name sold in grams and in pieces adds them up: the row then says "units", not one of them
+                # (review of C-36, M-2).
+                unit_variants=Count("unit", distinct=True),
             )
             .order_by("-total_rev")[:5]
         )
@@ -2105,6 +2108,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 "qty": float(p["total_qty"] or 0),
                 "hsn": p["hsn_pick"] or "",
                 "unit": p["unit_pick"] or "",
+                "unit_variants": p["unit_variants"],
                 "hsn_variants": p["hsn_variants"],
             }
             for p in top_products
