@@ -151,6 +151,17 @@ export function stateInfo(gstin: string | null | undefined, stateName: string | 
 }
 
 /**
+ * A State as the GST list spells it ("MAHARASHTRA"), the server's choices: from its name or its 2-digit code, the
+ * GSTIN's when none is given, "" when the list doesn't know it. Sent as typed, "Maharashtra" was refused as no valid
+ * choice (A-27). As the server's customer import reads one (review of P2-G3a, S4).
+ */
+export function gstStateName(typed: string | null | undefined, gstin?: string | null): string {
+  const t = (typed || "").trim();
+  const code = !t ? stateCode(gstin) : /^\d{1,2}$/.test(t) ? t.padStart(2, "0") : CODE_BY_NAME[normalizeStateName(t)];
+  return code && STATE_CODES[code] ? normalizeStateName(STATE_CODES[code]) : "";
+}
+
+/**
  * Why an HSN code won't file in GSTR-1's Table 12 (C-19), or "". Codes are 4, 6 or 8 of the digits 0-9: "71131" and
  * "71" went into the portal file unremarked. A blank code is no HSN, said apart. Mirrors tax_rules.hsn_problem.
  */

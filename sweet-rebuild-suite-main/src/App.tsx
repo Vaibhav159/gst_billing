@@ -119,7 +119,6 @@ const router = createBrowserRouter(createRoutesFromElements(
       <Route path="/billing/business/list" element={<BusinessList />} />
       <Route path="/billing/business/new" element={<BusinessForm />} />
       <Route path="/billing/business/edit/:id" element={<BusinessForm />} />
-      <Route path="/billing/business/import" element={<ImportPage type="business" />} />
       <Route path="/billing/business/:id" element={<BusinessDetail />} />
 
       {/* Invoices */}

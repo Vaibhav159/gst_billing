@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { defaultPlaceOfSupply, gstTypeOf, hsnProblem, isIntraState, placeFromHeads, placeLabel, stateCode, stateInfo } from "./taxRules";
+import { defaultPlaceOfSupply, gstStateName, gstTypeOf, hsnProblem, isIntraState, placeFromHeads, placeLabel, stateCode, stateInfo } from "./taxRules";
 
 describe("stateCode", () => {
   it("takes the first two digits of a GSTIN", () => {
@@ -115,6 +115,21 @@ describe("placeFromHeads (review of B-05)", () => {
     expect(placeFromHeads([{ cgst: 0, sgst: 0, igst: 0 }], "08", "32")).toBe("");
     expect(placeFromHeads([{ igst: 300 }], "08", "08")).toBe("");
     expect(placeFromHeads([{ igst: 300 }], "08", "")).toBe("");
+  });
+});
+
+describe("gstStateName (A-27)", () => {
+  it("spells a State as the GST list does, from its name or its code", () => {
+    expect(gstStateName("Maharashtra")).toBe("MAHARASHTRA");
+    expect(gstStateName(" jammu & kashmir ")).toBe("JAMMU AND KASHMIR");
+    expect(gstStateName("27")).toBe("MAHARASHTRA");
+    expect(gstStateName("8")).toBe("RAJASTHAN");
+  });
+
+  it("takes the GSTIN's State only when none is given, and gives none for a State the list doesn't know", () => {
+    expect(gstStateName("", "08ABCDE1234F1Z0")).toBe("RAJASTHAN");
+    expect(gstStateName("Maharastra", "27ABCDE1234F1Z0")).toBe("");
+    expect(gstStateName("", "NA")).toBe("");
   });
 });
 

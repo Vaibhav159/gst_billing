@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx-js-style";
 import { generateSampleExcelBytes } from "./generateSampleExcel";
+import { parseInvoiceExcel } from "./parseInvoiceExcel";
+import { validateGstin } from "./gstin";
 
 function buildWorkbook(opts: Parameters<typeof generateSampleExcelBytes>[0]) {
   const bytes = generateSampleExcelBytes(opts);
@@ -76,6 +78,35 @@ describe("generateSampleExcel — smart import template", () => {
     expect(sampleCommodity2).toBe("SILVER ORNAMENTS");
   });
 
+  it("marks its examples SAMPLE, with a GSTIN that checks, and the import skips them (A-25)", () => {
+    // Uploaded unchanged, the template's examples were six real bills, one with a GSTIN failing its check digit.
+    const bytes = generateSampleExcelBytes({
+      businesses: [{ name: "F1", gst_number: "08AAGPL3375F1ZO" }],
+      products: [{ name: "GOLD ORNAMENTS" }, { name: "SILVER ORNAMENTS" }],
+      withSamples: true,
+    });
+    const ws = XLSX.read(bytes, { type: "array" }).Sheets["F1 - OUT"];
+    expect([getCellText(ws, "B7"), getCellText(ws, "B8")]).toEqual(["SAMPLE-1", "SAMPLE-2"]);
+    expect(validateGstin(getCellText(ws, "E8")).ok).toBe(true);
+    expect(parseInvoiceExcel(new Uint8Array(bytes).buffer).firms.flatMap((f) => f.invoices)).toEqual([]);
+  });
+
+  it("says on its Instructions sheet that the examples are skipped, every note on its own row", () => {
+    const ws = buildWorkbook({ businesses: [{ name: "F1", gst_number: "08X" }], products: [{ name: "GOLD" }] }).Sheets["Instructions"];
+    const lines = Object.keys(ws).filter((k) => !k.startsWith("!")).map((k) => getCellText(ws, k));
+    expect(lines.some((t) => t.includes("SAMPLE-1"))).toBe(true);
+    // The notes were written to one row, each over the one before.
+    expect(lines.some((t) => t.startsWith("If a row doesn't have either"))).toBe(true);
+  });
+
+  it("says on its Instructions sheet that a line's Qty and Rate are in its product's unit (A-15)", () => {
+    const ws = buildWorkbook({ businesses: [{ name: "F1", gst_number: "08X" }], products: [{ name: "GOLD" }] }).Sheets["Instructions"];
+    const lines = Object.keys(ws).filter((k) => !k.startsWith("!")).map((k) => getCellText(ws, k));
+    expect(lines.filter((t) => /gram|\/gm|\(gm\)/.test(t))).toEqual([]);
+    expect(lines.some((t) => t.startsWith("6.  Qty") && t.includes("its product's unit"))).toBe(true);
+    expect(lines.some((t) => t.startsWith("7.  Rate (₹ per unit)"))).toBe(true);
+  });
+
   it("falls back gracefully when no businesses/products supplied", async () => {
     const wb = buildWorkbook({});
     
@@ -97,8 +128,9 @@ describe("generateSampleExcel — smart import template", () => {
     expect(getCellText(ws, "D6")).toBe("Party Name");
     expect(getCellText(ws, "E6")).toBe("GST Number");
     expect(getCellText(ws, "F6")).toBe("Commodity");
-    expect(getCellText(ws, "G6")).toBe("Qty (gm)");
-    expect(getCellText(ws, "H6")).toBe("Rate (₹/gm)");
+    // In each line's own unit, its product's (A-15): "Qty (gm)" and "Rate (₹/gm)" said grams for every line.
+    expect(getCellText(ws, "G6")).toBe("Qty");
+    expect(getCellText(ws, "H6")).toBe("Rate (₹ per unit)");
     expect(getCellText(ws, "I6")).toContain("Total Invoice Value");
     expect(getCellText(ws, "J6")).toContain("Payment");
     // Should NOT have a "GST Rate" or "HSN Code" column in the smart template

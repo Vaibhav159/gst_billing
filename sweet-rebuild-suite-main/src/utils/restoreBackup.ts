@@ -20,7 +20,9 @@ export interface RestoreReport {
   businesses: number;
   products: number;
   customers: number;
-  invoices: { created: number; skipped: number; errors: string[] };
+  // Refusals (errors, 20 messages a request; errorCount all of them) apart from bills already on file: a restore over
+  // current data, the usual case, was reported as failed (review of P2-G3a, I1).
+  invoices: { created: number; skipped: number; errors: string[]; errorCount: number; alreadyOnFile: number };
   // Firms the server wouldn't add, or a prefix it wouldn't take, and why: a restore by someone who may not add a firm
   // stopped at the first (D-16), and so did a firm whose prefix predates the prefix check (review of G8, I3).
   skipped: string[];
@@ -89,7 +91,7 @@ export async function restoreBackup(
   api: AxiosInstance,
   onProgress?: (label: string) => void,
 ): Promise<RestoreReport> {
-  const report: RestoreReport = { businesses: 0, products: 0, customers: 0, invoices: { created: 0, skipped: 0, errors: [] }, skipped: [] };
+  const report: RestoreReport = { businesses: 0, products: 0, customers: 0, invoices: { created: 0, skipped: 0, errors: [], errorCount: 0, alreadyOnFile: 0 }, skipped: [] };
 
   onProgress?.("businesses");
   const haveBiz = await existingNames(api, "businesses/");
@@ -169,6 +171,21 @@ export async function restoreBackup(
     report.invoices.created += Number(res.data?.created) || 0;
     report.invoices.skipped += Number(res.data?.skipped) || 0;
     report.invoices.errors.push(...(res.data?.errors || []));
+    report.invoices.errorCount += Number(res.data?.error_count ?? res.data?.errors?.length) || 0;
+    report.invoices.alreadyOnFile += Number(res.data?.already_on_file_count) || 0;
   }
   return report;
+}
+
+/** What a restore did, as the Backup page says it: what failed is the firms refused and the bills refused, every one. */
+export function restoreSummary(report: RestoreReport) {
+  const failed = report.skipped.length + report.invoices.errorCount;
+  const first = [...report.skipped, ...report.invoices.errors].slice(0, 3);
+  return {
+    failed,
+    title: failed ? "Restore finished with errors" : "Restore Complete",
+    description: `Created ${report.businesses} businesses, ${report.products} products, ${report.customers} customers · `
+      + `${report.invoices.created} invoices imported, ${report.invoices.alreadyOnFile} already on file`
+      + (failed ? ` · ${failed} failed: ${first.join(" | ")}` : ""),
+  };
 }

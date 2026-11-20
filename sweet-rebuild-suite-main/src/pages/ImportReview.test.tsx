@@ -1,0 +1,232 @@
+/**
+ * The Excel import's review (P2-G3). An old bill re-imported showed "Ready": it was checked against the newest 50
+ * bills only, and the server skipped it without a word (A-23). A date it couldn't read was "Ready" and ticked, and the
+ * import a 500 (A-02). Two bills of one number, kept apart now (A-03), ticked together.
+ */
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+
+// One object each, as the hooks keep their state: a new array every render re-ran the page's checks without end.
+const { fetchAllInvoices, store, toast, apiPost } = vi.hoisted(() => ({
+  toast: vi.fn(),
+  apiPost: vi.fn(),
+  // ANIL GUPTA's sale 1, as a server without the bill's own copy of its party lists it (B-27).
+  fetchAllInvoices: vi.fn(async (): Promise<object[]> => [{ invoiceNumber: "1", businessId: "1", invoice_date: "2025-04-01",
+                                                             type: "OUTWARD", customerName: "ANIL GUPTA" }]),
+  store: {
+    businesses: { items: [{ id: "1", name: "AARAV JEWELLERS", gst_number: "08AARAV1234A1ZM" }] },
+    customers: { items: [{ id: "5", name: "ANIL GUPTA" }, { id: "6", name: "KAMLA DEVI" },
+                         { id: "7", name: "SHREE JEWELLERS", gst_number: "08AAACS1234A1Z1" }], refetch: () => {} },
+    invoices: { items: [], refetch: () => {} },
+  },
+}));
+vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useDataStore")>()),
+  useBusinesses: () => store.businesses,
+  useCustomers: () => store.customers,
+  useInvoices: () => store.invoices,
+  fetchAllInvoices,
+}));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
+vi.mock("@/utils/api", () => ({ default: { post: apiPost } }));
+
+import ImportReview from "./ImportReview";
+
+const bill = (invoiceNumber: string, invoice_date: string, customerName = "ANIL GUPTA",
+              more: { type?: "OUTWARD" | "INWARD"; customerGST?: string } = {}) => ({
+  firmName: "AARAV JEWELLERS", firmGSTIN: "08AARAV1234A1ZM", invoiceNumber, invoice_date, customerName, customerGST: "",
+  type: "OUTWARD" as "OUTWARD" | "INWARD",
+  items: [{ productName: "Gold", hsn: "711319", gstRate: 3, qty: 1, rate: 10000, unit: "", amount: 10300, cgst: 150,
+            sgst: 150, igst: 0 }],
+  subtotal: 10000, totalCGST: 150, totalSGST: 150, totalIGST: 0, total: 10300, totalFromSheet: true, ...more,
+});
+// A bill on file, its party as the bill has it (B-27).
+const onFile = (invoiceNumber: string, invoice_date: string, name: string, gst_number = "", type = "OUTWARD") =>
+  ({ invoiceNumber, businessId: "1", invoice_date, type, customerName: name,
+     party: { name, address: "", gst_number, state_name: "" } });
+
+function review(...parsedInvoices: ReturnType<typeof bill>[]) {
+  render(<MemoryRouter initialEntries={[{ pathname: "/billing/import/review", state: { parsedInvoices } }]}>
+    <ImportReview />
+  </MemoryRouter>);
+}
+
+const rowOf = (text: string) => screen.getAllByRole("row").find((r) => within(r).queryByText(text))!;
+
+describe("the Excel import's review", () => {
+  it("finds an old bill among every invoice in the sheet's dates (A-23)", async () => {
+    review(bill("1", "2025-04-01"), bill("2", "2026-05-10"));
+    expect(await screen.findByText("Duplicate")).toBeInTheDocument();
+    expect(fetchAllInvoices).toHaveBeenCalledWith(expect.objectContaining({ startDate: "2025-04-01", endDate: "2026-05-10" }));
+  });
+
+  it("marks a date it couldn't read, and leaves the bill unticked (A-02)", async () => {
+    // 2026-02-31 is shaped as a date: the parser leaves a day the calendar hasn't as written.
+    review(bill("3", "45184-01-01"), bill("3b", "2026-02-31"), bill("4", "2026-05-10"));
+    expect(await screen.findAllByText("Fix date")).toHaveLength(2);
+    expect(within(rowOf("45184-01-01")).getByRole("checkbox")).not.toBeChecked();
+    expect(within(rowOf("2026-02-31")).getByRole("checkbox")).not.toBeChecked();
+    expect(within(rowOf("2026-05-10")).getByRole("checkbox")).toBeChecked();
+  });
+
+  it("ticks two bills of one number apart (A-03)", async () => {
+    review(bill("X3", "2026-03-28"), bill("X3", "2026-04-05", "KAMLA DEVI"));
+    await screen.findAllByText("Ready");
+    fireEvent.click(within(rowOf("2026-03-28")).getByRole("checkbox"));
+    expect(within(rowOf("2026-03-28")).getByRole("checkbox")).not.toBeChecked();
+    expect(within(rowOf("2026-04-05")).getByRole("checkbox")).toBeChecked();
+  });
+
+  it("waits for the duplicate check, and keeps what was unticked when it comes in", async () => {
+    let arrive: (rows: never[]) => void = () => {};
+    fetchAllInvoices.mockImplementationOnce(() => new Promise((resolve) => { arrive = resolve; }));
+    review(bill("5", "2026-05-10"), bill("6", "2026-05-11"));
+    expect(screen.getByRole("button", { name: /Checking for duplicates/ })).toBeDisabled();
+    fireEvent.click(within(rowOf("2026-05-10")).getByRole("checkbox"));
+    await act(async () => arrive([]));
+    expect(within(rowOf("2026-05-10")).getByRole("checkbox")).not.toBeChecked();
+    expect(within(rowOf("2026-05-11")).getByRole("checkbox")).toBeChecked();
+    expect(screen.getByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+  });
+
+  it("says when it couldn't check for duplicates, and lets the import go ahead", async () => {
+    fetchAllInvoices.mockRejectedValueOnce(new Error("offline"));
+    review(bill("8", "2026-05-10"));
+    expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Couldn't check for duplicates" }));
+  });
+
+  it("ticks a bill once its date is fixed (A-02)", async () => {
+    // Bill 8 holds the sheet's dates where they are, so nothing but the edit can check the row again.
+    review(bill("7", "31-02-2026"), bill("8", "2026-02-27"));
+    await screen.findByText("Fix date");
+    const row = rowOf("31-02-2026");
+    fireEvent.click(within(row).getByRole("button"));
+    fireEvent.change(row.querySelector('input[type="date"]')!, { target: { value: "2026-02-27" } });
+    fireEvent.click(within(row).getAllByRole("button")[0]);
+    expect(await within(row).findByText("Ready")).toBeInTheDocument();
+    expect(within(row).getByRole("checkbox")).toBeChecked();
+  });
+
+  it("says a bill already on file was skipped, not failed (review of P2-G3a, I1)", async () => {
+    apiPost.mockResolvedValueOnce({ data: { created: 1, skipped: 1, errors: [], error_count: 0, already_on_file_count: 1,
+      already_on_file: ["Invoice 9 of 2026-05-09: skipped, already on file for AARAV JEWELLERS."],
+      created_bills: [{ row: 1 }] } });
+    review(bill("9", "2026-05-09"), bill("10", "2026-05-10"));
+    fireEvent.click(await screen.findByRole("button", { name: /Import 2 Invoices/ }));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Import Complete", description: "1 imported, 1 already on file." })));
+  });
+
+  it("counts every refusal, past the 20 messages the server sends", async () => {
+    apiPost.mockResolvedValueOnce({ data: { created: 0, skipped: 25, errors: ["Invoice 11: bad"], error_count: 25,
+      already_on_file: [], already_on_file_count: 0, created_bills: [] } });
+    review(bill("11", "2026-05-11"));
+    fireEvent.click(await screen.findByRole("button", { name: /Import 1 Invoices/ }));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Imported 0, 25 failed" })));
+  });
+});
+
+describe("the duplicate check's party (review of P2-G3b, I-1)", () => {
+  // Every bill in the sheet's dates is checked since A-23, and by number, firm, date and type alone another supplier's
+  // purchase and another party's sale of that number and date were "Duplicate", locked. A bill on file is the row's
+  // as the server's _same_party reads it.
+  it("lets another supplier's purchase of that number and date be ticked: the server books it", async () => {
+    fetchAllInvoices.mockResolvedValueOnce([onFile("1", "2026-04-01", "SHREE GOLD", "", "INWARD")]);
+    review(bill("1", "2026-04-01", "RAJ BULLION", { type: "INWARD" }));
+    expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+    expect(within(rowOf("RAJ BULLION")).getByText("New Customer")).toBeInTheDocument();
+    expect(within(rowOf("RAJ BULLION")).getByRole("checkbox")).toBeChecked();
+  });
+
+  it("leaves another party's sale of that number to the server, which refuses it in its own words", async () => {
+    // KAMLA DEVI's sale 54, typed as 53: ANIL GUPTA's 53 of that day is on file.
+    fetchAllInvoices.mockResolvedValueOnce([onFile("53", "2026-04-01", "ANIL GUPTA")]);
+    const refusal = "Invoice 53 of 01-04-2026: AARAV JEWELLERS has another bill 53 of that date on file, to ANIL GUPTA. "
+      + "Renumber it in the sheet.";
+    apiPost.mockResolvedValueOnce({ data: { created: 0, skipped: 1, errors: [refusal], error_count: 1,
+      already_on_file: [], already_on_file_count: 0, created_bills: [] } });
+    review(bill("53", "2026-04-01", "KAMLA DEVI"));
+    const importButton = await screen.findByRole("button", { name: /Import 1 Invoices/ });
+    expect(within(rowOf("KAMLA DEVI")).getByRole("checkbox")).toBeChecked();
+    fireEvent.click(importButton);
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Imported 0, 1 failed", description: `• ${refusal}` })));
+  });
+
+  it("still finds the same party's bill: by the name the bill has, case and spaces aside", async () => {
+    // Its customer was renamed since; the bill keeps the name it was made out to (B-27).
+    fetchAllInvoices.mockResolvedValueOnce([{ ...onFile("53", "2026-04-01", "ANIL GUPTA"), customerName: "ANIL KUMAR GUPTA" }]);
+    review(bill("53", "2026-04-01", "Anil  Gupta"));
+    expect(await screen.findByText("Duplicate")).toBeInTheDocument();
+    expect(within(rowOf("53")).getByRole("checkbox")).toBeDisabled();
+  });
+
+  it("takes a placeholder for no GSTIN: \"URP\" doesn't disagree with the GSTIN on file", async () => {
+    fetchAllInvoices.mockResolvedValueOnce([onFile("4", "2026-04-01", "ASHA TRADERS", "08AAACA1234A1Z1")]);
+    review(bill("4", "2026-04-01", "ASHA TRADERS", { customerGST: "URP" }));
+    expect(await screen.findByText("Duplicate")).toBeInTheDocument();
+  });
+
+  it("finds it by its GSTIN under another name", async () => {
+    fetchAllInvoices.mockResolvedValueOnce([onFile("8", "2026-04-01", "M/S RAJ BULLION", "08AAACR1234A1Z1", "INWARD")]);
+    review(bill("8", "2026-04-01", "RAJ BULLION", { type: "INWARD", customerGST: "08aaacr1234a1z1" }));
+    expect(await screen.findByText("Duplicate")).toBeInTheDocument();
+  });
+
+  it("tells one trade name's two registrations apart: the Mumbai branch's bill isn't the Jaipur branch's", async () => {
+    fetchAllInvoices.mockResolvedValueOnce([onFile("7", "2026-04-01", "SHREE JEWELLERS", "08AAACS1234A1Z1", "INWARD")]);
+    review(bill("7", "2026-04-01", "SHREE JEWELLERS", { type: "INWARD", customerGST: "27AAACS1234A1Z5" }));
+    expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+    expect(screen.queryByText("Duplicate")).not.toBeInTheDocument();
+  });
+
+  it("reads a row with no GSTIN by its customer's on file, as the bill will carry it", async () => {
+    // The sheet's SHREE JEWELLERS is the customer on file, 08; the bill on file of that name is 27's.
+    fetchAllInvoices.mockResolvedValueOnce([onFile("9", "2026-04-01", "SHREE JEWELLERS", "27AAACS1234A1Z5", "INWARD")]);
+    review(bill("9", "2026-04-01", "SHREE JEWELLERS", { type: "INWARD" }));
+    expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+    expect(screen.queryByText("Duplicate")).not.toBeInTheDocument();
+  });
+});
+
+describe("the review's ticks, totals and dates (review of P2-G3b, M-6)", () => {
+  it("posts exactly the rows ticked, by their place in the sheet", async () => {
+    apiPost.mockResolvedValueOnce({ data: { created: 2, skipped: 0, errors: [], error_count: 0, already_on_file: [],
+      already_on_file_count: 0, created_bills: [{ row: 0 }, { row: 1 }] } });
+    review(bill("21", "2026-05-10"), bill("21", "2026-05-11", "KAMLA DEVI"), bill("23", "2026-05-12"));
+    await screen.findByRole("button", { name: /Import 3 Invoices/ });
+    fireEvent.click(within(rowOf("2026-05-11")).getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /Import 2 Invoices/ }));
+    await vi.waitFor(() => expect(apiPost).toHaveBeenCalledWith("invoices/bulk-import/", expect.objectContaining({
+      invoices: [expect.objectContaining({ invoiceNumber: "21", invoice_date: "2026-05-10" }),
+                 expect.objectContaining({ invoiceNumber: "23", invoice_date: "2026-05-12" })] })));
+  });
+
+  it("unticks and ticks every row at once, and totals only the rows ticked", async () => {
+    review(bill("24", "2026-05-10"), bill("25", "2026-05-11"));
+    await screen.findByRole("button", { name: /Import 2 Invoices/ });
+    fireEvent.click(screen.getByRole("button", { name: "Deselect All" }));
+    expect(screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)).toHaveLength(0);
+    expect(screen.getByRole("button", { name: /Import 0 Invoices/ })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+    expect(screen.getByRole("button", { name: /Import 2 Invoices/ })).toBeEnabled();
+    fireEvent.click(within(rowOf("2026-05-11")).getByRole("checkbox"));
+    expect(screen.getByText("Selected Total (1 invoices)")).toBeInTheDocument();
+    expect(screen.getByText(/of 2 invoices selected/)).toHaveTextContent("1 of 2 invoices selected (₹10,300.00)");
+  });
+
+  it("takes the same number on another date for another bill: April's bill 1 isn't last April's", async () => {
+    // ANIL GUPTA's bill 1 of 2025-04-01 is on file.
+    review(bill("1", "2026-04-01"));
+    expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+    expect(screen.queryByText("Duplicate")).not.toBeInTheDocument();
+  });
+
+  it("leaves a date it couldn't read out of the dates it checks", async () => {
+    review(bill("26", "31-02-2026"), bill("27", "2026-05-10"), bill("28", "2026-05-12"));
+    expect(await screen.findByText("Fix date")).toBeInTheDocument();
+    expect(fetchAllInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ startDate: "2026-05-10", endDate: "2026-05-12" }));
+  });
+});

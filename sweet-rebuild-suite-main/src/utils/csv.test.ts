@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { csvCell, downloadCSV, toCSV } from "./csv";
+import { csvCell, downloadCSV, fileText, toCSV } from "./csv";
 
 describe("csvCell", () => {
   it("returns plain string as-is", () => {
@@ -83,5 +83,26 @@ describe("CSV safety (B-43)", () => {
       reader.readAsArrayBuffer(saved!);
     });
     expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+  });
+});
+
+describe("fileText: a text file as Excel saves one (review of P2-G3b, M-3)", () => {
+  const bytes = (...parts: (string | number)[]) =>
+    Uint8Array.from(parts.flatMap((part) => (typeof part === "string" ? [...new TextEncoder().encode(part)] : [part]))).buffer;
+
+  it("reads UTF-8, its byte-order mark dropped", () => {
+    expect(fileText(bytes(0xef, 0xbb, 0xbf, "राम ज्वेलर्स, Shop 4 – Market Road"))).toBe("राम ज्वेलर्स, Shop 4 – Market Road");
+  });
+
+  it("reads a file that isn't UTF-8 as Windows-1252, Excel's plain CSV on Windows", () => {
+    expect(fileText(bytes("Caf", 0xe9, ", Shop 4 ", 0x96, " Market Road"))).toBe("Café, Shop 4 – Market Road");
+  });
+
+  it("reads UTF-16 by its byte-order mark, either way round, the mark dropped (review of P2-G3b, S-4)", () => {
+    // Excel's "Unicode Text": read as Windows-1252, it gave "No Invoices Found".
+    const utf16 = (text: string, bigEnd: boolean) => Uint8Array.from([bigEnd ? 0xfe : 0xff, bigEnd ? 0xff : 0xfe,
+      ...[...text].flatMap((ch) => { const c = ch.charCodeAt(0); return bigEnd ? [c >> 8, c & 255] : [c & 255, c >> 8]; })]).buffer;
+    expect(fileText(utf16("Bill No.\tराम", false))).toBe("Bill No.\tराम");
+    expect(fileText(utf16("Bill No.\tराम", true))).toBe("Bill No.\tराम");
   });
 });
