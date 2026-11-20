@@ -30,7 +30,8 @@ export default function ProductDetail() {
   const { item: product, isLoading: productLoading } = useProduct(id);
   // The product's own figures for the year picked at the top, in one answer (D-11, review S2): the tiles as the product
   // list counts them, the chart, buyers and bills. The page added up line items the invoice list doesn't send: ₹0.
-  const { data: sales } = useLatest(() => (id ? fetchProductSales(id, selectedFY) : Promise.resolve(null)), [id, selectedFY]);
+  const { data: sales, loading: salesLoading, failed: salesFailed } =
+    useLatest(() => (id ? fetchProductSales(id, selectedFY) : Promise.resolve(null)), [id, selectedFY]);
   const [deleteOpen, setDeleteOpen] = useState(false);
   type HsnVariant = { hsn_code: string; lines: number; quantity: string; amount: string; first_used: string; last_used: string; matches_catalog: boolean };
   const [hsnUsage, setHsnUsage] = useState<{ catalog_hsn: string; variants: HsnVariant[] } | null>(null);
@@ -95,6 +96,11 @@ export default function ProductDetail() {
   // sales come apart: filtered from the latest bills of both kinds, eight restocks left none (round-2 review M-2). The
   // desktop's table keeps both kinds, with its Type column.
   const recentInvoices = (isMobile ? sales?.recent_sales : sales?.recent_invoices) || [];
+  // Not "(0)" and "No invoices yet" while they load, when they don't, or in a year without sales, as the firm page's
+  // Top Customers (review of D-11, M1).
+  const noBills = salesLoading
+    ? <><Loader2 className="w-4 h-4 animate-spin inline mr-2" />Loading…</>
+    : salesFailed ? "Couldn't load this product's bills." : `No sales in FY ${selectedFY}`;
 
   return (
     <div className={cn("space-y-6 max-w-[1440px] mx-auto", isMobile ? "p-4 pb-24" : "p-6 lg:p-10 space-y-7")}>
@@ -220,7 +226,7 @@ export default function ProductDetail() {
           {/* Recent Invoices */}
           <div className="elevated-card rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-border/30">
-              <h2 className="text-xs font-display font-semibold text-muted-foreground uppercase tracking-wider">Recent Invoices ({recentInvoices.length})</h2>
+              <h2 className="text-xs font-display font-semibold text-muted-foreground uppercase tracking-wider">Recent Invoices ({sales ? recentInvoices.length : "—"})</h2>
             </div>
             {isMobile ? (
               <div className="divide-y divide-border/30">
@@ -233,7 +239,7 @@ export default function ProductDetail() {
                       <p className="text-[13px] font-bold text-success tabular-nums">{formatCurrency(Number(inv.amount) || 0)}</p>
                     </Link>
                 ))}
-                {recentInvoices.length === 0 && <div className="p-8 text-center text-sm text-muted-foreground">No invoices yet</div>}
+                {recentInvoices.length === 0 && <div className="p-8 text-center text-sm text-muted-foreground">{noBills}</div>}
               </div>
             ) : (
               <table className="table-premium w-full">
@@ -253,6 +259,9 @@ export default function ProductDetail() {
                       </tr>
                     );
                   })}
+                  {recentInvoices.length === 0 && (
+                    <tr><td colSpan={7} className="py-8 text-center text-sm text-muted-foreground">{noBills}</td></tr>
+                  )}
                 </tbody>
               </table>
             )}
