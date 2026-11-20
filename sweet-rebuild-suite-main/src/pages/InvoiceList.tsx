@@ -37,7 +37,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import MobileFilterSheet from "@/components/mobile/MobileFilterSheet";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
 import { everyCustomer } from "@/utils/everyCustomer";
-import { narrowPeriod, periodDates } from "@/utils/periodName";
+import { dayMonth, narrowPeriod, periodDates } from "@/utils/periodName";
 import { exportFileName, exportKind } from "@/utils/pdfFileName";
 
 interface OutletCtx { selectedFY: string }
@@ -267,10 +267,14 @@ export default function InvoiceList() {
           ? "Invoices with an HSN that isn't 4, 6 or 8 digits"
           : null;
 
-  // The GST page's drill-down, named, with a way out: on the desktop and, under its header, the phone (P1-g).
+  // The GST page's drill-down, named, with a way out: on the desktop and, under its header, the phone (P1-g). A period
+  // alone, as Reports' tiles open it, says what it holds, not the GST page's figure (review of C-36, M-1).
+  const gstDrill = !!gstRateParam || !!segParam;
   const drillChip = hasSlabDrill && (
     <span className="inline-flex items-center gap-2 rounded-full bg-primary/10 text-primary border border-primary/25 px-3 py-1.5 font-semibold">
-      Drill-down: {gstRateParam ? `${gstRateParam}% slab` : segParam ? segParam.toUpperCase() : "period"}{drillStart && ` · ${drillStart} → ${drillEnd}`}
+      {gstDrill
+        ? <>Drill-down: {gstRateParam ? `${gstRateParam}% slab` : segParam.toUpperCase()}{drillStart && ` · ${drillStart} → ${drillEnd}`}</>
+        : `${drillType === "OUTWARD" ? "Sales" : drillType === "INWARD" ? "Purchases" : "Bills"}, ${dayMonth(drillStart, true)} to ${dayMonth(drillEnd, true)}`}
       <button
         onClick={() => { ["gst_rate", "segment", "start_date", "end_date", "business_id", "type"].forEach((k) => searchParams.delete(k)); setSearchParams(searchParams, { replace: true }); }}
         aria-label="Clear drill-down"
@@ -623,7 +627,7 @@ export default function InvoiceList() {
       {hasSlabDrill && (
         <div className="flex items-center gap-2 text-[12px]">
           {drillChip}
-          <span className="text-muted-foreground">Every invoice behind that GST-page figure — nothing more, nothing less.</span>
+          {gstDrill && <span className="text-muted-foreground">Every invoice behind that GST-page figure — nothing more, nothing less.</span>}
         </div>
       )}
 
