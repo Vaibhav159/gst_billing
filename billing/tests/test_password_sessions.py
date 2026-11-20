@@ -125,6 +125,15 @@ class PasswordChangeEndsOtherSessionsTests(TestCase):
         self.assertFalse(works(laptop["access"]))
         self.assertFalse(renews(laptop["refresh"]))
         self.assertTrue(renews(r.data["refresh"]))
+        # That pair carries the mark (R4, S1): unmarked, a later change made elsewhere would leave its access token
+        # working for up to 12 h.
+        self.assertTrue(marked(r.data["access"]))
+        self.assertTrue(marked(r.data["refresh"]))
+        later = device(sign_in("boss")["access"]).patch(
+            reverse("user-management"), {"user_id": self.asha.id, "password": "Third-Lamp-99"}, format="json"
+        )
+        self.assertEqual(later.status_code, 200, getattr(later, "data", None))
+        self.assertFalse(works(r.data["access"]), "refused at once, not at its next renewal")
 
     def test_an_admin_setting_a_password_ends_that_persons_sessions_and_not_the_admins(self):
         boss_laptop, asha_phone = sign_in("boss"), sign_in("asha")
