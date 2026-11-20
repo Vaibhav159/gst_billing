@@ -121,6 +121,7 @@ describe("a new delivery challan on the bill form", () => {
     renderNew();
     await waitFor(() => expect(numberBox()).toHaveValue("DC/2026-27/15"));
     fillLine();
+    fireEvent.change(screen.getByRole("textbox", { name: "Note (courier, AWB)" }), { target: { value: " AWB 7741 2208 " } });
     fireEvent.click(screen.getByRole("button", { name: /Create challan/ }));
     const review = await screen.findByRole("dialog", { name: "Review challan before saving" });
     expect(review).toHaveTextContent("Review challan");
@@ -131,7 +132,7 @@ describe("a new delivery challan on the bill form", () => {
     expect(await screen.findByText("Landed on /billing/challan/31")).toBeInTheDocument();
     expect(post).toHaveBeenCalledWith("delivery-challans/", {
       business: "1", customer: "5", challan_number: "DC/2026-27/15", challan_date: expect.any(String), place_of_supply: "08",
-      lines: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", gst_tax_rate: 0.03, quantity: 10, rate: 6000, unit: "gms",
+      note: "AWB 7741 2208", lines: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", gst_tax_rate: 0.03, quantity: 10, rate: 6000, unit: "gms",
         cgst: 900, sgst: 900, igst: 0, amount: 61800 }],
     });
     expect(create).not.toHaveBeenCalled();
@@ -183,7 +184,7 @@ describe("editing a delivery challan", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
     expect(await screen.findByText("Landed on /billing/challan/12")).toBeInTheDocument();
     expect(patch).toHaveBeenCalledWith("delivery-challans/12/", expect.objectContaining({
-      challan_number: "DC/2026-27/14", challan_date: "2026-11-18",
+      challan_number: "DC/2026-27/14", challan_date: "2026-11-18", note: "",
       lines: [expect.objectContaining({ product_name: "Gold Ornaments 22K", quantity: 8, rate: 6000 })],
     }));
     // A challan's line ids are no bill's: nothing names a stored bill line.
