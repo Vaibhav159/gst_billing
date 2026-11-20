@@ -508,20 +508,24 @@ export default function ImportReview() {
       // Refusals, every one (the server sends 20 messages), apart from bills already on file (review of P2-G3a, I1).
       const errCount = result.error_count ?? result.errors?.length ?? 0;
       const onFile = result.already_on_file_count || 0;
+      // Bills, not the server's messages, one a refused line: one bill of two lines read "2 failed", in red, as if every
+      // bill sent had failed. The bills skipped and not on file (full review of PR 2, R3-M7).
+      const failed = Math.max((result.skipped ?? 0) - onFile, 0) || errCount;
+      const allFailed = result.created === 0;
       // Show actual outcomes — successes AND failures, with details
-      if (errCount > 0) {
-        const sample = result.errors!.slice(0, 3).join("\n• ");
+      if (errCount > 0 || failed > 0) {
+        const sample = (result.errors ?? []).slice(0, 3).join("\n• ");
         toast({
-          title: `Imported ${result.created}, ${errCount} failed`,
+          title: `Imported ${result.created}, ${failed} failed`,
           description: `• ${sample}${errCount > 3 ? `\n... and ${errCount - 3} more (see Audit Log)` : ""}`,
-          variant: errCount === toImport.length ? "destructive" : "default",
+          variant: allFailed ? "destructive" : "default",
           duration: 12000,
         });
         // Persist a partial-failure breadcrumb so the user can revisit the
         // problem from the bell after dismissing the toast.
         pushNotification({
-          type: errCount === toImport.length ? "error" : "warning",
-          title: `Import: ${result.created} ok · ${errCount} failed`,
+          type: allFailed ? "error" : "warning",
+          title: `Import: ${result.created} ok · ${failed} failed`,
           message: `Open Audit Log for the full error list. Already on file: ${onFile}.`,
         });
       } else {
