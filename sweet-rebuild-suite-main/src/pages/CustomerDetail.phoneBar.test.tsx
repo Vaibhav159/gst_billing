@@ -11,7 +11,6 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/hooks/useDataStore", () => ({
   useCustomer: () => ({ item: { id: "5", name: "LOCAL BUYER", gst_number: "", state_name: "RAJASTHAN" }, isLoading: false }),
-  useCustomers: () => ({ remove: vi.fn() }),
   useBusinesses: () => ({ items: [] }),
   useInvoices: () => ({ items: [{ id: "1", invoiceNumber: "1", invoice_date: "2026-05-10", customerId: "5", type: "OUTWARD", total: 1030, items: [] }], totalCount: 1 }),
 }));

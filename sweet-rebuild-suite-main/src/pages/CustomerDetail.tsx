@@ -9,7 +9,7 @@ import {
 import { motion } from "framer-motion";
 import { ResponsiveContainer, AreaChart, Area } from "recharts";
 import { formatCurrency, formatCompactCurrency, formatDate } from "@/utils/mockData";
-import { useCustomer, useCustomers, useBusinesses, useInvoices } from "@/hooks/useDataStore";
+import { useCustomer, useBusinesses, useInvoices } from "@/hooks/useDataStore";
 import { useLatest } from "@/hooks/useLatest";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { cn } from "@/utils/utils";
@@ -36,8 +36,8 @@ export default function CustomerDetail() {
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [dlProgress, setDlProgress] = useState({ current: 0, total: 0 });
+  // Delete asks the server itself: up to 1,000 customers with their figures were loaded for it alone (review of D-11, S4).
   const { item: customer, isLoading } = useCustomer(id);
-  const { remove: removeCustomer } = useCustomers();
   const { items: businesses } = useBusinesses();
   const { items: invoices, totalCount } = useInvoices({ customerId: id });
   // The cards count every invoice, not the first page of the list (H18), and
@@ -332,7 +332,7 @@ export default function CustomerDetail() {
       )}
 
       <DeleteConfirmDialog open={showDelete} onOpenChange={setShowDelete} itemName={customer.name} itemType="Customer"
-        onConfirm={async () => { if (await deleteWithFeedback(() => removeCustomer(id!), toast, { label: "Customer", name: customer.name })) navigate("/billing/customer/list"); }} />
+        onConfirm={async () => { if (await deleteWithFeedback(() => api.delete(`customers/${id}/`), toast, { label: "Customer", name: customer.name })) navigate("/billing/customer/list"); }} />
     </div>
   );
 }

@@ -3,25 +3,27 @@
  * every year (KIRAN showed Outward ₹65.46L, Inward ₹2.02Cr and "Invoices 50" against ₹43,30,385 on the firm list for
  * FY 2026-27), and the chart's year came from a field the firm doesn't have, so it charted the calendar year's FY.
  */
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { Outlet } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import BusinessDetail from "./BusinessDetail";
 import { renderRoutes } from "@/test/renderRoutes";
 
 const YEAR = "business_id=7&start_date=2025-04-01&end_date=2026-03-31";
-const { get, answers } = vi.hoisted(() => ({
+const { get, del, answers, can } = vi.hoisted(() => ({
   answers: {} as Record<string, unknown>,
   get: vi.fn(),
+  del: vi.fn(),
+  can: { delete: false },
 }));
 const bill = (n: number, date: string, type: string, total: string) => ({
   id: n, invoice_number: String(n), invoice_date: date, customer: 5, customer_name: "ASHA DEVI", business: 7,
   business_name: "KIRAN GOLD HOUSE", type_of_invoice: type, total_amount: total, line_items: [],
 });
 Object.assign(answers, {
-  "businesses/7/": { id: 7, name: "KIRAN GOLD HOUSE", gst_number: "08AAAAA0000A1Z5", state_name: "RAJASTHAN", address: "Udaipur" },
-  "businesses/": { count: 1, results: [] },
-  "customers/?page_size=1000": { count: 0, results: [] },
+  // Its customers counted in its own record, as the server annotates it.
+  "businesses/7/": { id: 7, name: "KIRAN GOLD HOUSE", gst_number: "08AAAAA0000A1Z5", state_name: "RAJASTHAN", address: "Udaipur",
+    customer_count: 3 },
   [`invoices/?${YEAR}&page_size=50`]: { count: 312, next: null, results: [bill(1, "2026-03-30", "outward", "1030.00"), bill(2, "2026-03-29", "inward", "500.00")] },
   [`invoices/totals/?${YEAR}`]: { outward_total: "4330385.25", inward_total: "1200000.00", net_total: "3130385.25" },
   // The year's buyers from this firm, by sales, linked to it or not.
@@ -35,8 +37,8 @@ Object.assign(answers, {
   ],
 });
 
-vi.mock("@/utils/api", () => ({ default: { get } }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: false }) }));
+vi.mock("@/utils/api", () => ({ default: { get, delete: del } }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: can.delete }) }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 // The chart's data, as the page hands it over (jsdom draws no chart).
 vi.mock("recharts", async (importOriginal) => ({
@@ -47,6 +49,8 @@ vi.mock("recharts", async (importOriginal) => ({
 
 beforeEach(() => {
   localStorage.setItem("gst_access_token", "t");
+  can.delete = false;
+  del.mockReset();
   get.mockReset();
   get.mockImplementation((url: string) => (url in answers ? Promise.resolve({ data: answers[url] }) : Promise.reject(new Error(`no answer for ${url}`))));
 });
@@ -67,6 +71,8 @@ describe("the firm page's figures (D-11)", () => {
     expect(tile("Outward")).toHaveAttribute("title", "₹43,30,385 in FY 2025-26");
     // The customers on file for the firm are no year's.
     expect(tile("Customers")).not.toHaveTextContent("FY");
+    expect(tile("Customers")).toHaveTextContent("Customers3");
+    expect(tile("Customers")).toHaveAttribute("title", "3 unique customers");
   });
 
   it("chart the year picked, April to March, from the year's monthly totals", async () => {
@@ -154,5 +160,35 @@ describe("the firm page's Top Customers (D-11)", () => {
     const shown = await card();
     await waitFor(() => expect(shown).toHaveTextContent("Top CustomersCouldn't load the top customers."));
     expect(shown).not.toHaveTextContent("No sales");
+  });
+});
+
+// Every firm, and up to 1,000 customers with their figures, were loaded for the Delete button and the Customers tile
+// alone: 7 requests where 5 do (review of D-11, S4).
+describe("the firm page's requests (review of D-11, S4)", () => {
+  it("count its customers from its own record, and load no list of firms or customers", async () => {
+    open();
+    await waitFor(() => expect(tile("Customers")).toHaveTextContent("Customers3"));
+    await waitFor(() => expect(tile("Invoices")).toHaveTextContent("312"));
+    expect(get.mock.calls.map(([url]) => url as string).sort()).toEqual([
+      "businesses/7/",
+      "customers/top/?business=7&start_date=2025-04-01&end_date=2026-03-31&limit=6",
+      `invoices/?${YEAR}&page_size=50`,
+      `invoices/monthly_totals/?${YEAR}`,
+      `invoices/totals/?${YEAR}`,
+    ]);
+  });
+
+  it("delete the firm through the server, then open the firms list", async () => {
+    can.delete = true;
+    del.mockResolvedValue({});
+    renderRoutes([{ element: <Layout />, children: [
+      { path: "/billing/business/list", element: <p>The firms list</p> },
+      { path: "/billing/business/:id", element: <BusinessDetail /> },
+    ] }], ["/billing/business/7"]);
+    fireEvent.click(await screen.findByRole("button", { name: /Delete/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(del).toHaveBeenCalledWith("businesses/7/"));
+    expect(await screen.findByText("The firms list")).toBeInTheDocument();
   });
 });

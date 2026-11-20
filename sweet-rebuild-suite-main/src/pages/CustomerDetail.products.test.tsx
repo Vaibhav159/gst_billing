@@ -22,7 +22,6 @@ const { get } = vi.hoisted(() => {
 
 vi.mock("@/hooks/useDataStore", () => ({
   useCustomer: () => ({ item: { id: "5", name: "ASHA DEVI", gst_number: "", state_name: "RAJASTHAN" }, isLoading: false }),
-  useCustomers: () => ({ remove: vi.fn() }),
   useBusinesses: () => ({ items: [] }),
   // List rows, as the list sends them: no line items.
   useInvoices: () => ({ items: [{ id: "1", invoiceNumber: "1", invoice_date: "2026-06-01", customerId: "5", type: "OUTWARD",

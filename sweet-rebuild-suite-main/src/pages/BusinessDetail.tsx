@@ -1,6 +1,6 @@
 import { useParams, Link, useNavigate, useOutletContext } from "react-router-dom";
 import { formatCurrency, formatCompactCurrency, formatDate } from "@/utils/mockData";
-import { useBusiness, useBusinesses, useCustomers, useInvoices, buildInvoiceParams } from "@/hooks/useDataStore";
+import { useBusiness, useInvoices, buildInvoiceParams } from "@/hooks/useDataStore";
 import { useLatest } from "@/hooks/useLatest";
 import api from "@/utils/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -28,9 +28,9 @@ export default function BusinessDetail() {
   const { canDelete } = usePermission();
   const isMobile = useIsMobile();
   const { selectedFY } = useOutletContext<{ selectedFY: string }>();
+  // Its own record counts its customers, and Delete asks the server itself: every firm, and up to 1,000 customers with
+  // their figures, were loaded for those two alone (review of D-11, S4).
   const { item: biz, isLoading } = useBusiness(id);
-  const { remove: removeBusiness } = useBusinesses();
-  const { items: customers } = useCustomers();
   // The year picked at the top, by the server's totals for it and its bill count (D-11): the tiles added up the latest
   // 50 bills of every year. The chart takes the same year's months.
   const year = { businessId: id, fyFilter: selectedFY };
@@ -82,7 +82,6 @@ export default function BusinessDetail() {
   );
 
   const bizInvoices = invoices.filter((inv) => String(inv.businessId) === String(id));
-  const bizCustomers = customers.filter((c) => (c.businesses || []).some(bid => String(bid) === String(id)));
   // "—" until the figures come (or if they don't).
   const shows = (v: number | undefined, f: (n: number) => string) => (v === undefined ? "—" : f(v));
   const period = `FY ${selectedFY}`;
@@ -148,7 +147,7 @@ export default function BusinessDetail() {
           { label: "Inward", value: shows(totalInward, formatCompactCurrency), full: `${shows(totalInward, formatCurrency)} in ${period}`, period, color: "text-warning" },
           { label: "Net", value: shows(netAmount, formatCompactCurrency), full: `${shows(netAmount, formatCurrency)} in ${period}`, period, color: (netAmount ?? 0) >= 0 ? "text-success" : "text-destructive" },
           { label: "Invoices", value: shows(invoiceCount, (n) => n.toLocaleString("en-IN")), full: `${shows(invoiceCount, String)} invoices in ${period}`, period, color: "text-chart-1" },
-          { label: "Customers", value: bizCustomers.length.toLocaleString("en-IN"), full: `${bizCustomers.length} unique customers`, color: "text-chart-4" },
+          { label: "Customers", value: shows(biz.customer_count, (n) => n.toLocaleString("en-IN")), full: `${shows(biz.customer_count, String)} unique customers`, color: "text-chart-4" },
         ].map((s) => (
           <div key={s.label} className="elevated-card rounded-2xl p-4" title={s.full}>
             <p className="text-[10px] text-muted-foreground font-semibold uppercase tracking-wider">{s.label}</p>
@@ -286,7 +285,7 @@ export default function BusinessDetail() {
       )}
 
       <DeleteConfirmDialog open={deleteOpen} onOpenChange={setDeleteOpen} itemName={biz.name} itemType="Business"
-        onConfirm={async () => { if (await deleteWithFeedback(() => removeBusiness(id!), toast, { label: "Business", name: biz.name })) navigate("/billing/business/list"); }} />
+        onConfirm={async () => { if (await deleteWithFeedback(() => api.delete(`businesses/${id}/`), toast, { label: "Business", name: biz.name })) navigate("/billing/business/list"); }} />
     </div>
   );
 }
