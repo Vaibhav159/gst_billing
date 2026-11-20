@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import * as XLSX from "xlsx-js-style";
-import { normalizeDate, toImportReadyInvoices, parseInvoiceExcel } from "./parseInvoiceExcel";
+import { matchFirm, normalizeDate, toImportReadyInvoices, parseInvoiceExcel } from "./parseInvoiceExcel";
 import type { ParsedExcelResult } from "./parseInvoiceExcel";
 import { generateSampleExcelBytes } from "./generateSampleExcel";
 
@@ -618,5 +618,20 @@ describe("a workbook on Excel's 1904 date system (full review of PR 2, R3-M2)", 
 
   it("and a 1900-system workbook's as before", () => {
     expect(parseInvoiceExcel(book(false)).firms[0].invoices[0].invoiceDate).toBe("2023-09-15");
+  });
+});
+
+describe("the firm a sheet is for (matchFirm)", () => {
+  const firms = [{ id: 1, name: "AARAV JEWELLERS", gst_number: "08AARAV1234A1ZM" },
+                 { id: 2, name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }];
+
+  it("a sheet that names a GSTIN no firm has is no firm's, whatever its name (full review of PR 2, R3-M4)", () => {
+    // A Maharashtra registration under the trade name went under the Rajasthan firm by its name, ticked, its heads
+    // worked out against Maharashtra.
+    expect(matchFirm(firms, "AARAV JEWELLERS", "27ABCDE1234F1Z0")).toBeNull();
+  });
+
+  it("takes the firm picked over all of it", () => {
+    expect(matchFirm(firms, "AARAV JEWELLERS", "08AARAV1234A1ZM", "2")?.id).toBe(2);
   });
 });

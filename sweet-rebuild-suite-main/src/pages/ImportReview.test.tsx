@@ -298,6 +298,17 @@ describe("a bill's heads against the GSTIN it will carry (full review of PR 2, R
   });
 });
 
+describe("a sheet that names a GSTIN no firm has (full review of PR 2, R3-M4)", () => {
+  it("is \"No Business\", saying so, under the firm its title names", async () => {
+    review({ ...bill("300", "2026-02-06", "MUMBAI GEMS"), firmGSTIN: "27ABCDE1234F1Z0" }, bill("301", "2026-02-06"));
+    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    const row = rowOf("300");
+    expect(within(row).getByText("No Business")).toBeInTheDocument();
+    expect(within(row).queryByLabelText("Firm matched")).toBeNull();
+    expect(within(row).getAllByTitle("No firm on file has GSTIN 27ABCDE1234F1Z0.").length).toBeGreaterThan(0);
+  });
+});
+
 describe("a purchase on file by the server's one inward rule (M28; full review of PR 2, R3-M3)", () => {
   // SHREE SUPPLIERS' SJ-101 of 2026-05-01 is on file, typed on the inward form. A register lists it as "SJ/101", or
   // under the day it reached the shop: "Ready", ticked, and then the server skipped it as on file.
