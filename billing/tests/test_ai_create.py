@@ -256,6 +256,17 @@ class AICreateTests(TestCase):
         self.assertEqual(first["invoice_id"], second["invoice_id"])
         self.assertEqual(Invoice.objects.filter(invoice_number="AI-1").count(), 1)
 
+    def test_a_sale_is_not_a_duplicate_of_a_purchase_of_its_number_date_and_party(self):
+        # An old-gold exchange (full review of PR 2, R1-I3): the party's purchase 12 of 12 Sep on file answered the
+        # sale 12 "already exists — skipped duplicate", and the sale was never booked.
+        soni = Customer.objects.create(name="MUMBAI BUYER", gst_number="27ABCDE1234A1Z5", state_name="MAHARASHTRA")
+        bought = Invoice.objects.create(business=self.seller, customer=soni, invoice_number="AI-1",
+                                        invoice_date="2026-05-10", type_of_invoice=INVOICE_TYPE_INWARD)
+        data = self._post()
+        self.assertNotEqual(data["invoice_id"], bought.id)
+        self.assertFalse(data.get("duplicate"))
+        self.assertEqual(Invoice.objects.get(id=data["invoice_id"]).type_of_invoice, "outward")
+
     def test_inter_firm_upload_writes_the_buyer_s_inward_mirror(self):
         buyer = Business.objects.create(name="LODHA MUMBAI", gst_number="27ABCDE1234A1Z5", state_name="MAHARASHTRA")
         data = self._post(inter_firm=True, inter_firm_buyer_business_id=buyer.id)
