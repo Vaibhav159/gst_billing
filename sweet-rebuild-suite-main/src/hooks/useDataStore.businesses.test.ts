@@ -47,6 +47,10 @@ describe("useBusinesses and the customers counted once (round-2 review S-7)", ()
     await waitFor(() => expect(result.current.hasMore).toBe(true));
     await act(() => result.current.loadMore());
     expect(result.current.items).toHaveLength(2);
+    // The next page's own address, the count left out: the calls were cleared before anything looked (review S3).
+    const next = asked()[asked().length - 1];
+    expect(next).toContain("page=2");
+    expect(next).not.toContain("unique_customers");
     get.mockClear();
     await act(async () => { await result.current.fetchAll(); });
     expect(asked().some((url) => url.includes("unique_customers"))).toBe(false);
