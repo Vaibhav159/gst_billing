@@ -34,7 +34,7 @@ beforeEach(() => {
   Object.defineProperty(window, "location", { value: { href: "/", pathname: "/" }, writable: true, configurable: true });
   get.mockResolvedValue({ data: { id: 7, username: "asha", role: "viewer", is_owner: false } });
 });
-afterEach(() => { localStorage.clear(); post.mockReset(); get.mockReset(); });
+afterEach(() => { localStorage.clear(); post.mockReset(); get.mockReset(); vi.unstubAllGlobals(); });
 
 describe("the role (D-32)", () => {
   it("is the server's now, not the one the token was made with", async () => {
@@ -88,6 +88,40 @@ describe("what one person leaves for the next (D-17)", () => {
     fireEvent.click(screen.getByText("login"));
     await waitFor(() => expect(localStorage.getItem("gst_access_token")).not.toBeNull());
     expect(localStorage.getItem("gst_invoice_draft")).toBe("x");
+  });
+
+  // The AI import page's photos and reads, kept in IndexedDB until they're created or removed (A-19).
+  const keptReads = () => { const deleteDatabase = vi.fn(); vi.stubGlobal("indexedDB", { deleteDatabase }); return deleteDatabase; };
+
+  it("logging out deletes the AI reads kept on this device", async () => {
+    const deleteDatabase = keptReads();
+    localStorage.setItem("gst_access_token", token({ user_id: 7, username: "asha", role: "admin" }));
+    render(<AuthProvider><Probe /></AuthProvider>);
+    fireEvent.click(screen.getByText("logout"));
+    expect(deleteDatabase).toHaveBeenCalledWith("gst_ai_reads");
+  });
+
+  it("another person signing in after the last one's session ran out finds none of their reads", async () => {
+    const deleteDatabase = keptReads();
+    localStorage.setItem("gst_access_token", token({ user_id: 7, username: "asha", role: "admin" }));
+    render(<AuthProvider><Probe /></AuthProvider>).unmount();
+    localStorage.removeItem("gst_access_token");
+    post.mockResolvedValue({ data: { access: token({ user_id: 9, username: "ravi", role: "editor" }), refresh: "r" } });
+    render(<AuthProvider><Probe /></AuthProvider>);
+    fireEvent.click(screen.getByText("login"));
+    await waitFor(() => expect(deleteDatabase).toHaveBeenCalledWith("gst_ai_reads"));
+  });
+
+  it("the same person signing in again keeps them", async () => {
+    const deleteDatabase = keptReads();
+    localStorage.setItem("gst_access_token", token({ user_id: 7, username: "asha", role: "admin" }));
+    render(<AuthProvider><Probe /></AuthProvider>).unmount();
+    localStorage.removeItem("gst_access_token");
+    post.mockResolvedValue({ data: { access: token({ user_id: 7, username: "asha", role: "admin" }), refresh: "r" } });
+    render(<AuthProvider><Probe /></AuthProvider>);
+    fireEvent.click(screen.getByText("login"));
+    await waitFor(() => expect(localStorage.getItem("gst_access_token")).not.toBeNull());
+    expect(deleteDatabase).not.toHaveBeenCalled();
   });
 });
 

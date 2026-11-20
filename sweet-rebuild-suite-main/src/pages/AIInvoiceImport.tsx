@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback, useId } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, useId, useSyncExternalStore } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useBusinesses, useCustomers, useProducts } from "@/hooks/useDataStore";
 import type { Customer, Product } from "@/hooks/useDataStore";
@@ -17,98 +17,18 @@ import api from "@/utils/api";
 import { itemUnits } from "@/utils/mockData";
 import { formatApiError } from "@/utils/apiError";
 import { STATE_CODES, normalizeStateName } from "@/utils/taxRules";
-import { bookedAmount, booksIgst, fromAiReading, gstinMisread, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers } from "@/utils/aiImportLine";
+import { bookedAmount, booksIgst, fromAiReading, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers } from "@/utils/aiImportLine";
+import { counts, isReady, type Patch } from "@/utils/aiBatch";
+import AIBatchTable from "@/components/AIBatchTable";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { GST_SLABS, percentToRate } from "@/utils/gstRate";
 import { formatMoney, round2 } from "@/utils/money";
 import TaxWarningList from "@/components/TaxWarningList";
 import { aiImportTaxWarnings } from "@/utils/aiImportWarnings";
 import type { TaxWarning } from "@/utils/taxWarnings";
-
-// Mirrors backend AIInvoiceProcessor._convert_to_dict output (floats, not
-// Decimal strings — see billing/utils.py).
-type LineItem = {
-  product_name: string;
-  quantity: number;
-  rate: number;
-  hsn_code: string;
-  gst_tax_rate: number | null; // decimal: 0.03 for 3%; null when the model read none
-  amount: number;       // the line's amount as the bill prints it: its taxable value, or with tax
-  unit?: string;        // as the app spells it, the product's when the bill shows none, else "" (A-15, A-16)
-  printed_name?: string; // the line's words as the bill prints them, when the reader gave them (A-16)
-  hsn_as_read?: string;  // the bill's short HSN, when the list's full one was taken (A-16)
-};
-
-type Extracted = {
-  /** Legacy field: some extractions return the buyer GSTIN under this name. */
-  recipient_gst_number?: string;
-  buyer_gst_number: string;
-  buyer_name: string;
-  seller_gst_number: string;
-  seller_name: string;
-  invoice_number: string;
-  invoice_date: string; // YYYY-MM-DD
-  invoice_date_as_read?: string; // the text, when it wasn't a date (A-18)
-  place_of_supply?: string;      // the 2-digit State the bill prints as its place of supply
-  customer_state_name?: string;  // the other party's State, as the GST list spells it (A-30)
-  payment_mode?: string;         // cash, bank, credit, mixed, or "" when the bill doesn't mark it (A-30)
-  customer_name: string;       // backend promotes the "other" party here
-  customer_address: string;
-  customer_gst_number: string; // backend promotes the "other" party here
-  customer_pan_number: string;
-  customer_mobile_number: string;
-  line_items: LineItem[];
-  total_amount: number;
-  cgst_total: number;
-  sgst_total: number;
-  igst_total: number;
-};
-
-type MatchedBusiness = { id: number; name: string; gst_number: string } | null;
-
-// Per-file state machine.
-//   "duplicate" = Create dedup'd against an existing invoice; we link
-//   to the existing row instead of double-creating. Distinct from
-//   "created" so the UI shows "ALREADY EXISTS" vs "CREATED". A bill
-//   found on file when read stays "ready", its `onFile` said (I-1).
-type FileStatus = "pending" | "processing" | "ready" | "error" | "created" | "duplicate";
-type FileEntry = {
-  id: string;                  // local-only key
-  file: File;
-  previewUrl: string;
-  type: "outward" | "inward";  // user-toggled per file
-  status: FileStatus;
-  extracted: Extracted | null;
-  matchedBusiness: MatchedBusiness;
-  businessOverrideId: string;
-  errorMsg: string;
-  // The server's "Bill 53 of 11-09-2026 is already on file.", once read (A-33).
-  onFile: string;
-  // The server's JPEG of a HEIC the browser can't show, else "" (A-31).
-  preview: string;
-  // Sale or purchase as found or picked: with no firm found it was a purchase unasked (review of P2-G2, R9).
-  typeConfirmed: boolean;
-  // Its create under way: Create All left each card's Create live, and one purchase was booked twice (A-14).
-  creating: boolean;
-  createdInvoiceId: number | null;
-  expanded: boolean;
-  // For Gemini multi-key rotation: which key (#1/2/3…) processed this
-  // file and how many are configured total. Lets the badge show
-  // "Gemini #2/3" so the user can see they're burning through the pool.
-  keyIndex: number | null;
-  keyTotal: number | null;
-  // Inter-firm: both GSTINs on the bill are our own firms. The create
-  // call writes TWO entries — OUTWARD for the seller (matchedBusiness)
-  // and an INWARD mirror for this buyer firm.
-  interFirm: boolean;
-  interFirmBuyer: { id: number; name: string; gst_number?: string } | null;
-  // How each side was known as one of our firms: by its GSTIN, or by its name alone (review of P2-G2, S5).
-  firmMatch: { buyer?: "gstin" | "name"; seller?: "gstin" | "name" };
-};
-
-/** The firm a bill is created under: the one picked in its review, else the one detected from its GSTINs. */
-function billFirm(entry: FileEntry): string {
-  return entry.businessOverrideId || (entry.matchedBusiness?.id ? String(entry.matchedBusiness.id) : "");
-}
+import { billFirm, type Extracted, type FileEntry, type FileStatus, type LineItem, type MatchedBusiness } from "@/utils/aiImportEntry";
+import { openReads } from "@/utils/keptReads";
+import { signedInHere } from "@/utils/userStorage";
 
 // HEIC/HEIF added for iPhone uploads — backend's pillow-heif decodes
 // then re-encodes to JPEG before Gemini sees it. Browsers vary in MIME
@@ -150,7 +70,11 @@ export default function AIInvoiceImport() {
   const { items: businesses } = useBusinesses();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [files, setFiles] = useState<FileEntry[]>([]);
+  // The bills on the page, held while the app is open and kept on this device until each is created or removed:
+  // leaving the page lost every read (A-19). They are the person's signed in as the page opened (D-17).
+  const [reads] = useState(() => openReads(signedInHere()));
+  const { entries: files, notKept } = useSyncExternalStore(reads.subscribe, reads.snapshot);
+  const setFiles = reads.update;
   const filesRef = useRef(files);
   filesRef.current = files;
   // One customer list for every card's review and tax-warning tag, read when the first bill is ready to review: an
@@ -199,13 +123,19 @@ export default function AIInvoiceImport() {
   const [processingAll, setProcessingAll] = useState(false);
   const [creatingAll, setCreatingAll] = useState(false);
 
-  // Cleanup object URLs on unmount.
+  // The photos' URLs are let go as the page closes, from the bills it has then: the clean-up read the list the page
+  // opened with (none), and every URL made since was kept. A bill held for the next visit keeps its own.
+  useEffect(() => () => reads.close(), [reads]);
+
+  // A bill this device couldn't keep (IndexedDB blocked or full) is lost with the tab: closing or reloading it asks
+  // first, as a form with unsaved changes does (P2-G5b's ruling 7).
+  const allKept = notKept.length === 0;
   useEffect(() => {
-    return () => {
-      files.forEach((f) => f.previewUrl && URL.revokeObjectURL(f.previewUrl));
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (allKept) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [allKept]);
 
   const addFiles = useCallback((picked: FileList | File[]) => {
     const arr = Array.from(picked);
@@ -260,7 +190,7 @@ export default function AIInvoiceImport() {
         variant: "destructive",
       });
     }
-  }, [toast]);
+  }, [toast, setFiles]);
 
   const removeFile = (id: string) => {
     setFiles((prev) => {
@@ -272,7 +202,21 @@ export default function AIInvoiceImport() {
 
   const updateFile = useCallback((id: string, patch: Partial<FileEntry>) => {
     setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)));
-  }, []);
+  }, [setFiles]);
+
+  // Bills changed on their cards or by the table's "Set for all" and "Apply": their read, firm or type. A create one
+  // was refused no longer stands, so a fixed bill is ready to create with the rest again (P2-G5b's ruling 6); opening
+  // or folding a card changes nothing.
+  const editFiles = useCallback((patches: Patch[]) => {
+    const byId = new Map(patches.map((p) => [p.id, p.patch]));
+    setFiles((prev) => prev.map((f) => {
+      const patch = byId.get(f.id);
+      if (!patch) return f;
+      const changed = Object.keys(patch).some((key) => key !== "expanded");
+      return { ...f, ...patch, ...(changed && f.status === "ready" ? { errorMsg: "" } : {}) };
+    }));
+  }, [setFiles]);
+  const editFile = useCallback((id: string, patch: Partial<FileEntry>) => editFiles([{ id, patch }]), [editFiles]);
 
   // Process a single file end-to-end (call /ai/invoice/process/).
   // Used both standalone and from the "Process All" batch.
@@ -457,30 +401,35 @@ export default function AIInvoiceImport() {
     }
   }, [updateFile, sendCreate]);
 
-  const createAll = async () => {
-    // Not a bill whose total or tax differs from what it shows, or whose GSTIN looks misread: read at half its rate, a
-    // gold bill booked half its credit (A-01), its tax rows read as goods tripled another (A-06), a misread GSTIN
-    // claimed credit there (A-11), and this booked them unseen. Nor one on file when it was read: its number may be
-    // misread, and its own Create says whether it is that bill (review of P2-G5a, I-1). Each stays, to be checked and
-    // created from its card.
-    const differs = (f: FileEntry) => !!f.extracted
-      && (taxDiffers(f.extracted, f.type) || totalDiffers(f.extracted, f.type) || gstinMisread(f.extracted));
+  // Two or more bills on a wider screen are one table (board 3, A-32). One bill is its card (board 1); on a phone, many
+  // stay cards one under another, with the strip's Create All (board 2).
+  const isMobile = useIsMobile();
+  const asTable = files.length > 1 && !isMobile;
+
+  /** Creates the bills ready to create; resolves to how many the server refused. */
+  const createAll = async (): Promise<number> => {
+    // Only the bills ready to create (isReady): not one whose total or tax differs from what it shows, or whose GSTIN
+    // looks misread: read at half its rate, a gold bill booked half its credit (A-01), its tax rows read as goods
+    // tripled another (A-06), a misread GSTIN claimed credit there (A-11), and this booked them unseen. Nor one its own
+    // Create would refuse (no firm, type, date or rate) or whose create was refused, which this sent and failed on
+    // its card (P2-G5b's ruling 5). Nor one on file when it was read: its number may be misread, and its own Create
+    // says whether it is that bill (review of P2-G5a, I-1). Each stays, to be checked and created from its card.
     // Not one whose own Create is under way: sent twice, the later answer won (review of P2-G5a, S-1).
     const waiting = files.filter((f) => f.status === "ready" && !f.creating);
-    const ready = waiting.filter((f) => !f.onFile && !differs(f));
+    const ready = waiting.filter(isReady);
     const left = waiting.filter((f) => !ready.includes(f));
     const toCheck = left.length;
     const onFile = left.some((f) => f.onFile);
-    const off = left.some(differs);
-    const why = [off && `${toCheck === 1 ? "its" : "their"} total, tax or GSTIN needs a look`,
+    const needs = left.some((f) => !f.onFile);
+    const why = [needs && `${toCheck === 1 ? "it says" : "each says"} what it needs`,
       onFile && `${toCheck === 1 ? "it's" : "they're"} on file already`].filter(Boolean).join(", or ");
     const check = `${pluralize(toCheck, "bill")} left for you to check: ${why}.`;
     if (!ready.length) {
       if (toCheck) toast({ title: `${pluralize(toCheck, "bill")} left for you to check`, description: [
-        off && "Check each bill's total, tax and GSTIN, then create it from its card.",
+        needs && "Check each bill, then create it from its card.",
         onFile && "Create one on file already from its card only if it's another bill.",
       ].filter(Boolean).join(" ") });
-      return;
+      return 0;
     }
     setCreatingAll(true);
     // Concurrent — the create endpoint hits our Django backend (no
@@ -513,13 +462,31 @@ export default function AIInvoiceImport() {
     } else if (successCount) {
       toast({
         title: `Created ${successCount}, ${failCount} failed`,
-        description: `Review the failed entries above.${toCheck ? ` ${check}` : ""}`,
+        description: `${asTable ? "Each says why in its row." : "Review the failed entries above."}${toCheck ? ` ${check}` : ""}`,
         variant: "destructive",
       });
     } else {
       toast({ title: "All creates failed", description: "Check errors and retry.", variant: "destructive" });
     }
+    return failCount;
   };
+
+  /** A bill's card (boards 1 and 2): in the cards' list, or opened under its row in the table. */
+  const renderCard = (f: FileEntry) => (
+    <FileCard
+      key={f.id}
+      entry={f}
+      businesses={businesses}
+      customers={customers}
+      products={products}
+      busy={creatingAll}
+      onRemove={() => removeFile(f.id)}
+      onProcess={() => processOne(f)}
+      onCreate={() => createOne(f, true)}
+      onUpdate={(patch) => editFile(f.id, patch)}
+      onUpdateExtracted={(ex) => editFile(f.id, { extracted: ex })}
+    />
+  );
 
   // Aggregate stats for the header summary.
   const stats = useMemo(() => {
@@ -530,6 +497,8 @@ export default function AIInvoiceImport() {
     return by;
   }, [files]);
 
+  // Board 3's chips, each its own set: ready to create, needing a look, on file already, not read (aiBatch).
+  const tally = useMemo(() => counts(files), [files]);
   const hasFiles = files.length > 0;
   // "Done" means every file is in a terminal state — created OR
   // dedup'd as duplicate. Both count as success for the user's flow.
@@ -567,10 +536,11 @@ export default function AIInvoiceImport() {
         <div className="elevated-card rounded-2xl p-3 flex items-center gap-3 flex-wrap">
           <StatChip label="Pending" value={stats.pending} color="text-muted-foreground bg-secondary/40" />
           <StatChip label="Processing" value={stats.processing} color="text-primary bg-primary/10" spinning={stats.processing > 0} />
-          <StatChip label="Ready" value={stats.ready} color="text-warning bg-warning/10" />
+          <StatChip label="Ready" value={tally.ready} color="text-success bg-success/[0.12]" />
+          <StatChip label="Needs a look" value={tally.check} color="text-warning bg-warning/[0.12]" />
           <StatChip label="Created" value={stats.created} color="text-success bg-success/10" />
-          <StatChip label="Duplicates" value={stats.duplicate} color="text-chart-3 bg-chart-3/10" />
-          {stats.error > 0 && <StatChip label="Errors" value={stats.error} color="text-destructive bg-destructive/10" />}
+          <StatChip label="On file already" value={tally.onFile} color="text-chart-3 bg-chart-3/[0.12]" />
+          <StatChip label="Not read" value={tally.notRead} color="text-destructive bg-destructive/[0.12]" />
           <span className="flex-1" />
           {(stats.pending > 0 || stats.error > 0) && (
             <button
@@ -582,14 +552,16 @@ export default function AIInvoiceImport() {
               {processingAll ? "Processing…" : `Process ${stats.pending + stats.error} with AI`}
             </button>
           )}
-          {stats.ready > 1 && (
+          {/* The table's footer creates the ready bills where it shows. */}
+          {!asTable && stats.ready > 1 && (
             <button
               onClick={createAll}
               disabled={creatingAll}
               className="premium-btn-outline text-[12px] h-9 disabled:opacity-60"
             >
               {creatingAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
-              Create All {stats.ready}
+              {/* The bills it creates, as the strip's Ready: "Ready 1" sat beside "Create All 2" (review of P2-G5a, I-1). */}
+              Create All {tally.ready}
             </button>
           )}
         </div>
@@ -634,25 +606,22 @@ export default function AIInvoiceImport() {
             />
           </div>
 
-          {/* Per-file list */}
-          {files.length > 0 && (
-            <div className="space-y-3">
-              {files.map((f) => (
-                <FileCard
-                  key={f.id}
-                  entry={f}
-                  businesses={businesses}
-                  customers={customers}
-                  products={products}
-                  busy={creatingAll}
-                  onRemove={() => removeFile(f.id)}
-                  onProcess={() => processOne(f)}
-                  onCreate={() => createOne(f, true)}
-                  onUpdate={(patch) => updateFile(f.id, patch)}
-                  onUpdateExtracted={(ex) => updateFile(f.id, { extracted: ex })}
-                />
-              ))}
-            </div>
+          {/* The bills: one table, each card opened under its row; or the cards one under another. */}
+          {asTable ? (
+            <AIBatchTable
+              entries={files}
+              businesses={businesses}
+              customers={customers}
+              creating={creatingAll}
+              allKept={allKept}
+              card={renderCard}
+              onEdit={editFiles}
+              onOpen={(f) => updateFile(f.id, { expanded: true })}
+              onRetry={(f) => processOne(f)}
+              onCreateReady={createAll}
+            />
+          ) : files.length > 0 && (
+            <div className="space-y-3">{files.map(renderCard)}</div>
           )}
 
           {allDone && (
@@ -669,7 +638,8 @@ export default function AIInvoiceImport() {
           )}
         </div>
 
-        {/* Sidebar */}
+        {/* Sidebar; the table spans the page, as board 3 has it. */}
+        {!asTable && (
         <div className={cn("space-y-5", hasFiles && "lg:grid lg:grid-cols-2 lg:gap-5 lg:space-y-0 lg:items-start")}>
           <div className="elevated-card rounded-2xl p-6 space-y-4">
             <h3 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">How it works</h3>
@@ -703,6 +673,7 @@ export default function AIInvoiceImport() {
             <p className="text-[10px] text-muted-foreground">Max 20MB each · iPhone photos work as they are</p>
           </div>
         </div>
+        )}
       </div>
     </div>
   );
@@ -715,9 +686,10 @@ function StatChip({ label, value, color, spinning = false }: {
 }) {
   if (value === 0 && !spinning) return null;
   return (
-    <div className={cn("flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium", color)}>
+    // A pill, as board 3's chips.
+    <div className={cn("flex items-center gap-1.5 px-[11px] py-[5px] rounded-full text-[12px] font-semibold", color)}>
       {spinning && <Loader2 className="w-3 h-3 animate-spin" />}
-      <span>{label}: {value}</span>
+      <span>{label} {value}</span>
     </div>
   );
 }

@@ -24,6 +24,9 @@ vi.mock("@/hooks/useDataStore", () => ({
 }));
 vi.mock("@/utils/api", () => ({ default: { post: (url: string, body?: unknown) => { server.bodies.push(body); return server.post(url, body); } } }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
+// Many bills are one table on a wider screen (board 3): a test of many cards renders a phone's (board 2).
+const phone = vi.hoisted(() => ({ on: false }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 
 type Line = { product_name: string; quantity: number; rate: number; hsn_code: string; gst_tax_rate: number | null;
   amount: number; unit?: string; printed_name?: string; hsn_as_read?: string };
@@ -49,6 +52,7 @@ const GOLD = { id: "7", name: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, d
 
 beforeEach(() => {
   toast.mockClear();
+  phone.on = false;
   data.businesses.items = [KIRAN_FIRM];
   data.customers.items = [];
   data.products.items = [GOLD];
@@ -248,6 +252,7 @@ describe("the AI import card (P2-G5a)", () => {
   });
 
   it("holds every card's Create while Create All runs, the ones it leaves too (A-14)", async () => {
+    phone.on = true;
     let finish: () => void = () => {};
     let read = 0;
     server.post = (url) => {
@@ -259,13 +264,15 @@ describe("the AI import card (P2-G5a)", () => {
     const { container } = render(<MemoryRouter><AIInvoiceImport /></MemoryRouter>);
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: ["a", "b", "c"].map((n, i) =>
       new File([n], `${n}.jpg`, { type: "image/jpeg", lastModified: i + 1 })) } });
-    fireEvent.click(await screen.findByRole("button", { name: /Create All 3/ }));
+    // Create All's number is the bills it creates (review of P2-G5a, I-1).
+    fireEvent.click(await screen.findByRole("button", { name: /^Create All 2$/ }));
     await waitFor(() => expect(screen.getAllByRole("button", { name: /^Create purchase|Creating/ })).toHaveLength(3));
     screen.getAllByRole("button", { name: /^Create purchase|Creating/ }).forEach((b) => expect(b).toBeDisabled());
     finish();
   });
 
   it("leaves out of Create All a card whose own Create is under way (review of P2-G5a, S-1)", async () => {
+    phone.on = true;
     // Sent twice, the later answer won: the card could say "Already Exists" for the bill it created itself.
     let read = 0;
     server.post = (url) => {
@@ -276,7 +283,8 @@ describe("the AI import card (P2-G5a)", () => {
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: ["a", "b"].map((n, i) =>
       new File([n], `${n}.jpg`, { type: "image/jpeg", lastModified: i + 1 })) } });
     fireEvent.click((await screen.findAllByRole("button", { name: /^Create purchase/ }))[0]);
-    fireEvent.click(await screen.findByRole("button", { name: /Create All 2/ }));
+    // The one being created isn't counted, as Create All leaves it (review of P2-G5a, I-1).
+    fireEvent.click(await screen.findByRole("button", { name: /^Create All 1$/ }));
     const sent = () => server.bodies.filter((b) => b instanceof FormData && b.has("invoice_data")) as FormData[];
     await waitFor(() => expect(sent()).toHaveLength(2));
     await new Promise((r) => setTimeout(r, 50));

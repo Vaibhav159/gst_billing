@@ -16,6 +16,14 @@ export const USER_KEYS = {
   complianceScan: "gst_compliance_scan_date",
 } as const;
 
+/**
+ * A person's own IndexedDB databases: the AI import page's bill photos and reads, kept until each is created or
+ * removed (A-19). Photos don't fit in localStorage (about 5 MB for the whole site; one phone photo is 2-15 MB).
+ */
+export const USER_DATABASES = {
+  aiReads: "gst_ai_reads",
+} as const;
+
 // Who was signed in last on this browser, by id.
 export const LAST_USER_KEY = "gst_last_user";
 
@@ -48,6 +56,14 @@ export function clearUserStorage() {
       localStorage.removeItem(key);
     } catch {
       // Storage blocked: nothing was kept.
+    }
+  }
+  // Deleted once every connection to it closes: the page's own close on "versionchange" (keptReads).
+  for (const name of Object.values(USER_DATABASES)) {
+    try {
+      globalThis.indexedDB?.deleteDatabase(name);
+    } catch {
+      // IndexedDB blocked: nothing was kept.
     }
   }
 }
