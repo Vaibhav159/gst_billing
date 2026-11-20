@@ -242,6 +242,21 @@ class TwoRateBillTests(TestCase):
         # Its 2A lots counted, not its lines: one of three rates came from the import (review of P2-G1, N5).
         self.assertTrue(any("1 of the file's 3 GST rates" in d for d in result.skipped_detail), result.skipped_detail)
 
+    def test_a_line_keyed_by_hand_as_a_lot_is_no_import_lot(self):
+        # The same bill, its hand-keyed line in "lot": only the import's own lots, by their name, are taken for an old
+        # import's. Nothing pinned it, the line above being in gms (full review of PR 2, R1-M7).
+        rows = [r[:4] + [125300] + r[5:] for r in (R3, R18)]
+        rows.append(R3[:4] + [125300, 10000, 0, 250, 250] + R3[9:])
+        old = self._old_bill(total="125300")
+        self.LineItem.objects.create(invoice=old, customer=old.customer, product_name="Hallmarking", hsn_code="998346",
+                                     gst_tax_rate=Decimal("0.18"), quantity=Decimal("1"), rate=Decimal("10000"),
+                                     cgst=Decimal("900"), sgst=Decimal("900"), igst=Decimal("0"),
+                                     amount=Decimal("11800"), unit="lot")
+        Invoice.objects.filter(pk=old.pk).update(total_amount=Decimal("125300"), round_off=Decimal("10500"))
+        result = import_file(portal_file(rows=rows), filename="2A.xlsx", dry_run=False)
+        self.assertEqual((result.repaired_invoices, result.skipped_duplicates), (0, 1))
+        self.assertEqual(Invoice.objects.get(pk=old.pk).lineitem_set.count(), 2)
+
     def test_a_complete_bill_imported_again_is_a_duplicate(self):
         import_file(portal_file(rows=[R3, R18]), filename="2A.xlsx", dry_run=False)
         result = import_file(portal_file(rows=[R3, R18]), filename="2A.xlsx", dry_run=False)
@@ -494,6 +509,16 @@ class OwnTaxRateTests(TestCase):
                "No", "Maharashtra", "08-Rajasthan"]
         import_file(portal_file(rows=[row]), filename="2A.xlsx", dry_run=False)
         self.assertEqual(self._rates(Invoice.objects.get(invoice_number="S-28")), [Decimal("0.28")])
+
+    def test_a_rows_cess_goes_to_the_round_off(self):
+        # Its lot is its taxable value and GST; the cess is the bill's round-off, as ruled in G3a's round 3. Nothing
+        # pinned it (full review of PR 2, R1-M7).
+        row = ["27AAAAA0000A1Z5", "SOLANKI JEWELLERS", "S-29", date(2026, 5, 10), 14000, 10000, 2800, 0, 0, 1200, "Filed",
+               "No", "Maharashtra", "08-Rajasthan"]
+        import_file(portal_file(rows=[row]), filename="2A.xlsx", dry_run=False)
+        inv = Invoice.objects.get(invoice_number="S-29")
+        self.assertEqual((list(inv.lineitem_set.values_list("amount", flat=True)), inv.round_off, inv.total_amount),
+                         ([Decimal("12800")], Decimal("1200"), Decimal("14000")))
 
     def test_a_row_with_no_tax_is_booked_at_0(self):
         # No tax is 0%'s: only a tax above 0 is at no 0% slab (re-review 3 of P2-G3a, S-b). On Rs 800, 0.1%'s tax is

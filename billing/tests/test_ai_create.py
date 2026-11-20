@@ -323,6 +323,17 @@ class AICreateTests(TestCase):
                  for key in ("invoice_id", "inward_invoice_id")]
         self.assertEqual(units, [["ct", "nos"], ["ct", "nos"]])
 
+    def test_the_mirror_purchase_keeps_the_sales_round_off(self):
+        # The sale rounds to the rupee (B-42) and the mirror keeps its total: without its round-off too, its lines and
+        # round-off no longer made its total, and an edit moved it (full review of PR 2, R1-M7).
+        buyer = Business.objects.create(name="LODHA MUMBAI", gst_number="27ABCDE1234A1Z5", state_name="MAHARASHTRA")
+        data = self._post(inter_firm=True, inter_firm_buyer_business_id=buyer.id, invoice_data={
+            **self._payload()["invoice_data"], "line_items": [{"product_name": "Silver", "hsn_code": "711311",
+                                                               "quantity": 1, "rate": 10000.39, "gst_tax_rate": 0.03}]})
+        sale, mirror = (Invoice.objects.get(id=data[key]) for key in ("invoice_id", "inward_invoice_id"))
+        self.assertEqual([(inv.round_off, inv.total_amount) for inv in (sale, mirror)],
+                         [(Decimal("-0.40"), Decimal("10300"))] * 2)
+
     def test_re_uploading_an_inter_firm_bill_does_not_duplicate_the_mirror(self):
         buyer = Business.objects.create(name="LODHA MUMBAI", gst_number="27ABCDE1234A1Z5", state_name="MAHARASHTRA")
         first = self._post(inter_firm=True, inter_firm_buyer_business_id=buyer.id)

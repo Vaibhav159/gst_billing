@@ -49,6 +49,12 @@ class FullRateTest(SimpleTestCase):
         # 1.25% doubled is 2.5%, no slab.
         self.assertEqual(self._read([line(10000, 0.0125)], cgst=125, sgst=125), [0.0125])
 
+    def test_one_doubled_rate_off_the_slabs_leaves_them_all(self):
+        # All or none: 1.5% doubled is a slab, 1.25% doubled isn't, so neither is doubled. Nothing pinned it (full
+        # review of PR 2, R1-M7): with one doubled, the card and the API were handed 2.5%.
+        self.assertEqual(self._read([line(60000, 0.015), line(10000, 0.0125, name="Stone")], cgst=1025, sgst=1025),
+                         [0.015, 0.0125])
+
     def test_a_line_with_no_rate_leaves_them_all(self):
         self.assertEqual(self._read([line(6000, 0.015, quantity=10), line(100, None, name="Box")], cgst=900, sgst=900),
                          [0.015, None])
