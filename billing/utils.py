@@ -833,7 +833,8 @@ class AIInvoiceProcessor:
             INTERNAL: the same key may answer a moment later;
           - "bad_request": 400 INVALID_ARGUMENT, a bad image or an oversized
             request, and "precondition": 400 FAILED_PRECONDITION, the reader not
-            offered here: either would fail on any key;
+            offered here, or 404 NOT_FOUND, a model it no longer serves: either
+            would fail on any key;
           - None: anything else."""
         if isinstance(err, httpx.TimeoutException):
             return "timeout"
@@ -846,6 +847,10 @@ class AIInvoiceProcessor:
             return "refused"
         if err.code == 400:
             return "precondition" if str(err.status or "").upper() == "FAILED_PRECONDITION" else "bad_request"
+        # A model Google no longer serves (404 NOT_FOUND) is the server's setup, as FAILED_PRECONDITION is: said "Try
+        # again" on every read, no try could help (full review of PR 2, R2-M4).
+        if err.code == 404:
+            return "precondition"
         return _KIND_BY_CODE.get(err.code)
 
     @classmethod
@@ -856,6 +861,9 @@ class AIInvoiceProcessor:
         .env files were shown (A-20); a refused key read "used up" (review of
         P2-G4, M-2)."""
         logger.warning("Gemini call failed (%s): %s", kind or "not the key's", str(err)[:500])
+        if getattr(err, "code", None) == 404:
+            logger.error("The Gemini model %r isn't served (404 NOT_FOUND): set GEMINI_VISION_MODEL in the .env to one "
+                         "Google serves.", getattr(settings, "GEMINI_VISION_MODEL", AIInvoiceProcessor.DEFAULT_GEMINI_MODEL))
         if kind == "quota":
             return AIInvoiceProcessingError(_KEYS_BUSY, kind=kind, retry_after=cls._extract_retry_seconds(err))
         if kind == "refused":
