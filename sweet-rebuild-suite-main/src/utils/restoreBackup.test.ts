@@ -261,3 +261,35 @@ describe("a product the server won't take as the backup has it (review of P2-G1,
       .rejects.toThrow("500");
   });
 });
+
+describe("a customer the server won't take as the backup has it (full review of PR 2, R3-I2)", () => {
+  // A State the old CSV import stored as "Maharashtra", an email from before the check: the restore threw there, and
+  // no later customer and not one bill came back, the disaster restore lost whole.
+  it("is skipped with the server's reason, and the rest and the bills are restored", async () => {
+    const { api, posts } = fakeApi({}, { created: 1, skipped: 0, errors: [] });
+    api.post.mockImplementation(async (url: string, body: { name?: string }) => {
+      posts.push({ url, body });
+      if (url === "customers/" && body.name === "OLD BUYER") throw Object.assign(new Error("Request failed with status code 400"), {
+        response: { status: 400, data: { state_name: ['"Maharashtra" is not a valid choice.'] } } });
+      return { data: url.includes("bulk-import") ? { created: 1, skipped: 0, errors: [] } : { id: posts.length } };
+    });
+    const report = await restoreBackup({ ...backup, customers: [{ name: "OLD BUYER", state_name: "Maharashtra" },
+      { name: "New Buyer", state_name: "RAJASTHAN" }] }, api);
+    expect(report.customers).toBe(1);
+    expect(report.skipped).toEqual(['OLD BUYER: state_name: "Maharashtra" is not a valid choice.']);
+    expect(posts.filter((p) => p.url === "customers/").map((p) => p.body.name)).toEqual(["OLD BUYER", "New Buyer"]);
+    expect(posts.filter((p) => p.url === "invoices/bulk-import/")).toHaveLength(1);
+    expect(report.invoices.created).toBe(1);
+  });
+
+  it("still stops at a failure that isn't the customer's", async () => {
+    const { api, posts } = fakeApi({});
+    api.post.mockImplementation(async (url: string, body: unknown) => {
+      posts.push({ url, body });
+      if (url === "customers/") throw Object.assign(new Error("Request failed with status code 500"), { response: { status: 500, data: {} } });
+      return { data: { id: posts.length } };
+    });
+    await expect(restoreBackup({ customers: [{ name: "New Buyer" }], invoices: backup.invoices }, api)).rejects.toThrow("500");
+    expect(posts.some((p) => p.url === "invoices/bulk-import/")).toBe(false);
+  });
+});
