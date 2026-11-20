@@ -10,6 +10,7 @@ import { findHeader } from "@/utils/importHeaders";
 import { gstStateName } from "@/utils/taxRules";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
 import { fileText } from "@/utils/csv";
+import { hasGstin, validateGstin } from "@/utils/gstin";
 
 type ImportStep = "upload" | "preview" | "mapping" | "result";
 type ImportEntity = "customers" | "products" | "businesses";
@@ -201,6 +202,10 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
       if (mapped.state && !state) rowNotes.push(`Row ${idx + 2}: the State '${mapped.state}' isn't in the GST list; saved without it.`);
       const email = isEmail(mapped.email || "") ? mapped.email : "";
       if (mapped.email && !email) rowNotes.push(`Row ${idx + 2}: the email '${mapped.email}' isn't an email address; saved without it.`);
+      // A GSTIN whose check digit fails was saved without a word, and every B2B bill to the party filed under it (full
+      // review of PR 2, R3-I4). A placeholder ("URP") is no GSTIN.
+      const gstinCheck = hasGstin(mapped.gst) ? validateGstin(mapped.gst) : { ok: true, reason: "" };
+      if (!gstinCheck.ok) rowNotes.push(`Row ${idx + 2}: the GSTIN '${mapped.gst}' looks misread (${gstinCheck.reason}); saved as typed: check it against their bill.`);
 
       try {
         const id = generateId(entity.slice(0, 3) + "-");
