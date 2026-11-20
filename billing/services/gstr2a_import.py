@@ -58,7 +58,7 @@ from billing.constants import INVOICE_TYPE_INWARD
 from billing.management.commands._repair import log_repair
 from billing.models import Business, Customer, Invoice, LineItem
 from billing.period_lock import locked_period_or_none
-from billing.tax_rules import slab_of_tax
+from billing.tax_rules import slab_names, slab_of_tax
 
 logger = logging.getLogger(__name__)
 
@@ -643,6 +643,27 @@ def import_file(
                 result.errors.append(
                     f"Invoice {row.invoice_number} from {row.supplier_name} ({row.invoice_date}): the file gives it "
                     f"two values (₹{values[0]} and ₹{values[-1]}), one on each rate's row. Check the file: it wasn't booked."
+                )
+                continue
+            # One row a rate a bill, as the portal gives it: a row pasted twice, or two months' downloads overlapping,
+            # was booked as a second lot of that rate, its credit doubled (full review of PR 2, R1-M3).
+            rates = [r.gst_tax_rate for r in rows]
+            twice = next((rate for rate in rates if rates.count(rate) > 1), None)
+            if twice is not None:
+                result.errors.append(
+                    f"Invoice {row.invoice_number} from {row.supplier_name} ({row.invoice_date}): the file gives it the "
+                    f"{(twice * 100).normalize():f}% rate twice. Check the file: it wasn't booked."
+                )
+                continue
+            # A row's tax at no slab: booked at its ratio, the bill couldn't come back from a backup, and no return
+            # files that rate. No door writes a rate off the slabs (full review of PR 2, R1-M2).
+            off = next((r for r in rows if r.taxable_value > 0
+                        and slab_of_tax(r.taxable_value, r.cgst + r.sgst + r.igst) is None), None)
+            if off is not None:
+                result.errors.append(
+                    f"Invoice {row.invoice_number} from {row.supplier_name} ({row.invoice_date}): its tax "
+                    f"₹{off.cgst + off.sgst + off.igst} on ₹{off.taxable_value} is at no GST slab ({slab_names()}). "
+                    "Enter it on Inward Bills: it wasn't booked."
                 )
                 continue
             if not values:
