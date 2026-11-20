@@ -110,7 +110,9 @@ def match_products(lines):
     blind = {key(p.name): p for p in reversed(listed)}
     for line in lines:
         given = given_unit(line)
-        line["unit"] = (known_unit(given) or given) if given else ""
+        # Cut to its column, as the line builder cuts it (_line_unit): read whole, Add Inward Bill's Save of
+        # "Grams (net wt, 22 KT)" was a 500 on Postgres (full review of PR 2, R2-M1).
+        line["unit"] = ((known_unit(given) or given) if given else "")[:20]
         product = exact.get(line.get("product_name")) or blind.get(key(line.get("product_name")))
         if product is None:
             continue

@@ -128,6 +128,38 @@ class InwardBillAPITest(BaseAPITestCase):
         self.assertFalse(resp.data["warnings"]["gstin_mismatch"])
         self.assertEqual(len(resp.data["line_items"]), 1)
 
+    def _extract(self, **read):
+        fake = {"buyer_gst_number": self.business.gst_number, "seller_gst_number": "27AABCR1718E1ZP",
+                "seller_name": "ACME SUPPLIES", "invoice_number": "AC-9", "invoice_date": "2026-05-01",
+                "line_items": [], **read}
+        f = SimpleUploadedFile("b.jpg", b"x", content_type="image/jpeg")
+        with patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image", return_value=fake):
+            resp = self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
+        self.assertEqual(resp.status_code, 200)
+        return resp.data
+
+    def test_extract_gives_the_payment_mode_read(self):
+        # A-30's twin (full review of PR 2, R2-I2): a bill with "Cash" circled was booked cash through AI import and
+        # saved "Not recorded" here. As the reader gives it, the app's own values (bank, cash, credit, mixed), else "".
+        for read, mode in (("cash", "cash"), ("bank", "bank"), ("", ""), (None, "")):
+            with self.subTest(read=read):
+                self.assertEqual(self._extract(payment_mode=read)["payment_mode"], mode)
+
+    def test_a_unit_read_past_its_column_is_cut_to_it(self):
+        # "Grams (net wt, 22 KT)", 21 characters: the pre-fill gave it whole, and the Save was a 500 on Postgres,
+        # where AI import's line builder cuts it to the column's 20 (full review of PR 2, R2-M1).
+        unit = "Grams (net wt, 22 KT)"
+        line = {"product_name": "Gold Chain", "quantity": 5, "rate": 100, "gst_tax_rate": 0.03, "unit": unit}
+        self.assertEqual(self._extract(line_items=[line])["line_items"][0]["unit"], unit[:20])
+        # And a script's, sent to the create.
+        resp = self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": "ACME SUPPLIES", "supplier_gstin": "27AABCR1718E1ZP",
+            "invoice_number": "AC-10", "invoice_date": "2026-05-01",
+            "lines": json.dumps([{"product_name": "Gold Chain", "hsn_code": "711319", "quantity": "5", "rate": "100",
+                                  "gst_tax_rate": "0.03", "unit": unit}])})
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(Invoice.objects.get(invoice_number="AC-10").lineitem_set.get().unit, unit[:20])
+
     @override_settings(GEMINI_API_KEYS="", GEMINI_API_KEY="")
     def test_extract_works_without_api_keys_configured(self):
         # Regression guard: the processor must be constructible without keys so
