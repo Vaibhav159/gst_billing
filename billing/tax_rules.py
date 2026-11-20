@@ -305,6 +305,18 @@ def place_from_heads(business, customer, cgst, sgst, igst):
     return ""
 
 
+def default_place_of_supply(business, customer):
+    """Where a sale is supplied when its heads don't say (B-05), as a State code.
+    Goods handed over at the counter are supplied in the shop's State (IGST Act
+    s.10(1)(a)), so a buyer with no GSTIN is local whatever their address says: a
+    walk-in on file with another State's address was booked IGST (review of
+    P2-G2, M5). A registered dealer from another State has the goods sent.
+    Mirrors taxRules.ts defaultPlaceOfSupply."""
+    firm = state_code(business)
+    buyer = state_code(customer) if has_gstin(getattr(customer, "gst_number", "")) else ""
+    return buyer if buyer and buyer != firm else firm
+
+
 def hsn_problem(code):
     """Why an HSN or SAC code won't file in GSTR-1's Table 12 (C-19), or "".
 
@@ -513,6 +525,23 @@ def state_code(party):
 
 # A line may disagree with itself by rounding, never by more than this.
 LINE_MONEY_TOLERANCE = Decimal("1.00")
+
+
+def slab_of_tax(taxable, tax):
+    """The GST slab, as the stored fraction, whose tax on `taxable` (to the
+    paisa) is nearest `tax`, when it is within LINE_MONEY_TOLERANCE of it, as
+    check_tax_rate allows; the lower slab on a tie. None when `taxable` is 0
+    or no slab is that near. A supplier's tax to the rupee is its slab: the
+    GSTR-2A import stored Rs 22 + 22 on Rs 245 at their ratio, 17.96%, and no
+    backup of that bill restored (re-review of P2-G3a's fix round 2, I-1).
+
+    A tax above 0 is at no 0% slab, and a taxable value below 0 is none, as 0
+    is: Rs 0.50 + 0.50 on Rs 10,000, or alone, was within a rupee of 0%'s none,
+    and booked as a 0% line carrying tax (re-review 3 of P2-G3a, S-b)."""
+    if taxable <= 0:
+        return None
+    gap, slab = min((abs(to_paise(taxable * slab / 100) - tax), slab) for slab in GST_SLABS if slab or tax <= 0)
+    return slab / 100 if gap <= LINE_MONEY_TOLERANCE else None
 
 
 def check_line_money(item_data, qty, rate, amount):

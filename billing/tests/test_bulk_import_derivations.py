@@ -72,7 +72,8 @@ class BulkImportDerivationTests(BaseAPITestCase):
         """A stub invoice with no lines would corrupt counters and reports."""
         bad = self._inv("BAD-1", items=[{"productName": "Silver", "hsn": "711311", "qty": 100000000, "rate": 10000, "gstRate": 3}])
         data = self._post([bad, self._inv("GOOD-1")])
-        self.assertTrue(any("exceeds DB limit" in e for e in data.get("errors", [])), data.get("errors"))
+        # In words: "quantity value 100000000 exceeds DB limit" (review of P2-G3a, S3).
+        self.assertEqual(data["errors"], ["Invoice BAD-1 item 'Silver': its quantity 100000000 is too large."])
         self.assertFalse(Invoice.objects.filter(invoice_number="BAD-1").exists())
         self.assertTrue(Invoice.objects.filter(invoice_number="GOOD-1").exists())
 

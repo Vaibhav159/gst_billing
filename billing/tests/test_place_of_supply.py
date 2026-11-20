@@ -405,6 +405,36 @@ class ImportedSalePlaceTest(BaseAPITestCase):
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual(Invoice.objects.get(invoice_number="BK-6").place_of_supply, "")
 
+    # A sale row with neither a place nor heads is supplied where the goods were handed over, as AI import and the
+    # bill form take it (tax_rules.default_place_of_supply; the owner's answer of 25 Oct, IGST Act s.10(1)(a)): a
+    # Kerala walk-in at this Chhattisgarh shop was booked IGST by its address (P2-G4 review, M-7).
+
+    def test_a_walk_in_from_another_state_with_no_heads_is_a_counter_sale(self):
+        # On file as "URP" or "NA" is no GSTIN either: read as one, the walk-in was supplied in Kerala, IGST at 32
+        # (re-review 3 of P2-G3a, M-a).
+        for number, gstin in (("BK-7", ""), ("BK-7-URP", "URP"), ("BK-7-NA", "NA")):
+            with self.subTest(gst_number=gstin):
+                Customer.objects.filter(pk=self.walk_in.pk).update(gst_number=gstin)
+                r = self._bulk(number, {})
+                self.assertEqual(r.status_code, 201, r.data)
+                inv = Invoice.objects.get(invoice_number=number)
+                self.assertEqual((self._heads(inv), inv.place_of_supply), ((D("150"), D("150"), D("0")), "22"))
+
+    def test_a_registered_buyer_from_another_state_with_no_heads_is_supplied_in_theirs(self):
+        dealer = Customer.objects.create(workspace_id=1, name="KERALA DEALER", gst_number="32AAAAA0000A1Z5",
+                                         state_name="KERALA")
+        dealer.businesses.add(self.business)
+        r = self._bulk("BK-8", {}, customerName="KERALA DEALER", customerGST="32AAAAA0000A1Z5")
+        self.assertEqual(r.status_code, 201, r.data)
+        inv = Invoice.objects.get(invoice_number="BK-8")
+        self.assertEqual((self._heads(inv), inv.place_of_supply), ((D("0"), D("0"), D("300")), "32"))
+
+    def test_a_backup_rows_own_place_is_kept_with_no_heads(self):
+        r = self._bulk("BK-9", {}, placeOfSupply="32")
+        self.assertEqual(r.status_code, 201, r.data)
+        inv = Invoice.objects.get(invoice_number="BK-9")
+        self.assertEqual((self._heads(inv), inv.place_of_supply), ((D("0"), D("0"), D("300")), "32"))
+
 
 class PlaceFromHeadsTest(BaseAPITestCase):
     def setUp(self):

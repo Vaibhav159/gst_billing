@@ -193,7 +193,7 @@ class MistypedGstinTest(BaseAPITestCase):
             self.biz.id)
         self.assertEqual(result["customers_created"], 1, result)
         self.assertTrue(any(self.TYPO in e for e in result["errors"]), result)
-        self.assertFalse(Customer.objects.get(name="WALK-IN CSV").gst_number)  # pandas reads "NA" as missing
+        self.assertFalse(Customer.objects.get(name="WALK-IN CSV").gst_number)  # read as typed, "NA" is no GSTIN
 
     def test_a_placeholder_is_still_stored_blank(self):
         for value in ("NA", "URP", "-", "N/A", "0"):

@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from django.test import SimpleTestCase
 
-from billing.tax_rules import GST_SLABS, normalize_rate, rate_as_percent
+from billing.tax_rules import GST_SLABS, normalize_rate, rate_as_percent, slab_of_tax
 
 
 class NormalizeRateTests(SimpleTestCase):
@@ -118,3 +118,26 @@ class OffSlabAboveOneTests(SimpleTestCase):
         self.assertEqual(rate_as_percent(Decimal("0.4")), Decimal("40"))
         self.assertIn(Decimal("40"), GST_SLABS)
         self.assertIn(Decimal("0.1"), GST_SLABS)
+
+
+class SlabOfTaxTests(SimpleTestCase):
+    """The slab a line's own tax is at (re-review of P2-G3a's fix round 2, I-1). The portal gives a supplier's tax to
+    the rupee: the GSTR-2A import stored Rs 22 + 22 on Rs 245 at its ratio, 17.96%, and no backup of it restored."""
+
+    def test_the_slab_whose_tax_is_within_a_rupee_of_it(self):
+        # A slab's tax to the paisa, as check_tax_rate reads it: 18% of Rs 1,000.25 is Rs 180.05, a rupee from 181.05.
+        for taxable, tax, slab in (("245", "44", "0.18"), ("100000", "250", "0.0025"), ("1000", "181", "0.18"),
+                                   ("10000", "300.40", "0.03"), ("10000", "0", "0"), ("1000.25", "181.05", "0.18")):
+            with self.subTest(taxable=taxable, tax=tax):
+                self.assertEqual(slab_of_tax(Decimal(taxable), Decimal(tax)), Decimal(slab))
+
+    def test_none_when_no_slab_is_that_near_or_there_is_no_taxable_value(self):
+        # A tax above 0 is at no 0% slab, and a taxable value below 0 is none (re-review 3 of P2-G3a, S-b).
+        for taxable, tax in (("10000", "700"), ("1000", "181.01"), ("0", "44"), ("0.00", "0"), ("10000", "1"),
+                             ("-1", "1")):
+            with self.subTest(taxable=taxable, tax=tax):
+                self.assertIsNone(slab_of_tax(Decimal(taxable), Decimal(tax)))
+
+    def test_the_lower_slab_on_a_tie(self):
+        # Rs 0.40 on Rs 10 is Rs 0.10 from 3% (Rs 0.30) and from 5% (Rs 0.50).
+        self.assertEqual(slab_of_tax(Decimal("10"), Decimal("0.40")), Decimal("0.03"))
