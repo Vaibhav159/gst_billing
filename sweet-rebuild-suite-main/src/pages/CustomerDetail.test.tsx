@@ -33,7 +33,6 @@ vi.mock("@/utils/loadPart", async (importOriginal) => {
 
 vi.mock("@/hooks/useDataStore", () => ({
   useCustomer: () => ({ item: { id: "5", name: "LOCAL BUYER", gst_number: "", state_name: "RAJASTHAN" }, isLoading: false }),
-  useCustomers: () => ({ remove: vi.fn() }),
   useBusinesses: () => ({ items: [] }),
   useInvoices: () => ({ items: firstPage, totalCount: 55 }),
 }));
