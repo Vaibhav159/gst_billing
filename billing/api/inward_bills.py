@@ -264,7 +264,8 @@ class InwardBillListCreateView(APIView):
             service_lines.append({
                 "product_name": (ln.get("product_name") or "").strip(),
                 "hsn_code": (ln.get("hsn_code") or "").strip(),
-                "unit": (ln.get("unit") or "pcs").strip() or "pcs",
+                # Cut to its column (R2-M1): a script's longer one was a 500 on Postgres.
+                "unit": ((ln.get("unit") or "pcs").strip() or "pcs")[:20],
                 "quantity": qty,
                 "price_rate": price,
                 "gst_tax_rate": gst_rate,
@@ -503,6 +504,9 @@ class InwardBillExtractView(APIView):
             # The bill's total as printed, for the form's "Total as printed on the bill": as AI import keeps a
             # purchase's (A-40), to the paisa, None when the reader gave none (board 5, I5). Nothing is stored here.
             "total_amount": _printed_total(data.get("total_amount")),
+            # How the bill was paid, as the reader reads it and AI import books it: bank, cash, credit, mixed, or ""
+            # when it shows none. Left out, a "Cash" bill was saved "Not recorded" here (full review of PR 2, R2-I2).
+            "payment_mode": normalize_payment_mode(data.get("payment_mode")),
             "tax_type": "cgst_sgst" if intra else "igst",
             "warnings": {
                 # Only flag a mismatch when the AI actually read a buyer GSTIN
