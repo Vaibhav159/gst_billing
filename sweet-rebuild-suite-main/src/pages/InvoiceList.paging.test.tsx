@@ -1,7 +1,7 @@
 /**
  * The invoice list's pages after a delete, a sort or a slow answer (review of B-14 and B-37). The data hooks are the
  * real ones, over a server that pages as DRF does: 50 a page, `next` while more remain, and a 404 for a page past the
- * end. A test can hold the server's answers to let them go in another order.
+ * end. A test can hold the server's answers to let them go in another order, or fail the next ones.
  */
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
@@ -15,6 +15,8 @@ const { server } = vi.hoisted(() => ({
     // While on, list answers wait in `held` until a test lets them go.
     hold: false,
     held: [] as Array<{ url: string; go: () => void }>,
+    // How many list requests fail before one is answered.
+    failNext: 0,
   },
 }));
 
@@ -47,6 +49,7 @@ vi.mock("@/utils/api", () => {
           } });
         }
         if (url.startsWith("invoices/")) {
+          if (server.failNext > 0) { server.failNext -= 1; return Promise.reject(new Error("Network Error")); }
           if (!server.hold) return page(url);
           // Cut when asked for, as a server answers, and delivered when the test lets it go.
           const answer = page(url);
@@ -76,6 +79,7 @@ beforeEach(() => {
   server.asked = [];
   server.hold = false;
   server.held = [];
+  server.failNext = 0;
 });
 afterEach(() => { vi.restoreAllMocks(); localStorage.removeItem("gst_access_token"); });
 
@@ -319,5 +323,19 @@ describe("The pages after a page-1 reload (review of B-37, S6)", () => {
     expect(lastAsk()).toEqual(["3", "50"]);
     expect(new Set(shown()).size).toBe(119);
     expect(loadMore()).toBeNull();
+  });
+});
+
+describe("The grid view when the list didn't load (review of B-37, F1)", () => {
+  // It said "No invoices found", with nothing to try again: the table says it couldn't load, with Try again.
+  it("says so, with Try again, as the table does", { timeout: 30000 }, async () => {
+    server.rows = bills(3).reverse();
+    server.failNext = 1;
+    renderList();
+    fireEvent.click(document.querySelector("svg.lucide-layout-grid")?.closest("button") as HTMLElement);
+    expect(await screen.findByText("Couldn't load this data")).toBeInTheDocument();
+    expect(screen.queryByText("No invoices found")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(shown()).toEqual(["KGH/2026-27/3", "KGH/2026-27/2", "KGH/2026-27/1"]));
   });
 });
