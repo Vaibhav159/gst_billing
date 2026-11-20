@@ -1198,13 +1198,16 @@ def _full_rates(lines, cgst_total, sgst_total, igst_total):
         return
     if not lines or any(li["gst_tax_rate"] is None for li in lines):
         return
+    # In Decimal, as AGENTS.md has tax: it was added up in floats (full review of PR 2, R1-S1). A figure read that
+    # isn't a finite number leaves the rates as read.
     try:
         rates = [normalize_rate(li["gst_tax_rate"], assume="fraction") for li in lines]
+        shown = Decimal(str(cgst_total)) + Decimal(str(sgst_total))
+        read = sum((Decimal(str(li["quantity"])) * Decimal(str(li["rate"])) * rate
+                    for li, rate in zip(lines, rates, strict=True)), Decimal("0"))
+        if abs(read - shown) <= 1 or abs(2 * read - shown) > 1:
+            return
     except (ArithmeticError, ValueError, TypeError):
-        return
-    shown = cgst_total + sgst_total
-    read = sum(li["quantity"] * li["rate"] * float(rate) for li, rate in zip(lines, rates, strict=True))
-    if abs(read - shown) <= 1 or abs(2 * read - shown) > 1:
         return
     doubled = [rate * 2 for rate in rates]
     if all(d * 100 in GST_SLABS for d in doubled):
