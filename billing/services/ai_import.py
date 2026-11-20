@@ -527,10 +527,13 @@ def create_from_ai(request):
             # the inward form, "SJ/101" here) is the same bill (M28).
             existing = find_duplicate(business, inv_number, customer, inv_date)
         else:
+            # A sale only: the party's purchase of that number and date (an old-gold exchange) answered "already
+            # exists", and the sale was never booked (full review of PR 2, R1-I3).
             existing = (
                 Invoice.objects.filter(
                     business_id=business_id,
                     customer_id=customer.id,
+                    type_of_invoice=type_of_invoice,
                     invoice_number__iexact=inv_number,
                     invoice_date=inv_date,
                 ).first()
