@@ -167,6 +167,15 @@ class PasswordChangeEndsOtherSessionsTests(TestCase):
         self.assertFalse(works(phone["access"]))
         self.assertFalse(renews(phone["refresh"]))
 
+    def test_no_route_calls_a_token_from_before_the_change_good(self):
+        # R4, S3: SimpleJWT's token/verify/ answered 200 for it, as it checks no mark. Nothing called it; it's gone.
+        phone = sign_in("asha")
+        self.asha.set_password(NEW)
+        self.asha.save()
+        self.assertFalse(works(phone["access"]))
+        r = APIClient().post("/api/token/verify/", {"token": phone["access"]}, format="json")
+        self.assertEqual(r.status_code, 404)
+
     def test_a_session_from_before_this_change_is_let_through_until_its_next_renewal(self):
         old = RefreshToken.for_user(self.asha)
         self.assertNotIn("hash_password", old.payload)
