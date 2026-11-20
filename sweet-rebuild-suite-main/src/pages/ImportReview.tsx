@@ -16,7 +16,9 @@ import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
 import { applyRowEdit, fileHeads } from "@/utils/importRowEdit";
 import { defaultPlaceOfSupply, stateCode } from "@/utils/taxRules";
-import { partyKey } from "@/utils/billedTo";
+import { inwardNumberKey, partyKey } from "@/utils/billedTo";
+import { fyBounds } from "@/utils/localDate";
+import { fyOf } from "@/utils/pdfFileName";
 import { hasGstin, validateGstin } from "@/utils/gstin";
 
 interface LocationState {
@@ -52,6 +54,13 @@ function sameParty(onFile: Invoice, name: string, gstin: string): boolean {
   const theirs = gstinKey(party.gst_number);
   return (!!theirs && theirs === gstin) || (partyKey(party.name) === partyKey(name) && !(theirs && gstin));
 }
+
+/**
+ * Who issued a purchase, as the server's supplier_key reads it: the GSTIN the bill carries, else its party's record. A
+ * new party with no GSTIN has issued none on file (null).
+ */
+const supplierKey = (gstin: string, partyId?: string | number | null) =>
+  gstin ? `gstin:${gstin}` : partyId ? `id:${partyId}` : null;
 
 function roundAmount(val: number): number {
   return Math.round(val * 100) / 100;
@@ -245,14 +254,22 @@ export default function ImportReview() {
   // "Ready" (A-23). The import waits for them.
   const sheetDates = excelPreview.map(inv => inv.invoice_date).filter(isImportDate).sort();
   const startDate = sheetDates[0], endDate = sheetDates[sheetDates.length - 1];
+  // And a purchase among the purchases of its financial year: the server's one inward rule finds it by its supplier,
+  // number and FY (M28), and a bill on file under the day it was first typed was "Ready", then skipped (full review of
+  // PR 2, R3-M3).
+  const purchaseYears = excelPreview.filter(inv => inv.type === "INWARD" && isImportDate(inv.invoice_date))
+    .map(inv => Number(fyOf(inv.invoice_date).slice(0, 4))).sort();
+  const fyFrom = purchaseYears.length ? fyBounds(purchaseYears[0]).start : undefined;
+  const fyTo = purchaseYears.length ? fyBounds(purchaseYears[purchaseYears.length - 1]).end : undefined;
   const [existingInvoices, setExistingInvoices] = useState<Invoice[]>([]);
   const [checkingDuplicates, setCheckingDuplicates] = useState(true);
   useEffect(() => {
     if (!startDate) { setCheckingDuplicates(false); return; }
     let live = true;
     setCheckingDuplicates(true);
-    fetchAllInvoices({ startDate, endDate })
-      .then(rows => { if (live) setExistingInvoices(rows); })
+    Promise.all([fetchAllInvoices({ startDate, endDate }),
+                 fyFrom ? fetchAllInvoices({ typeFilter: "INWARD", startDate: fyFrom, endDate: fyTo }) : []])
+      .then(([rows, purchases]) => { if (live) setExistingInvoices([...rows, ...purchases]); })
       .catch(e => {
         logger.error("Could not load the invoices on file for the duplicate check", e);
         if (live) toast({ title: "Couldn't check for duplicates", variant: "destructive",
@@ -260,7 +277,7 @@ export default function ImportReview() {
       })
       .finally(() => { if (live) setCheckingDuplicates(false); });
     return () => { live = false; };
-  }, [startDate, endDate]);
+  }, [startDate, endDate, fyFrom, fyTo]);
 
   // Build customer name map for matching
   const customerNameMap = useMemo(() => {
@@ -302,13 +319,23 @@ export default function ImportReview() {
       const firmCode = stateCode(businessMatch?.gst_number || inv.firmGSTIN);
       const interstate = !!firmCode && defaultPlaceOfSupply(rowGstin, stateCode(rowGstin), firmCode) !== firmCode;
       const invoice = inv.headsFromSheet === false ? fileHeads(inv, interstate) : inv;
-      const isDuplicate = existingInvoices.some(
+      const sameDay = existingInvoices.some(
         ei => ei.invoiceNumber === inv.invoiceNumber &&
           String(ei.businessId) === String(businessMatch?.id) &&
           ei.invoice_date === inv.invoice_date &&
           (ei.type || "OUTWARD").toUpperCase() === inv.type &&
           sameParty(ei, inv.customerName, rowGstin)
       );
+      // A purchase is also its supplier's bill by the one inward rule, as the server's _inward_identity: one firm, one
+      // supplier, its number spelt one way, one FY (M28; R3-M3).
+      const supplier = supplierKey(rowGstin, customerMatch?.id);
+      const number = inwardNumberKey(inv.invoiceNumber);
+      const inwardOnFile = inv.type === "INWARD" && !!supplier && !!number && isImportDate(inv.invoice_date) &&
+        existingInvoices.find(ei => (ei.type || "").toUpperCase() === "INWARD" &&
+          String(ei.businessId) === String(businessMatch?.id) &&
+          inwardNumberKey(ei.invoiceNumber) === number && fyOf(ei.invoice_date) === fyOf(inv.invoice_date) &&
+          supplierKey(gstinKey(ei.party?.gst_number), ei.customerId) === supplier);
+      const isDuplicate = sameDay || !!inwardOnFile;
 
       // A line no one gave a rate (no GST Rate in the sheet, and a commodity not in the product list) the server refuses:
       // ticked, an edit of its weight made it 0%, and it was booked at 0% GST (full review of PR 2, R3-C1).
@@ -324,7 +351,10 @@ export default function ImportReview() {
       if (!businessMatch) status = "missing_business";
       // A date it couldn't read went through ticked, and the import was a 500 (A-02).
       else if (!isImportDate(inv.invoice_date)) status = "bad_date";
-      else if (isDuplicate) status = "duplicate";
+      else if (isDuplicate) {
+        status = "duplicate";
+        if (inwardOnFile && !sameDay) why = `On file as ${inwardOnFile.invoiceNumber} of ${inwardOnFile.invoice_date}.`;
+      }
       else if (!gstinCheck.ok) {
         status = "bad_gstin";
         why = `This GSTIN looks misread: ${gstinCheck.reason} Check it against the bill, and correct it with the pencil.`;
