@@ -739,6 +739,19 @@ class KeyFailuresTest(TestCase):
         self.assertEqual((said, self.calls, AIInvoiceProcessor._key_cooldowns),
                          ("Bill reading isn't working on this server right now: tell whoever set it up.", 1, {}))
 
+    def test_a_model_google_no_longer_serves_says_so_and_goes_no_further(self):
+        # GEMINI_VISION_MODEL set to a retired model answers 404 NOT_FOUND on every key, every time: it said "Try
+        # again", retry true, on every read, and only the log said why (full review of PR 2, R2-M4). It is the server's
+        # setup, as FAILED_PRECONDITION is; the log names the model.
+        gone = _api_error(404, "NOT_FOUND", "models/gemini-2.0-flash-lite is not found for API version v1beta, or is "
+                                            "not supported for generateContent.")
+        with self.assertLogs("billing.utils", level="ERROR") as logs:
+            _, said = self._read(KEYS[:2], gone, gone)
+        self.assertEqual((said, self.calls, AIInvoiceProcessor._key_cooldowns),
+                         ("Bill reading isn't working on this server right now: tell whoever set it up.", 1, {}))
+        self.assertTrue(any("GEMINI_VISION_MODEL" in line for line in logs.output), logs.output)
+        self.assertFalse(AIInvoiceProcessingError("", kind=AIInvoiceProcessor._failure(gone)).retry)
+
     def test_nothing_said_names_the_reader_its_keys_or_the_env_file(self):
         for outcomes in ((_quota("0"),), (_quota(),), (_api_error(403, "PERMISSION_DENIED", "denied"),),
                          (_api_error(500, "INTERNAL", "boom"),) * 2, (httpx.ReadTimeout("timed out"),) * 2):
@@ -970,7 +983,8 @@ class RetryFlagTest(TestCase):
                                 # the network down, and an error nothing knows.
                                 ((httpx.ConnectError("no route to host"),) * 2,
                                  "The bill couldn't be read. Try again, or fill it in by hand."),
-                                ((_api_error(404, "NOT_FOUND", "models/x is not found"), RuntimeError("?")),
+                                # A 404 is a model no longer served (R2-M4), below.
+                                ((_api_error(409, "ABORTED", "aborted"), RuntimeError("?")),
                                  "The bill couldn't be read. Try again, or fill it in by hand.")):
             with self.subTest(words):
                 self.assertEqual(self._both(outcomes), (words, True))
@@ -982,6 +996,8 @@ class RetryFlagTest(TestCase):
                  "Bill reading isn't working on this server right now: tell whoever set it up.", None, KEYS[0]),
                 ((_api_error(400, "INVALID_ARGUMENT", "The document has no pages."),), "The bill couldn't be read from this file. Try another photo or a PDF, or fill it in by hand.", None, KEYS[0]),
                 ((_api_error(400, "FAILED_PRECONDITION", "User location is not supported."),),
+                 "Bill reading isn't working on this server right now: tell whoever set it up.", None, KEYS[0]),
+                ((_api_error(404, "NOT_FOUND", "models/x is not found"),),
                  "Bill reading isn't working on this server right now: tell whoever set it up.", None, KEYS[0]),
                 ((), "This file couldn't be opened. Upload a photo (JPEG, PNG, HEIC, WebP) or a PDF.", b"not a picture",
                  KEYS[0]),
