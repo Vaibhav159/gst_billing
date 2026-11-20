@@ -64,6 +64,23 @@ class UserManagementGuardTest(TestCase):
         partner = _user("partner", owner=True)
         self.assertEqual(self._patch(self.owner, user_id=partner.id, is_active=False).status_code, 200)
 
+    def test_a_django_admin_login_is_the_owners_to_change_too(self):
+        # R4, S4: a staff admin could set the password of an is_staff account that isn't an owner (an accountant's
+        # limited Django-admin login, say), then sign in to the Django admin as them.
+        accountant = User.objects.create_user(username="accountant", password=PASSWORD, is_staff=True)
+        accountant.groups.add(Group.objects.get_or_create(name="viewer")[0])
+        for change in ({"password": "N3w-pass-45678"}, {"is_active": False}, {"role": "editor"}):
+            r = self._patch(self.admin, user_id=accountant.id, **change)
+            self.assertEqual(r.status_code, 403, (change, r.data))
+        accountant.refresh_from_db()
+        self.assertTrue(accountant.check_password(PASSWORD))
+        self.assertTrue(accountant.is_active)
+        self.assertEqual(list(accountant.groups.values_list("name", flat=True)), ["viewer"])
+        # The list says which they are, for the page to offer nothing on them; the owner changes them.
+        rows = {u["username"]: u for u in _client(self.admin).get(self.url).data}
+        self.assertEqual((rows["accountant"]["is_staff"], rows["staff_admin"]["is_staff"]), (True, False))
+        self.assertEqual(self._patch(self.owner, user_id=accountant.id, password="N3w-pass-45678").status_code, 200)
+
     def test_no_one_changes_their_own_role_or_status(self):
         # Deactivating yourself, or demoting yourself as the last admin, left the shop with no admin.
         for change in ({"is_active": False}, {"role": "editor"}):
