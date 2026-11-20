@@ -17,7 +17,7 @@ import { pushNotification } from "@/hooks/useNotifications";
 import { applyRowEdit, fileHeads } from "@/utils/importRowEdit";
 import { defaultPlaceOfSupply, stateCode } from "@/utils/taxRules";
 import { partyKey } from "@/utils/billedTo";
-import { hasGstin } from "@/utils/gstin";
+import { hasGstin, validateGstin } from "@/utils/gstin";
 
 interface LocationState {
   parsedInvoices: ImportReadyInvoice[];
@@ -30,7 +30,7 @@ interface ValidationResult {
   businessMatch: Business | null;
   customerMatch: Customer | null;
   isDuplicate: boolean;
-  status: "ready" | "missing_business" | "bad_date" | "no_rate" | "missing_customer" | "duplicate";
+  status: "ready" | "missing_business" | "bad_date" | "bad_gstin" | "no_rate" | "missing_customer" | "duplicate";
   /** Why a row to fix can't be imported, in its status's title. */
   why?: string;
 }
@@ -314,12 +314,21 @@ export default function ImportReview() {
       // ticked, an edit of its weight made it 0%, and it was booked at 0% GST (full review of PR 2, R3-C1).
       const noRate = inv.items.filter(i => i.gstRate === null || i.gstRate === undefined).map(i => i.productName);
 
+      // A GSTIN whose check digit fails, typed from the bill book: Ready and ticked, a purchase's credit was booked under a
+      // GSTIN no supplier's return will match. Left to fix, in AI import's words, as its Create All leaves such a bill
+      // (A-11; full review of PR 2, R3-I4). A placeholder ("URP") is no GSTIN, not a misread one.
+      const gstinCheck = hasGstin(inv.customerGST) ? validateGstin(inv.customerGST) : { ok: true, reason: "" };
+
       let status: ValidationResult["status"] = "ready";
       let why: string | undefined;
       if (!businessMatch) status = "missing_business";
       // A date it couldn't read went through ticked, and the import was a 500 (A-02).
       else if (!isImportDate(inv.invoice_date)) status = "bad_date";
       else if (isDuplicate) status = "duplicate";
+      else if (!gstinCheck.ok) {
+        status = "bad_gstin";
+        why = `This GSTIN looks misread: ${gstinCheck.reason} Check it against the bill, and correct it with the pencil.`;
+      }
       else if (noRate.length) {
         status = "no_rate";
         why = `${noRate.join(", ")} ${noRate.length === 1 ? "has" : "have"} no GST rate: not in your Product list, and the `
@@ -339,6 +348,7 @@ export default function ImportReview() {
   const missingBizCount = validationResults.filter(v => v.status === "missing_business").length;
   const badDateCount = validationResults.filter(v => v.status === "bad_date").length;
   const noRateCount = validationResults.filter(v => v.status === "no_rate").length;
+  const badGstinCount = validationResults.filter(v => v.status === "bad_gstin").length;
 
   // Fuzzy suggestions for "New Customer" rows — best existing customer
   // above the confidence threshold. Suggest-only: the user clicks to
@@ -428,6 +438,7 @@ export default function ImportReview() {
     if (s === "missing_customer") return "New Customer";
     if (s === "bad_date") return "Fix date";
     if (s === "no_rate") return "No GST rate";
+    if (s === "bad_gstin") return "Check GSTIN";
     return "No Business";
   };
 
@@ -555,6 +566,7 @@ export default function ImportReview() {
         <StatusChip label="No business" count={missingBizCount} className="bg-destructive/10 text-destructive" />
         {badDateCount > 0 && <StatusChip label="Dates to fix" count={badDateCount} className="bg-destructive/10 text-destructive" />}
         {noRateCount > 0 && <StatusChip label="No GST rate" count={noRateCount} className="bg-destructive/10 text-destructive" />}
+        {badGstinCount > 0 && <StatusChip label="GSTINs to check" count={badGstinCount} className="bg-destructive/10 text-destructive" />}
       </div>
 
       <div className="rounded-xl border border-border/60 bg-card overflow-x-auto">
@@ -647,7 +659,8 @@ export default function ImportReview() {
                   <tr key={idx} className={cn(
                     "transition-colors border-t border-border/15",
                     v.status === "duplicate" && "bg-amber-500/5 text-muted-foreground line-through",
-                    (v.status === "missing_business" || v.status === "bad_date" || v.status === "no_rate") && "bg-destructive/5",
+                    (v.status === "missing_business" || v.status === "bad_date" || v.status === "no_rate" || v.status === "bad_gstin")
+                      && "bg-destructive/5",
                     v.status === "missing_customer" && "bg-blue-500/5",
                     v.status === "ready" && (idx % 2 === 0 ? "bg-background" : "bg-secondary/5"),
                   )}>
@@ -692,7 +705,7 @@ export default function ImportReview() {
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-2 font-mono text-[10px] whitespace-nowrap">
+                    <td className={cn("px-3 py-2 font-mono text-[10px] whitespace-nowrap", v.status === "bad_gstin" && "text-destructive font-medium")}>
                       {editingIdx === idx
                         ? <input type="text" value={editForm.gst} onChange={e => setEditForm(p => ({ ...p, gst: e.target.value }))} className="w-full px-1.5 py-1 rounded bg-input border border-border text-[10px] font-mono" />
                         // The GSTIN the bill will carry: the row's, else its party's on file, muted, as the server copies it

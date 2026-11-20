@@ -234,14 +234,14 @@ describe("the duplicate check's party (review of P2-G3b, I-1)", () => {
   });
 
   it("finds it by its GSTIN under another name", async () => {
-    fetchAllInvoices.mockResolvedValueOnce([onFile("8", "2026-04-01", "M/S RAJ BULLION", "08AAACR1234A1Z1", "INWARD")]);
-    review(bill("8", "2026-04-01", "RAJ BULLION", { type: "INWARD", customerGST: "08aaacr1234a1z1" }));
+    fetchAllInvoices.mockResolvedValueOnce([onFile("8", "2026-04-01", "M/S RAJ BULLION", "08AAACR1234A1Z3", "INWARD")]);
+    review(bill("8", "2026-04-01", "RAJ BULLION", { type: "INWARD", customerGST: "08aaacr1234a1z3" }));
     expect(await screen.findByText("Duplicate")).toBeInTheDocument();
   });
 
   it("tells one trade name's two registrations apart: the Mumbai branch's bill isn't the Jaipur branch's", async () => {
     fetchAllInvoices.mockResolvedValueOnce([onFile("7", "2026-04-01", "SHREE JEWELLERS", "08AAACS1234A1Z1", "INWARD")]);
-    review(bill("7", "2026-04-01", "SHREE JEWELLERS", { type: "INWARD", customerGST: "27AAACS1234A1Z5" }));
+    review(bill("7", "2026-04-01", "SHREE JEWELLERS", { type: "INWARD", customerGST: "27AAACS1234A1Z2" }));
     expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
     expect(screen.queryByText("Duplicate")).not.toBeInTheDocument();
   });
@@ -295,6 +295,31 @@ describe("a bill's heads against the GSTIN it will carry (full review of PR 2, R
   it("keeps a sheet's own CGST + SGST: the bill as issued (B-05)", async () => {
     review(worked("MUMBAI GEMS", true));
     expect(await sentHeads()).toEqual({ bill: [150, 150, 0], line: [150, 150, 0], total: 10300, gst: "" });
+  });
+});
+
+describe("a GSTIN whose check digit fails (full review of PR 2, R3-I4)", () => {
+  // One character of a supplier's GSTIN mistyped: 08ABCDE1234F1Z9 (its check digit is 0). Ready and ticked, the
+  // purchase was booked with its input credit under a GSTIN no supplier's return will match. AI import leaves such a
+  // bill out of Create All (A-11).
+  it("is a row to fix, unticked, in AI import's words, and the pencil corrects it", async () => {
+    review(bill("SJ-9", "2026-05-10", "SHREE SUPPLIERS", { type: "INWARD", customerGST: "08ABCDE1234F1Z9" }),
+           bill("43", "2026-05-10"));
+    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    const row = rowOf("SJ-9");
+    expect(within(row).getByText("Check GSTIN")).toBeInTheDocument();
+    expect(within(row).getByRole("checkbox")).not.toBeChecked();
+    expect(within(row).getByTitle(/^This GSTIN looks misread: Check digit doesn't match/)).toBeInTheDocument();
+    fireEvent.click(within(row).getByRole("button"));
+    fireEvent.change(row.querySelectorAll('input[type="text"]')[1], { target: { value: "08ABCDE1234F1Z0" } });
+    fireEvent.click(within(row).getAllByRole("button")[0]);
+    expect(await within(row).findByText("New Customer")).toBeInTheDocument();
+    expect(within(row).getByRole("checkbox")).toBeChecked();
+  });
+
+  it("leaves a placeholder alone: \"URP\" is no GSTIN, not a misread one", async () => {
+    review(bill("44", "2026-05-10", "KAMLA DEVI", { customerGST: "URP" }));
+    expect(await within(rowOf("44")).findByText("Ready")).toBeInTheDocument();
   });
 });
 

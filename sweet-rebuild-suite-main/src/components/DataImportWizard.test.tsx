@@ -225,3 +225,18 @@ describe("the wizard's file box (review of P2-G3b's fix round, S-b)", () => {
     expect(await screen.findByText("1 rows · 1 columns")).toBeInTheDocument();
   });
 });
+
+describe("a GSTIN whose check digit fails (full review of PR 2, R3-I4)", () => {
+  // One character mistyped, 08ABCDE1234F1Z9 (its check digit is 0), was saved on the customer without a word, and every
+  // B2B bill to them filed under it.
+  it("is noted on its row", async () => {
+    await load("customers", "Name,GST Number\nANIL GUPTA,08ABCDE1234F1Z9\nKAMLA DEVI,08ABCDE1234F1Z0\nRAVI,URP\n");
+    fireEvent.click(screen.getByRole("button", { name: /Map Columns/ }));
+    fireEvent.change(await screen.findByLabelText("Link the customers to"), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Import 3 Records/ }));
+    expect(await screen.findByText("3 of 3 imported")).toBeInTheDocument();
+    expect(screen.getByText("Row 2: the GSTIN '08ABCDE1234F1Z9' looks misread (Check digit doesn't match — likely a typo.); "
+      + "saved as typed: check it against their bill.")).toBeInTheDocument();
+    expect(screen.queryByText(/Row [34]: the GSTIN/)).toBeNull();
+  });
+});
