@@ -624,6 +624,27 @@ class NamesakeOnFileTest(TestCase):
                          ({"id": bill.id, "message": "Bill 1 of 05-10-2026 is already on file."}, True))
 
 
+    def test_create_finds_the_namesake_the_read_found_on_file(self):
+        # RAJ TRADERS, made before parties were linked to firms (S4) and so in no firm's list, with no GSTIN: its bill
+        # 1 is on file. Read again, its GSTIN legible this time, the card said "on file"; Create looked only among the
+        # firm's parties, made "RAJ TRADERS · 27AAPFU0939F1ZV" and booked bill 1 again, its credit with it (full review
+        # of PR 2, R2-M5). Create looks where the read looks.
+        from billing.models import Customer, Invoice
+
+        raj = Customer.objects.create(name="RAJ TRADERS")
+        bill = Invoice.objects.create(business=self.firm, customer=raj, invoice_number="1", invoice_date="2026-10-05",
+                                      type_of_invoice="inward")
+        self.assertEqual(self._ai_read(self.MUMBAI, "RAJ TRADERS")["id"], bill.id)
+        made = self.client.post(reverse("ai-invoice-create"), {
+            "business_id": self.firm.id, "type_of_invoice": "inward", "invoice_data": {
+                "customer_name": "RAJ TRADERS", "customer_gst_number": self.MUMBAI, "invoice_number": "1",
+                "invoice_date": "2026-10-05", "line_items": [{"product_name": "Gold Chain", "quantity": 5, "rate": 100,
+                                                              "gst_tax_rate": 0.03}]}}, format="json")
+        self.assertEqual((made.status_code, made.data.get("duplicate"), made.data.get("invoice_id")), (200, True, bill.id))
+        self.assertEqual(list(Invoice.objects.filter(invoice_number="1", customer__name__startswith="RAJ")
+                              .values_list("customer__name", flat=True)), ["RAJ TRADERS"])
+
+
 class CaseTwinProductsTest(TestCase):
     """Between products named alike but for case, a line takes the one of its exact name, else the first in name order,
     as the line builder's units do (_default_units): "Gold Ring" read was renamed "GOLD RING", HSN 711311 and unit nos,
