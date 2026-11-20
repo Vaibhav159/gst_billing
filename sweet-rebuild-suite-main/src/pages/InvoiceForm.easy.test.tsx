@@ -2,7 +2,7 @@
  * The Easy bill form has no Type box for a sale (B-33): an Easy bill is a sale, and purchases are kept on Inward
  * Bills. It offered "Inward (Purchase)" on every bill. Expert keeps the box, on a phone and on a desktop.
  */
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt, renderRoutes } from "@/test/renderRoutes";
 
@@ -21,12 +21,13 @@ vi.mock("@/contexts/MobileModeContext", () => ({ useMobileMode: () => ({ mobileM
 vi.mock("@/hooks/useDataStore", () => ({
   useInvoices: () => ({ create: vi.fn(), update: vi.fn() }),
   useBusinesses: () => ({ items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" }] }),
-  useCustomers: () => ({ items: [] }),
+  useCustomers: () => ({ items: [{ id: "6", name: "SHAH BULLION", gst_number: "08AABCS1429B1Z5", state_name: "RAJASTHAN" }] }),
   useProducts: () => ({ items: [] }),
   generateId: (prefix: string) => `${prefix}1`,
 }));
 vi.mock("@/utils/api", () => ({ default: {
-  get: vi.fn((url: string) => Promise.resolve({ data: url === "invoices/9/" ? PURCHASE : [] })), post: vi.fn(),
+  get: vi.fn((url: string) => Promise.resolve({ data: url === "invoices/9/" ? PURCHASE
+    : url.startsWith("invoices/check_duplicate") ? { exists: false } : [] })), post: vi.fn(),
 } }));
 
 import InvoiceForm from "./InvoiceForm";
@@ -61,5 +62,33 @@ describe("the bill form's Type box (B-33)", () => {
     await waitFor(() => expect(screen.getByDisplayValue("DSM/0418")).toBeInTheDocument());
     expect(screen.getByDisplayValue("Inward (Purchase)")).toBeInTheDocument();
     expect(screen.getByText("Type", { selector: "label" })).toBeInTheDocument();
+  });
+
+  // Decided by the Type picked, a slip to Outward took the box away at once: nothing then said the bill was a sale, and
+  // only Cancel or Expert put it back (review of B-33, M2).
+  const openPurchase = async () => {
+    renderRoutes([{ path: "/billing/invoice/edit/:id", element: <InvoiceForm mode="edit" /> }], ["/billing/invoice/edit/9"]);
+    await waitFor(() => expect(screen.getByDisplayValue("DSM/0418")).toBeInTheDocument());
+  };
+  const review = async () => {
+    fireEvent.click(screen.getAllByRole("button", { name: /Update/ })[0]);
+    return screen.findByRole("dialog", { name: /Review invoice/ });
+  };
+
+  it("stays on an Easy purchase set to Outward, so it can be set back", async () => {
+    await openPurchase();
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "OUTWARD" } });
+    expect(screen.getByLabelText("Type")).toHaveValue("OUTWARD");
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "INWARD" } });
+    expect(screen.getByDisplayValue("Inward (Purchase)")).toBeInTheDocument();
+  });
+
+  it("is named in the review: a purchase as one, and as a sale once Outward is picked", async () => {
+    await openPurchase();
+    const asOpened = await review();
+    expect(within(asOpened).getByText("Purchase · DSM/0418 · SHAH BULLION · KIRAN GOLD HOUSE")).toBeInTheDocument();
+    fireEvent.click(within(asOpened).getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "OUTWARD" } });
+    expect(within(await review()).getByText(/^Sale · DSM\/0418 · /)).toBeInTheDocument();
   });
 });
