@@ -5,7 +5,7 @@
  */
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // One object each, as the hooks keep their state: a new array every render re-ran the page's checks without end.
 const { fetchAllInvoices, store, toast, apiPost } = vi.hoisted(() => ({
@@ -295,6 +295,41 @@ describe("a bill's heads against the GSTIN it will carry (full review of PR 2, R
   it("keeps a sheet's own CGST + SGST: the bill as issued (B-05)", async () => {
     review(worked("MUMBAI GEMS", true));
     expect(await sentHeads()).toEqual({ bill: [150, 150, 0], line: [150, 150, 0], total: 10300, gst: "" });
+  });
+});
+
+describe("a purchase on file by the server's one inward rule (M28; full review of PR 2, R3-M3)", () => {
+  // SHREE SUPPLIERS' SJ-101 of 2026-05-01 is on file, typed on the inward form. A register lists it as "SJ/101", or
+  // under the day it reached the shop: "Ready", ticked, and then the server skipped it as on file.
+  const supplier = "08AAACS1234A1Z2";
+  const purchase = (number: string, day: string, customerGST = supplier) =>
+    bill(number, day, "SHREE SUPPLIERS", { type: "INWARD", customerGST });
+  const onFileOnly = (...rows: object[]) => fetchAllInvoices.mockImplementation(async (filters?: { typeFilter?: string }) =>
+    (filters?.typeFilter === "INWARD" ? rows : []));
+  const restore = () => fetchAllInvoices.mockImplementation(async () => [{ invoiceNumber: "1", businessId: "1",
+    invoice_date: "2025-04-01", type: "OUTWARD", customerName: "ANIL GUPTA" }]);
+  afterEach(restore);
+
+  it("finds it under another spelling of its number", async () => {
+    onFileOnly(onFile("SJ-101", "2026-05-01", "SHREE SUPPLIERS", supplier, "INWARD"));
+    review(purchase("SJ/101", "2026-05-01"));
+    expect(await within(rowOf("SJ/101")).findByText("Duplicate")).toBeInTheDocument();
+  });
+
+  it("finds it under another day of its financial year, fetching the purchases of that year", async () => {
+    onFileOnly(onFile("SJ-101", "2026-05-01", "SHREE SUPPLIERS", supplier, "INWARD"));
+    review(purchase("SJ-101", "2026-05-10"));
+    expect(await within(rowOf("SJ-101")).findByText("Duplicate")).toBeInTheDocument();
+    expect(fetchAllInvoices).toHaveBeenCalledWith(expect.objectContaining({ typeFilter: "INWARD", startDate: "2026-04-01",
+                                                                            endDate: "2027-03-31" }));
+  });
+
+  it("leaves the same number of another year, or of another supplier, Ready", async () => {
+    onFileOnly(onFile("SJ-101", "2025-05-01", "SHREE SUPPLIERS", supplier, "INWARD"),
+               onFile("SJ-102", "2026-05-01", "RAJ BULLION", "08AAACR1234A1Z3", "INWARD"));
+    review(purchase("SJ-101", "2026-05-10"), purchase("SJ/102", "2026-05-10"));
+    expect(await screen.findByRole("button", { name: "Import 2 Invoices" })).toBeEnabled();
+    expect(screen.queryByText("Duplicate")).toBeNull();
   });
 });
 
