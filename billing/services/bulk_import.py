@@ -393,6 +393,9 @@ def _import_rows(request, all_businesses):
     # bulk_create. Avoids N serial INSERTs when many invoices reference new
     # customers (saves ~700ms on a 10-new-customer import on Neon Singapore).
     needed_new = {}  # name_lower -> {name, gst, pan}
+    # Every party this import makes, so one no bill of it took goes again: a refused row's party stayed on file,
+    # linked to no firm, where AI import and Inward Bills now leave nothing (full review of PR 2, R1-M1).
+    made, enrich = [], []
     for inv_data in invoices_data:
         cn = (inv_data.get("customerName") or "").strip()
         cg = (inv_data.get("customerGST") or "").strip()
@@ -425,6 +428,7 @@ def _import_rows(request, all_businesses):
             ) for info in needed_new.values()
         ]
         Customer.objects.bulk_create(new_objs, batch_size=200)
+        made.extend(new_objs)
         # Update caches with the freshly-created customers
         for c in new_objs:
             cust_by_name[c.name.lower()] = c
@@ -801,9 +805,8 @@ def _import_rows(request, all_businesses):
                             state_name=state_name_from_gstin(clean_gst) or None,
                             workspace_id=1,
                         )
-                        from billing.gstin import enrich_customer
-
-                        transaction.on_commit(lambda c=customer: enrich_customer(c))  # not inside the import's transaction
+                        made.append(customer)
+                        enrich.append(customer)
                         # Update ALL lookup caches so a later row referencing the
                         # same GST/PAN under a different name resolves to this
                         # customer instead of creating a duplicate.
@@ -1112,6 +1115,19 @@ def _import_rows(request, all_businesses):
         if audit_logs_to_create:
             AuditLog.objects.bulk_create(audit_logs_to_create, batch_size=200)
 
+        # The parties made for rows that booked nothing go again (R1-M1). One made a row at a time is filled from the
+        # registry once committed, if kept.
+        emptied = set(empty_inv_ids)
+        kept = {inv.customer_id for inv, *_ in invoices_to_create if inv.pk and inv.pk not in emptied}
+        unused = {c.pk for c in made if c.pk not in kept}
+        if unused:
+            Customer.objects.filter(pk__in=unused).delete()
+        from billing.gstin import enrich_customer
+
+        for c in enrich:
+            if c.pk not in unused:
+                transaction.on_commit(lambda c=c: enrich_customer(c))  # not inside the import's transaction
+
         # Link new customers to businesses via M2M — bulk_create the through-table
         # rows instead of N individual .add() calls (each is its own round-trip).
         if new_customers_added_to_biz:
@@ -1121,7 +1137,7 @@ def _import_rows(request, all_businesses):
             seen_pairs = set()
             m2m_rows = []
             for cust, biz in new_customers_added_to_biz:
-                if not cust.pk or not biz.pk:
+                if not cust.pk or not biz.pk or cust.pk in unused:
                     continue
                 key = (cust.pk, biz.pk)
                 if key in seen_pairs:
