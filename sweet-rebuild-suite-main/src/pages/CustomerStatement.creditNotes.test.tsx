@@ -118,7 +118,7 @@ describe("a credit note on the customer statement (C-30)", () => {
     fireEvent.click(screen.getByRole("button", { name: /PDF/ }));
     await waitFor(() => expect(pdfs).toHaveLength(1));
     expect(pdfs[0].invoices.map((r) => [r.invoiceNumber, r.amount, r.balance])).toEqual([["208", 10000, 10000], ["CN/2025-26/1", 4120, 5880], ["P-1", 1000, 4880]]);
-    // Sales, less what takes away, is the screen's net.
-    expect(pdfs[0].totals).toEqual({ outward: 10000, inward: 5120, net: 4880 });
+    // Sales, less the notes and the purchases, is the screen's net; the notes have their own total.
+    expect(pdfs[0].totals).toEqual({ outward: 10000, inward: 1000, notes: 4120, net: 4880 });
   });
 });

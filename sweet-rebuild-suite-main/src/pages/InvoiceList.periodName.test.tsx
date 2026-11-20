@@ -23,6 +23,7 @@ vi.mock("@/hooks/useDataStore", () => ({
   fetchAllInvoices: () => Promise.resolve([]),
 }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ role: "admin", isAdmin: true, canDelete: false }) }));
+vi.mock("@/utils/creditNotesForExport", () => ({ creditNotesForExport: () => Promise.resolve([]) }));
 vi.mock("@/utils/generateReportExcel", () => ({
   downloadReportExcel: (data: { firm?: string | null; period?: string }, name: string) => {
     saved.names.push(name);

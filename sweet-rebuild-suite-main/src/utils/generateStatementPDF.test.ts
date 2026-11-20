@@ -72,6 +72,22 @@ describe("generateStatementPDF's issuer (C-29)", () => {
     expect(underTheTitle()).toEqual(["All firms"]);
   });
 
+  it("names a credit note's row and gives the notes their own total (C-30)", () => {
+    drawn.length = 0;
+    generateStatementPDF({
+      ...opts,
+      invoices: [
+        ...opts.invoices,
+        { invoiceNumber: "CN/2025-26/1", date: "12 Jun 2025", businessName: "KIRAN GOLD HOUSE", type: "CREDIT_NOTE", amount: 1000, balance: 99000 },
+      ],
+      totals: { outward: 102560.14, inward: 2560.14, notes: 1000, net: 99000 },
+    });
+    const texts = drawn.map((d) => d.text);
+    expect(texts).toContain("Credit note");
+    expect(texts.filter((t) => t === "Purchase")).toHaveLength(1);
+    expect(texts).toContain("Less credit notes");
+    expect(texts).toContain("Net billed (sales less credit notes and purchases)");
+  });
 });
 
 describe("generateStatementPDF's text (W-4)", () => {

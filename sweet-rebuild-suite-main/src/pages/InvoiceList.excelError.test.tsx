@@ -22,6 +22,7 @@ vi.mock("@/hooks/useDataStore", () => ({
   fetchAllPages: () => Promise.resolve([{ id: "1", name: "FIRST BUYER" }, { id: "1001", name: "LATE BUYER", pan_number: "ABCDE1234F" }]),
 }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ role: "admin", isAdmin: true, canDelete: false }) }));
+vi.mock("@/utils/creditNotesForExport", () => ({ creditNotesForExport: () => Promise.resolve([]) }));
 vi.mock("@/utils/generateReportExcel", () => ({
   downloadReportExcel: (data: { customers: unknown[] }) => {
     if (excel.fails) throw new Error("Sheet name cannot contain : \\\\ / ? * [ ]");

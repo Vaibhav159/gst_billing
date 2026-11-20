@@ -201,9 +201,8 @@ export default function CustomerStatement() {
               customerAddress: (customer as any).address || "",
               dateRange: { from: formatDate(startDate), to: formatDate(endDate) },
               invoices: stmtInvoices,
-              // ponytail: the PDF knows sales and purchases only, so a credit note's row and value go with what takes
-              // away (its row reads "Purchase" until generateStatementPDF names the kind). Its net is the screen's.
-              totals: { outward: totalOutward, inward: totalInward + totalNotes, net: netAmount },
+              // A credit note's row says so, and the notes have their own total line (C-30). Its net is the screen's.
+              totals: { outward: totalOutward, inward: totalInward, notes: totalNotes, net: netAmount },
               firm: issuer,
             // The customer, the period and what it is (C-17).
             }, exportFileName(customer.name, startDate, endDate, "statement", "pdf"));
