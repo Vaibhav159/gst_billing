@@ -72,6 +72,29 @@ export function recomputeLine(line: EditableLine, interstate: boolean): Editable
   return { ...line, gstRate, cgst, sgst, igst, taxable, amount: round2(taxable + cgst + sgst + igst) };
 }
 
+/**
+ * A bill whose heads were worked out here (the sheet gave none), each line's tax filed under the side its party's GSTIN
+ * gives, its money kept. The parser had the row's GSTIN alone: a party on file under another State's GSTIN, or a GSTIN
+ * typed in with the pencil, left a sale to Maharashtra as CGST + SGST, which the server books at the firm's State
+ * (full review of PR 2, R3-I1). The same bill back when every head is on that side already.
+ */
+export function fileHeads<T extends EditableInvoice>(invoice: T, interstate: boolean): T {
+  const wrongSide = (line: EditableLine) => (interstate ? (line.cgst || 0) + (line.sgst || 0) : line.igst || 0) > 0;
+  if (!invoice.items.some(wrongSide)) return invoice;
+  const items = invoice.items.map((line) => {
+    if (!wrongSide(line)) return line;
+    const tax = round2((line.cgst || 0) + (line.sgst || 0) + (line.igst || 0));
+    return { ...line, ...(interstate ? { cgst: 0, sgst: 0, igst: tax } : { ...halveTax(tax), igst: 0 }) };
+  });
+  return {
+    ...invoice,
+    items,
+    totalCGST: round2(items.reduce((s, i) => s + (i.cgst || 0), 0)),
+    totalSGST: round2(items.reduce((s, i) => s + (i.sgst || 0), 0)),
+    totalIGST: round2(items.reduce((s, i) => s + (i.igst || 0), 0)),
+  };
+}
+
 /** True when this invoice is already filed as an interstate supply. */
 export function isInterstate(invoice: EditableInvoice): boolean {
   return (
