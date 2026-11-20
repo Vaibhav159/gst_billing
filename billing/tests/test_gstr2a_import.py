@@ -10,6 +10,7 @@ from openpyxl import Workbook
 from billing.constants import INVOICE_TYPE_INWARD
 from billing.models import Business, Customer, Invoice
 from billing.services.gstr2a_import import import_file, preview_file
+from billing.tax_rules import slab_names
 
 COLUMNS = ["GSTIN", "Supplier Name", "Invoice No", "Invoice Date", "Invoice Value", "Taxable Value",
            "IGST", "CGST", "SGST", "CESS", "3B Status", "RC", "State", "POS"]
@@ -156,6 +157,17 @@ class TwoRateBillTests(TestCase):
             (Decimal("0.18"), Decimal("10000"), Decimal("900"), Decimal("900"), Decimal("11800"))])
         self.assertEqual((inv.round_off, inv.total_amount), (Decimal("0"), Decimal("114800")))
         self.assertEqual((result.created_invoices, result.created_line_items, result.skipped_duplicates), (1, 2, 0))
+
+    def test_a_rate_given_twice_is_refused(self):
+        # One bill's row pasted twice, or two months' downloads with an overlap: booked as two lots of one rate, its
+        # credit doubled and its round-off minus its value, with no word (full review of PR 2, R1-M3). The portal
+        # gives one row a rate a bill.
+        for rows in ([R3, list(R3)], [R3, R18, R3[:5] + [50000, 0, 750, 750] + R3[9:]]):
+            with self.subTest(rows=len(rows)):
+                result = import_file(portal_file(rows=rows), filename="2A.xlsx", dry_run=False)
+                self.assertEqual(result.errors, [("Invoice J-2R from JAIPUR BULLION (2026-05-12): the file gives it the "
+                                                  "3% rate twice. Check the file: it wasn't booked.")])
+                self.assertFalse(Invoice.objects.filter(invoice_number="J-2R").exists())
 
     def test_a_bills_rows_must_agree_on_its_value(self):
         result = import_file(portal_file(rows=[R3, R18[:4] + [114801] + R18[5:]]), filename="2A.xlsx", dry_run=False)
@@ -490,11 +502,18 @@ class OwnTaxRateTests(TestCase):
         import_file(portal_file(rows=[row]), filename="2A.xlsx", dry_run=False)
         self.assertEqual(self._rates(Invoice.objects.get(invoice_number="PH-0")), [Decimal("0")])
 
-    def test_a_ratio_near_no_slab_is_kept(self):
-        # Rs 700 on Rs 10,000 is at no slab: its ratio, as before, which check_inward_rates lists for a person to check.
+    def test_a_row_whose_tax_is_at_no_slab_is_refused(self):
+        # Rs 700 on Rs 10,000 is at no slab. Booked at its ratio, 7%, a backup holding the bill couldn't be restored,
+        # "its GST rate '7' isn't a GST slab", and its credit was gone from the restored book (full review of PR 2,
+        # R1-M2). No door writes a rate off the slabs: the supplier's error is a person's to enter.
         row = PH9[:2] + ["PH-7", PH9[3], 10700, 10000, 0, 350, 350] + PH9[9:]
-        import_file(portal_file(rows=[row]), filename="2A.xlsx", dry_run=False)
-        self.assertEqual(self._rates(Invoice.objects.get(invoice_number="PH-7")), [Decimal("0.07")])
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                result = import_file(portal_file(rows=[row]), filename="2A.xlsx", dry_run=dry_run)
+                self.assertEqual((result.errors, result.created_invoices), ([
+                    ("Invoice PH-7 from PACKING HOUSE (2026-05-14): its tax ₹700 on ₹10000 is at no GST slab "
+                     f"({slab_names()}). Enter it on Inward Bills: it wasn't booked.")], 0))
+        self.assertFalse(Invoice.objects.filter(invoice_number="PH-7").exists())
 
     def test_a_bill_on_file_at_its_ratio_is_still_on_file(self):
         inv = self._bill_at_its_ratio("PH-9", "289", (Decimal("245"), Decimal("22"), Decimal("22")))
