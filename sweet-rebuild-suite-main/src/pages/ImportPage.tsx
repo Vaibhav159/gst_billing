@@ -105,7 +105,11 @@ export default function ImportPage({ type }: ImportPageProps) {
   const [file, setFile] = useState<File | null>(null);
   const [bizFilter, setBizFilter] = useState("all");
   const [importing, setImporting] = useState(false);
-  const [importDone, setImportDone] = useState(false);
+  // What the customer or product import did: "Import Complete!" under a green tick, and "View Invoices", showed after
+  // an import that refused every row. Titled as the Backup wizard's result is (A-27; full review of PR 2, R3-I3).
+  const [outcome, setOutcome] = useState<{ made: boolean; failed: boolean; first: string } | null>(null);
+  const importDone = outcome !== null;
+  const complete = !!outcome?.made && !outcome.failed;
 
   const Icon = config.icon;
 
@@ -124,7 +128,7 @@ export default function ImportPage({ type }: ImportPageProps) {
       return;
     }
     setFile(f);
-    setImportDone(false);
+    setOutcome(null);
 
     // Invoices, from a sheet or a CSV, are parsed for the review
     if (f && type === "invoice") {
@@ -209,9 +213,10 @@ export default function ImportPage({ type }: ImportPageProps) {
       const res = await api.post("csv/import/", formData, {
         headers: { "Content-Type": "multipart/form-data" },
       });
-      setImportDone(true);
       // What the server did, refused rows included (review of M27).
       const summary = csvImportSummary(res.data ?? {}, file.name);
+      const made = (Number(res.data?.customers_created) || 0) + (Number(res.data?.products_created) || 0);
+      setOutcome({ made: made > 0, failed: !summary.ok, first: [...(res.data?.errors ?? []), ...(res.data?.notes ?? [])][0] ?? "" });
       toast({ title: summary.title, description: summary.description,
               ...(summary.ok ? {} : { variant: "destructive" as const, duration: 15000 }) });
     } catch (err: any) {
@@ -412,15 +417,20 @@ export default function ImportPage({ type }: ImportPageProps) {
               className={cn(
                 "border-2 border-dashed rounded-2xl p-10 text-center cursor-pointer transition-all duration-300",
                 dragOver ? "border-primary bg-primary/5 scale-[1.01]" :
-                file ? "border-success/40 bg-success/3" :
+                file && (!importDone || complete) ? "border-success/40 bg-success/3" :
                 "border-border/60 hover:border-primary/40 hover:bg-secondary/10"
               )}
             >
               <AnimatePresence mode="wait">
-                {importDone ? (
+                {outcome ? (
                   <motion.div key="done" initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="space-y-2">
-                    <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
-                    <p className="text-[14px] font-semibold text-success">Import Complete!</p>
+                    {complete
+                      ? <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
+                      : <AlertTriangle className={cn("w-10 h-10 mx-auto", outcome.made || !outcome.failed ? "text-amber-500" : "text-destructive")} />}
+                    <p className={cn("text-[14px] font-semibold", complete ? "text-success" : outcome.made || !outcome.failed ? "text-amber-500" : "text-destructive")}>
+                      {complete ? "Import Complete!" : outcome.made ? "Import finished with errors" : "Nothing imported"}
+                    </p>
+                    {!complete && outcome.first && <p className="text-[11px] text-muted-foreground max-w-md mx-auto">{outcome.first}</p>}
                     <p className="text-[11px] text-muted-foreground">Click to upload another file</p>
                   </motion.div>
                 ) : file ? (
@@ -478,13 +488,14 @@ export default function ImportPage({ type }: ImportPageProps) {
           {importDone && (
             <div className="elevated-card rounded-2xl p-5">
               <div className="flex items-center gap-3">
-                <Link to="/billing/invoice/list" className="premium-btn-primary text-[13px] h-10 flex-1">
-                  <Receipt className="w-4 h-4" /> View Invoices
+                {/* The page's own list: "View Invoices" showed after a customer or product import (R3-I3). */}
+                <Link to={config.back} className="premium-btn-primary text-[13px] h-10 flex-1">
+                  <Icon className="w-4 h-4" /> View {type === "product" ? "Products" : "Customers"}
                 </Link>
                 <button
                   onClick={() => {
                     setFile(null);
-                    setImportDone(false);
+                    setOutcome(null);
                   }}
                   className="premium-btn-outline text-[13px] h-10 flex-1"
                 >

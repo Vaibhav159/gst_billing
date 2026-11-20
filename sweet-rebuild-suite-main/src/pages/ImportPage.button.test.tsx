@@ -75,3 +75,42 @@ describe("the import page's button (A-39)", () => {
     expect(button).not.toHaveClass("bg-primary");
   });
 });
+
+describe("what the customer and product pages say after an import (full review of PR 2, R3-I3)", () => {
+  // "Import Complete!" under a green tick, and "View Invoices", showed after an import that refused every row: once the
+  // toast went, the page said the import worked. Titled by what happened, as the Backup wizard's result is (A-27).
+  async function imported(type: "customer" | "product", reply: object) {
+    post.mockResolvedValueOnce({ data: reply });
+    const csv = type === "customer" ? "Name,GST Number\nANIL,08ABCDE1234F1Z9\n" : "Product Name,HSN Code,GST Rate (%)\nRing,71131910,3\n";
+    const button = upload(type, csv);
+    await act(async () => { fireEvent.click(button); });
+  }
+
+  it("a refused import: 'Nothing imported', its first reason, no tick and no View Invoices", async () => {
+    await imported("customer", { customers_created: 0, errors: ["Row 2 (ANIL): its GSTIN is mistyped."], notes: [] });
+    expect(screen.getByText("Nothing imported")).toBeInTheDocument();
+    expect(screen.getByText("Row 2 (ANIL): its GSTIN is mistyped.")).toBeInTheDocument();
+    expect(screen.queryByText("Import Complete!")).toBeNull();
+    expect(document.querySelector(".text-success")).toBeNull();
+    expect(screen.queryByRole("link", { name: /View Invoices/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /View Customers/ })).toHaveAttribute("href", "/billing/customer/list");
+  });
+
+  it("an import with problems says so", async () => {
+    await imported("customer", { customers_created: 1, errors: ["Row 3 (KAMLA): no name."], notes: [] });
+    expect(screen.getByText("Import finished with errors")).toBeInTheDocument();
+    expect(screen.queryByText("Import Complete!")).toBeNull();
+  });
+
+  it("an import that made nothing and refused nothing isn't complete either", async () => {
+    await imported("customer", { customers_created: 0, errors: [], notes: ["ANIL: on file, linked to AARAV JEWELLERS."] });
+    expect(screen.getByText("Nothing imported")).toBeInTheDocument();
+    expect(screen.getByText("ANIL: on file, linked to AARAV JEWELLERS.")).toBeInTheDocument();
+  });
+
+  it("a whole import is complete, and offers the page's own list", async () => {
+    await imported("product", { products_created: 1, errors: [], notes: [] });
+    expect(screen.getByText("Import Complete!")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /View Products/ })).toHaveAttribute("href", "/billing/product/list");
+  });
+});
