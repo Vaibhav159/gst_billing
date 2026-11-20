@@ -1,6 +1,7 @@
 /**
- * The users page offers no change the server refuses (D-03): your own role and status, and the owner's account
- * unless you are the owner. A staff admin reset the owner's password and locked the owner out.
+ * The users page offers no change the server refuses (D-03): your own role and status, and unless you are the owner,
+ * the owner's account or one with Django admin access (is_staff; review 4's S4). A staff admin reset the owner's
+ * password and locked the owner out.
  */
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -16,6 +17,7 @@ vi.mock("@/utils/api", () => ({
       { id: 1, username: "owner", full_name: "The Owner", email: "", role: "admin", is_active: true, is_owner: true, date_joined: "", last_login: null },
       { id: 2, username: "staff_admin", full_name: "Staff Admin", email: "", role: "admin", is_active: true, is_owner: false, date_joined: "", last_login: null },
       { id: 3, username: "staff_editor", full_name: "Staff Editor", email: "", role: "editor", is_active: true, is_owner: false, date_joined: "", last_login: null },
+      { id: 4, username: "accountant", full_name: "The Accountant", email: "", role: "viewer", is_active: true, is_owner: false, is_staff: true, date_joined: "", last_login: null },
     ] })),
     patch: vi.fn(),
     post: vi.fn(),
@@ -52,5 +54,28 @@ describe("the users page (D-03)", () => {
     Object.assign(me, { id: "5", isOwner: true });
     open();
     expect(within(await row("The Owner")).getByTitle("Change role")).toBeInTheDocument();
+  });
+
+  // An accountant given a Django admin login: a staff admin could set its password and enter the Django admin as it.
+  // The server now refuses that to everyone but the owner (review 4's S4).
+  it("offers no change to an account with Django admin access, unless you are the owner", async () => {
+    open();
+    const staff = await row("The Accountant");
+    expect(within(staff).queryByTitle("Change role")).toBeNull();
+    expect(within(staff).queryByTitle("Deactivate")).toBeNull();
+    expect(within(staff).queryByRole("button", { name: "Set password" })).toBeNull();
+    expect(within(staff).getByText("Owner only")).toBeInTheDocument();
+    expect(within(staff).getByText(/Only the owner can change an account with Django admin access/)).toBeVisible();
+    // Accounts without it are offered as before.
+    expect(within(await row("Staff Editor")).getByRole("button", { name: "Set password" })).toBeInTheDocument();
+  });
+
+  it("lets an owner manage an account with Django admin access", async () => {
+    Object.assign(me, { id: "5", isOwner: true });
+    open();
+    const staff = await row("The Accountant");
+    expect(within(staff).getByTitle("Change role")).toBeInTheDocument();
+    expect(within(staff).getByRole("button", { name: "Set password" })).toBeInTheDocument();
+    expect(within(staff).queryByText("Owner only")).toBeNull();
   });
 });
