@@ -165,7 +165,8 @@ class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
         if sent in (None, ""):
             raise ValidationError({"version": "Send the version of the draft you opened."})
         with transaction.atomic():
-            current = BillDraft.objects.select_for_update().select_related("updated_by").get(pk=serializer.instance.pk)
+            current = BillDraft.objects.select_for_update(of=("self",)).select_related("updated_by").get(
+                pk=serializer.instance.pk)
             if str(sent) != str(current.version):
                 when = timezone.localtime(current.updated_at).strftime("%-I:%M %p, %-d %b").replace("AM", "am").replace("PM", "pm")
                 raise Conflict({
