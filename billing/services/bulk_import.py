@@ -127,10 +127,10 @@ def _row_place(inv_data, business, customer):
 
 
 def _row_round_off(inv_data, lines, lots=Decimal("0"), sale=False):
-    """The row's round-off (B-42), and what's wrong with it, if anything: as
-    the file gives it (a restore sends what the bill holds); else its total
-    less its lines when that is a rounding, within Rs 1 (a sheet's rupee
-    totals); else, for a sale with no total, its rounding to the rupee, as
+    """The row's round-off (B-42), what's wrong with it, if anything, and what
+    to say of its total: as the file gives it (a restore sends what the bill
+    holds); else its total less its lines when that is a rounding, within Rs 1
+    (a sheet's rupee totals); else, for a sale, its rounding to the rupee, as
     the bill form rounds it; else none, the total following the lines as it
     always has here.
     Plus `lots`: what its GSTR-2A lots held past their taxable value and tax,
@@ -138,16 +138,16 @@ def _row_round_off(inv_data, lines, lots=Decimal("0"), sale=False):
     their columns: bulk_create checks nothing, and past them the whole import
     was a 500 (review of G8, M5 and N3)."""
     booked = sum((line["amount"] for line in lines), Decimal("0"))
-    round_off, problem = _file_round_off(inv_data, booked + lots, sale)
+    round_off, problem, note = _file_round_off(inv_data, booked + lots, sale)
     if problem:
-        return Decimal("0"), problem
+        return Decimal("0"), problem, ""
     round_off += lots
     limit = _column_limit(Invoice, "round_off")
     if abs(round_off) >= limit:
-        return Decimal("0"), f"its round-off {round_off} is too large."
+        return Decimal("0"), f"its round-off {round_off} is too large.", ""
     if abs(booked + round_off) >= _column_limit(Invoice, "total_amount"):
-        return Decimal("0"), f"its total {booked + round_off} is too large."
-    return round_off, ""
+        return Decimal("0"), f"its total {booked + round_off} is too large.", ""
+    return round_off, "", note
 
 
 def _column_limit(model, name):
@@ -158,8 +158,8 @@ def _column_limit(model, name):
 
 def _file_round_off(inv_data, lines_total, sale=False):
     """The round-off the row gives, else its total's rounding within Rs 1,
-    else a sale's rounding when it gives no total, else none; and what's wrong
-    with a given one."""
+    else a sale's rounding, else none; what's wrong with a given one; and what
+    to say of a total it doesn't use."""
     given = inv_data.get("roundOff")
     if given not in (None, ""):
         try:
@@ -167,24 +167,32 @@ def _file_round_off(inv_data, lines_total, sale=False):
         except InvalidOperation:
             round_off = None
         if round_off is None or not round_off.is_finite():
-            return Decimal("0"), f"its round-off '{given}' isn't a number."
+            return Decimal("0"), f"its round-off '{given}' isn't a number.", ""
         if abs(round_off) >= _column_limit(Invoice, "round_off"):
-            return Decimal("0"), f"its round-off '{given}' is too large."
-        return round_off, ""
+            return Decimal("0"), f"its round-off '{given}' is too large.", ""
+        return round_off, "", ""
+    # A sale rounds to the rupee, as the bill form rounds it (B-42): a sheet's
+    # sale with no total column stayed at the paisa (review of G8, S3), and so
+    # did one whose total the app's Excel parser worked out from its lines, as
+    # it says (P2-G1, I2). A purchase keeps its supplier's total, and has none
+    # here.
+    rounding = rounded_bill(lines_total)[0] if sale else Decimal("0")
     if inv_data.get("total") in (None, "") or inv_data.get("totalFromSheet") is False:
-        # A sale rounds to the rupee, as the bill form rounds it (B-42): a
-        # sheet's sale with no total column stayed at the paisa (review of
-        # G8, S3), and so did one whose total the app's Excel parser worked
-        # out from its lines, as it says (P2-G1, I2). A purchase keeps its
-        # supplier's total, and has none here.
-        return (rounded_bill(lines_total)[0] if sale else Decimal("0")), ""
+        return rounding, "", ""
     try:
         total = Decimal(str(inv_data.get("total")))
     except InvalidOperation:
-        return Decimal("0"), ""
-    if total.is_finite() and abs(total - lines_total) <= 1:
-        return total - lines_total, ""
-    return Decimal("0"), ""
+        total = None
+    if total is not None and total.is_finite() and abs(total - lines_total) <= 1:
+        return total - lines_total, "", ""
+    # Past a rupee, or not a number: booked at its lines, a sale rounded as with
+    # no total, and said. It was dropped unsaid, the sale left at the paisa,
+    # while the review and the import summary showed the sheet's total (full
+    # review of PR 2, R1-M4). Refused, a sheet whose first row holds a line's
+    # total, not the bill's, wouldn't import.
+    why = (f"its total {total:.2f} is Rs {abs(total - lines_total):.2f} from its lines ({lines_total:.2f})"
+           if total is not None and total.is_finite() else f"its total '{inv_data.get('total')}' isn't a number")
+    return rounding, "", f"{why}. Booked at its lines{', rounded to the rupee' if sale else ''}."
 
 
 # A bill's e-way details (D-05) by the names the import rows use: a restore sends what the backup holds.
@@ -337,6 +345,8 @@ def _import_rows(request, all_businesses):
     # the Backup page shows as a failed restore (review of P2-G3a, I1).
     errors = []
     already_on_file = []
+    # What is said of a bill booked: a total it doesn't use (R1-M4).
+    notes = []
     # Each bill by its place in the rows sent, for created_bills (review of P2-G3a, M9).
     row_of = {id(inv_data): n for n, inv_data in enumerate(invoices_data)}
 
@@ -928,7 +938,10 @@ def _import_rows(request, all_businesses):
                         customer=customer,
                         business=business,
                         type_of_invoice=type_of_invoice,
-                        total_amount=Decimal(str(inv_data.get("total", 0))),
+                        # Worked out from its lines and round-off once they are written (phase 3): read here,
+                        # "total": null or "" was refused as "[<class 'decimal.ConversionSyntax'>]" (full review
+                        # of PR 2, R1-M5).
+                        total_amount=Decimal("0"),
                         payment_mode=normalize_payment_mode(inv_data.get("paymentMode")),
                         workspace_id=1,
                         **eway,
@@ -962,14 +975,16 @@ def _import_rows(request, all_businesses):
                         errors.extend(problems)
                         skipped_count += 1
                         continue
-                    invoice.round_off, problem = _row_round_off(inv_data, lines, lots,
-                                                                sale=type_of_invoice == INVOICE_TYPE_OUTWARD)
+                    invoice.round_off, problem, note = _row_round_off(inv_data, lines, lots,
+                                                                      sale=type_of_invoice == INVOICE_TYPE_OUTWARD)
                     if problem:
                         customer.gst_number = on_file
                         errors.append(f"Invoice {invoice_number}: {problem}")
                         skipped_count += 1
                         continue
                     invoices_to_create.append((invoice, inv_data, lines))
+                    if note:
+                        notes.append(f"{bill}: {note}")
                     if backfill_gstin:
                         customer.save(update_fields=["gst_number"])
                         cust_by_gst[backfill_gstin] = customer
@@ -1166,6 +1181,8 @@ def _import_rows(request, all_businesses):
             "error_count": len(errors),
             "already_on_file": already_on_file[:20],
             "already_on_file_count": len(already_on_file),
+            "notes": notes[:20],
+            "note_count": len(notes),
             "message": f"Successfully imported {created_count} invoices. {skipped_count} skipped.",
         },
         status=status.HTTP_201_CREATED,

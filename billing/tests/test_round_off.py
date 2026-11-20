@@ -435,7 +435,7 @@ class RowRoundOffTest(SimpleTestCase):
         from billing.services.bulk_import import _row_round_off
 
         lines = [{"amount": D("642160.48")}, {"amount": D("-721000")}]
-        self.assertEqual(_row_round_off({"roundOff": "999999999.9"}, lines, D("0.52")),
+        self.assertEqual(_row_round_off({"roundOff": "999999999.9"}, lines, D("0.52"))[:2],
                          (D("0"), "its round-off 1000000000.42 is too large."))
 
 
@@ -709,6 +709,7 @@ class ImportRoundOffTest(BaseAPITestCase):
             "invoiceNumber": number, "invoice_date": "2026-07-15", "customerName": "LOCAL BUYER", "type": "OUTWARD",
             "items": [item], **row}]}, format="json")
         self.assertEqual(r.status_code, 201, r.data)
+        self.data = r.data
         inv = Invoice.objects.get(invoice_number=number)
         return inv.round_off, inv.total_amount
 
@@ -746,5 +747,26 @@ class ImportRoundOffTest(BaseAPITestCase):
         self.assertEqual(self._import("I-8", total=10300.40, totalFromSheet=False), (D("-0.40"), D("10300")))
         self.assertEqual(self._import("I-9", total=10300.40, totalFromSheet=True), (D("0"), D("10300.40")))
 
-    def test_a_sheets_total_further_off_is_ignored_as_before(self):
-        self.assertEqual(self._import("I-3", total=10000), (D("0"), D("10300.40")))
+    def test_a_sheets_total_further_off_is_said_and_a_sale_rounded(self):
+        # A sale typed from the paper book, its total 10,000 beside lines of Rs 10,300.40: booked at the paisa with
+        # nothing said, where the review showed 10,000 (full review of PR 2, R1-M4). Refused, a sheet whose first row
+        # holds a line's total wouldn't import, so it is booked at its lines and said.
+        self.assertEqual(self._import("I-3", total=10000), (D("-0.40"), D("10300")))
+        self.assertEqual((self.data["notes"], self.data["note_count"], self.data["errors"]), ([
+            ("Invoice I-3 of 15-07-2026: its total 10000.00 is Rs 300.40 from its lines (10300.40). Booked at its "
+             "lines, rounded to the rupee.")], 1, []))
+
+    def test_a_purchases_total_further_off_is_said_and_its_lines_kept(self):
+        Customer.objects.create(workspace_id=1, name="JAIPUR BULLION", gst_number="22BBBBB0000B1Z5",
+                                state_name=self.business.state_name)
+        self.assertEqual(self._import("I-10", type="INWARD", customerName="JAIPUR BULLION", customerGST="22BBBBB0000B1Z5",
+                                      total="abc"), (D("0"), D("10300.40")))
+        self.assertEqual(self.data["notes"], [("Invoice I-10 of 15-07-2026: its total 'abc' isn't a number. Booked at "
+                                               "its lines.")])
+
+    def test_a_sale_sent_with_a_blank_total_is_rounded(self):
+        # "total": null was refused as "[<class 'decimal.ConversionSyntax'>]", and so was "" (R1-M5).
+        for n, blank in enumerate((None, "")):
+            with self.subTest(total=blank):
+                self.assertEqual(self._import(f"I-1{n + 1}", total=blank), (D("-0.40"), D("10300")))
+                self.assertEqual((self.data["errors"], self.data["notes"]), ([], []))
