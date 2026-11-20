@@ -75,12 +75,17 @@ def _figure(item, key):
 
 def _rate_in(raw):
     """A line's gstRate, the parser's percent field, as the stored fraction.
-    "3%" is 3%; anything that isn't a rate is a ValueError naming it."""
+    "3%" is 3%; anything that isn't a rate is a ValueError naming it, as is
+    "Infinity", which was read as off the slabs and booked at its tax's slab
+    (round 4's concern; full review of PR 2)."""
     text = str(raw).strip()
     try:
-        return normalize_rate(text[:-1].strip() if text.endswith("%") else raw, assume="percent")
+        rate = normalize_rate(text[:-1].strip() if text.endswith("%") else raw, assume="percent")
     except (ArithmeticError, TypeError, ValueError):  # InvalidOperation, or a rate past Decimal's range
-        raise ValueError(f"its GST rate {raw!r} isn't a rate") from None
+        rate = None
+    if rate is None or not rate.is_finite():
+        raise ValueError(f"its GST rate {raw!r} isn't a rate")
+    return rate
 
 
 def _tax_slab(item):

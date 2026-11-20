@@ -801,6 +801,15 @@ class OffSlabRateTest(BulkImportMoneyCase):
                                           # Past Decimal's range: a raw "decimal.Overflow" was its message.
                                           "Invoice R-9 item 'Gold': its GST rate '1e9999999' isn't a rate."])
 
+    def test_a_rate_that_isnt_finite_isnt_a_rate(self):
+        # Round 4's concern: "Infinity" was read as off the slabs, then booked at its tax's slab, or refused as off the
+        # slabs with none; "NaN" was refused as no rate. Each is no rate (full review of PR 2).
+        rates = ("Infinity", "-Infinity", "inf", "NaN")
+        data = self._import(*[self._row(f"RI-{i}", self.LINE | {"gstRate": rate, "cgst": 900, "sgst": 900,
+                                                                "amount": 61800}) for i, rate in enumerate(rates)])
+        self.assertEqual((data["created"], data["errors"]), (0, [f"Invoice RI-{i} item 'Gold': its GST rate '{rate}' "
+                                                                 "isn't a rate." for i, rate in enumerate(rates)]))
+
     def test_a_slab_is_taken_as_the_app_reads_it(self):
         # The field is a percent; a slab reads either way, as everywhere in the app (0.03 is 3%, 0.25 is 0.25%).
         rates = (("3", "0.03"), (3, "0.03"), ("0.03", "0.03"), ("3%", "0.03"), (0.25, "0.0025"), (18, "0.18"),
