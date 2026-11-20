@@ -17,7 +17,8 @@ const { fetchAllInvoices, store, toast, apiPost } = vi.hoisted(() => ({
   store: {
     businesses: { items: [{ id: "1", name: "AARAV JEWELLERS", gst_number: "08AARAV1234A1ZM" }] },
     customers: { items: [{ id: "5", name: "ANIL GUPTA" }, { id: "6", name: "KAMLA DEVI" },
-                         { id: "7", name: "SHREE JEWELLERS", gst_number: "08AAACS1234A1Z1" }], refetch: () => {} },
+                         { id: "7", name: "SHREE JEWELLERS", gst_number: "08AAACS1234A1Z1" },
+                         { id: "9", name: "MUMBAI GEMS", gst_number: "27AAACM1234A1Z8" }], refetch: () => {} },
     invoices: { items: [], refetch: () => {} },
   },
 }));
@@ -251,6 +252,49 @@ describe("the duplicate check's party (review of P2-G3b, I-1)", () => {
     review(bill("9", "2026-04-01", "SHREE JEWELLERS", { type: "INWARD" }));
     expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
     expect(screen.queryByText("Duplicate")).not.toBeInTheDocument();
+  });
+});
+
+describe("a bill's heads against the GSTIN it will carry (full review of PR 2, R3-I1)", () => {
+  // AARAV JEWELLERS is 08. MUMBAI GEMS is on file with a 27 GSTIN; the sheet's row leaves it blank, so the parser worked
+  // out CGST + SGST from the row alone. The server copies the GSTIN on file onto the bill and books the place of supply
+  // from the heads: a B2B sale to Maharashtra booked at 08, its credit lost to the buyer.
+  const worked = (customerName: string, headsFromSheet = false) => ({ ...bill("51", "2026-05-10", customerName),
+    headsFromSheet, totalFromSheet: false });
+  const sentHeads = async () => {
+    apiPost.mockClear();
+    apiPost.mockResolvedValueOnce({ data: { created: 1, skipped: 0, errors: [], error_count: 0, already_on_file: [],
+      already_on_file_count: 0, created_bills: [{ row: 0 }] } });
+    fireEvent.click(await screen.findByRole("button", { name: "Import 1 Invoices" }));
+    await vi.waitFor(() => expect(apiPost).toHaveBeenCalled());
+    const sent = apiPost.mock.calls.at(-1)![1].invoices[0];
+    return { bill: [sent.totalCGST, sent.totalSGST, sent.totalIGST], line: [sent.items[0].cgst, sent.items[0].sgst, sent.items[0].igst],
+             total: sent.total, gst: sent.customerGST };
+  };
+
+  it("files the parser's heads by the GSTIN on file once the party is matched, and shows it", async () => {
+    review(worked("MUMBAI GEMS"));
+    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    const row = rowOf("51");
+    expect(within(row).getByText("27AAACM1234A1Z8")).toHaveAttribute("title", "On file for MUMBAI GEMS");
+    expect(within(row).getByText("₹300.00")).toBeInTheDocument();
+    expect(await sentHeads()).toEqual({ bill: [0, 0, 300], line: [0, 0, 300], total: 10300, gst: "" });
+  });
+
+  it("files them again when a GSTIN is typed in with the pencil", async () => {
+    review(worked("RAJ BULLION"));
+    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    const row = rowOf("51");
+    fireEvent.click(within(row).getByRole("button"));
+    fireEvent.change(row.querySelectorAll('input[type="text"]')[1], { target: { value: "27AAACM1234A1Z8" } });
+    fireEvent.click(within(row).getAllByRole("button")[0]);
+    expect(within(row).getByText("₹300.00")).toBeInTheDocument();
+    expect(await sentHeads()).toEqual({ bill: [0, 0, 300], line: [0, 0, 300], total: 10300, gst: "27AAACM1234A1Z8" });
+  });
+
+  it("keeps a sheet's own CGST + SGST: the bill as issued (B-05)", async () => {
+    review(worked("MUMBAI GEMS", true));
+    expect(await sentHeads()).toEqual({ bill: [150, 150, 0], line: [150, 150, 0], total: 10300, gst: "" });
   });
 });
 

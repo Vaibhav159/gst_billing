@@ -14,7 +14,8 @@ import { toast } from "@/hooks/use-toast";
 import { isImportDate, matchFirm, type ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
-import { applyRowEdit } from "@/utils/importRowEdit";
+import { applyRowEdit, fileHeads } from "@/utils/importRowEdit";
+import { defaultPlaceOfSupply, stateCode } from "@/utils/taxRules";
 import { partyKey } from "@/utils/billedTo";
 import { hasGstin } from "@/utils/gstin";
 
@@ -293,6 +294,14 @@ export default function ImportReview() {
       // different documents, even when number/date/firm coincide. And the party: the row's GSTIN is the one its bill
       // will carry, its own or its customer's on file (_bill_gstin).
       const rowGstin = gstinKey(inv.customerGST) || gstinKey(customerMatch?.gst_number);
+
+      // Heads the parser worked out (the sheet gave none) were by the row's GSTIN alone: filed again by the GSTIN the
+      // bill will carry, a party's on file in another State made IGST, as the server would place it. Left, a B2B sale
+      // to Maharashtra went in as CGST + SGST and was booked at the firm's State (full review of PR 2, R3-I1). A
+      // sheet's own heads stay: the bill as issued (B-05).
+      const firmCode = stateCode(businessMatch?.gst_number || inv.firmGSTIN);
+      const interstate = !!firmCode && defaultPlaceOfSupply(rowGstin, stateCode(rowGstin), firmCode) !== firmCode;
+      const invoice = inv.headsFromSheet === false ? fileHeads(inv, interstate) : inv;
       const isDuplicate = existingInvoices.some(
         ei => ei.invoiceNumber === inv.invoiceNumber &&
           String(ei.businessId) === String(businessMatch?.id) &&
@@ -318,7 +327,7 @@ export default function ImportReview() {
       }
       else if (!customerMatch) status = "missing_customer";
 
-      return { invoice: inv, businessMatch, customerMatch, isDuplicate, status, why };
+      return { invoice, businessMatch, customerMatch, isDuplicate, status, why };
     });
     // adoptTick: excelPreview rows are mutated in place when a suggestion
     // is adopted, so the reference doesn't change — the tick forces recompute.
@@ -686,7 +695,10 @@ export default function ImportReview() {
                     <td className="px-3 py-2 font-mono text-[10px] whitespace-nowrap">
                       {editingIdx === idx
                         ? <input type="text" value={editForm.gst} onChange={e => setEditForm(p => ({ ...p, gst: e.target.value }))} className="w-full px-1.5 py-1 rounded bg-input border border-border text-[10px] font-mono" />
-                        : inv.customerGST || "-"
+                        // The GSTIN the bill will carry: the row's, else its party's on file, muted, as the server copies it
+                        // onto the bill (B-27; full review of PR 2, R3-I1).
+                        : hasGstin(inv.customerGST) || !hasGstin(v.customerMatch?.gst_number) ? inv.customerGST || "-"
+                          : <span className="text-muted-foreground" title={`On file for ${v.customerMatch!.name}`}>{v.customerMatch!.gst_number}</span>
                       }
                     </td>
                     <td className="px-3 py-2 max-w-[120px] truncate" title={inv.firmName}>

@@ -504,6 +504,11 @@ export interface ImportReadyInvoice {
   total: number;
   /** Whether `total` is the sheet's own, not the lines' sum worked out here: the server rounds a sale with none (B-42). */
   totalFromSheet: boolean;
+  /**
+   * Whether the sheet gave the bill's heads. Worked out here, they are by the row's GSTIN alone, and the review files
+   * them again by the GSTIN the bill will carry, its party's on file or one typed in (full review of PR 2, R3-I1).
+   */
+  headsFromSheet?: boolean;
 }
 
 /**
@@ -698,6 +703,7 @@ export function toImportReadyInvoices(
         total: Math.round(total * 100) / 100,
         // Said, or the lines' sum went to the server as if printed, and a sale stayed at the paisa (review of P2-G1, I2).
         totalFromSheet: firstRow.totalInvoiceValue > 0,
+        headsFromSheet: rows.some(row => row.cgst !== 0 || row.sgst !== 0 || row.igst !== 0),
       });
     }
   }

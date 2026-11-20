@@ -67,6 +67,16 @@ describe("toImportReadyInvoices — Product master lookup", () => {
     expect(printed.totalFromSheet).toBe(true);
   });
 
+  it("says whether a bill's heads are the sheet's or worked out (full review of PR 2, R3-I1)", () => {
+    // Worked out from the row's GSTIN alone, the review files them again once it knows the GSTIN the bill will carry.
+    const products = [{ name: "GOLD ORNAMENTS", hsn_code: "711319", gst_tax_rate: 0.03 }];
+    const worked = toImportReadyInvoices(makeParsed([{ commodity: "GOLD ORNAMENTS", qty: 5, rate: 14000 }]), products)[0];
+    expect([worked.totalCGST, worked.headsFromSheet]).toEqual([1050, false]);
+    const sheet = makeParsed([{ commodity: "GOLD ORNAMENTS", qty: 5, rate: 14000 }]);
+    Object.assign(sheet.firms[0].invoices[0], { cgst: 1050, sgst: 1050 });
+    expect(toImportReadyInvoices(sheet, products)[0].headsFromSheet).toBe(true);
+  });
+
   it("computes taxable + tax + total when only Qty + Rate are present, looking up GST from Product master", () => {
     const parsed = makeParsed([{ commodity: "GOLD ORNAMENTS", qty: 5, rate: 14000 }]);
     const products = [{ name: "GOLD ORNAMENTS", hsn_code: "711319", gst_tax_rate: 0.03 }];

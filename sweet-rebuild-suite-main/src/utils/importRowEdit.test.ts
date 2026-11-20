@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyRowEdit,
+  fileHeads,
   isInterstate,
   lineTaxable,
   recomputeLine,
@@ -185,6 +186,24 @@ describe("an edit that leaves the quantity and rate keeps the sheet's total (rev
     const before = { ...invoice([line(10000.39)]), total: 10300, totalFromSheet: true };
     const after = applyRowEdit(before, [{ qty: 1, rate: 10000.39 }]);
     expect([after.total, after.totalFromSheet]).toEqual([10300, true]);
+  });
+});
+
+describe("a bill's worked-out heads filed again (full review of PR 2, R3-I1)", () => {
+  it("moves each line's tax to IGST for a buyer in another State, and back, its money kept", () => {
+    const local = invoice([line(10000), line(549.67)]);
+    const inter = fileHeads(local, true);
+    expect(inter.items.map((i) => [i.cgst, i.sgst, i.igst])).toEqual([[0, 0, 300], [0, 0, 16.49]]);
+    expect([inter.totalCGST, inter.totalSGST, inter.totalIGST]).toEqual([0, 0, 316.49]);
+    expect([inter.subtotal, inter.total, inter.items[1].amount]).toEqual([local.subtotal, local.total, local.items[1].amount]);
+    const back = fileHeads(inter, false);
+    expect(back.items.map((i) => [i.cgst, i.sgst, i.igst])).toEqual([[150, 150, 0], [8.25, 8.24, 0]]);
+    expect([back.totalCGST, back.totalSGST, back.totalIGST]).toEqual([158.25, 158.24, 0]);
+  });
+
+  it("gives the same bill back when its heads are on that side already", () => {
+    const local = invoice([line(10000)]);
+    expect(fileHeads(local, false)).toBe(local);
   });
 });
 
