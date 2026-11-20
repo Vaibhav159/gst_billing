@@ -1,6 +1,6 @@
 """A password change signs the person out on their other devices (D-24, the owner's ruling of 7 Nov 2026).
 
-Two parts, so that nobody is signed out by the deploy itself:
+Two parts, so that the deploy itself signs out only a device that hasn't renewed since 18 Aug (the last point):
 
 - Every token issued at sign-in carries the password it was issued under (SimpleJWT's ``REVOKE_TOKEN_CLAIM``: an MD5
   of the stored password hash), and renewals copy it. A token whose mark no longer matches is refused at its next
@@ -10,9 +10,12 @@ Two parts, so that nobody is signed out by the deploy itself:
 - A person whose password sign-in is off (the Django admin's "Disabled", ``set_unusable_password()``) has no session
   at all: that saves no new password, so nothing is swept, but every token is refused.
 - Whenever a new password is saved, however it was set (Profile, the users page, the Django admin, manage.py
-  changepassword), every refresh token the person holds is blacklisted, so no session, marked or not, renews. Django
-  calls each password validator's ``password_changed()`` after it saves a new password; SignOutOtherSessions is
-  listed with the validators for that reason only, and checks nothing.
+  changepassword), every refresh token the person holds is blacklisted, in the same transaction as the save, so no
+  session, marked or not, renews. Django calls each password validator's ``password_changed()`` after it saves a new
+  password; SignOutOtherSessions is listed with the validators for that reason only, and checks nothing. The Django
+  admin's form and changepassword saved in autocommit, so billing wraps both (R4, M1).
+- A refresh token with no mark and no row to blacklist (signed in before 18 Aug 2026, when the blacklist app came, and
+  not renewed since) renews nothing, as no change could reach it: such a device signs in once (R4, M1).
 
 The device that made the change gets a fresh pair (``auth.fresh_tokens``). A rehash of the password (Django raising
 its hashing work after an upgrade, at the next sign-in) changes the stored hash too, and signs that person's other
@@ -28,6 +31,7 @@ from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from rest_framework_simplejwt.utils import get_md5_hash_password
 
 PASSWORD_CHANGED = "Your password was changed. Sign in again with the new one."
+SIGN_IN_AGAIN = "This sign-in is from before an update and can't be renewed. Sign in again."
 
 
 def stamp(token, user):

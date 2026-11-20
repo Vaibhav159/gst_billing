@@ -10,6 +10,7 @@ an admin's own session isn't touched when they set someone else's.
 """
 
 import base64
+import io
 import json
 from datetime import timedelta
 from unittest import mock
@@ -18,6 +19,7 @@ from django.conf import settings
 from django.contrib.auth.hashers import PBKDF2PasswordHasher
 from django.contrib.auth.models import Group, User
 from django.core.cache import cache
+from django.core.management import call_command
 from django.db import connection
 from django.db.backends.utils import CursorWrapper
 from django.db.utils import OperationalError
@@ -84,6 +86,18 @@ def from_before_the_mark(user):
     """A session signed in before the deploy: SimpleJWT's own pair, with no mark."""
     refresh = RefreshToken.for_user(user)
     return {"access": str(refresh.access_token), "refresh": str(refresh)}
+
+
+def from_before_the_blacklist_app(user, issued_days_ago=100):
+    """A refresh token from before 18 Aug 2026 (11629dc9 added the blacklist app), never renewed: 180 days, no mark, and
+    no OutstandingToken row, which SimpleJWT's for_user() writes and nothing wrote then (R4, M1)."""
+    token = RefreshToken()
+    token["user_id"] = user.pk
+    issued = timezone.now() - timedelta(days=issued_days_ago)
+    token.set_iat(at_time=issued)
+    token.set_exp(from_time=issued, lifetime=timedelta(days=180))
+    assert not OutstandingToken.objects.filter(jti=token["jti"]).exists()
+    return str(token)
 
 
 class PasswordChangeEndsOtherSessionsTests(TestCase):
@@ -183,6 +197,9 @@ class PasswordChangeEndsOtherSessionsTests(TestCase):
         )
         for validators in (prod.AUTH_PASSWORD_VALIDATORS, settings.AUTH_PASSWORD_VALIDATORS):
             self.assertIn({"NAME": "billing.api.password_sessions.SignOutOtherSessions"}, validators)
+        # manage.py runs the first app's changepassword: billing's, all or nothing (R4, M1).
+        for apps in (prod.INSTALLED_APPS, settings.INSTALLED_APPS):
+            self.assertLess(apps.index("billing"), apps.index("django.contrib.auth"))
 
 
 class SessionsFromBeforeTheMarkTests(TestCase):
@@ -249,6 +266,50 @@ class SessionsFromBeforeTheMarkTests(TestCase):
         self.assertFalse(renews(renewed["refresh"]))
 
 
+class SessionsFromBeforeTheBlacklistAppTests(TestCase):
+    """R4, M1: a phone signed in before 18 Aug and unused since holds a refresh token with no OutstandingToken row, so no
+    sweep reaches it, and no mark, so the mark check let it through: a change anywhere left it renewing, marked with the
+    new password. It renews nothing now; such a device signs in once."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        for name in ("admin", "editor", "viewer"):
+            Group.objects.get_or_create(name=name)
+        self.asha = User.objects.create_user(username="asha", password=OLD)
+        self.asha.groups.add(Group.objects.get(name="editor"))
+        self.boss = User.objects.create_user(username="boss", password=OLD)
+        self.boss.groups.add(Group.objects.get(name="admin"))
+
+    def test_a_dormant_one_renews_nothing_after_a_change_made_anywhere(self):
+        def on_profile():
+            return device(sign_in("asha")["access"]).patch(
+                reverse("profile"), {"current_password": OLD, "new_password": NEW}, format="json")
+
+        def on_the_users_page():
+            return device(sign_in("boss")["access"]).patch(
+                reverse("user-management"), {"user_id": self.asha.pk, "password": NEW}, format="json")
+
+        def anywhere_else():
+            # The Django admin's password form and manage.py changepassword.
+            self.asha.set_password(NEW)
+            self.asha.save()
+
+        for change in (on_profile, on_the_users_page, anywhere_else):
+            with self.subTest(change.__name__):
+                self.asha.set_password(OLD)
+                self.asha.save()
+                dormant = from_before_the_blacklist_app(self.asha)
+                r = change()
+                self.assertEqual(getattr(r, "status_code", 200), 200, getattr(r, "data", None))
+                self.assertEqual(renew(dormant).status_code, 401)
+
+    def test_with_no_change_it_signs_in_once_too(self):
+        # With no row no change could end it, so it isn't renewed at all: the phone signs in again.
+        self.assertEqual(renew(from_before_the_blacklist_app(self.asha)).status_code, 401)
+        self.assertTrue(renews(from_before_the_mark(self.asha)["refresh"]), "one with its row renews as before")
+
+
 class AllOrNothingTests(TransactionTestCase):
     """Review of D-24, S-1: a failure after the save left the password changed and every session ended, this device's
     included, while the page said "Could not change the password". In autocommit, as production runs."""
@@ -284,6 +345,32 @@ class AllOrNothingTests(TransactionTestCase):
             device(boss["access"]).patch(reverse("user-management"),
                                          {"user_id": self.asha.pk, "role": "viewer", "password": NEW}, format="json")
         self.assertNothingChanged(phone)
+
+    def test_a_failure_ending_the_sessions_in_the_django_admin_puts_the_old_password_back(self):
+        # R4, M1 (b): its password form saved in autocommit, so the new password stayed set with nothing swept, and an
+        # unmarked session renewed into the new password's mark.
+        phone = from_before_the_mark(self.asha)
+        owner = User.objects.create_user(username="owner", password=OLD, is_superuser=True, is_staff=True)
+        self.client.force_login(owner)
+        url = reverse("admin:auth_user_password_change", args=[self.asha.pk])
+        form = {"usable_password": "true", "password1": NEW, "password2": NEW}
+        with dropping_at("token_blacklist_blacklistedtoken"), self.assertRaises(OperationalError):
+            self.client.post(url, form)
+        self.assertNothingChanged(phone)
+        self.assertEqual(self.client.post(url, form).status_code, 302)
+        self.assertTrue(User.objects.get(pk=self.asha.pk).check_password(NEW))
+        self.assertFalse(renews(phone["refresh"]))
+
+    def test_a_failure_ending_the_sessions_in_changepassword_puts_the_old_password_back(self):
+        # manage.py changepassword (R4, M1 b): the same, through billing's command.
+        phone = from_before_the_mark(self.asha)
+        with mock.patch("getpass.getpass", return_value=NEW):
+            with dropping_at("token_blacklist_blacklistedtoken"), self.assertRaises(OperationalError):
+                call_command("changepassword", "asha", stdout=io.StringIO())
+            self.assertNothingChanged(phone)
+            call_command("changepassword", "asha", stdout=io.StringIO())
+        self.assertTrue(User.objects.get(pk=self.asha.pk).check_password(NEW))
+        self.assertFalse(renews(phone["refresh"]))
 
 
 class SavesOnlyWhatChangedTests(TestCase):
