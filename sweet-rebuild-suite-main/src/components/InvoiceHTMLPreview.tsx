@@ -1,7 +1,7 @@
 import { amountToWords, formatDate, type Business, type Invoice } from "@/utils/mockData";
 import type { Customer } from "@/hooks/useDataStore";
 import { formatRoundOff, lineTaxable, round2, roundOffLabel } from "@/utils/money";
-import { documentTitle, partyLabels, PRINT_WORDS, type PrintKind } from "@/utils/printDocument";
+import { documentTitle, partyLabels, PRINT_WORDS, type PrintKind, type PrintMeta } from "@/utils/printDocument";
 
 // Amounts to the paisa, as the PDF prints them; a rate keeps a third decimal when it has one (B-10).
 const paise = (n: number) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -17,11 +17,13 @@ const perUnit = (n: number) => Number(n || 0).toLocaleString("en-IN", { minimumF
  * printable original; this shows the same figures so they can be checked
  * before sharing. Its words are the PDF's, for each kind of print.
  */
-export default function InvoiceHTMLPreview({ invoice, business, customer, kind = "bill" }: {
+export default function InvoiceHTMLPreview({ invoice, business, customer, kind = "bill", meta }: {
   invoice: Invoice & Record<string, any>;
   business: Business;
   customer: Customer;
   kind?: PrintKind;
+  /** A credit note's bill, as the PDF's header box names it (Rule 53(1A)). */
+  meta?: PrintMeta;
 }) {
   const words = PRINT_WORDS[kind];
   const parties = partyLabels(invoice);
@@ -60,6 +62,13 @@ export default function InvoiceHTMLPreview({ invoice, business, customer, kind =
             <p className="text-[9px] uppercase text-neutral-500">Dated</p>
             <p className="font-bold">{formatDate(invoice.invoice_date)}</p>
           </div>
+          {/* The phone checks a note before sending it on: which bill it credits (R2-F16). */}
+          {meta?.againstNumber && (
+            <div>
+              <p className="text-[9px] uppercase text-neutral-500">Against invoice</p>
+              <p className="font-bold">{meta.againstNumber}{meta.againstDate ? ` dated ${formatDate(meta.againstDate)}` : ""}</p>
+            </div>
+          )}
         </div>
       </div>
 

@@ -1,7 +1,7 @@
 /**
  * A challan's page (board 3; phone: board 2, right). "All came back" is one tap with a date: about 95% of approval
- * pieces come back unbilled. "Came back…" marks the ticked pieces; "Make bill" opens the bill form with the ticked
- * pieces at their kept weights.
+ * pieces come back unbilled. A tick is for a piece kept: "Make bill" opens the bill form with the ticked pieces at their
+ * kept weights, and "Came back…" marks the unticked pieces still with the buyer (R2-F12).
  */
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router-dom";
@@ -10,7 +10,7 @@ import { renderRoutes } from "@/test/renderRoutes";
 import ChallanDetail from "./ChallanDetail";
 
 const { server, phone, perm, toast } = vi.hoisted(() => ({
-  server: { challan: null as unknown, after: null as unknown, posts: [] as Array<[string, unknown]>, deletes: [] as string[] },
+  server: { challan: null as unknown, after: null as unknown, posts: [] as Array<[string, unknown]>, deletes: [] as string[], refuse: null as unknown },
   phone: { on: false },
   perm: { canCreate: true, canDelete: true },
   toast: vi.fn(),
@@ -19,7 +19,10 @@ const { server, phone, perm, toast } = vi.hoisted(() => ({
 vi.mock("@/utils/api", () => ({
   default: {
     get: (url: string) => Promise.resolve({ data: url === "delivery-challans/14/" ? server.challan : {} }),
-    post: (url: string, body: unknown) => { server.posts.push([url, body]); return Promise.resolve({ data: server.after ?? server.challan }); },
+    post: (url: string, body: unknown) => {
+      server.posts.push([url, body]);
+      return server.refuse ? Promise.reject(server.refuse) : Promise.resolve({ data: server.after ?? server.challan });
+    },
     delete: (url: string) => { server.deletes.push(url); return Promise.resolve({ status: 204 }); },
   },
 }));
@@ -59,6 +62,7 @@ beforeEach(() => {
   server.after = null;
   server.posts = [];
   server.deletes = [];
+  server.refuse = null;
   phone.on = false;
   perm.canCreate = true;
   perm.canDelete = true;
@@ -108,14 +112,60 @@ describe("a challan's page", () => {
     expect(screen.queryByRole("button", { name: /All came back/ })).toBeNull();
   });
 
-  it("marks the ticked pieces back with Came back…", async () => {
+  it("marks the unticked pieces back with Came back…, the ticked ones being kept", async () => {
     renderChallan();
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Kept: Gold necklace 22K" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Kept: Diamond ring 18K" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Kept: Gold bangles 22K (pair)" }));
+    // Half the bangles kept: that piece isn't marked back whole.
+    fireEvent.change(screen.getByRole("textbox", { name: "Kept weight, Gold bangles 22K (pair)" }), { target: { value: "10.4" } });
+    expect(screen.getByText(/pieces? ticked/).closest("span")).toHaveTextContent("Came back… marks the other 2");
     fireEvent.click(screen.getByRole("button", { name: "Came back…" }));
-    expect(await screen.findByLabelText("Came back on")).toHaveValue("2026-11-20");
+    const ask = await screen.findByRole("alertdialog");
+    expect(ask).toHaveTextContent("Mark the 2 unticked pieces as came back from Mehta Jewels. The 1 ticked piece, kept, stays with the buyer until billed.");
+    expect(within(ask).getByLabelText("Came back on")).toHaveValue("2026-11-20");
     fireEvent.click(screen.getByRole("button", { name: "Mark back" }));
     await waitFor(() => expect(server.posts).toEqual([["delivery-challans/14/return_lines/", { line_ids: [101, 103], returned_on: "2026-11-20" }]]));
+  });
+
+  it("offers Came back… only with a piece ticked as kept and another still with the buyer", async () => {
+    renderChallan();
+    const comeBack = await screen.findByRole("button", { name: "Came back…" });
+    expect(comeBack).toBeDisabled();
+    expect(screen.getByText("Tick the pieces kept. Came back… then marks the others back.")).toBeInTheDocument();
+    for (const name of ["Gold necklace 22K", "Gold bangles 22K (pair)", "Diamond ring 18K"]) {
+      fireEvent.click(screen.getByRole("checkbox", { name: `Kept: ${name}` }));
+    }
+    expect(comeBack).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Kept: Diamond ring 18K" }));
+    expect(comeBack).toBeEnabled();
+  });
+
+  // R2-F10: a came-back day can't be one to come.
+  it("won't mark pieces back on a day after today", async () => {
+    renderChallan();
+    fireEvent.click(await screen.findByRole("button", { name: /All came back/ }));
+    const date = await screen.findByLabelText("Came back on");
+    expect(date).toHaveAttribute("max", "2026-11-20");
+    fireEvent.change(date, { target: { value: "2026-11-21" } });
+    expect(screen.getByText("Pieces can't come back after today.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Mark all back" })).toBeDisabled();
+  });
+
+  // R2-F15: the server's refusal read "returned_on: …".
+  it("shows a refusal in the server's words, without the field's name", async () => {
+    server.refuse = { response: { status: 400, data: { returned_on: ["Pieces can't come back before the challan's date."] } } };
+    renderChallan();
+    fireEvent.click(await screen.findByRole("button", { name: /All came back/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Mark all back" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Couldn't mark the pieces", description: "Pieces can't come back before the challan's date." })));
+  });
+
+  // R2-F17: a billed row's kept weight and value were blank.
+  it("shows a billed piece's kept weight and value", async () => {
+    renderChallan();
+    await screen.findByText("Gold chain 22K");
+    const cells = within(row("Gold chain 22K")).getAllByRole("cell").map((c) => c.textContent);
+    expect(cells.slice(3, 7)).toEqual(["12.050 gms", "12.050 gms", "₹7,400.00", "₹89,170"]);
   });
 
   it("puts a returned piece with the buyer again with Undo", async () => {

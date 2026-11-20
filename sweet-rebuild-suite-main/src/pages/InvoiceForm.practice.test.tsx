@@ -3,11 +3,13 @@
  * bill and Leave practice. A practice bill is kept on this device only (utils/practiceStore); "New" party makes one
  * kept only with it, and nothing is ever sent to the server: the practice path only reads.
  */
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Suspense } from "react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 import { renderAt } from "@/test/renderRoutes";
-import { listPracticeBills } from "@/utils/practiceStore";
+import { listPracticeBills, savePracticeBill } from "@/utils/practiceStore";
 
 const { get, post, put, patch, del, create, update, toast, phone } = vi.hoisted(() => ({
   phone: { on: false },
@@ -45,7 +47,7 @@ afterEach(() => {
 const renderPractice = () => renderAt("/billing/practice", <InvoiceForm mode="create" kind="practice" />);
 const numberBox = () => screen.getByLabelText("Bill no.") as HTMLInputElement;
 
-async function fillAndSave({ newParty = false } = {}) {
+async function fillAndSave({ newParty = false, confirm = true } = {}) {
   await waitFor(() => expect(screen.getByRole("button", { name: "Business: KIRAN GOLD HOUSE" })).toBeInTheDocument());
   if (newParty) {
     fireEvent.click(screen.getByRole("button", { name: /^New$/ }));
@@ -62,7 +64,8 @@ async function fillAndSave({ newParty = false } = {}) {
   fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "7400" } });
   fireEvent.click(screen.getAllByRole("button", { name: /Save practice bill/ })[0]);
   // The real review sheet.
-  fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
+  const button = await screen.findByRole("button", { name: /Confirm & Save/ });
+  if (confirm) fireEvent.click(button);
 }
 
 describe("a practice bill on the form", () => {
@@ -183,5 +186,49 @@ describe("the practice bills on this device", () => {
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete all" }));
     await waitFor(() => expect(screen.queryByRole("region", { name: /Practice bills on this device/ })).toBeNull());
     expect(listPracticeBills()).toEqual([]);
+  });
+});
+
+// R2-F6: the print's page is lazy, so the route waits on its code. The review sheet, at <body>, stayed up and live
+// meanwhile, and a second tap saved the bill again.
+describe("the practice save, while the print's page loads", () => {
+  // The print's page, its code still on the way, as React.lazy leaves it.
+  function StillLoading(): never {
+    throw new Promise(() => {});
+  }
+
+  it("closes the review sheet before it leaves, so it can't be saved twice", async () => {
+    const router = createMemoryRouter([
+      { path: "/billing/practice", element: <InvoiceForm mode="create" kind="practice" /> },
+      { path: "/billing/practice/:n/print", element: <StillLoading /> },
+    ], { initialEntries: ["/billing/practice"] });
+    render(<Suspense fallback={<p>Loading the print…</p>}><RouterProvider router={router} useTransitions={false} /></Suspense>);
+    await fillAndSave();
+    expect(await screen.findByText("Loading the print…")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/billing/practice/1/print");
+    expect(screen.queryByRole("dialog", { name: "Review invoice before saving" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Confirm & Save/ })).toBeNull();
+    expect(listPracticeBills().map((b) => b.number)).toEqual([1]);
+  });
+});
+
+// R2-F13: the number was read once, when the form opened: from two tabs both saved PRACTICE-1, the second over the first.
+describe("practice numbers across two tabs", () => {
+  it("takes the device's next number at save, so another tab's bill is kept", async () => {
+    renderPractice();
+    await waitFor(() => expect(numberBox()).toHaveValue("PRACTICE-1"));
+    // Another tab saves PRACTICE-1 meanwhile.
+    const other = { form: {}, items: [], invoice: { invoiceNumber: "PRACTICE-1" }, business: {}, customer: { name: "OTHER TAB" } };
+    savePracticeBill({ number: 1, ...other } as unknown as Parameters<typeof savePracticeBill>[0], "7");
+    await fillAndSave({ confirm: false });
+    // The review names the number the save takes.
+    expect(screen.getByRole("dialog", { name: "Review invoice before saving" })).toHaveTextContent("Sale · PRACTICE-2 · LOCAL BUYER");
+    fireEvent.click(screen.getByRole("button", { name: /Confirm & Save/ }));
+    expect(await screen.findByText("Landed on /billing/practice/2/print")).toBeInTheDocument();
+    const kept = listPracticeBills();
+    expect(kept.map((b) => [b.number, b.invoice.invoiceNumber, b.form.invoiceNumber ?? ""])).toEqual([
+      [2, "PRACTICE-2", "PRACTICE-2"], [1, "PRACTICE-1", ""],
+    ]);
+    expect(kept[1].customer.name).toBe("OTHER TAB");
   });
 });

@@ -2,8 +2,10 @@
  * A delivery challan (board 3; on a phone, board 2's right): its lines, each with the buyer, billed or back.
  *
  * About 95% of approval pieces come back unbilled (the user, 20 Nov 2026), so "All came back" is one tap, with a date,
- * and the most prominent action. "Came back…" marks the ticked pieces; "Make bill for kept pieces" opens the bill
- * form with the ticked pieces at their kept weights (the rare path), which marks them billed when the bill is made.
+ * and the most prominent action. A tick is for a piece kept (R2-F12): "Make bill for kept pieces" opens the bill form
+ * with the ticked pieces at their kept weights (the rare path), which marks them billed when the bill is made, and
+ * "Came back…" marks the unticked pieces still with the buyer. It used the same ticks as Make bill, and marked a
+ * part-kept piece back whole.
  */
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -17,7 +19,7 @@ import { challansApi, useLoaded } from "@/hooks/useDocuments";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { usePermission } from "@/hooks/usePermission";
 import { useToast } from "@/hooks/use-toast";
-import { formatApiError } from "@/utils/apiError";
+import { formatApiError, refusalWords } from "@/utils/apiError";
 import { lineShare } from "@/utils/lineShare";
 import { todayLocal } from "@/utils/localDate";
 import { formatDate } from "@/utils/mockData";
@@ -42,7 +44,7 @@ export default function ChallanDetail() {
   const challan = fresh ?? loaded.data;
   // The ticked pieces, each with its kept weight as typed (the whole piece to start).
   const [kept, setKept] = useState<Record<number, string>>({});
-  const [asking, setAsking] = useState<null | "all" | "ticked">(null);
+  const [asking, setAsking] = useState<null | "all" | "rest">(null);
   const [returnedOn, setReturnedOn] = useState(todayLocal());
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -52,6 +54,8 @@ export default function ChallanDetail() {
   const withBuyer = lines.filter((l) => l.state === "with_buyer");
   const settled = lines.some((l) => l.state !== "with_buyer");
   const tickedLines = withBuyer.filter((l) => kept[l.id] !== undefined);
+  // What "Came back…" marks: the pieces still with the buyer that weren't ticked as kept.
+  const untickedLines = withBuyer.filter((l) => kept[l.id] === undefined);
   const problems = Object.fromEntries(tickedLines.map((l) => [l.id, quantityProblem(kept[l.id], Number(l.quantity), l.unit)]));
   const keptOk = tickedLines.length > 0 && tickedLines.every((l) => !problems[l.id]);
   const keptValue = tickedLines.reduce((sum, l) => sum + (problems[l.id] ? 0 : lineShare(l, kept[l.id]).taxable), 0);
@@ -90,20 +94,22 @@ export default function ChallanDetail() {
         after.lines.some((l) => String(l.id) === lineId && l.state === "with_buyer"))));
       toast({ title: done, description: `Challan ${challan.challan_number}` });
     } catch (e) {
-      toast({ title: "Couldn't mark the pieces", description: formatApiError(e, "Try again."), variant: "destructive" });
+      toast({ title: "Couldn't mark the pieces", description: refusalWords(e, "Try again."), variant: "destructive" });
     } finally {
       setBusy(false);
     }
   };
   const confirmBack = () => {
-    const ids = tickedLines.map((l) => l.id);
+    const ids = untickedLines.map((l) => l.id);
     const day = formatDate(returnedOn);
     void (asking === "all"
       ? markBack({ all: true, returned_on: returnedOn }, `All pieces back on ${day}`)
       : markBack({ line_ids: ids, returned_on: returnedOn }, `${pluralize(ids.length, "piece")} back on ${day}`));
     setAsking(null);
   };
-  const ask = (what: "all" | "ticked") => { setReturnedOn(todayLocal()); setAsking(what); };
+  const ask = (what: "all" | "rest") => { setReturnedOn(todayLocal()); setAsking(what); };
+  // "Came back…" once a kept piece is ticked and another is still with the buyer.
+  const restBack = busy || tickedLines.length === 0 || untickedLines.length === 0;
   const undo = (line: DjangoChallanLine) => void markBack({ line_ids: [line.id], returned_on: null }, `"${line.product_name}" is with the buyer again`);
 
   const makeBill = () => navigate("/billing/invoice/add", {
@@ -186,20 +192,23 @@ export default function ChallanDetail() {
     <input type="checkbox" checked={kept[line.id] !== undefined} onChange={(e) => tick(line, e.target.checked)}
       aria-label={`Kept: ${line.product_name}`} className="w-4 h-4 accent-[hsl(var(--primary))]" />
   );
+  // A day to come can't be a day the pieces came back (R2-F10).
+  const futureBack = returnedOn > today;
   const dialog = (
-    <ConfirmDialog open={!!asking} onOpenChange={(o) => !o && setAsking(null)} disabled={!returnedOn}
+    <ConfirmDialog open={!!asking} onOpenChange={(o) => !o && setAsking(null)} disabled={!returnedOn || futureBack}
       title={asking === "all" ? "All came back" : "Came back"} confirm={asking === "all" ? "Mark all back" : "Mark back"} onConfirm={confirmBack}>
       <p>
         {asking === "all"
           ? `Every piece still with ${challan.party_name} (${pluralize(withBuyer.length, "piece")}) came back.`
-          : `${pluralize(tickedLines.length, "ticked piece")} came back from ${challan.party_name}.`}
+          : `Mark the ${pluralize(untickedLines.length, "unticked piece")} as came back from ${challan.party_name}. The ${pluralize(tickedLines.length, "ticked piece")}, kept, ${tickedLines.length === 1 ? "stays" : "stay"} with the buyer until billed.`}
         {" "}Pieces back close the challan once nothing is left with the buyer.
       </p>
       <label className="flex items-center gap-3 text-foreground">
         Came back on
-        <input type="date" value={returnedOn} min={challan.challan_date} onChange={(e) => setReturnedOn(e.target.value)}
-          aria-label="Came back on" className="premium-input h-10 w-auto" />
+        <input type="date" value={returnedOn} min={challan.challan_date} max={today} onChange={(e) => setReturnedOn(e.target.value)}
+          aria-label="Came back on" aria-invalid={futureBack} className="premium-input h-10 w-auto" />
       </label>
+      {futureBack && <p role="alert" className="text-destructive text-[12px]">Pieces can't come back after today.</p>}
     </ConfirmDialog>
   );
   const deleteDialog = (
@@ -244,7 +253,7 @@ export default function ChallanDetail() {
         </div>
         {canCreate && withBuyer.length > 0 && createPortal(
           <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom flex gap-2">
-            <button type="button" onClick={() => ask("ticked")} disabled={busy || tickedLines.length === 0} className="premium-btn-outline flex-1 h-11 text-[13px] disabled:opacity-50">Came back…</button>
+            <button type="button" onClick={() => ask("rest")} disabled={restBack} className="premium-btn-outline flex-1 h-11 text-[13px] disabled:opacity-50">Came back…</button>
             <button type="button" onClick={makeBill} disabled={!keptOk} className="premium-btn-outline flex-1 h-11 text-[13px] !border-primary/50 !text-primary !font-semibold disabled:opacity-50">Make bill ({tickedLines.length})</button>
           </div>,
           document.body,
@@ -301,9 +310,12 @@ export default function ChallanDetail() {
                   <td><span className="text-foreground font-medium">{line.product_name}</span>{partNote(line)}</td>
                   <td className="font-mono text-[12px] text-muted-foreground">{line.hsn_code}</td>
                   <td className="text-right tabular-nums whitespace-nowrap">{weight(line)}</td>
-                  <td className="text-right">{on ? keptInput(line) : <span className="text-muted-foreground">{line.state === "with_buyer" ? "—" : ""}</span>}</td>
+                  {/* A billed piece shows what was kept and billed; it showed blanks (R2-F17). */}
+                  <td className="text-right">{on ? keptInput(line) : line.state === "billed"
+                    ? <span className="tabular-nums whitespace-nowrap text-foreground">{weight(line)}</span> : <span className="text-muted-foreground">—</span>}</td>
                   <td className="text-right tabular-nums whitespace-nowrap text-muted-foreground">{formatRate(Number(line.rate))}</td>
-                  <td className="text-right tabular-nums whitespace-nowrap text-foreground">{on && !problems[line.id] ? rupees(lineShare(line, kept[line.id]).taxable) : line.state === "with_buyer" ? "—" : ""}</td>
+                  <td className="text-right tabular-nums whitespace-nowrap text-foreground">{on && !problems[line.id] ? rupees(lineShare(line, kept[line.id]).taxable)
+                    : line.state === "billed" ? rupees(line.taxable) : "—"}</td>
                   <td>{stateCell(line)}</td>
                 </tr>
               );
@@ -314,10 +326,10 @@ export default function ChallanDetail() {
           <div className="px-5 py-3.5 border-t border-border/40 flex flex-wrap items-center gap-3">
             <span className="flex-1 text-[13px] text-muted-foreground">
               {tickedLines.length
-                ? <>{pluralize(tickedLines.length, "piece")} ticked · <b className="text-foreground">{rupees(keptValue)}</b> before tax</>
-                : "Tick the pieces kept, or the ones that came back."}
+                ? <>{pluralize(tickedLines.length, "piece")} ticked · <b className="text-foreground">{rupees(keptValue)}</b> before tax{untickedLines.length > 0 && ` · Came back… marks the other ${untickedLines.length}`}</>
+                : "Tick the pieces kept. Came back… then marks the others back."}
             </span>
-            <button type="button" onClick={() => ask("ticked")} disabled={busy || tickedLines.length === 0} className="premium-btn-outline text-[13px] disabled:opacity-50">Came back…</button>
+            <button type="button" onClick={() => ask("rest")} disabled={restBack} className="premium-btn-outline text-[13px] disabled:opacity-50">Came back…</button>
             <button type="button" onClick={makeBill} disabled={!keptOk} className="premium-btn-outline text-[13px] !border-primary/50 !text-primary !font-semibold disabled:opacity-50">Make bill for kept pieces →</button>
           </div>
         )}

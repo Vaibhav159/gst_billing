@@ -68,12 +68,12 @@ describe("each kind of print's words", () => {
     expect(documentTitle({ type: "INWARD" }, "bill")).toBe("PURCHASE RECORD");
     expect(documentTitle(sale, "challan")).toBe("DELIVERY CHALLAN");
     expect(documentTitle(sale, "credit_note")).toBe("CREDIT NOTE");
-    expect(documentTitle(sale, "practice")).toBe("PRACTICE BILL: NOT A TAX INVOICE");
+    expect(documentTitle(sale, "practice")).toBe("PRACTICE · NOT A BILL");
   });
 
   it("numbers and totals each in its own words", () => {
     expect(Object.values(PRINT_WORDS).map((w) => [w.numberLabel, w.totalLabel])).toEqual([
-      ["Invoice No.", "Total"], ["Challan No.", "Value of goods"], ["Credit Note No.", "Amount credited"], ["Bill No.", "Total (practice)"],
+      ["Invoice No.", "Total"], ["Challan No.", "Value of goods, with tax"], ["Credit Note No.", "Amount credited"], ["Bill No.", "Total (practice)"],
     ]);
     expect(PRINT_WORDS.challan.wordsLabel).toBeUndefined();
   });

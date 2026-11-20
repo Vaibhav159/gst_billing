@@ -1,6 +1,7 @@
 /** Small words and figures the challan, credit-note and draft pages share. Dates are IST calendar dates. */
 import { formatMoney } from "@/utils/money";
 import { toLocalDateString } from "@/utils/localDate";
+import type { BillDocuments } from "@/types/api";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const LONG_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
@@ -25,15 +26,6 @@ export function shortDay(iso: string | null | undefined): string {
 export function monthName(iso: string): string {
   const [y, m] = iso.split("-").map(Number);
   return y && m ? `${LONG_MONTHS[m - 1]} ${y}` : "";
-}
-
-/** "3:40 pm 18 Nov": when a draft was saved, in the shop's time. */
-export function savedWhen(timestamp: string): string {
-  const at = new Date(timestamp);
-  if (Number.isNaN(at.getTime())) return "";
-  const hour = at.getHours() % 12 || 12;
-  const minute = String(at.getMinutes()).padStart(2, "0");
-  return `${hour}:${minute} ${at.getHours() < 12 ? "am" : "pm"} ${at.getDate()} ${MONTHS[at.getMonth()]}`;
 }
 
 /** The day `days` after (or before) a YYYY-MM-DD, as YYYY-MM-DD. */
@@ -67,4 +59,9 @@ export function quantityProblem(text: string, max: number, unit: string): string
   if (n <= 0) return "More than 0.";
   if (Math.round(n * 1000) > Math.round(max * 1000)) return `At most ${max.toFixed(3)} ${unit}.`;
   return "";
+}
+
+/** A bill with credit notes, or one that billed challan pieces, can't be edited (C1, I1): the server refuses it too. */
+export function billLocked(documents?: BillDocuments | null): documents is BillDocuments {
+  return !!documents && (documents.credit_notes.length > 0 || documents.challans.length > 0);
 }

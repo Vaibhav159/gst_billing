@@ -1,7 +1,7 @@
 import { logger } from "@/utils/logger";
 import { rateToPercent } from "@/utils/gstRate";
 import { useState, useEffect, useRef } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useParams, useNavigate, Link, useLocation } from "react-router-dom";
 import { formatDate, itemUnits, paymentModes } from "@/utils/mockData";
 import DraftRestoreBanner, { BillOnFileNotice } from "@/components/DraftRestoreBanner";
@@ -13,8 +13,10 @@ import type { BilledParty, ItemUnit } from "@/utils/mockData";
 import { billedTo } from "@/utils/billedTo";
 import { useInvoices, useBusinesses, useCustomers, useProducts, generateId, mapDjangoInvoice } from "@/hooks/useDataStore";
 import api from "@/utils/api";
-import type { DjangoBillDraft, DjangoInvoice } from "@/types/api";
+import type { BillDocuments, DjangoBillDraft, DjangoInvoice } from "@/types/api";
 import { challansApi, draftsApi } from "@/hooks/useDocuments";
+import BillLock from "@/components/documents/BillLock";
+import { billLocked } from "@/components/documents/documentWords";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import {
   Plus, Trash2, Save, X, Info, AlertTriangle, Building2, User,
@@ -80,11 +82,14 @@ function sourceProblem(err: unknown): string | null {
   return typeof text === "string" ? text : null;
 }
 
-/** The server's code for a 409 (draft_changed, draft_gone, challan_piece_taken, …), or "". */
+/** The server's code for a 409 (draft_changed, draft_gone, challan_piece_taken, bill_locked, …), or "". */
 function conflictCode(err: unknown): string {
   const res = (err as Refusal)?.response;
   return res?.status === 409 && typeof res.data?.error === "string" ? res.data.error : "";
 }
+
+// A saved draft that is no longer there, in the words of the server's draft_gone (a Save draft over one gets a 404).
+const DRAFT_GONE = "This draft is gone: someone made it into a bill or deleted it. Check the bills first.";
 
 /** What the challan's page hands a bill for its kept pieces. */
 type FromChallan = { challanId: number; challanNumber: string; lines: { id: number; quantity: string | number }[] };
@@ -201,6 +206,14 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   const [draftConflict, setDraftConflict] = useState<string | null>(null);
   // A challan with a piece billed or back can't be changed.
   const [challanSettled, setChallanSettled] = useState(false);
+  // Nor a bill something is filed against: its credit notes, or the challan pieces it billed (C1, I1).
+  const [billLock, setBillLock] = useState<BillDocuments | null>(null);
+  // The opened draft was billed or deleted by someone else meanwhile: the server's words, and two ways on (I3).
+  const [draftGone, setDraftGone] = useState<string | null>(null);
+  // An opened draft's party or firm no longer on file, merged away or deleted: it is asked for again (R2-F8).
+  const [draftLost, setDraftLost] = useState<{ party: boolean; firm: boolean } | null>(null);
+  // A practice bill opened with Open keeps its number; a new one takes the device's next at save (R2-F13).
+  const practiceOpened = useRef(false);
 
   const [form, setForm] = useState<BillHeader>({
     businessId: "",
@@ -338,6 +351,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       .then((res) => {
         const inv = res.data;
         openedVersion.current = inv.updated_at || "";
+        // Refused here as the server would refuse its save.
+        if (billLocked(inv.documents)) { setBillLock(inv.documents); return; }
         openedType.current = (inv.type_of_invoice || "OUTWARD").toUpperCase();
         setForm({
           businessId: String(inv.business || ""),
@@ -737,7 +752,14 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
 
   // A saved draft, opened: the form as it was saved, who saved it and when, and the version a save over it sends.
   const openServerDraft = (d: DjangoBillDraft) => {
-    applySaved({ ...(d.data as SavedForm), serverDraft: { id: d.id, version: d.version, by: d.updated_by_name || d.created_by_name, at: d.updated_at } });
+    const saved = (d.data ?? {}) as SavedForm;
+    // The party and firm the server holds for it, not the ids saved in its form: a merge moves a draft to the party
+    // kept, and a delete leaves it none. The form opened on a customer that was gone, and Create was refused (R2-F8).
+    const lost = { party: !!saved.form?.customerId && !d.customer, firm: !!saved.form?.businessId && !d.business };
+    const header = saved.form && { ...saved.form, customerId: d.customer ? String(d.customer) : "", businessId: d.business ? String(d.business) : "" };
+    applySaved({ ...saved, form: header, serverDraft: { id: d.id, version: d.version, by: d.updated_by_name || d.created_by_name, at: d.updated_at } });
+    setDraftLost(lost.party || lost.firm ? lost : null);
+    setDraftGone(null);
     // The party and firm by the names they were saved under, until the lists load or past the first 1,000.
     setFallbackEntities((prev) => ({
       ...prev,
@@ -768,6 +790,21 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     else localStorage.removeItem(DRAFT_KEY);
     setDraftOffer(null);
     setElsewhere(null);
+  };
+
+  // The opened draft is gone: the form and this device's autosave forget it, so a Create makes the bill on its own and
+  // a restore doesn't bring the dead draft back (I3). The server's words say what to do.
+  const forgetServerDraft = (words: string) => {
+    setServerDraft(null);
+    setDraftConflict(null);
+    setDraftGone(words);
+    try {
+      const kept = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
+      if (kept?.serverDraft) {
+        delete kept.serverDraft;
+        writeUserKey(DRAFT_KEY, JSON.stringify(kept), draftOwner.current);
+      }
+    } catch { /* unreadable: nothing to forget */ }
   };
   const [showQuickProduct, setShowQuickProduct] = useState(false);
 
@@ -1105,6 +1142,12 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     if (items.some((it) => !it.productId)) { toast({ title: "Incomplete items", description: "Select a product for all line items.", variant: "destructive" }); return; }
     if (figureProblems.length) { toast({ title: "Check the figures", description: figureProblems[0], variant: "destructive" }); return; }
     if (zeroQuantities.length) { toast({ title: "Check the figures", description: zeroQuantities[0], variant: "destructive" }); return; }
+    // The review shows the number the save will take: another tab may have used this one meanwhile (R2-F13).
+    if (isPractice && !practiceOpened.current) {
+      const n = nextPracticeNumber();
+      setPracticeNo(n);
+      setForm((p) => ({ ...p, invoiceNumber: practiceNumber(n) }));
+    }
     setSaveTrouble(null);
     setShowReview(true);
   };
@@ -1118,6 +1161,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     // The draft and the challan pieces went into the bill just made: the next bill is a fresh one.
     setServerDraft(null);
     setChallanSource(null);
+    setDraftGone(null);
+    setDraftLost(null);
     numberTyped.current = false;
     placeFor.current = "";
     loaded.current = { parties: "", place: "", heads: [] };
@@ -1290,12 +1335,19 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           setIsSaving(false);
           return;
         }
+        // A new one takes the device's next number now, not the one read when the form opened: from two tabs both were
+        // saved under one, the second over the first (R2-F13). One opened with Open keeps its own.
+        const number = practiceOpened.current ? practiceNo : nextPracticeNumber();
+        const savedAs = practiceNumber(number);
         savePracticeBill({
-          number: practiceNo, form, items,
-          invoice: { ...newInvoice, id: `practice-${practiceNo}`, roundedOff: roundOff, financialYear: fyOf(form.date) },
+          number, form: { ...form, invoiceNumber: savedAs }, items,
+          invoice: { ...newInvoice, invoiceNumber: savedAs, id: `practice-${number}`, roundedOff: roundOff, financialYear: fyOf(form.date) },
           business: practiceFirm(selectedBiz), customer: selectedCust,
         }, draftOwner.current);
-        leave(`/billing/practice/${practiceNo}/print`);
+        // The sheet goes before the print's page loads: the route waits on its code, and the sheet, at <body>, stayed up
+        // and live, so a second tap saved again (R2-F6).
+        flushSync(() => setShowReview(false));
+        leave(`/billing/practice/${number}/print`);
         return;
       }
       // What the bill is made from goes with it: the draft is removed and the pieces still on the form are marked
@@ -1375,13 +1427,21 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           setIsSaving(false);
           return;
         }
+        // The draft billed or deleted meanwhile: the form keeps its work, without the draft, and says what to do.
+        if (conflictCode(err) === "draft_gone" && onPage.current) {
+          forgetServerDraft(formatApiError(err, DRAFT_GONE));
+          setShowReview(false);
+          setDirty(true);
+          setIsSaving(false);
+          return;
+        }
         // Unheard after the person moved on: the bill named, as the next bill's copy may have taken its device copy's
         // place, and no Add bill would check it (review R1-3).
         toast(refusal
           ? { title: "Possible duplicate", description: words, variant: "destructive" }
           : unheard
             ? { title: "No answer from the server yet", description: `Bill ${invoiceNumber} may already be saved: look for it in Invoices before typing it again.` }
-            // A draft billed or deleted meanwhile, or a piece taken: the server's words; the form stays as it is.
+            // A piece taken meanwhile: the server's words; the form stays as it is.
             : { title: `Create Failed ${errorTag(err)}`, description: sourceProblem(err) ?? formatApiError(err, "Create failed."), variant: "destructive", duration: 12000 });
         // The person moved on (W-11): the toast is all; the copy as sent stays, unless the next bill's is there.
         if (!onPage.current) return;
@@ -1472,6 +1532,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         setDraftConflict(formatApiError(err, "Someone changed this draft meanwhile."));
         return;
       }
+      // Billed or deleted meanwhile: a 404 for the save over it, or the server's draft_gone (I3).
+      if (serverDraft && !asNew && (conflictCode(err) === "draft_gone" || (err as Refusal)?.response?.status === 404)) {
+        forgetServerDraft(conflictCode(err) ? formatApiError(err, DRAFT_GONE) : DRAFT_GONE);
+        return;
+      }
       toast({ title: `Draft not saved ${errorTag(err)}`, description: sourceProblem(err) ?? formatApiError(err, "Could not save the draft."), variant: "destructive", duration: 12000 });
     }
   };
@@ -1486,6 +1551,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   const openPractice = (n: number) => {
     const bill = getPracticeBill(n);
     if (!bill) return;
+    practiceOpened.current = true;
     setPracticeNo(bill.number);
     setForm({ ...bill.form, invoiceNumber: practiceNumber(bill.number) });
     placeFor.current = `${bill.form.businessId}|${bill.form.customerId}`;
@@ -1589,6 +1655,23 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           {draftConflict}
         </FormNotice>
       )}
+      {draftGone && (
+        <FormNotice icon={AlertTriangle} tone="warning" actions={<>
+          <Link to={form.customerId ? `/billing/customer/${form.customerId}` : "/billing/invoice/list"} className="premium-btn-outline !h-9 !px-3 text-[12px]">Check the bills</Link>
+          {showSaveDraft && (
+            <button type="button" onClick={() => saveDraft(true)} disabled={isSaving} className="premium-btn-outline !h-9 !px-3 text-[12px] !border-primary/50 !text-primary">Save as a new draft</button>
+          )}
+        </>}>
+          {draftGone}
+        </FormNotice>
+      )}
+      {draftLost && ((draftLost.party && !form.customerId) || (draftLost.firm && !form.businessId)) && (
+        <FormNotice icon={AlertTriangle} tone="warning">
+          {draftLost.party && draftLost.firm ? "The party and the firm this draft was saved for are no longer on file. Pick them again."
+            : draftLost.party ? "The party this draft was saved for is no longer on file. Pick the party again."
+              : "The firm this draft was saved for is no longer on file. Pick the firm again."}
+        </FormNotice>
+      )}
       {challanSource && challanPieces > 0 && (
         <FormNotice icon={PackageCheck}>
           Billing {challanPieces} piece{challanPieces === 1 ? "" : "s"} from challan{" "}
@@ -1600,6 +1683,12 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         <div role="alert" className="elevated-card rounded-2xl p-6 flex flex-col items-start gap-3">
           <p className="text-[14px] text-foreground">This challan can't be changed: a piece is billed or came back.</p>
           <Link to={`/billing/challan/${id}`} className="premium-btn-outline text-[13px]">Back to the challan</Link>
+        </div>
+      ) : billLock ? (
+        <div role="alert" className="elevated-card rounded-2xl p-6 flex flex-col items-start gap-3">
+          <p className="text-[14px] font-semibold text-foreground">This bill can't be changed.</p>
+          <div className="text-[13px] text-muted-foreground leading-relaxed"><BillLock documents={billLock} /></div>
+          <Link to={`/billing/invoice/${id}`} className="premium-btn-outline text-[13px]">Back to the bill</Link>
         </div>
       ) : isLoadingInvoice ? (
         <div className="flex flex-col items-center justify-center py-20 space-y-4">

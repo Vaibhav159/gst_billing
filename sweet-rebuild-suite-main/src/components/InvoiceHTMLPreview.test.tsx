@@ -75,7 +75,7 @@ describe("InvoiceHTMLPreview's words for each kind", () => {
     expect(text).toContain("DELIVERY CHALLANGoods sent on approval · not a tax invoice (CGST Rule 55)");
     expect(text).toContain("Consignee (Ship to)");
     expect(text).toContain("Challan No.AUDIT-B-001");
-    expect(text).toContain("Value of goods₹64,173.32");
+    expect(text).toContain("Value of goods, with tax₹64,173.32");
     expect(text).not.toContain("(in words)");
     expect(text).not.toMatch(/TAX INVOICE|Invoice No\.|Buyer \(Bill to\)/);
   });
@@ -90,7 +90,7 @@ describe("InvoiceHTMLPreview's words for each kind", () => {
 
   it("shows a practice bill as practice", () => {
     const text = textOf({ kind: "practice" });
-    expect(text).toContain("PRACTICE BILL: NOT A TAX INVOICE");
+    expect(text).toContain("PRACTICE · NOT A BILL");
     expect(text).toContain("Bill No.AUDIT-B-001");
     expect(text).toContain("Total (practice)₹64,173.32");
   });

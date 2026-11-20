@@ -32,12 +32,13 @@ const NOTES = [{
   party_gstin: "24AACFS5512M1Z8", party_state: "Gujarat", place_of_supply: "24", round_off: "0.20", total_amount: "140245.00",
   taxable: "136160.00", cgst: "0.00", sgst: "0.00", igst: "4084.80", lines: [], created_by_name: "", created_at: "",
 }];
+// As the list sends them: each draft's form left out, its lines counted (R2-F19).
 const DRAFTS = [
   { id: 5, business: 1, business_name: "KIRAN JEWELLERS", customer: 11, label: "Anita Sharma", invoice_number: "214", invoice_date: "2026-11-16",
-    data: { form: {}, items: [{}], numberTyped: true }, total: "77135.00", version: 1, created_by_name: "Kiran", updated_by_name: "Kiran",
+    item_count: 1, total: "77135.00", version: 1, created_by_name: "Kiran", updated_by_name: "Kiran",
     created_at: "2026-11-18T10:10:00Z", updated_at: "2026-11-18T10:10:00Z" },
   { id: 6, business: 1, business_name: "KIRAN JEWELLERS", customer: null, label: "No party yet", invoice_number: "", invoice_date: "2026-11-19",
-    data: { form: {}, items: [{}, {}, {}] }, total: "210980.00", version: 2, created_by_name: "Raju", updated_by_name: "Raju",
+    item_count: 3, total: "210980.00", version: 2, created_by_name: "Raju", updated_by_name: "Raju",
     created_at: "2026-11-19T05:35:00Z", updated_at: "2026-11-19T05:35:00Z" },
 ];
 const SUMMARY = {
@@ -237,12 +238,24 @@ describe("the Drafts tab (board 5)", () => {
     const first = screen.getByText("Anita Sharma").closest(".elevated-card") as HTMLElement;
     expect(first).toHaveTextContent("₹77,135");
     expect(first).toHaveTextContent("KIRAN JEWELLERS · bill 214 · 16 Nov · 1 item");
-    expect(first).toHaveTextContent("Kiran, 3:40 pm 18 Nov");
+    expect(first).toHaveTextContent("Kiran, 3:40 pm, 18 Nov");
     expect(within(first).getByRole("link", { name: /Open/ })).toHaveAttribute("href", "/billing/invoice/add?draft=5");
     const second = screen.getByText("No party yet").closest(".elevated-card") as HTMLElement;
     expect(second).toHaveTextContent("KIRAN JEWELLERS · number to come · 19 Nov · 3 items");
-    expect(second).toHaveTextContent("Raju, 11:05 am 19 Nov");
+    expect(second).toHaveTextContent("Raju, 11:05 am, 19 Nov");
     expect(screen.queryByRole("link", { name: /New (Invoice|challan)/ })).toBeNull();
+  });
+
+  it("says when each was saved in India's time, as the form's banner does, on a device set to another zone", async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "Europe/London";
+    try {
+      renderList("/billing/invoice/list?tab=drafts");
+      const first = (await screen.findByText("Anita Sharma")).closest(".elevated-card") as HTMLElement;
+      expect(first).toHaveTextContent("Kiran, 3:40 pm, 18 Nov");
+    } finally {
+      process.env.TZ = zone;
+    }
   });
 
   it("deletes a draft after a confirm, an editor too", async () => {

@@ -5,7 +5,7 @@
  */
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Download, Loader2, MessageCircle, Printer, Share2 } from "lucide-react";
+import { ArrowLeft, Download, Loader2, MessageCircle, Printer, RotateCw, Share2 } from "lucide-react";
 import TallyInvoicePDF from "@/components/TallyInvoicePDF";
 import InvoiceHTMLPreview from "@/components/InvoiceHTMLPreview";
 import {
@@ -16,6 +16,7 @@ import { useBusinesses, useCustomer } from "@/hooks/useDataStore";
 import { challansApi, creditNotesApi, useLoaded } from "@/hooks/useDocuments";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useToast } from "@/hooks/use-toast";
+import { formatApiError } from "@/utils/apiError";
 import { billedTo } from "@/utils/billedTo";
 import { formatMoney } from "@/utils/money";
 import { invoicePdfName } from "@/utils/pdfFileName";
@@ -70,7 +71,22 @@ export default function DocumentPrint({ kind }: { kind: Kind }) {
       </div>
     );
   }
-  if (!inv) return <div className="p-8 text-muted-foreground">{words.name} not found.</div>;
+  if (!inv) {
+    // Not found only when the server says so: a dropped line or a refusal said "not found" too, with no way on (R2-F16).
+    const gone = !loaded.error || (loaded.error as { response?: { status?: number } }).response?.status === 404;
+    return (
+      <div className="p-6 lg:p-8">
+        <div role="alert" className="elevated-card rounded-2xl p-8 text-center space-y-3 max-w-lg mx-auto">
+          <p className="text-[15px] font-semibold text-foreground">{gone ? `${words.name} not found` : `Couldn't load the ${words.name.toLowerCase()}`}</p>
+          <p className="text-[12px] text-muted-foreground">{formatApiError(loaded.error, "It may have been deleted.")}</p>
+          <div className="flex items-center justify-center gap-2">
+            <Link to={backUrl} className="premium-btn-outline text-[13px] inline-flex"><ArrowLeft className="w-4 h-4" /> Back</Link>
+            {!gone && <button type="button" onClick={loaded.reload} className="premium-btn-ghost text-[13px]"><RotateCw className="w-4 h-4" /> Try again</button>}
+          </div>
+        </div>
+      </div>
+    );
+  }
   if (!biz || !customer) return <div className="p-8 text-muted-foreground">Firm or party not found.</div>;
 
   const fileName = invoicePdfName(inv, biz, kind);
@@ -128,7 +144,7 @@ export default function DocumentPrint({ kind }: { kind: Kind }) {
   ) : !printPdf.url ? (
     <p className="py-16 px-6 text-center text-sm text-muted-foreground">Could not generate preview. Use the PDF button above.</p>
   ) : isMobile ? (
-    <div className="p-4 pb-10"><InvoiceHTMLPreview invoice={inv} business={biz} customer={customer} kind={kind} /></div>
+    <div className="p-4 pb-10"><InvoiceHTMLPreview invoice={inv} business={biz} customer={customer} kind={kind} meta={meta} /></div>
   ) : (
     <iframe src={`${printPdf.url}#toolbar=0&navpanes=0`} title={`${words.name} PDF Preview`} className="w-full border-none" style={{ minHeight: "calc(100vh - 60px)" }} />
   );

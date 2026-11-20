@@ -11,7 +11,7 @@ import type { DjangoChallan, PaginatedResponse } from "@/types/api";
 /**
  * Open delivery challans whose pieces have been with the buyer over a week
  * (buyers decide within one), and those past six months, when a bill is due
- * (s.31(7)). Once a day, with the ITC scan: no timer.
+ * (s.31(7)). Once a day, beside the ITC scan: no timer.
  */
 export async function scanChallans(today: string): Promise<void> {
   const res = await api.get<PaginatedResponse<DjangoChallan>>("delivery-challans/?status=open&page_size=500");
@@ -80,7 +80,8 @@ export function useComplianceScanner() {
       end_date: `${fyStart + 1}-03-31`,
     });
 
-    api.get<any>(`invoices/gst_summary/?${params.toString()}`)
+    type Bucket = { count?: number; tax?: number };
+    const itc = api.get<{ itc_aging?: { buckets?: { fresh?: Bucket; expired?: Bucket } } }>(`invoices/gst_summary/?${params.toString()}`)
       .then((res) => {
         const data = res.data || {};
         const aging = data.itc_aging?.buckets || {};
@@ -106,10 +107,13 @@ export function useComplianceScanner() {
             message: `ITC of ₹${(aging.expired?.tax || 0).toLocaleString("en-IN")} is forfeit per Sec 16(4). Review in GST → ITC Aging.`,
           });
         }
-
-        writeUserKey(USER_KEYS.complianceScan, today, owner);
-      })
-      .then(() => scanChallans(today))
-      .catch((e) => logger.warn("Compliance scan failed", e));
+      });
+    // The challan reminders run beside it, not after it: a failed or slow GST summary left the bell without them that
+    // day (R2-F18). The day is done only when both ran; one that failed is tried again on the next load.
+    void Promise.allSettled([itc, scanChallans(today)]).then((ran) => {
+      const failed = ran.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+      failed.forEach((r) => logger.warn("Compliance scan failed", r.reason));
+      if (!failed.length) writeUserKey(USER_KEYS.complianceScan, today, owner);
+    });
   }, []);
 }

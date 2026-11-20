@@ -292,7 +292,7 @@ describe("TallyInvoicePDF's delivery challan (CGST Rule 55)", () => {
     for (const words of [
       "DELIVERY CHALLANGoods sent on approval · not a tax invoice (CGST Rule 55)",
       "Challan No.DC/2026-27/14Dated07-Oct-26",
-      "Value of goods",
+      "Value of goods, with tax",
       "A tax invoice will be issued for the pieces kept. Pieces not kept come back on this challan. No payment is due on this challan.",
       "Received the goods above in good conditionConsignee's signature",
       "Authorised Signatory",
@@ -361,12 +361,12 @@ describe("TallyInvoicePDF's practice bill", () => {
   const practice = asKind("practice", { invoice: { ...props.invoice, invoiceNumber: "PRACTICE-3" } });
   // What is left of a page's text without the title and the mark at the top: the big mark across the page.
   const bigMark = (text: string) =>
-    text.replace("PRACTICE BILL: NOT A TAX INVOICE", "").replace("(PRACTICE · NOT FOR A CUSTOMER)", "").includes("PRACTICE");
+    text.replace("PRACTICE · NOT A BILL", "").replace("(PRACTICE · NOT FOR A CUSTOMER)", "").includes("PRACTICE");
 
   it("says it is practice, not a tax invoice, in the board's words", async () => {
     const text = pageTexts(await render(practice))[0];
     for (const words of [
-      "PRACTICE BILL: NOT A TAX INVOICE",
+      "PRACTICE · NOT A BILL",
       "(PRACTICE · NOT FOR A CUSTOMER)",
       "Bill No.PRACTICE-3",
       "Total (practice)",

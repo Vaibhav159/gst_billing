@@ -214,3 +214,17 @@ describe("a bill's round-off, as the server stores it (B-42)", () => {
     expect(mapDjangoInvoice({ ...sale, round_off: undefined, total_amount: "64173.320" }).roundedOff).toBe(0);
   });
 });
+
+describe("mapDjangoInvoice — what is filed against a bill (C1, I1)", () => {
+  const base = { id: 304, invoice_number: "304", invoice_date: "2026-11-12", customer: 8, business: 1, type_of_invoice: "outward",
+    total_amount: "91845.00" } as Parameters<typeof mapDjangoInvoice>[0];
+
+  it("carries the bill's credit notes and challans, which lock it", () => {
+    const documents = { credit_notes: [{ id: 1, note_number: "CN/2026-27/1" }], challans: [{ id: 14, challan_number: "DC/2026-27/14" }] };
+    expect(mapDjangoInvoice({ ...base, documents }).documents).toEqual(documents);
+  });
+
+  it("has none on a list row, which doesn't send them", () => {
+    expect(mapDjangoInvoice(base).documents).toBeUndefined();
+  });
+});

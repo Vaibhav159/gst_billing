@@ -38,6 +38,33 @@ describe("useComplianceScanner", () => {
   });
 
 
+  // R2-F18: the challan reminders ran only after the ITC scan, and only when it succeeded.
+  it("runs the challan reminders though the ITC scan fails, and leaves the day to be tried again", async () => {
+    localStorage.setItem("gst_access_token", "x");
+    localStorage.setItem("gst_last_user", "7");
+    get.mockImplementation(async (url: string) => {
+      if (url.startsWith("invoices/gst_summary/")) throw new Error("Network Error");
+      return { data: { results: [{ challan_date: "2020-01-01", due_date: "2020-07-01", status: "open" }] } };
+    });
+    renderHook(() => useComplianceScanner());
+    await waitFor(() => expect(push).toHaveBeenCalledWith(expect.objectContaining({ title: "1 challan with a buyer over a week" })));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(localStorage.getItem("gst_compliance_scan_date")).toBeNull();
+  });
+
+  it("leaves the day to be tried again when the challan scan fails", async () => {
+    localStorage.setItem("gst_access_token", "x");
+    localStorage.setItem("gst_last_user", "7");
+    get.mockImplementation(async (url: string) => {
+      if (url.startsWith("delivery-challans/")) throw new Error("Network Error");
+      return { data: { itc_aging: { buckets: {} } } };
+    });
+    renderHook(() => useComplianceScanner());
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(localStorage.getItem("gst_compliance_scan_date")).toBeNull();
+  });
+
   it("says how many open challans are over a week, and past six months", async () => {
     const challan = (challan_date: string, due_date: string) => ({ challan_date, due_date, status: "open" });
     get.mockResolvedValue({ data: { results: [

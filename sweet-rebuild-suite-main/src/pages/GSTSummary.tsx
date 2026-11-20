@@ -11,7 +11,7 @@ import { STATE_CODES } from "@/utils/taxRules";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
 import { formatApiError } from "@/utils/apiError";
-import { formatMoney } from "@/utils/money";
+import { formatMoney, round2 } from "@/utils/money";
 import { totalSecond } from "@/utils/tableOrder";
 import api from "@/utils/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -406,7 +406,14 @@ export default function GSTSummary() {
   const notes3b: CreditNoteHeads | null = gstr3b.credit_notes?.count ? gstr3b.credit_notes : null;
   // The notes' value (rounded as credited), taken off the Outward Supply card: the GST page carries the net.
   const notesValue = Number(gstData?.invoice_totals?.credit_notes || 0);
-  const totalOutwardTax = gstr3b.output_tax.total;
+  // What 3B reports never goes below nothing (R1-F10): a month whose notes are more than its sales owes nothing, and
+  // the rest, the server's negative_carried, comes off the next month's tax as the portal carries it.
+  const carried: { cgst: number; sgst: number; igst: number; total: number } = { cgst: 0, sgst: 0, igst: 0, total: 0, ...gstr3b.negative_carried };
+  const toReport = (() => {
+    const [cgst, sgst, igst] = (["cgst", "sgst", "igst"] as const).map((h) => Math.max(0, Number(gstr3b.output_tax[h]) || 0));
+    return { cgst, sgst, igst, total: round2(cgst + sgst + igst) };
+  })();
+  const totalOutwardTax = toReport.total;
   const totalITC = gstr3b.input_tax_credit.total;
   // The credit the period begins with: what earlier months left, worked out
   // by the server for one firm (C-01); null across firms, where it is per
@@ -952,7 +959,8 @@ export default function GSTSummary() {
         {[
           { key: "outward", label: "Outward Supply", raw: totalOutward - notesValue, color: "text-chart-1",
             sub: notesValue ? `Sales + tax + round-off, less credit notes ${formatMoney(notesValue)}` : "Sales + tax + round-off" },
-          { key: "output", label: "Output Tax", raw: totalOutwardTax, color: "text-chart-3", sub: "CGST + SGST + IGST" },
+          { key: "output", label: "Output Tax", raw: totalOutwardTax, color: "text-chart-3",
+            sub: carried.total > 0 ? `${formatMoney(carried.total)} carried to next month's tax` : "CGST + SGST + IGST" },
           { key: "itc", label: "Period ITC", raw: totalITC, color: "text-success", sub: "Current period only" },
           {
             key: "carry",
@@ -1061,7 +1069,8 @@ export default function GSTSummary() {
           <div className="flex items-center gap-4 text-[11px]">
             <span className="flex items-center gap-1.5">
               <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[hsl(var(--chart-1))]" />
-              <span className="text-muted-foreground">Output</span>
+              {/* From the bills' stats, which hold no credit notes (R1-F11): said, beside the cards that are net of them. */}
+              <span className="text-muted-foreground">Output on bills, before credit notes</span>
               <span className="font-semibold text-foreground tabular-nums">{formatCompactCurrency(monthlyTax.reduce((s, m) => s + (m.output * 1000), 0))}</span>
             </span>
             <span className="flex items-center gap-1.5">
@@ -1080,7 +1089,7 @@ export default function GSTSummary() {
                   thousands, so values ≥ 100 are lakhs (1L = 100k). */}
               <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }} axisLine={false} tickLine={false} width={36} tickFormatter={(v) => formatChartK(v, false)} />
               <Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 12, fontSize: 12, color: "hsl(var(--foreground))" }} itemStyle={{ color: "hsl(var(--foreground))" }} formatter={(value: number) => [formatChartK(value), undefined]} />
-              <Bar dataKey="output" name="Output" fill="hsl(var(--chart-1))" radius={[4, 4, 0, 0]}>
+              <Bar dataKey="output" name="Output, bills before credit notes" fill="hsl(var(--chart-1))" radius={[4, 4, 0, 0]}>
                 {monthlyTax.map((entry, i) => <Cell key={i} fill={entry.isCurrent ? "hsl(var(--primary))" : "hsl(var(--chart-1))"} opacity={entry.isCurrent ? 1 : 0.6} />)}
               </Bar>
               <Bar dataKey="itc" name="ITC" fill="hsl(var(--chart-2))" radius={[4, 4, 0, 0]} />
@@ -1177,13 +1186,23 @@ export default function GSTSummary() {
                         ])}
                       </tr>
                     </>)}
+                    {carried.total > 0 && (
+                      <tr>
+                        {totalSecond(isMobile, "total", [
+                          <td key="label" className="font-medium text-primary">+ Carried to next month's tax</td>,
+                          ...(["cgst", "sgst", "igst", "total"] as const).map((h) => (
+                            <td key={h} className={cn("text-right tabular-nums", h === "total" && "font-semibold")}>{formatMoney(carried[h])}</td>
+                          )),
+                        ])}
+                      </tr>
+                    )}
                     <tr>
                       {totalSecond(isMobile, "total", [
                         <td key="label" className="font-medium">{notes3b ? "Output Tax · To report" : "Output Tax (Sales)"}</td>,
-                        <td key="cgst" className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.cgst)}</td>,
-                        <td key="sgst" className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.sgst)}</td>,
-                        <td key="igst" className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.igst)}</td>,
-                        <td key="total" className="text-right font-semibold tabular-nums">{formatMoney(gstr3b.output_tax.total)}</td>,
+                        <td key="cgst" className="text-right tabular-nums">{formatMoney(toReport.cgst)}</td>,
+                        <td key="sgst" className="text-right tabular-nums">{formatMoney(toReport.sgst)}</td>,
+                        <td key="igst" className="text-right tabular-nums">{formatMoney(toReport.igst)}</td>,
+                        <td key="total" className="text-right font-semibold tabular-nums">{formatMoney(toReport.total)}</td>,
                       ])}
                     </tr>
                     <tr>
@@ -1255,6 +1274,12 @@ export default function GSTSummary() {
                   </tbody>
                 </table>
               </div>
+              {carried.total > 0 && (
+                <p className="text-[12px] text-foreground px-1">
+                  {formatMoney(carried.total)} carried to next month's tax: the credit notes are more than the sales, so
+                  nothing is reported below 0 and the rest lowers the next month's output tax (the portal's negative liability).
+                </p>
+              )}
               {/* How the payable was reached, so it can be checked against the books. */}
               <p className="text-[11px] text-muted-foreground px-1">
                 {netTax === null
@@ -1573,18 +1598,28 @@ export default function GSTSummary() {
                     {/* 3.1(a) is net of the period's credit notes: the bills, the notes, and what is reported (C-30). */}
                     {(() => {
                       const heads = ["camt", "samt", "iamt"] as const;
-                      const reported = (h: (typeof heads)[number]) => Number(exGstr3b.sup_details?.osup_det?.[h] || 0);
+                      const head = { camt: "cgst", samt: "sgst", iamt: "igst" } as const;
+                      // Never below 0 (R1-F10); what the notes took past the sales is carried to next month's tax.
+                      const reported = (h: (typeof heads)[number]) => Math.max(0, Number(exGstr3b.sup_details?.osup_det?.[h] || 0));
                       const noted = (h: (typeof heads)[number]) => exNotes.reduce((t, n) => t + Number(n[h] || 0), 0);
+                      // The bills' tax: what is reported, as the notes and the carry left it.
+                      const billed = (h: (typeof heads)[number]) => reported(h) + noted(h) - carried[head[h]];
                       return (<>
                         {exNotes.length > 0 && (<>
                           <tr>
                             <td className="font-medium">3.1 — Outward Supplies · Bills</td>
-                            {heads.map((h) => <td key={h} className="text-right">{formatMoney(reported(h) + noted(h))}</td>)}
+                            {heads.map((h) => <td key={h} className="text-right">{formatMoney(billed(h))}</td>)}
                           </tr>
                           <tr>
                             <td className="font-medium text-primary">Less credit notes</td>
                             {heads.map((h) => <td key={h} className="text-right">{formatMoney(-noted(h) || 0)}</td>)}
                           </tr>
+                          {carried.total > 0 && (
+                            <tr>
+                              <td className="font-medium text-primary">+ Carried to next month's tax</td>
+                              {heads.map((h) => <td key={h} className="text-right">{formatMoney(carried[head[h]])}</td>)}
+                            </tr>
+                          )}
                         </>)}
                         <tr>
                           <td className="font-medium">{exNotes.length ? "3.1 — To report" : "3.1 — Outward Supplies"}</td>

@@ -6,9 +6,10 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, Loader2, Save, Undo2, X } from "lucide-react";
 import Breadcrumbs from "@/components/Breadcrumbs";
+import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { monthName } from "@/components/documents/documentWords";
 import { creditNotesApi, useLoaded } from "@/hooks/useDocuments";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
@@ -16,16 +17,18 @@ import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { usePermission } from "@/hooks/usePermission";
 import { useToast } from "@/hooks/use-toast";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import api from "@/utils/api";
-import { formatApiError } from "@/utils/apiError";
+import { formatApiError, refusalWords } from "@/utils/apiError";
 import { rateToPercent } from "@/utils/gstRate";
 import { hasGstin } from "@/utils/gstin";
 import { lineShare, type Share } from "@/utils/lineShare";
 import { todayLocal } from "@/utils/localDate";
 import { formatDate } from "@/utils/mockData";
 import { formatMoney, formatRate, formatRoundOff, roundedBill, roundOffLabel } from "@/utils/money";
+import { gstr1Of } from "@/utils/taxRules";
 import { cn } from "@/utils/utils";
-import type { DjangoInvoice, DjangoLineItem } from "@/types/api";
+import type { DjangoBusiness, DjangoInvoice, DjangoLineItem } from "@/types/api";
 
 const NUMBER_LIMIT = 16; // Rule 53(1A)
 const thou = (n: string | number | undefined) => Math.round((Number(n) || 0) * 1000);
@@ -41,7 +44,6 @@ function readBack(text: string, left: number, unit: string): { share?: number; p
 
 export default function CreditNoteForm() {
   const { id = "" } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const isMobile = useIsMobile();
   const { canCreate } = usePermission();
   const { toast } = useToast();
@@ -60,9 +62,20 @@ export default function CreditNoteForm() {
   const confirmRef = useRef<HTMLButtonElement>(null);
   useDialogFocus(reviewing, reviewRef, confirmRef);
   useEscapeKey(reviewing && !saving, () => setReviewing(false));
+  // Typed "came back" weights ask before any way off the page, as the bill form's lines do (R2-F15).
+  const { blocker, leave } = useUnsavedChanges(Object.values(back).some((v) => Number(v) > 0) && !saving);
+  // Back with the review open closes it, as on the bill form.
+  useEffect(() => {
+    if (blocker.state === "blocked" && reviewing && !saving) {
+      blocker.reset();
+      setReviewing(false);
+    }
+  }, [blocker, reviewing, saving]);
 
   // The firm's next number for the note's date, asked again when the date moves; a typed one stands.
   const business = inv ? String(typeof inv.business === "object" ? inv.business.id : inv.business) : "";
+  // The firm's State, for the table the note files in (R1-F18): a B2CL bill's note is CDNUR.
+  const firm = useLoaded(async () => (await api.get<DjangoBusiness>(`businesses/${business}/`)).data, [business], !!business);
   useEffect(() => {
     if (!business || !date || typed.current) return;
     let live = true;
@@ -97,7 +110,10 @@ export default function CreditNoteForm() {
   const tax = (thou(cgst) + thou(sgst) + thou(igst)) / 1000;
   const problems = rows.some((r) => r.problem);
   const numberProblem = number.trim().length > NUMBER_LIMIT ? `At most ${NUMBER_LIMIT} characters (Rule 53(1A)).` : "";
-  const ready = chosen.length > 0 && !problems && !numberProblem && !!date;
+  // A year typo filed the note in a month to come (R2-F10); the server refuses it too.
+  const today = todayLocal();
+  const dateProblem = date > today ? "A credit note can't be dated after today." : "";
+  const ready = chosen.length > 0 && !problems && !numberProblem && !!date && !dateProblem;
 
   if (!inv) {
     return (
@@ -139,9 +155,9 @@ export default function CreditNoteForm() {
         lines: chosen.map((r) => ({ source_line_id: r.line.id, quantity: r.quantity })),
       });
       toast({ title: "Credit note saved", description: `${note.note_number} against bill ${inv.invoice_number}` });
-      navigate(`/billing/credit-note/${note.id}`);
+      leave(`/billing/credit-note/${note.id}`);
     } catch (e) {
-      const message = formatApiError(e, "Could not save the credit note.");
+      const message = refusalWords(e, "Could not save the credit note.");
       setSaveError(message);
       toast({ title: "Credit note not saved", description: message, variant: "destructive" });
       setSaving(false);
@@ -149,9 +165,18 @@ export default function CreditNoteForm() {
   };
 
   const month = monthName(date);
-  const returns = hasGstin(gstin)
-    ? `GSTR-1 for ${month}, as a credit note to a registered buyer (CDNR).`
-    : `GSTR-1 for ${month}, against the sales to unregistered buyers (B2C).`;
+  // The table the server files it in (gstr1.note_table): by the bill's own, its party as on the bill. Until the firm
+  // loads, or if it can't, the bill's IGST stands for another State.
+  const table = firm.data
+    ? gstr1Of({ placeOfSupply: inv.place_of_supply, total: Number(inv.total_amount) || 0 }, { gst_number: gstin, state_name: inv.party_state }, firm.data).table
+    : hasGstin(gstin) ? "B2B" : igstBill && Number(inv.total_amount) > 100000 ? "B2CL" : "B2CS";
+  const returns = {
+    B2B: `GSTR-1 for ${month}, as a credit note to a registered buyer (CDNR).`,
+    B2CL: `GSTR-1 for ${month}, as a credit note to an unregistered buyer, against a B2CL bill (CDNUR).`,
+    B2CS: `GSTR-1 for ${month}, against the sales to unregistered buyers (B2CS).`,
+  }[table];
+  // From 1 Oct 2025 a registered buyer's note lowers the tax only once they accept it (s.34(2) proviso; R1-F16).
+  const ims = table === "B2B" ? " The buyer must accept this note on the GST portal (IMS), or the tax comes back." : "";
   const heads = (s: Pick<Share, "cgst" | "sgst" | "igst">) => (igstBill ? formatMoney(s.igst) : `${formatMoney(s.cgst)} + ${formatMoney(s.sgst)}`);
   const lineName = (line: DjangoLineItem) => line.product_name || line.item_name || "Item";
   const backInput = (r: (typeof rows)[number], className?: string) => (
@@ -179,10 +204,14 @@ export default function CreditNoteForm() {
           className="premium-input font-mono text-foreground" placeholder="The next number" />
         {numberProblem && <span role="alert" className="block text-[11px] text-destructive font-normal">{numberProblem}</span>}
       </label>
-      <label className="space-y-1.5 text-[12px] font-semibold text-muted-foreground">
-        Date
-        <input type="date" value={date} min={inv.invoice_date} onChange={(e) => setDate(e.target.value)} className="premium-input text-foreground" />
-      </label>
+      <div className="space-y-1.5">
+        <label className="block space-y-1.5 text-[12px] font-semibold text-muted-foreground">
+          Date
+          <input type="date" value={date} min={inv.invoice_date} max={today} aria-invalid={!!dateProblem}
+            onChange={(e) => setDate(e.target.value)} className={cn("premium-input text-foreground", dateProblem && "border-destructive")} />
+        </label>
+        {dateProblem && <span role="alert" className="block text-[11px] text-destructive">{dateProblem}</span>}
+      </div>
       <div className="space-y-1.5 text-[12px] font-semibold text-muted-foreground">
         Party
         <p className="h-10 flex items-center px-4 rounded-xl bg-secondary/30 text-[13px] font-medium text-foreground truncate">{[party, gstin].filter(Boolean).join(" · ")}</p>
@@ -212,7 +241,8 @@ export default function CreditNoteForm() {
   ) : (
     <table className="table-premium">
       <thead><tr>
-        <th>Piece on the bill</th><th className="text-right">Billed</th><th className="text-right w-36">Came back</th>
+        {/* Room for the piece's HSN, rate and GST on one line at 1280 (R2-F17): it wrapped over three. */}
+        <th className="min-w-[16rem]">Piece on the bill</th><th className="text-right">Billed</th><th className="text-right w-36">Came back</th>
         <th className="text-right">Taxable</th><th className="text-right">{igstBill ? "IGST" : "CGST + SGST"}</th><th className="text-right">Amount</th>
       </tr></thead>
       <tbody>
@@ -220,7 +250,7 @@ export default function CreditNoteForm() {
           <tr key={r.line.id}>
             <td>
               <span className="block text-foreground font-medium">{lineName(r.line)}</span>
-              <span className="block text-[11px] text-muted-foreground">HSN {r.line.hsn_code} · {formatRate(Number(r.line.rate))} / {r.line.unit} · {rateToPercent(r.line.gst_tax_rate)}%</span>
+              <span className="block text-[11px] text-muted-foreground whitespace-nowrap">HSN {r.line.hsn_code} · {formatRate(Number(r.line.rate))} / {r.line.unit} · {rateToPercent(r.line.gst_tax_rate)}%</span>
             </td>
             <td className="text-right tabular-nums whitespace-nowrap">{billed(r)}</td>
             <td className="text-right">{backInput(r)}</td>
@@ -261,7 +291,7 @@ export default function CreditNoteForm() {
       <div className="elevated-card rounded-2xl p-5 space-y-2">
         <h2 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">In the returns</h2>
         <p className="text-[13px] text-foreground leading-relaxed">
-          {returns} {month.split(" ")[0]}'s output tax goes down by {formatMoney(tax)}; the CA's Excel lists it on a Credit Notes sheet.
+          {returns} {month.split(" ")[0]}'s output tax goes down by {formatMoney(tax)}; the CA's Excel lists it on a Credit Notes sheet.{ims}
         </p>
       </div>
       <div className="flex gap-2">
@@ -291,6 +321,7 @@ export default function CreditNoteForm() {
         </div>
         {summary}
       </div>
+      {!reviewing && <UnsavedChangesDialog blocker={blocker} />}
 
       {reviewing && createPortal(
         <div role="dialog" aria-modal="true" aria-label="Review credit note before saving"
