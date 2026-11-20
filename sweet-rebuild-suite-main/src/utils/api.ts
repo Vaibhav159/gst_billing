@@ -61,6 +61,18 @@ export function keepTokens(access: string, refresh: string) {
 }
 
 /**
+ * Sign out, on the server too (R4, S2): the refresh token is blacklisted, so a copy of it (the counter PC's, say)
+ * renews nothing afterwards. Not waited on: the browser signs out at once, answer or not. `keepalive`, so the page
+ * going to /login doesn't cancel it; outside the 401 interceptor, as the refresh is.
+ */
+export function endSession(refresh: string | null) {
+  if (!refresh) return;
+  // Offline, or over already: the token runs out by itself.
+  axios.post("/api/token/blacklist/", { refresh }, { adapter: "fetch", fetchOptions: { keepalive: true } })
+    .catch(() => {});
+}
+
+/**
  * The one refresh that every request failing with a 401 meanwhile waits on (D-09). Rotation is ON server-side: each
  * refresh returns a NEW refresh token and blacklists the one it was sent. When each of a page's requests refreshed on
  * its own, all but the first were refused, and a refusal that came back first signed the person out.

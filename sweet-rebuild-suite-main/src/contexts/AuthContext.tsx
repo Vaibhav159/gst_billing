@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from "react";
-import api from "@/utils/api";
+import api, { endSession } from "@/utils/api";
 import { jwtDecode } from "jwt-decode";
 import { clearUserStorage, LAST_USER_KEY } from "@/utils/userStorage";
 
@@ -110,6 +110,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
+    // Ended on the server too, so a copy of the refresh token renews nothing (R4, S2). Not waited on.
+    endSession(localStorage.getItem(REFRESH_KEY));
     setUser(null);
     localStorage.removeItem(ACCESS_KEY);
     localStorage.removeItem(REFRESH_KEY);

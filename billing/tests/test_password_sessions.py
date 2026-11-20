@@ -497,3 +497,21 @@ class EachCheckOnItsOwnTests(TestCase):
         self.asha.set_password(NEW)
         self.asha.save()
         self.assertEqual([renews(pair["refresh"]) for pair in before], [False, False, False])
+
+
+class SignOutTests(TestCase):
+    """R4, S2: Sign out only cleared the browser, and its refresh token renewed on the server for 30 days, so a copy of
+    it (taken from the counter PC, say) went on after "Sign out". The browser sends it to be blacklisted now."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.asha = User.objects.create_user(username="asha", password=OLD)
+
+    def test_signing_out_ends_that_session_on_the_server_and_no_other(self):
+        counter_pc, phone = sign_in("asha"), sign_in("asha")
+        r = APIClient().post(reverse("token_blacklist"), {"refresh": counter_pc["refresh"]}, format="json")
+        self.assertEqual(r.status_code, 200, getattr(r, "data", None))
+        self.assertFalse(renews(counter_pc["refresh"]))
+        self.assertTrue(works(phone["access"]))
+        self.assertTrue(renews(phone["refresh"]))
