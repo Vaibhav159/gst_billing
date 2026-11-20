@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import {
   History, Search, FileText, Users, Package, Building2,
   Plus, Pencil, Trash2, Printer, Download, Clock,
-  Loader2, ChevronDown, Undo2, Upload, GitMerge, BookOpen, Camera, Lock, LockOpen, UserCog,
+  Loader2, ChevronDown, Undo2, Upload, GitMerge, BookOpen, Camera, Lock, LockOpen, UserCog, Truck, FilePen,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -16,10 +16,12 @@ import { useToast } from "@/hooks/use-toast";
 import { todayLocal } from "@/utils/localDate";
 import { usePermission } from "@/hooks/usePermission";
 import { downloadCSV, toCSV } from "@/utils/csv";
+import { formatApiError } from "@/utils/apiError";
 
 // No "duplicated": nothing writes one (review of D-30).
 type AuditAction = "created" | "updated" | "deleted" | "printed" | "exported" | "imported" | "merged" | "locked" | "unlocked";
-type AuditEntity = "invoice" | "customer" | "product" | "business" | "itc_ledger" | "inward_capture" | "period" | "user";
+type AuditEntity = "invoice" | "customer" | "product" | "business" | "itc_ledger" | "inward_capture" | "period" | "user"
+  | "challan" | "credit_note" | "bill_draft";
 
 const actionConfig: Record<AuditAction, { label: string; icon: typeof Plus; color: string; bg: string }> = {
   created: { label: "Created", icon: Plus, color: "text-success", bg: "bg-success/12" },
@@ -47,11 +49,20 @@ const entityConfig: Record<AuditEntity, { icon: typeof FileText; label: string }
   // A password set, a role or a status changed on the users page (D-03): they'd show as "Invoice", and the Type filter
   // couldn't pick them.
   user: { icon: UserCog, label: "User" },
+  // The features lane's documents (R2-F9): created, changed, pieces marked back, deleted. They showed as "Invoice".
+  challan: { icon: Truck, label: "Delivery challan" },
+  credit_note: { icon: Undo2, label: "Credit note" },
+  bill_draft: { icon: FilePen, label: "Saved draft" },
 };
 
 function getEntityLink(entity: AuditEntity, entityId: string): string | null {
   if (!entityId) return null;
-  const map: Record<string, string> = { invoice: `/billing/invoice/${entityId}`, customer: `/billing/customer/${entityId}`, product: `/billing/product/${entityId}`, business: `/billing/business/${entityId}` };
+  const map: Record<string, string> = {
+    invoice: `/billing/invoice/${entityId}`, customer: `/billing/customer/${entityId}`, product: `/billing/product/${entityId}`,
+    business: `/billing/business/${entityId}`, challan: `/billing/challan/${entityId}`, credit_note: `/billing/credit-note/${entityId}`,
+    // A draft opens on the bill form; one billed or deleted since says so there.
+    bill_draft: `/billing/invoice/add?draft=${entityId}`,
+  };
   return map[entity] || null;
 }
 
@@ -112,7 +123,8 @@ export default function AuditLog() {
       const res = await undoEntry(entryId);
       toast({ title: "Undo Successful", description: res.message || "Action has been reversed." });
     } catch (e: any) {
-      toast({ title: "Undo Failed", description: e?.response?.data?.error || "Could not undo this action.", variant: "destructive" });
+      // The server's words: a locked bill's 409 carries its code in `error` and the words in `detail` (C1).
+      toast({ title: "Undo Failed", description: formatApiError(e, "Could not undo this action."), variant: "destructive" });
     } finally {
       setUndoingId(null);
     }

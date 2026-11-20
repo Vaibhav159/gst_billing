@@ -67,7 +67,8 @@ export const PRINT_WORDS: Record<PrintKind, KindWords> = {
     subtitle: "Goods sent on approval · not a tax invoice (CGST Rule 55)",
     numberLabel: "Challan No.",
     copies: { original: "ORIGINAL FOR CONSIGNEE", duplicate: "DUPLICATE FOR TRANSPORTER", triplicate: "TRIPLICATE FOR CONSIGNER" },
-    totalLabel: "Value of goods",
+    // The lines' amounts, tax included (R2-F17): it read as the taxable value Rule 55 also names.
+    totalLabel: "Value of goods, with tax",
     declaration: "A tax invoice will be issued for the pieces kept. Pieces not kept come back on this challan. No payment is due on this challan.",
     receipt: ["Received the goods above in good condition", "Consignee's signature"],
     footer: "This is a computer generated delivery challan",
@@ -82,9 +83,9 @@ export const PRINT_WORDS: Record<PrintKind, KindWords> = {
     declaration: "This credit note reduces the value and tax of the invoice named above for the goods returned.",
     footer: "This is a computer generated credit note",
   },
-  // One copy, under its own mark: it goes to no customer.
+  // One copy, under its own mark: it goes to no customer. Its top says it is no bill (R2-F21); the layout is a bill's.
   practice: {
-    title: "PRACTICE BILL: NOT A TAX INVOICE",
+    title: "PRACTICE · NOT A BILL",
     name: "Practice bill",
     numberLabel: "Bill No.",
     copies: { original: "PRACTICE · NOT FOR A CUSTOMER" },

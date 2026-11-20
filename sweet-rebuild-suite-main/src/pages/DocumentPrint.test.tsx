@@ -38,10 +38,14 @@ const CHALLAN = {
   created_by_name: "", created_at: "", updated_at: "",
 };
 
+const { net, phone } = vi.hoisted(() => ({ net: { refuse: null as unknown }, phone: { on: false } }));
 vi.mock("@/utils/api", () => ({
-  default: { get: (url: string) => Promise.resolve({ data: url === "credit-notes/3/" ? NOTE : url === "delivery-challans/14/" ? CHALLAN : {} }) },
+  default: {
+    get: (url: string) => (net.refuse ? Promise.reject(net.refuse)
+      : Promise.resolve({ data: url === "credit-notes/3/" ? NOTE : url === "delivery-challans/14/" ? CHALLAN : {} })),
+  },
 }));
-vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 const { firms, record } = vi.hoisted(() => ({
   firms: { items: [{ id: "1", name: "KIRAN JEWELLERS", gst_number: "08AAAPK1234L1Z5", address: "Bapu Bazaar, Udaipur" }], isLoading: false },
@@ -71,7 +75,11 @@ beforeEach(() => {
     saved.push({ name: this.download, props: urls.get(this.href) });
   });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  net.refuse = null;
+  phone.on = false;
+});
 
 function renderPrint(kind: "challan" | "credit_note") {
   const path = kind === "challan" ? "/billing/challan/:id/print" : "/billing/credit-note/:id/print";
@@ -123,5 +131,41 @@ describe("a delivery challan's print", () => {
     expect(printed.at(-1)?.copies).toEqual(["original", "duplicate", "triplicate"]);
     fireEvent.click(screen.getByRole("button", { name: /PDF/ }));
     expect(saved.at(-1)).toEqual({ name: "KIRAN-JEWELLERS_2026-27_DC-2026-27-14.pdf", props: expect.objectContaining({ copies: ["original"] }) });
+  });
+});
+
+// R2-F16: any failed load said "not found", with no way on; the phone's preview of a note left out its bill.
+describe("a print that doesn't load", () => {
+  const renderAt = (kind: "challan" | "credit_note") => renderRoutes(
+    [{ path: kind === "challan" ? "/billing/challan/:id/print" : "/billing/credit-note/:id/print", element: <DocumentPrint kind={kind} /> }],
+    [kind === "challan" ? "/billing/challan/14/print" : "/billing/credit-note/3/print"]);
+
+  it("says it couldn't load, in the server's words, with Back and Try again", async () => {
+    net.refuse = { message: "Network Error" };
+    renderAt("credit_note");
+    const card = await screen.findByRole("alert");
+    expect(card).toHaveTextContent("Couldn't load the credit note");
+    expect(card).toHaveTextContent("Network Error");
+    expect(card).not.toHaveTextContent(/not found/i);
+    expect(screen.getByRole("link", { name: /Back/ })).toHaveAttribute("href", "/billing/credit-note/3");
+    net.refuse = null;
+    fireEvent.click(screen.getByRole("button", { name: /Try again/ }));
+    expect(await screen.findByTitle("Credit note PDF Preview")).toBeInTheDocument();
+  });
+
+  it("says not found when the server says so", async () => {
+    net.refuse = { response: { status: 404, data: { detail: "No DeliveryChallan matches the given query." } } };
+    renderAt("challan");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Delivery challan not found");
+    expect(screen.queryByRole("button", { name: /Try again/ })).toBeNull();
+  });
+});
+
+describe("a credit note on a phone", () => {
+  it("shows the bill it is against in the preview", async () => {
+    phone.on = true;
+    renderRoutes([{ path: "/billing/credit-note/:id/print", element: <DocumentPrint kind="credit_note" /> }], ["/billing/credit-note/3/print"]);
+    expect(await screen.findByText("Against invoice")).toBeInTheDocument();
+    expect(screen.getByText("Against invoice").nextElementSibling).toHaveTextContent("208 dated 12 Nov 2026");
   });
 });

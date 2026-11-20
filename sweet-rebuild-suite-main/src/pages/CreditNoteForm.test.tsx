@@ -22,6 +22,8 @@ vi.mock("@/utils/api", () => ({
     get: (url: string) => {
       server.gets.push(url);
       if (url === "invoices/208/") return Promise.resolve({ data: server.bill });
+      // The firm, in Rajasthan.
+      if (url === "businesses/1/") return Promise.resolve({ data: { id: 1, name: "KIRAN JEWELLERS", gst_number: "08AAAPK1234L1Z5", state_name: "Rajasthan" } });
       if (url.startsWith("credit-notes/next_number/")) {
         return Promise.resolve({ data: { next_number: url.includes("date=2027-04-02") ? "CN/2027-28/1" : "CN/2026-27/3" } });
       }
@@ -127,11 +129,37 @@ describe("the credit-note form", () => {
       "GSTR-1 for November 2026, as a credit note to a registered buyer (CDNR). November's output tax goes down by ₹4,084.80");
   });
 
-  it("names B2C for a buyer with no GSTIN", async () => {
+  // R1-F16, R1-F18: the table is the bill's (note_table), and a registered buyer's note waits on their acceptance.
+  it("says a registered buyer must accept a CDNR note on the portal", async () => {
+    renderForm();
+    await screen.findByText("Gold necklace 22K");
+    expect(screen.getByText("In the returns").parentElement).toHaveTextContent(
+      "Credit Notes sheet. The buyer must accept this note on the GST portal (IMS), or the tax comes back.");
+  });
+
+  it("names B2CS for a walk-in at the counter, with no word of IMS", async () => {
+    server.bill = bill({ party_gstin: "", party_state: "Rajasthan", place_of_supply: "08", total_amount: "5000.00" });
+    renderForm();
+    await screen.findByText("Gold necklace 22K");
+    const text = screen.getByText("In the returns").parentElement;
+    await waitFor(() => expect(text).toHaveTextContent("GSTR-1 for November 2026, against the sales to unregistered buyers (B2CS)."));
+    expect(text).not.toHaveTextContent("IMS");
+  });
+
+  it("names CDNUR for a note against a B2CL bill: an unregistered buyer in another State, over ₹1 lakh", async () => {
     server.bill = bill({ party_gstin: "" });
     renderForm();
     await screen.findByText("Gold necklace 22K");
-    expect(screen.getByText("In the returns").parentElement).toHaveTextContent("GSTR-1 for November 2026, against the sales to unregistered buyers (B2C).");
+    await waitFor(() => expect(screen.getByText("In the returns").parentElement).toHaveTextContent(
+      "GSTR-1 for November 2026, as a credit note to an unregistered buyer, against a B2CL bill (CDNUR)."));
+    expect(screen.getByText("In the returns").parentElement).not.toHaveTextContent("IMS");
+  });
+
+  it("names B2CS for an unregistered buyer in another State at ₹1 lakh or less", async () => {
+    server.bill = bill({ party_gstin: "", total_amount: "100000.00" });
+    renderForm();
+    await screen.findByText("Gold necklace 22K");
+    await waitFor(() => expect(screen.getByText("In the returns").parentElement).toHaveTextContent("(B2CS)."));
   });
 
   it("reviews, then saves the lines that came back and opens the note", async () => {
@@ -174,5 +202,56 @@ describe("the credit-note form", () => {
     renderForm();
     expect(await screen.findByText("A credit note is made against a sale")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Review & save" })).toBeNull();
+  });
+
+  // R2-F10: a year typo filed the note in a month to come.
+  it("can't be dated after today (IST)", async () => {
+    renderForm();
+    fireEvent.change(await screen.findByRole("textbox", { name: "Came back, Gold necklace 22K" }), { target: { value: "1" } });
+    expect(screen.getByLabelText("Date")).toHaveAttribute("max", "2026-11-20");
+    fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-11-21" } });
+    expect(screen.getByText("A credit note can't be dated after today.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review & save" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-11-20" } });
+    expect(screen.getByRole("button", { name: "Review & save" })).toBeEnabled();
+  });
+
+  // R2-F15: typed weights were lost on any navigation, and refusals read "lines: …".
+  it("asks before leaving with weights typed, and not after the note is saved", async () => {
+    const { router } = renderForm();
+    fireEvent.change(await screen.findByRole("textbox", { name: "Came back, Gold necklace 22K" }), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("link", { name: "Cancel" }));
+    const ask = await screen.findByRole("dialog", { name: "Unsaved changes" });
+    fireEvent.click(within(ask).getByRole("button", { name: /Stay/ }));
+    expect(router.state.location.pathname).toBe("/billing/invoice/208/credit-note");
+    fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: /Confirm & Save/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/3"));
+    expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).toBeNull();
+  });
+
+  it("leaves at once with nothing typed", async () => {
+    const { router } = renderForm();
+    fireEvent.click(await screen.findByRole("link", { name: "Cancel" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/billing/invoice/208"));
+  });
+
+  it("shows a refusal of a field in the server's words, without the field's name", async () => {
+    server.refuse = { response: { status: 400, data: { lines: [{ quantity: ["Only 3.200 gms of Gold ring 22K is left to come back."] }] } } };
+    renderForm();
+    fireEvent.change(await screen.findByRole("textbox", { name: "Came back, Gold ring 22K" }), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
+    const review = await screen.findByRole("dialog");
+    fireEvent.click(within(review).getByRole("button", { name: /Confirm & Save/ }));
+    expect(await within(review).findByRole("alert")).toHaveTextContent(/^Only 3.200 gms of Gold ring 22K is left to come back\.$/);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: "Only 3.200 gms of Gold ring 22K is left to come back." }));
+  });
+
+  // R2-F17: at 1280 the piece's HSN, rate and GST wrapped over three lines beside the weight box.
+  it("gives the piece column room for its line of HSN, rate and GST", async () => {
+    renderForm();
+    await screen.findByText("Gold necklace 22K");
+    expect(screen.getByRole("columnheader", { name: "Piece on the bill" })).toHaveClass("min-w-[16rem]");
+    for (const meta of screen.getAllByText(/HSN 711319 · ₹7,400.00 \/ gms · 3%/)) expect(meta).toHaveClass("whitespace-nowrap");
   });
 });

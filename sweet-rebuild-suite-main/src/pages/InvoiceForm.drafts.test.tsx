@@ -4,7 +4,7 @@
  * again sends the version opened (a 409 when someone else saved meanwhile); Create sends the draft so the server
  * removes it with the bill, and stops when it is gone. Editors and admins only, new bills only.
  */
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 import { renderAt } from "@/test/renderRoutes";
@@ -248,8 +248,110 @@ describe("a saved draft, opened", () => {
     await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/22"));
     fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
     fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: detail, variant: "destructive" })));
+    expect(await screen.findByRole("alert")).toHaveTextContent(detail);
     expect(screen.queryByText(/Landed on/)).toBeNull();
     expect(screen.getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("6000");
+  });
+});
+
+// I3 (R2-F4): after draft_gone every Create sent the gone draft again, Save draft PATCHed it for a 404 with no way to
+// keep the work, and the device's autosave brought the dead draft back on a restore.
+describe("a saved draft, gone meanwhile (I3)", () => {
+  const detail = "This draft is gone: someone made it into a bill or deleted it. Check the bills first.";
+  async function openAndCreate() {
+    renderNew("/billing/invoice/add?draft=3");
+    await screen.findByText(/Draft saved by/);
+    await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/22"));
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
+    return screen.findByRole("alert");
+  }
+
+  it("forgets the draft on Create's 409, with two ways on, and the next Create makes the bill without it", async () => {
+    create.mockRejectedValueOnce({ response: { status: 409, data: { error: "draft_gone", detail } } });
+    const notice = await openAndCreate();
+    expect(notice).toHaveTextContent(detail);
+    expect(within(notice).getByRole("link", { name: "Check the bills" })).toHaveAttribute("href", "/billing/customer/5");
+    expect(within(notice).getByRole("button", { name: "Save as a new draft" })).toBeInTheDocument();
+    expect(screen.queryByText(/Draft saved by/)).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Review invoice before saving" })).toBeNull();
+    create.mockResolvedValueOnce({ id: 51 });
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect(create.mock.calls.map((c) => c[0].draftId)).toEqual([3, undefined]);
+  });
+
+  it("keeps the work as a new draft if asked", async () => {
+    create.mockRejectedValue({ response: { status: 409, data: { error: "draft_gone", detail } } });
+    post.mockResolvedValue({ data: { id: 9 } });
+    const notice = await openAndCreate();
+    fireEvent.click(within(notice).getByRole("button", { name: "Save as a new draft" }));
+    expect(await screen.findByText("Landed on /billing/invoice/list?tab=drafts")).toBeInTheDocument();
+    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER" }));
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it("forgets it in the device's autosave too, so a restore doesn't bring it back", async () => {
+    create.mockRejectedValue({ response: { status: 409, data: { error: "draft_gone", detail } } });
+    renderNew("/billing/invoice/add?draft=3");
+    await screen.findByText(/Draft saved by/);
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
+    window.dispatchEvent(new Event("pagehide"));
+    expect(JSON.parse(localStorage.getItem("gst_invoice_draft") || "{}").serverDraft).toEqual(expect.objectContaining({ id: 3 }));
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
+    await screen.findByRole("alert");
+    const kept = JSON.parse(localStorage.getItem("gst_invoice_draft") || "{}");
+    expect(kept.serverDraft).toBeUndefined();
+    expect(kept.items[0]).toEqual(expect.objectContaining({ rate: "6100" }));
+  });
+
+  it("says so on Save draft's 404, and keeps the work as a new draft if asked", async () => {
+    patch.mockRejectedValue({ response: { status: 404, data: { detail: "No BillDraft matches the given query." } } });
+    post.mockResolvedValue({ data: { id: 9 } });
+    renderNew("/billing/invoice/add?draft=3");
+    await screen.findByText(/Draft saved by/);
+    fireEvent.click(saveDraftButton());
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent(detail);
+    expect(notice).not.toHaveTextContent("No BillDraft");
+    expect(screen.queryByText(/Landed on/)).toBeNull();
+    fireEvent.click(within(notice).getByRole("button", { name: "Save as a new draft" }));
+    expect(await screen.findByText("Landed on /billing/invoice/list?tab=drafts")).toBeInTheDocument();
+    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER" }));
+    expect(patch).toHaveBeenCalledTimes(1);
+  });
+});
+
+// R2-F8: a merge moves a draft to the party kept, but its saved form kept the old party's id; a party deleted leaves it
+// none. The form opened on a customer that was gone, and Create was refused.
+describe("a saved draft whose party or firm is gone (R2-F8)", () => {
+  afterEach(() => {
+    delete drafts["7"];
+  });
+
+  it("opens on the party the server holds for it, after a merge", async () => {
+    drafts["7"] = { ...(drafts["3"] as object), id: 7, customer: 6, label: "MEHTA JEWELS (kept)" };
+    renderNew("/billing/invoice/add?draft=7");
+    await screen.findByText(/Draft saved by/);
+    expect(screen.getByRole("button", { name: "Customer: MEHTA JEWELS (kept)" })).toBeInTheDocument();
+    expect(screen.queryByText(/no longer on file/)).toBeNull();
+  });
+
+  it("says when the party is no longer on file, and asks for it again", async () => {
+    drafts["7"] = { ...(drafts["3"] as object), id: 7, customer: null };
+    renderNew("/billing/invoice/add?draft=7");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The party this draft was saved for is no longer on file. Pick the party again.");
+    expect(screen.getByRole("button", { name: "Customer: Search Customer" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Customer: Search Customer" }));
+    fireEvent.click(screen.getByText("LOCAL BUYER"));
+    expect(screen.queryByText(/no longer on file/)).toBeNull();
+  });
+
+  it("says when the firm is no longer on file", async () => {
+    drafts["7"] = { ...(drafts["3"] as object), id: 7, business: null, business_name: "" };
+    renderNew("/billing/invoice/add?draft=7");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The firm this draft was saved for is no longer on file. Pick the firm again.");
   });
 });

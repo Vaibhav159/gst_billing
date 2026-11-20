@@ -11,7 +11,7 @@ import Reports from "./Reports";
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 
 vi.mock("@/hooks/useDataStore", () => ({
-  useBusinesses: () => ({ items: [{ id: "1", name: "AARAV JEWELLERS" }, { id: "2", name: "MEERA ORNAMENTS" }] }),
+  useBusinesses: () => ({ items: [{ id: "1", name: "AARAV JEWELLERS" }, { id: "2", name: "MEERA ORNAMENTS" }, { id: "3", name: "KIRAN JEWELLERS" }] }),
   useCustomers: () => ({ items: [] }),
   // Output tax Rs 69,832.92 and ITC Rs 65,166.84 across the firms: "Rs 4.7k payable" by subtraction.
   useDashboardStats: () => ({
@@ -36,6 +36,10 @@ beforeEach(() => {
       : url.includes("business_id=1")
         ? { credit_brought_forward: heads(6054.95, 6054.94),
             effective: { effective_net_tax: 6223.43, effective_carry_forward: heads(0, 0) } }
+        // The GST page's 3B for a firm whose notes took ₹5,017.20 off its bills' tax: one head below nothing.
+        : url.includes("business_id=3")
+          ? { credit_brought_forward: heads(0, 0), effective: { effective_net_tax: 0, effective_carry_forward: heads(0, 0) },
+              gstr3b: { output_tax: { cgst: 30000, sgst: 30000, igst: -500, total: 59500 }, credit_notes: { count: 2, total: 5017.2 } } }
         : url.includes("business_id=2")
           ? { credit_brought_forward: heads(100, 100), effective: { effective_net_tax: 0, effective_carry_forward: heads(50, 50) } }
         // Across firms there is no net tax: it is per GSTIN.
@@ -120,5 +124,21 @@ describe("Reports' net tax while it loads (review of C-05)", () => {
     renderReports();
     pickFirm("1");
     expect(await within(card("Net Tax")).findByText("Couldn't load: try again")).toBeInTheDocument();
+  });
+});
+
+// R1-F11: Output Tax was the bills' tax, before credit notes, beside a Net Tax that is after them.
+describe("Reports' output tax and credit notes (R1-F11)", () => {
+  it("says it is the bills' tax, before credit notes, across firms", async () => {
+    renderReports();
+    await waitFor(() => expect(within(card("Output Tax")).getByText("Bills, before credit notes")).toBeInTheDocument());
+    expect(card("Output Tax")).toHaveAttribute("title", "₹69,833");
+  });
+
+  it("is the GST page's figure for one firm: net of its notes, no head below nothing", async () => {
+    renderReports();
+    pickFirm("3");
+    await waitFor(() => expect(card("Output Tax")).toHaveAttribute("title", "₹60,000"));
+    expect(within(card("Output Tax")).getByText("Net of credit notes, ₹5,017.20")).toBeInTheDocument();
   });
 });

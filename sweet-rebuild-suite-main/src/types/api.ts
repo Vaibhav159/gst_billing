@@ -38,6 +38,8 @@ export interface DjangoInvoice {
   source_preview_url?: string | null;
   line_items?: DjangoLineItem[];
   line_item_count?: number;
+  /** On the bill's own GET only: what is filed against it. Either list non-empty locks it (C1, I1). */
+  documents?: BillDocuments;
   total_tax?: string;
   total_cgst_tax?: string;
   total_sgst_tax?: string;
@@ -50,6 +52,12 @@ export interface DjangoInvoice {
   distance_km?: number | null;
   created_at?: string;
   updated_at?: string;
+}
+
+/** The credit notes against a bill and the challans whose pieces it billed. */
+export interface BillDocuments {
+  credit_notes: { id: number; note_number: string }[];
+  challans: { id: number; challan_number: string }[];
 }
 
 export interface DjangoLineItem {
@@ -354,8 +362,10 @@ export interface DjangoBillDraft {
   label: string;
   invoice_number: string;
   invoice_date: string | null;
-  /** The bill form as it was saved: its header and lines. */
-  data: Record<string, unknown>;
+  /** The bill form as it was saved: its header and lines. On the draft's own GET only (R2-F19). */
+  data?: Record<string, unknown>;
+  /** Its lines, on the list (which leaves `data` out). */
+  item_count?: number;
   total: string;
   /** Sent back with a save; a save over someone else's is a 409. */
   version: number;

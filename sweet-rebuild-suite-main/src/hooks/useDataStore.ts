@@ -263,6 +263,7 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     createdAt: inv.created_at || "",
     updatedAt: inv.updated_at || "",
     lineItemCount: hasItems ? items.length : (inv.line_item_count || 0),
+    documents: inv.documents,
     // Audit-trail source image (populated by AI Import): signed, expiring
     // /api/media/ links. The plain /media/ path is a 404 behind nginx.
     sourceFile: inv.source_file_url || null,

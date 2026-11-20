@@ -4,7 +4,7 @@
  * as minus figures, and Table 13 lists the bills' and the notes' number ranges from the portal file. 3B shows the bills,
  * the notes and what is reported; the Outward Supply card is net of the notes. KIRAN JEWELLERS, November 2026.
  */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import GSTSummary from "./GSTSummary";
@@ -250,5 +250,66 @@ describe("3B and the cards with credit notes (C-30)", () => {
     const table = (await screen.findByText("Rate-wise Breakdown (Outward)")).parentElement as HTMLElement;
     await waitFor(() => expect(within(table).getByText("0.25%")).toBeInTheDocument());
     expect(within(within(table).getByText("0.25%").closest("tr") as HTMLElement).getByText("-₹40,000.00")).toBeInTheDocument();
+  });
+});
+
+// R1-F10: a December whose note is more than its sales: 3B "To report" showed -₹466.20 a head, and the carry showed
+// nowhere. R1-F11: the monthly trend is the bills' tax, before notes, beside cards that are after them.
+describe("notes beyond a month's sales (R1-F10)", () => {
+  const december = () => summary({
+    rate_slabs: { outward: [], inward: [] },
+    invoice_totals: { outward: 0, inward: 0, credit_notes: 32012 },
+    gstr3b: {
+      output_tax: heads(-466.2, -466.2, 0), input_tax_credit: zero, net_payable: zero, itc_carry_forward: zero,
+      credit_notes: { count: 1, taxable: 31080, cgst: 466.2, sgst: 466.2, igst: 0, total: 932.4 },
+      negative_carried: heads(466.2, 466.2, 0),
+    },
+  });
+  const exported = (osup: Record<string, number>) => ({
+    ...EXPORT,
+    gstr1: { ...EXPORT.gstr1, credit_notes: [NOTES[1]] },
+    gstr3b: { ...EXPORT.gstr3b, sup_details: { osup_det: { txval: 0, ...osup } } },
+  });
+
+  it("reports nothing below 0, and shows the rest as carried to next month's tax", async () => {
+    answer(december(), exported({ camt: 0, samt: 0, iamt: 0 }));
+    openNovember("/billing/gst-summary");
+    const toReport = (await screen.findByText("Output Tax · To report")).closest("tr") as HTMLElement;
+    expect(cells(toReport).slice(1)).toEqual(["₹0.00", "₹0.00", "₹0.00", "₹0.00"]);
+    expect(cells(screen.getByText("Output Tax (Sales) · Bills").closest("tr") as HTMLElement).slice(1)).toEqual(["₹0.00", "₹0.00", "₹0.00", "₹0.00"]);
+    expect(cells(screen.getByText("+ Carried to next month's tax").closest("tr") as HTMLElement).slice(1))
+      .toEqual(["₹466.20", "₹466.20", "₹0.00", "₹932.40"]);
+    expect(screen.getByText(/^₹932.40 carried to next month's tax: the credit notes are more than the sales/)).toBeInTheDocument();
+    const card = screen.getByText("Output Tax").closest(".stat-card") as HTMLElement;
+    expect(card).toHaveAttribute("title", "₹0.00");
+    expect(card).toHaveTextContent("₹932.40 carried to next month's tax");
+  });
+
+  it("says nothing is carried in a month whose sales cover its notes", async () => {
+    answer();
+    openNovember("/billing/gst-summary");
+    await screen.findByText("Output Tax · To report");
+    expect(screen.queryByText(/carried to next month's tax/)).toBeNull();
+  });
+
+  it("does the same on the GSTR-3B tab, whether or not the file's 3.1 was floored at 0", async () => {
+    for (const osup of [{ camt: 0, samt: 0, iamt: 0 }, { camt: -466.2, samt: -466.2, iamt: 0 }]) {
+      answer(december(), exported(osup));
+      openNovember("/billing/gst-summary?tab=gstr3b");
+      const toReport = (await screen.findByText("3.1 — To report")).closest("tr") as HTMLElement;
+      expect(cells(toReport).slice(1)).toEqual(["₹0.00", "₹0.00", "₹0.00"]);
+      expect(cells(screen.getByText("3.1 — Outward Supplies · Bills").closest("tr") as HTMLElement).slice(1)).toEqual(["₹0.00", "₹0.00", "₹0.00"]);
+      expect(cells(screen.getByText("+ Carried to next month's tax").closest("tr") as HTMLElement).slice(1)).toEqual(["₹466.20", "₹466.20", "₹0.00"]);
+      cleanup();
+    }
+  });
+});
+
+describe("the monthly trend (R1-F11)", () => {
+  it("says its output is the bills' tax, before credit notes", async () => {
+    answer();
+    renderPage();
+    expect(await screen.findByText("Output on bills, before credit notes")).toBeInTheDocument();
+    expect(screen.getByText("Monthly tax trend")).toBeInTheDocument();
   });
 });

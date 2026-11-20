@@ -86,7 +86,7 @@ describe("a practice bill's print", () => {
     renderPrint(3);
     await waitFor(() => expect(screen.getByRole("button", { name: /PDF/ })).toBeEnabled());
     expect(screen.queryByRole("button", { name: /WhatsApp|Share/ })).toBeNull();
-    expect(screen.getAllByText(/PRACTICE BILL: NOT A TAX INVOICE/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/PRACTICE · NOT A BILL/i).length).toBeGreaterThan(0);
     expect(Object.values(api).map((call) => call.mock.calls.length)).toEqual([0, 0, 0, 0, 0]);
   });
 

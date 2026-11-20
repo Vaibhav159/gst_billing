@@ -13,11 +13,15 @@ import {
   ArrowLeft, Pencil, Printer, Copy, Plus, Clock, Package, IndianRupee,
   Receipt, TrendingUp, Building2, User, MapPin, Hash,
   FileText, Share2, Download, MessageCircle, Truck, AlertTriangle, Link as LinkIcon, Check, Loader2,
-  Image as ImageIcon, MoreHorizontal, Trash2, Undo2,
+  Image as ImageIcon, MoreHorizontal, Trash2, Undo2, PackageCheck,
 } from "lucide-react";
 import EwayBillForm from "@/components/EwayBillForm";
 import DeleteConfirmDialog from "@/components/DeleteConfirmDialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import BillLock from "@/components/documents/BillLock";
 import { usePermission } from "@/hooks/usePermission";
 import { deleteWithFeedback, invoiceDeleteName } from "@/utils/deleteFeedback";
 import { cn, pluralize } from "@/utils/utils";
@@ -27,7 +31,7 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recha
 import { useIsMobile } from "@/hooks/use-mobile";
 import { billedTo } from "@/utils/billedTo";
 import { creditNotesApi, useLoaded } from "@/hooks/useDocuments";
-import { signedIn } from "@/components/documents/documentWords";
+import { billLocked, signedIn } from "@/components/documents/documentWords";
 
 // A line's weight with its unit: the page showed "10.125" beside a figure that includes the tax (B-28).
 const withUnit = (item: { qty: number; unit?: string }) => (item.unit ? `${item.qty} ${item.unit}` : String(item.qty));
@@ -48,6 +52,8 @@ export default function InvoiceDetail() {
   // e-way bill shows only in its form, so a viewer opens that read-only once there is one: its number, or the details
   // saved "pending" before it (review R-3).
   const { canDelete, canCreate, canEdit } = usePermission();
+  // Edit on a locked bill says why instead of opening the form (C1, I1).
+  const [lockShown, setLockShown] = useState(false);
   const { item: inv, isLoading, candidates, refetch: refetchInvoice } = useInvoice(slug, bizSlug, fy);
   const ewaySaved = !!(inv && (inv.eway_bill_number || inv.transporter_name || inv.transporter_gstin
     || inv.vehicle_number || inv.distance_km));
@@ -85,6 +91,9 @@ export default function InvoiceDetail() {
   const notes = useLoaded(() => creditNotesApi.list({ invoice: dbId }), [dbId], !!dbId && sale && signedIn());
   const noteRows = sale ? notes.data?.results ?? [] : [];
   const creditNoteUrl = `/billing/invoice/${dbId}/credit-note`;
+  // A bill with credit notes, or one that billed challan pieces, is filed against: the server refuses its edits.
+  const locked = billLocked(inv?.documents);
+  const editUrl = `/billing/invoice/edit/${dbId}`;
 
   // Rewrite the URL bar to the most readable canonical form. We prefer
   // the fully-disambiguated path when the loaded record + its business +
@@ -357,6 +366,18 @@ export default function InvoiceDetail() {
               <span className={cn("premium-badge text-[10px]", inv.type === "OUTWARD" ? "bg-success/12 text-success" : "bg-warning/12 text-warning")}>{inv.type}</span>
               {showIGST && <span className="premium-badge bg-warning/12 text-warning text-[10px]">IGST</span>}
             </div>
+            {/* Where its pieces came from (R2-F20). */}
+            {!!inv.documents?.challans.length && (
+              <p className="text-[12px] text-muted-foreground mt-1 flex items-center gap-1.5 flex-wrap">
+                <PackageCheck className="w-3.5 h-3.5 text-primary" /> <span>Billed pieces of challan</span>{" "}
+                {inv.documents.challans.map((c, i) => (
+                  <span key={c.id}>
+                    <Link to={`/billing/challan/${c.id}`} className="font-mono font-semibold text-primary hover:underline">{c.challan_number}</Link>
+                    {i < inv.documents!.challans.length - 1 ? "," : ""}
+                  </span>
+                ))}
+              </p>
+            )}
           </div>
         </div>
         {!isMobile && (
@@ -365,7 +386,11 @@ export default function InvoiceDetail() {
             <button onClick={handleCopyLink} className="premium-btn-ghost text-[13px]" title="Copy a shareable link to this invoice">
               {linkCopied ? <Check className="w-4 h-4 text-success" /> : <LinkIcon className="w-4 h-4" />} {linkCopied ? "Copied" : "Copy link"}
             </button>
-            {canEdit && <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline text-[13px] border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>}
+            {canEdit && (locked ? (
+              <button type="button" onClick={() => setLockShown(true)} className="premium-btn-outline text-[13px] border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</button>
+            ) : (
+              <Link to={editUrl} className="premium-btn-outline text-[13px] border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>
+            ))}
             {canCreate && <button onClick={duplicate} className="premium-btn-ghost text-[13px]"><Copy className="w-4 h-4" /> Duplicate</button>}
             {/* Goods that came back after the sale (board 4). */}
             {canCreate && sale && (
@@ -714,7 +739,11 @@ export default function InvoiceDetail() {
               beat a plain px-3, so the icon buttons were 48 px), 4 px gaps below 360 px, 6 from 360. Edit and Print
               still grow into any room. */}
           <div className="flex items-center gap-1 min-[360px]:gap-1.5">
-            {canEdit && <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>}
+            {canEdit && (locked ? (
+              <button type="button" onClick={() => setLockShown(true)} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</button>
+            ) : (
+              <Link to={editUrl} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>
+            ))}
             <Link to={printUrl} className="premium-btn-primary flex-1 !px-3 text-[12px] h-10 bg-success"><Printer className="w-3.5 h-3.5" /> Print</Link>
             {ewayOpens && <button onClick={() => setShowEway(true)} className="premium-btn-outline h-10 !px-3 text-[12px] border-chart-2/30 text-chart-2" title="E-way Bill"><Truck className="w-3.5 h-3.5" /></button>}
             <button onClick={() => navigate(`${printUrl}?share=1`)} className="premium-btn-outline h-10 !px-3 text-[12px] border-success/30 text-success" title="WhatsApp"><MessageCircle className="w-3.5 h-3.5" /></button>
@@ -722,6 +751,22 @@ export default function InvoiceDetail() {
           </div>
         </div>,
         document.body,
+      )}
+
+      {locked && (
+        <AlertDialog open={lockShown} onOpenChange={setLockShown}>
+          <AlertDialogContent className="glass-surface border-border/60 backdrop-blur-2xl rounded-2xl max-w-md">
+            <AlertDialogHeader>
+              <AlertDialogTitle className="text-foreground font-display text-lg">Bill {inv.invoiceNumber} can't be edited</AlertDialogTitle>
+              <AlertDialogDescription asChild>
+                <div className="text-muted-foreground text-[13px] leading-relaxed"><BillLock documents={inv.documents!} /></div>
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter className="mt-2">
+              <AlertDialogAction className="rounded-xl text-[13px] px-5 bg-primary text-primary-foreground hover:brightness-110">OK</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       )}
 
       <DeleteConfirmDialog

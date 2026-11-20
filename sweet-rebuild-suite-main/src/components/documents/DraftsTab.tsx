@@ -9,13 +9,15 @@ import DataError from "@/components/DataError";
 import { draftsApi, useLoaded } from "@/hooks/useDocuments";
 import { useToast } from "@/hooks/use-toast";
 import { formatApiError } from "@/utils/apiError";
+import { savedAtText } from "@/components/billForm/savedAt";
 import { cn, pluralize } from "@/utils/utils";
 import type { DjangoBillDraft } from "@/types/api";
 import ConfirmDialog from "./ConfirmDialog";
-import { rupees, savedWhen, shortDay } from "./documentWords";
+import { rupees, shortDay } from "./documentWords";
 
 const partyOf = (d: DjangoBillDraft) => (d.customer && d.label) || "No party yet";
-const itemsOf = (d: DjangoBillDraft) => (Array.isArray(d.data?.items) ? (d.data.items as unknown[]).length : 0);
+// The list leaves each draft's form out and counts its lines (R2-F19).
+const itemsOf = (d: DjangoBillDraft) => d.item_count ?? 0;
 
 export default function DraftsTab({ phone }: { phone: boolean }) {
   const { toast } = useToast();
@@ -50,7 +52,7 @@ export default function DraftsTab({ phone }: { phone: boolean }) {
                 shortDay(d.invoice_date), pluralize(itemsOf(d), "item")].filter(Boolean).join(" · ")}
             </span>
             <span className="flex items-center justify-between gap-3 pt-1.5 border-t border-border/30 text-[12px]">
-              <span className="text-muted-foreground">{d.updated_by_name || d.created_by_name || "Someone"}, {savedWhen(d.updated_at)}</span>
+              <span className="text-muted-foreground">{d.updated_by_name || d.created_by_name || "Someone"}, {savedAtText(d.updated_at)}</span>
               <span className="flex items-center gap-1">
                 <Link to={`/billing/invoice/add?draft=${d.id}`} aria-label={`Open draft: ${partyOf(d)}`}
                   className="px-3 py-2 rounded-lg text-primary font-semibold hover:bg-primary/10">Open</Link>
