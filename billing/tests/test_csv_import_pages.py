@@ -56,14 +56,14 @@ class CsvPagesTest(CsvImportCase):
     def test_the_customer_pages_own_headings_are_read(self):
         # The second row's blank mobile made pandas read the column as numbers: "9000000101.0".
         csv = (b"Name,GST Number,PAN,Mobile,Email,State,Address\n"
-               b"Rajesh Kumar,27AABCK5461H1ZO,AABCK5461H,9000000101,raj@mail.com,Maharashtra,123 Main St\n"
+               b"Rajesh Kumar,27AABCK5461H1ZI,AABCK5461H,9000000101,raj@mail.com,Maharashtra,123 Main St\n"
                b"Walk In,,,,,,\n")
         r = self._upload("customer", csv)
         self.assertEqual(r.status_code, 201, r.data)
         c = Customer.objects.get(name="Rajesh Kumar")
         # Every cell as text, the State as the GST list spells it (A-26).
         self.assertEqual((c.gst_number, c.pan_number, c.mobile_number, c.email, c.state_name, c.address),
-                         ("27AABCK5461H1ZO", "AABCK5461H", "9000000101", "raj@mail.com", "MAHARASHTRA", "123 Main St"))
+                         ("27AABCK5461H1ZI", "AABCK5461H", "9000000101", "raj@mail.com", "MAHARASHTRA", "123 Main St"))
         self.assertIn(self.firm, c.businesses.all())
         self.assertEqual((r.data["errors"], r.data["notes"]), ([], []))
 
@@ -83,6 +83,15 @@ class CsvPagesTest(CsvImportCase):
         self.assertEqual(r.data["errors"], [])
         self.assertEqual(r.data["notes"],
                          ["Customer 'Ramesh': its State 'Atlantis' isn't one the GST list knows; left blank."])
+
+    def test_a_gstin_that_fails_its_check_digit_is_said(self):
+        # A-11's twin (full review of PR 2, R3-I4): one character mistyped, "08ABCDE1234F1Z9" (its check digit is 0),
+        # was saved on the customer unwarned, and every B2B bill to them filed under it. Saved as given, and said.
+        r = self._upload("customer", b"Name,GST Number\nShree Suppliers,08ABCDE1234F1Z9\nRight One,27AABCK5461H1ZI\n")
+        self.assertEqual((r.status_code, r.data["customers_created"], r.data["errors"]), (201, 2, []), r.data)
+        self.assertEqual(Customer.objects.get(name="Shree Suppliers").gst_number, "08ABCDE1234F1Z9")
+        self.assertEqual(r.data["notes"], [("Customer 'Shree Suppliers': its GSTIN 08ABCDE1234F1Z9 fails its check "
+                                            "digit, so it may be mistyped. Saved as given; check it.")])
 
     def test_one_bad_customer_row_costs_only_that_row(self):
         # An address past the column's 255 characters: on Postgres the file rolled back after counting the rest.
@@ -212,8 +221,8 @@ class ReadingTest(CsvImportCase):
 
     def test_columns_not_read_are_said(self):
         # Tally's "GSTIN/UIN" was dropped in silence, and its customers made unregistered (S1).
-        r = self._upload("customer", b"Name,GSTIN/UIN,Opening Balance,Remarks\nAnil Gupta,27AABCK5461H1ZO,5000,ok\n")
-        self.assertEqual(Customer.objects.get(name="Anil Gupta").gst_number, "27AABCK5461H1ZO")
+        r = self._upload("customer", b"Name,GSTIN/UIN,Opening Balance,Remarks\nAnil Gupta,27AABCK5461H1ZI,5000,ok\n")
+        self.assertEqual(Customer.objects.get(name="Anil Gupta").gst_number, "27AABCK5461H1ZI")
         self.assertEqual((r.data["errors"], r.data["notes"]), ([], ["Not read: the columns Opening Balance, Remarks."]))
         r = self._upload("product", b"Product Name,HSN Code,Stock\nGold Bar,710813,4\n", firm=False)
         self.assertEqual(r.data["notes"], ["Not read: the column Stock."])
@@ -283,7 +292,7 @@ class CustomerRowsTest(CsvImportCase):
 
     def test_the_state_comes_from_a_code_or_else_the_gstin(self):
         # As bulk import takes it (S4); "&" read as "and" (review of P2-G3a, M11).
-        csv = b"Name,GST Number,State\nAnil Gupta,27AABCK5461H1ZO,\nKamla Devi,,27\nRaju,,8\nVeer,,Jammu & Kashmir\n"
+        csv = b"Name,GST Number,State\nAnil Gupta,27AABCK5461H1ZI,\nKamla Devi,,27\nRaju,,8\nVeer,,Jammu & Kashmir\n"
         r = self._upload("customer", csv)
         self.assertEqual(dict(Customer.objects.filter(name__in=("Anil Gupta", "Kamla Devi", "Raju", "Veer"))
                               .values_list("name", "state_name")),
