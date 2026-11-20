@@ -89,6 +89,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     { parties: "", place: "", heads: [] });
   // A saved bill's lines' money and round-off as stored (B-42): an edit that leaves the money keeps its total.
   const storedBill = useRef<{ lines: number; roundOff: number } | null>(null);
+  // The kind of bill as opened, new, stored, copied or from a draft: an Easy sale has no Type box (B-33), and a purchase
+  // keeps its box whatever Type is picked, so a slip to Outward can be put back (review of B-33, M2).
+  const openedType = useRef("OUTWARD");
 
   // Line items carry a `_key` for React's reconciler so removing /
   // reordering rows doesn't shuffle DOM nodes (which previously caused
@@ -111,6 +114,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Pre-fill from duplicate source
   useEffect(() => {
     if (mode !== "create" || !duplicateFrom) return;
+    openedType.current = duplicateFrom.type || "OUTWARD";
     setForm({
       businessId: String(duplicateFrom.businessId || ""),
       customerId: String(duplicateFrom.customerId || ""),
@@ -169,6 +173,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     api.get<any>(`invoices/${id}/`)
       .then((res) => {
         const inv = res.data;
+        openedType.current = (inv.type_of_invoice || "OUTWARD").toUpperCase();
         setForm({
           businessId: String(inv.business || ""),
           customerId: String(inv.customer || ""),
@@ -357,6 +362,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           const typed = typeof draft.numberTyped === "boolean" ? draft.numberTyped : String(draft.form.invoiceNumber ?? "").trim() !== "";
           numberTyped.current = typed;
           // A suggested number may since have gone to another bill: ask for a fresh one.
+          openedType.current = draft.form.type || "OUTWARD";
           setForm({ ...draft.form, invoiceNumber: typed ? draft.form.invoiceNumber : "" });
           placeFor.current = `${draft.form.businessId || ""}|${draft.form.customerId || ""}`;
           loaded.current = { parties: placeFor.current, place: draft.form.placeOfSupply || "", heads: [] };
@@ -889,8 +895,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   {warnings.date && <p className="text-[10px] text-amber-500 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{warnings.date}</p>}
                 </div>
                 {/* No Type box on an Easy sale (B-33): an Easy bill is a sale, purchases are kept on Inward Bills.
-                    Expert keeps it, and a purchase opened in Easy mode still shows it is one. */}
-                {!(isEasy && form.type === "OUTWARD") && (
+                    Expert keeps it, and a purchase opened in Easy mode still shows it is one, set to Outward or not. */}
+                {!(isEasy && openedType.current === "OUTWARD") && (
                   <div className="space-y-1.5">
                     <label htmlFor="invoice-type" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Type</label>
                     <select id="invoice-type" value={form.type} onChange={(e) => set("type", e.target.value)} className="premium-select w-full">
@@ -1190,8 +1196,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
             <div className="px-5 py-4 border-b border-border/40 flex items-center justify-between">
               <div>
                 <h2 className="text-[15px] font-display font-bold">Review &amp; confirm</h2>
+                {/* The kind of bill first: a purchase set to Outward is saved as a sale (review of B-33, M2). */}
                 <p className="text-[11px] text-muted-foreground">
-                  {form.invoiceNumber} · {selectedCustomer?.name || "Customer"} · {selectedBusiness?.name || ""}
+                  {isSale ? "Sale" : "Purchase"} · {form.invoiceNumber} · {selectedCustomer?.name || "Customer"} · {selectedBusiness?.name || ""}
                 </p>
               </div>
               <button onClick={() => setShowReview(false)} disabled={isSaving} aria-label="Go back" className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/50"><X className="w-4 h-4" /></button>
