@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import logging
@@ -20,7 +21,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from billing.api.inward_bills_service import gstin_conflict
-from billing.constants import GST_CODE, GST_TAX_RATE
+from billing.constants import GST_CODE, GST_TAX_RATE, normalize_payment_mode
 from billing.tax_rules import (
     GST_SLABS,
     clean_gstin,
@@ -677,6 +678,7 @@ class AIInvoiceProcessor:
             raise AIInvoiceProcessingError(_UNOPENABLE)
 
         mime = getattr(image_file, "content_type", "") or "image/jpeg"
+        heic = mime in ("image/heic", "image/heif", "application/octet-stream")
         # A PDF goes as it is, Gemini reading its pages; it was refused (A-33).
         # From its "%PDF-", which PDF readers find anywhere in the first 1024
         # bytes: one with a byte-order mark or a blank line before it "couldn't
@@ -701,6 +703,9 @@ class AIInvoiceProcessor:
                 extracted = self._extract_via_gemini(key, image_bytes, mime, prompt, deadline)
                 result = self._convert_to_dict(extracted)
                 result["_provider"] = "gemini"
+                # A HEIC the browser can't show, as the JPEG made of it to read: it showed blank (A-31).
+                if heic and mime == "image/jpeg":
+                    result["_preview"] = "data:image/jpeg;base64," + base64.b64encode(image_bytes).decode()
                 # 1-indexed for UX: "Gemini #1 of 3"
                 result["_key_index"] = idx
                 result["_key_total"] = len(self.gemini_keys)
@@ -890,7 +895,9 @@ class AIInvoiceProcessor:
             )
         # Goods as the product list names them: "Gold Bar 24K (999)" was renamed
         # "Gold Ornament" and missed by the product counts (A-16). The list's own
-        # names when a line is one of them; the bill's words otherwise.
+        # names when a line is one of them; the bill's words otherwise. The words
+        # as printed only where they aren't that name: asked on every line, they
+        # took some 10-15 tokens each of max_output_tokens (review of P2-G5a, S-5).
         if product_names:
             quoted_products = ", ".join(f"'{n}'" for n in product_names)
             goods_block = (f"When a line is one of these products, set `product_name` to its name exactly as "
@@ -903,7 +910,10 @@ Rules:
 1. Extract EVERY visible line item — do not summarise or skip. Never a
    row of tax (CGST, SGST, IGST, cess), round-off or total: those go in
    cgst_total, sgst_total, igst_total and total_amount.
-2. {goods_block} Leave out part or SKU codes.
+2. {goods_block} Leave out part or SKU codes. `printed_name`
+   is the line's description exactly as the bill prints it, only where
+   that isn't the `product_name` you give; null where it is. The review
+   shows it beside the name you give.
 3. `gst_tax_rate` is each line's FULL GST rate: CGST and SGST together,
    or IGST. A bill showing CGST 1.5% and SGST 1.5% is 0.03, not 0.015.
    Convert percentages to decimals: 3% → 0.03, 18% → 0.18.
@@ -931,6 +941,9 @@ Rules:
 9. `total_amount` is the bill's grand total as printed, its round-off
    included. `place_of_supply` is the State (or its code) printed as the
    bill's "Place of Supply", not a party's address; null when it prints none.
+   `customer_state_name` is the other party's State from their address or
+   GSTIN block; `payment_mode` is how it was paid when the bill marks it
+   (cash, bank, upi, cheque, credit, mixed); null when it doesn't.
 10. Use null for any field genuinely absent from the invoice — do not
     guess or fabricate values."""
 
@@ -944,6 +957,7 @@ Rules:
             type=types.Type.OBJECT,
             properties={
                 "product_name": types.Schema(type=types.Type.STRING),
+                "printed_name": types.Schema(type=types.Type.STRING, nullable=True),
                 "quantity": types.Schema(type=types.Type.NUMBER),
                 "rate": types.Schema(type=types.Type.NUMBER),
                 "hsn_code": types.Schema(type=types.Type.STRING, nullable=True),
@@ -985,6 +999,9 @@ Rules:
                 # Read apart from the address State: a walk-in's address made a
                 # counter sale inter-state (review of P2-G2, M5).
                 "place_of_supply": types.Schema(type=types.Type.STRING, nullable=True),
+                # The State and payment mode the bill shows, for the card to show (A-30).
+                "customer_state_name": types.Schema(type=types.Type.STRING, nullable=True),
+                "payment_mode": types.Schema(type=types.Type.STRING, nullable=True),
             },
             required=["invoice_number", "invoice_date", "customer_name", "line_items"],
         )
@@ -1095,6 +1112,8 @@ Rules:
             line_items.append(
                 {
                     "product_name": name,
+                    # As the bill prints it, when the line took the product list's name (A-16).
+                    "printed_name": str(item.get("printed_name") or "").strip(),
                     "quantity": qty,
                     "rate": rate,
                     "hsn_code": _s(item.get("hsn_code")),
@@ -1138,6 +1157,9 @@ Rules:
             "igst_total": _f(data.get("igst_total")),
             # As its 2-digit State code, "" when it prints none (review of P2-G2, M5).
             "place_of_supply": place_code(data.get("place_of_supply")),
+            # As the app keeps them: the GST list's State, a payment mode it knows, else "" (A-30).
+            "customer_state_name": GST_CODE.get(place_code(data.get("customer_state_name")), ""),
+            "payment_mode": normalize_payment_mode(data.get("payment_mode")),
         }
 
 

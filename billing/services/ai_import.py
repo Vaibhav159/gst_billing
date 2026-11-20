@@ -17,9 +17,9 @@ from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 
 from billing.api.inward_bills_service import find_duplicate, fy_start, gstin_conflict
-from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD
+from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD, normalize_payment_mode
 from billing.gstin import validate as gstin_valid
-from billing.models import Business, Customer, Invoice, LineItem
+from billing.models import AuditLog, Business, Customer, Invoice, LineItem
 from billing.period_lock import assert_period_unlocked
 from billing.services.line_items import build_line_items, given_unit, known_unit
 from billing.tax_rules import (
@@ -32,6 +32,7 @@ from billing.tax_rules import (
     itc_refusal,
     place_code,
     place_from_heads,
+    state_name_from_gstin,
 )
 from billing.utils import AIInvoiceProcessor, bill_date
 
@@ -77,9 +78,14 @@ def match_products(lines):
         product = exact.get(line.get("product_name")) or blind.get(key(line.get("product_name")))
         if product is None:
             continue
+        # What was read, kept for the card's note when the list's own is taken (board 1).
+        if product.name != line.get("product_name") and not line.get("printed_name"):
+            line["printed_name"] = line.get("product_name")
         line["product_name"] = product.name
         hsn = str(line.get("hsn_code") or "").strip()
         if product.hsn_code and product.hsn_code.startswith(hsn):
+            if hsn and hsn != product.hsn_code:
+                line["hsn_as_read"] = hsn
             line["hsn_code"] = product.hsn_code
         if not line.get("unit") and product.default_unit:
             line["unit"] = product.default_unit
@@ -108,7 +114,10 @@ def bill_on_file(business_id, kind, read, buyer_id=None):
     (A-33). A sale by its firm, number and financial year, one indexed query; a
     purchase by its supplier's own numbering (find_duplicate), the supplier found
     by the GSTIN read, else its name: one not on file has no bill on file. A date
-    not read matches nothing, a number alone being next April's bill too.
+    not read matches nothing, a number alone being next April's bill too. A sale's
+    number its letters cased apart is the same number, as Create's year check reads
+    it: "gt-53" beside GT-53 said nothing here and was refused there (review of
+    P2-G5a, M-2).
 
     An inter-firm sale (`buyer_id`, the buying firm) is on file only with that
     firm's purchase beside it: Create books a missing one (ensure_inward_mirror),
@@ -121,7 +130,7 @@ def bill_on_file(business_id, kind, read, buyer_id=None):
     if kind == INVOICE_TYPE_OUTWARD:
         start = fy_start(day)
         bill = (Invoice.objects.filter(business_id=business_id, type_of_invoice=INVOICE_TYPE_OUTWARD,
-                                       invoice_number=number,
+                                       invoice_number__iexact=number,
                                        invoice_date__range=(start, date(start.year + 1, 3, 31)))
                 .only("id", "invoice_number", "invoice_date").first())
         seller = bill and buyer_id and Business.objects.filter(id=business_id).first()
@@ -141,6 +150,17 @@ def bill_on_file(business_id, kind, read, buyer_id=None):
     if not bill:
         return None
     return {"id": bill.id, "message": f"Bill {bill.invoice_number} of {bill.invoice_date:%d-%m-%Y} is already on file."}
+
+
+def log_import(request, invoice, items):
+    """The audit log's entry for a bill AI import created, as bulk import writes
+    its own: AI import's create, the sale and the inter-firm purchase beside it,
+    wrote none (PR 1's review of G7, S4). A refused or duplicate create writes
+    none."""
+    user = request.user if request.user and request.user.is_authenticated else None
+    AuditLog.objects.create(action="imported", entity="invoice", entity_id=invoice.pk,
+                            entity_name=f"#{invoice.invoice_number} - {invoice.customer.name}"[:255], user=user,
+                            details=f"Imported from AI ({items} items, total: {invoice.total_amount:.2f})")
 
 
 def create_from_ai(request):
@@ -215,7 +235,9 @@ def create_from_ai(request):
         inter_firm_buyer_id = request.data.get("inter_firm_buyer_business_id") or None
 
         try:
-            business = Business.objects.get(id=business_id)
+            # Locked for this create: two at once of one purchase both passed the
+            # duplicate check and booked it twice, its credit twice (A-14).
+            business = Business.objects.select_for_update().get(id=business_id)
         except Business.DoesNotExist:
             return Response(
                 {"error": "Business not found"},
@@ -392,6 +414,14 @@ def create_from_ai(request):
             if val and not getattr(customer, db_field, ""):
                 setattr(customer, db_field, val)
                 dirty = True
+        # Its State too, as read or picked on the card: a party on file with none kept none, the bill's own State
+        # blank and Rule 46(f)'s warnings asking for it again. A registered party's is its GSTIN's (review of
+        # P2-G5a, M-11).
+        if not customer.state_name:
+            state = (state_name_from_gstin(customer.gst_number) if has_gstin(customer.gst_number)
+                     else (invoice_data.get("customer_state_name") or "").strip())
+            if state:
+                customer.state_name, dirty = state[:255], True
         if dirty:
             customer.save()
         # The firm's party, as bulk import and Inward Bills link theirs: a
@@ -445,7 +475,7 @@ def create_from_ai(request):
             )
             # bulk_create: the per-line signal would re-sum the mirror
             # once per copied line; the total is set explicitly below.
-            LineItem.objects.bulk_create(
+            copies = LineItem.objects.bulk_create(
                 [
                     LineItem(
                         customer=supplier_cust,
@@ -466,6 +496,7 @@ def create_from_ai(request):
             )
             mirror.total_amount = primary_invoice.total_amount
             mirror.save()
+            log_import(request, mirror, len(copies))
             # Audit image on the mirror too — same physical document.
             if source_file is not None:
                 try:
@@ -501,6 +532,25 @@ def create_from_ai(request):
                     invoice_date=inv_date,
                 ).first()
             )
+        # A sale's number used by another bill this financial year, said with
+        # that bill: it was "internal error (IntegrityError)" (A-17).
+        if existing is None and type_of_invoice == INVOICE_TYPE_OUTWARD and inv_number:
+            start = fy_start(inv_date)
+            clash = (Invoice.objects.filter(business=business, type_of_invoice=INVOICE_TYPE_OUTWARD,
+                                            invoice_number__iexact=inv_number,
+                                            invoice_date__range=(start, date(start.year + 1, 3, 31)))
+                     .select_related("customer").first())
+            if clash is not None:
+                party = clash.customer.name if clash.customer else clash.party_name
+                # Refused, it leaves nothing: a walk-in made for it stayed on file with its address, and a party on
+                # file took its details (review of P2-G5a, M-3). Error Responses don't raise.
+                transaction.set_rollback(True)
+                return Response(
+                    {"error": f"{business.name} already has bill {clash.invoice_number} in {start.year}-"
+                              f"{str(start.year + 1)[2:]} ({clash.invoice_date:%d-%m-%Y}, {party}). Renumber this "
+                              "one, or check its date."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         if existing is not None:
             # Primary already exists — still ensure the inter-firm
             # inward mirror is present (completes half-done pairs).
@@ -539,6 +589,8 @@ def create_from_ai(request):
             invoice_date=inv_date,
             type_of_invoice=type_of_invoice,
             place_of_supply=place,
+            # As the bill marks it: the circled "Cash" was lost (A-30).
+            payment_mode=normalize_payment_mode(invoice_data.get("payment_mode")),
             total_amount=invoice_data.get("total_amount", 0) or 0,
         )
 
@@ -612,6 +664,7 @@ def create_from_ai(request):
             # the review shows beside the bill's own total.
             invoice.round_off, invoice.total_amount = printed - running_total, printed
         invoice.save()
+        log_import(request, invoice, line_items_created)
 
         # Inter-firm: also write the INWARD mirror for the buyer firm
         # (no-op unless inter_firm was requested).
@@ -716,7 +769,8 @@ def detect_firm(extracted_data):
     bill's buyer GSTIN goes back as `recipient_gst_number` for the card's hint.
 
     Mutates `extracted_data`; returns {"matched_business", "detected_type",
-    "inter_firm_buyer"}, each None when not found."""
+    "inter_firm_buyer"}, each None when not found, and "firm_match": how each
+    side found as ours was known, {"buyer"/"seller": "gstin" or "name"}."""
     firms = list(Business.objects.only("id", "name", "gst_number").order_by("id"))
     buyer_gstin = spaceless(extracted_data.get("buyer_gst_number"))
     seller_gstin = spaceless(extracted_data.get("seller_gst_number"))
@@ -815,4 +869,8 @@ def detect_firm(extracted_data):
                 if not extracted_data.get(ai_key) and getattr(existing, db_field, ""):
                     extracted_data[ai_key] = getattr(existing, db_field)
 
-    return {"matched_business": matched_business, "detected_type": detected_type, "inter_firm_buyer": inter_firm_buyer}
+    return {"matched_business": matched_business, "detected_type": detected_type, "inter_firm_buyer": inter_firm_buyer,
+            # By its GSTIN or by its name alone: the card's "Not between our firms" keeps the side known by its
+            # GSTIN, a namesake whose GSTIN was misread being the party (review of P2-G2, S2, S5, R9).
+            "firm_match": {side: how for side, biz, how in (("buyer", buyer_biz, buyer_how),
+                                                            ("seller", seller_biz, seller_how)) if biz}}

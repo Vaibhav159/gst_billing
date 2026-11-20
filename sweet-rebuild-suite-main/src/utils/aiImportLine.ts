@@ -8,7 +8,8 @@
  */
 import { validateGstin } from "./gstin";
 import { aiRateChoice, percentToRate, rateToPercent } from "./gstRate";
-import { round2 } from "./money";
+import { halveTax, round2, roundedBill } from "./money";
+import { defaultPlaceOfSupply, isIntraState, placeFromHeads, stateCodeOf } from "./taxRules";
 
 type Line = { quantity: number; rate: number; gst_tax_rate: number | null };
 
@@ -110,3 +111,88 @@ export function gstinMisread(ex: { customer_gst_number?: string | null }): boole
 export function gstinWarning(ex: { customer_gst_number?: string | null }): string {
   return gstinMisread(ex) ? `${validateGstin(ex.customer_gst_number || "").reason} Check it against the bill.` : "";
 }
+
+/** A name as goods are compared: case and spacing aside. */
+const goodsKey = (name?: string | null) => (name || "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+
+/**
+ * What the product list replaced on a line, for its note under it (A-16, board 1): 'Read as "22K Gold Ornaments (916)"
+ * with HSN 7113: the list's name and full HSN taken', or "As on the bill". "" when the bill's own words weren't read.
+ * `listed`: whether the line's name is one of the list's. A name that isn't is the bill's own short description, and
+ * the note says only what was read: "the list's name taken" told the user a line was the list's when it wasn't, the
+ * very thing A-16's product counts need (review of P2-G5a, M-12).
+ */
+export function lineNote(li: { product_name: string; printed_name?: string; hsn_code: string; hsn_as_read?: string },
+  listed: boolean): string {
+  const printed = (li.printed_name || "").trim();
+  const read = (li.hsn_as_read || "").trim();
+  const name = !!printed && goodsKey(printed) !== goodsKey(li.product_name);
+  const hsn = !!read && read !== (li.hsn_code || "").trim();
+  const which = (li.hsn_code || "").trim().startsWith(read) ? "full HSN" : "HSN";
+  if (name && hsn) return `Read as "${printed}" with HSN ${read}: the list's ${listed ? "name and " : ""}${which} taken`;
+  if (name) return listed ? `Read as "${printed}": the list's name taken` : `Read as "${printed}"`;
+  if (hsn) return `Read with HSN ${read}: the list's ${which} taken`;
+  return printed ? "As on the bill" : "";
+}
+
+/**
+ * The bill's total as the server stores it (review of P2-G1, S2), with its round-off: a purchase keeps the total it
+ * prints when that is within ₹1 of its lines, the difference its round-off (A-40; ai_import's _printed_total); a sale
+ * rounds its lines to the rupee (B-42; tax_rules.bill_total). `asShown` when that total is the one the bill prints.
+ */
+export function storedTotal(
+  ex: { line_items: Line[]; total_amount?: number | null },
+  type: "inward" | "outward",
+): { total: number; roundOff: number; asShown: boolean } {
+  const amounts = ex.line_items.map((li) => bookedAmount(li, type));
+  const lines = round2(amounts.reduce((s, a) => s + a, 0));
+  const printed = round2(Number(ex.total_amount) || 0);
+  let total = lines;
+  let roundOff = 0;
+  if (type === "outward") {
+    ({ total, roundOff } = roundedBill(amounts));
+  } else if (printed > 0 && Math.abs(printed - lines) <= 1) {
+    total = printed;
+    roundOff = round2(printed - lines);
+  }
+  return { total, roundOff, asShown: printed > 0 && Math.abs(total - printed) < 0.005 };
+}
+
+/** The tax heads the server books on these lines: each line's tax all IGST, or halved, CGST the half rounded up (split_tax). */
+export function taxHeads(lines: Line[], type: "inward" | "outward", igst: boolean): { cgst: number; sgst: number; igst: number } {
+  const heads = { cgst: 0, sgst: 0, igst: 0 };
+  for (const li of lines) {
+    const tax = bookedTax(li, type);
+    if (igst) {
+      heads.igst += tax;
+    } else {
+      const half = halveTax(tax);
+      heads.cgst += half.cgst;
+      heads.sgst += half.sgst;
+    }
+  }
+  return { cgst: round2(heads.cgst), sgst: round2(heads.sgst), igst: round2(heads.igst) };
+}
+
+/**
+ * Whether the server books this bill's tax as IGST (tax_rules.supply_interstate). A sale goes by its place of supply:
+ * the one its own heads give, else the one it prints, else where the goods were handed over (create_from_ai's order);
+ * a purchase by its supplier's State against the firm's, each by its GSTIN, else its State. Unknown is local.
+ */
+export function booksIgst(
+  type: "inward" | "outward",
+  ex: { customer_gst_number?: string | null; customer_state_name?: string | null; place_of_supply?: string | null;
+    cgst_total?: number | null; sgst_total?: number | null; igst_total?: number | null },
+  firm: { gst_number?: string | null; state_name?: string | null },
+): boolean {
+  const firmCode = stateCodeOf(firm.gst_number, firm.state_name);
+  const partyCode = stateCodeOf(ex.customer_gst_number, ex.customer_state_name);
+  if (type === "outward") {
+    const place = placeFromHeads([{ cgst: ex.cgst_total || 0, sgst: ex.sgst_total || 0, igst: ex.igst_total || 0 }], firmCode, partyCode)
+      || (ex.place_of_supply || "")
+      || defaultPlaceOfSupply(ex.customer_gst_number, partyCode, firmCode);
+    if (place) return !!firmCode && place !== firmCode;
+  }
+  return !isIntraState(ex.customer_gst_number, firm.gst_number, ex.customer_state_name, firm.state_name);
+}
+

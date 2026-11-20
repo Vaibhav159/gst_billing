@@ -2812,7 +2812,7 @@ class AIInvoiceProcessingView(APIView):
             # The read is paid for: what follows only adds to it, and a failure
             # there is logged, the read kept, where it was lost to a 500 (review
             # of P2-G4, S-11).
-            found = {"matched_business": None, "detected_type": None, "inter_firm_buyer": None}
+            found = {"matched_business": None, "detected_type": None, "inter_firm_buyer": None, "firm_match": {}}
             already_on_file = None
             try:
                 # Goods named, coded and measured as the product list has them (A-16).
@@ -2834,6 +2834,7 @@ class AIInvoiceProcessingView(APIView):
             # / _key_total are re-surfaced at the top level so the UI
             # can show "Gemini #2/3" during a bulk import.
             extracted_data.pop("_provider", None)
+            preview = extracted_data.pop("_preview", None)
             key_index = extracted_data.pop("_key_index", None)  # 1-indexed
             key_total = extracted_data.pop("_key_total", None)
 
@@ -2848,6 +2849,8 @@ class AIInvoiceProcessingView(APIView):
                     # this is the buyer firm that gets the inward mirror.
                     "inter_firm": inter_firm_buyer is not None,
                     "inter_firm_buyer_business": inter_firm_buyer,
+                    # How each side was known as ours: its GSTIN or its name (review of P2-G2, S5).
+                    "firm_match": found["firm_match"],
                     # Which of the N rotated Gemini keys handled this
                     # request. Lets the UI show "Gemini #2/3" so the
                     # user can see when they're burning through the
@@ -2856,6 +2859,8 @@ class AIInvoiceProcessingView(APIView):
                     "key_total": key_total,
                     # Said once read, not after the review and Create (A-33).
                     "already_on_file": already_on_file,
+                    # A HEIC's JPEG, for the card to show (A-31).
+                    "preview": preview,
                     "message": "Invoice data extracted successfully",
                 }
             )

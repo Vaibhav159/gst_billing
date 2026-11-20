@@ -25,6 +25,18 @@ describe("aiImportTaxWarnings: the bill form's warnings, before an AI-read sale 
     expect(keys(aiImportTaxWarnings("outward", bill, [noState], "1"))).toEqual(["buyer_address"]);
   });
 
+  it("reads a customer's empty State as the bill's, which Create fills it with (review of P2-G5a, M-11)", () => {
+    const noState = { ...buyer, address: "4 Hathipole, Udaipur", pan_number: "ABCPL1234D", state_name: "" };
+    expect(aiImportTaxWarnings("outward", { ...bill, customer_state_name: "GUJARAT" }, [noState], "1")).toEqual([]);
+  });
+
+  it("warns of ₹2,00,000 or more taken in cash, now that the bill's payment is read (A-30)", () => {
+    // The circled "Cash" was lost, and this couldn't be checked at all.
+    expect(keys(aiImportTaxWarnings("outward", { ...bill, payment_mode: "cash" }, [buyer], "1")))
+      .toEqual(["buyer_address", "cash_2_lakh", "pan"]);
+    expect(keys(aiImportTaxWarnings("outward", { ...bill, payment_mode: "bank" }, [buyer], "1"))).toEqual(["buyer_address", "pan"]);
+  });
+
   it("says nothing about a purchase", () => {
     expect(aiImportTaxWarnings("inward", bill, [buyer], "1")).toEqual([]);
   });
@@ -33,10 +45,20 @@ describe("aiImportTaxWarnings: the bill form's warnings, before an AI-read sale 
     expect(aiImportTaxWarnings("outward", { ...bill, customer_gst_number: "08AAGPL3375F1ZO" }, [buyer], "1")).toEqual([]);
   });
 
-  // The server creates such a sale only for an existing customer of the bill's firm, and refuses it otherwise.
-  it("says nothing until the buyer is a customer of the bill's firm", () => {
-    expect(aiImportTaxWarnings("outward", bill, [], "1")).toEqual([]);
-    expect(aiImportTaxWarnings("outward", bill, [{ ...buyer, businesses: ["2"] }], "1")).toEqual([]);
+  // Create makes a buyer on no file from the bill (A-05, A-22): the paper book's usual walk-in, whom the warnings
+  // skipped, so a cash sale of ₹2,40,000 to him warned of nothing (review of P2-G5a, M-10).
+  it("reads a buyer on no file as Create makes him: the bill's own name, address, PAN and State", () => {
+    expect(keys(aiImportTaxWarnings("outward", { ...bill, payment_mode: "cash" }, [], "1")))
+      .toEqual(["buyer_address", "cash_2_lakh", "pan"]);
+    const shown = { ...bill, customer_address: "4 Hathipole, Udaipur", customer_pan_number: "ABCPL1234D",
+      customer_state_name: "RAJASTHAN" };
+    expect(aiImportTaxWarnings("outward", shown, [], "1")).toEqual([]);
+    expect(keys(aiImportTaxWarnings("outward", { ...shown, customer_state_name: "" }, [], "1"))).toEqual(["buyer_address"]);
+  });
+
+  it("reads another firm's buyer of that name, whom Create takes for a bill with no GSTIN (A-05)", () => {
+    const elsewhere = { ...buyer, address: "4 Hathipole, Udaipur", pan_number: "ABCPL1234D", businesses: ["2"] };
+    expect(aiImportTaxWarnings("outward", bill, [elsewhere], "1")).toEqual([]);
   });
 });
 

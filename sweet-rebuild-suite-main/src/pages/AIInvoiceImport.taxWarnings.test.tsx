@@ -23,8 +23,10 @@ const { data, server } = vi.hoisted(() => ({
 
 vi.mock("@/hooks/useDataStore", async () => {
   const { useCallback, useEffect, useState } = await import("react");
+  const noProducts = { items: [] }; // one object, as the hook keeps its state
   return {
     useBusinesses: () => data.businesses,
+    useProducts: () => noProducts,
     useCustomers: (_fy?: string, _businessId?: string, enabled = true) => {
       const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
       const [error, setError] = useState<string | null>(null);
@@ -45,6 +47,9 @@ vi.mock("@/hooks/useDataStore", async () => {
 vi.mock("@/utils/api", () => ({ default: { post: (url: string) => server.post(url) } }));
 
 const buyer = { id: "5", name: "LOCAL BUYER", gst_number: "", address: "", pan_number: "", state_name: "RAJASTHAN", businesses: ["1"] };
+// On file with the address and PAN the bill lacks: no warnings once the list has him. Not on file, the bill's own
+// fields are the buyer Create makes, and they warn (review of P2-G5a, M-10).
+const buyerOnFile = { ...buyer, address: "4 Hathipole, Udaipur", pan_number: "ABCPL1234D" };
 
 // Gemini's reading of a paper sales bill: ₹2,16,300 of gold to a buyer with no GSTIN, address or PAN on the bill.
 const reading = {
@@ -93,7 +98,7 @@ function dropBill() {
 
 async function importOneBill() {
   dropBill();
-  await screen.findByRole("button", { name: /Create Invoice/ });
+  await screen.findByRole("button", { name: /^Create sale/ });
 }
 
 const note = () => screen.queryByRole("note", { name: "Tax warnings" });
@@ -121,19 +126,36 @@ describe("AIInvoiceImport's tax warnings", () => {
     expect(screen.queryByText("Tax warnings")).toBeNull();
   });
 
+  it("warns of cash of ₹2,00,000 or more once Paid by says cash (A-30)", async () => {
+    await importOneBill();
+    const shown = await screen.findByRole("note", { name: "Tax warnings" });
+    expect(within(shown).queryByText("Cash of ₹2,00,000 or more")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Paid by"), { target: { value: "cash" } });
+    expect(await within(screen.getByRole("note", { name: "Tax warnings" })).findByText("Cash of ₹2,00,000 or more")).toBeInTheDocument();
+  });
+
   it("never stops the bill being created", async () => {
     await importOneBill();
     await screen.findByRole("note", { name: "Tax warnings" });
-    expect(screen.getByRole("button", { name: /Create Invoice/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Create sale/ })).toBeEnabled();
   });
 
-  // Create All still creates under the detected firm when the Business box is cleared, so the warnings check there.
-  it("look for the buyer under the firm the bill will be created for", async () => {
-    server.customers = [{ ...buyer, businesses: ["2"] }];
+  // Create takes another firm's party of the name on a bill with no GSTIN (A-05), so the warnings read that record.
+  it("read another firm's buyer of that name, whom Create takes", async () => {
+    server.customers = [{ ...buyerOnFile, businesses: ["2"] }];
     await importOneBill();
-    fireEvent.change(screen.getByDisplayValue("KIRAN GOLD HOUSE"), { target: { value: "" } });
-    await act(async () => {});
+    await waitFor(() => expect(screen.queryByText("Tax warnings")).toBeNull());
     expect(note()).toBeNull();
+  });
+
+  it("warn a buyer on no file on the bill's own fields, as Create makes him (review of P2-G5a, M-10)", async () => {
+    // A ₹2,16,300 cash sale to a walk-in from the paper book warned of nothing.
+    server.customers = [];
+    server.post = (url: string) => Promise.resolve({ data: url === "ai/invoice/process/"
+      ? { ...reading, data: { ...reading.data, payment_mode: "cash" } } : { invoice_id: 77, invoice_number: "28" } });
+    await importOneBill();
+    const shown = await screen.findByRole("note", { name: "Tax warnings" });
+    for (const t of [...TITLES, "Cash of ₹2,00,000 or more"]) expect(within(shown).getByText(t)).toBeInTheDocument();
   });
 });
 
@@ -154,24 +176,27 @@ describe("AIInvoiceImport's customer list, which the warnings read", () => {
     const finish = readingWaits();
     dropBill();
     await screen.findByText(/Extracting/);
-    server.customers = [buyer];
+    server.customers = [buyerOnFile];
     await finish();
+    // Until the list read once the bill is ready answers, the bill's own fields; then the buyer added meanwhile.
     expect(await screen.findByRole("note", { name: "Tax warnings" })).toBeInTheDocument();
+    await waitFor(() => expect(note()).toBeNull());
   });
 
-  // The server refuses a sale to a buyer who isn't a customer yet, so the owner adds them, usually in another tab.
-  it("is read again when the tab is looked at again, so a buyer added there gets the warnings", async () => {
+  // The owner adds a buyer, or his address and PAN, usually in another tab.
+  it("is read again when the tab is looked at again, so a buyer added there is the one the warnings read", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
     server.customers = [];
     await importOneBill();
     await later(100);
-    expect(note()).toBeNull();
+    expect(note()).not.toBeNull();
 
-    server.customers = [{ ...buyer, id: "6" }];
+    server.customers = [{ ...buyerOnFile, id: "6" }];
     await later(5_000);
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
-    expect(await screen.findByRole("note", { name: "Tax warnings" })).toBeInTheDocument();
-    expect(screen.getByText("Tax warnings")).toBeInTheDocument();
+    await later(100);
+    expect(note()).toBeNull();
+    expect(screen.queryByText("Tax warnings")).toBeNull();
     expect(server.reads).toBe(2);
   });
 
@@ -189,11 +214,13 @@ describe("AIInvoiceImport's customer list, which the warnings read", () => {
   it("is tried again 10 seconds after a read fails", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
     server.failReads = 1;
+    server.customers = [buyerOnFile];
     await importOneBill();
     await later(100);
-    expect(note()).toBeNull();
+    // Unread, the buyer is one on no file: the bill's own fields warn.
+    expect(note()).not.toBeNull();
     await later(10_000);
-    expect(await screen.findByRole("note", { name: "Tax warnings" })).toBeInTheDocument();
+    await waitFor(() => expect(note()).toBeNull());
     expect(server.reads).toBe(2);
   });
 

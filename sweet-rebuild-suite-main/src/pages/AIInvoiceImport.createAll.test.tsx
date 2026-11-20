@@ -23,8 +23,10 @@ const { data, server } = vi.hoisted(() => ({
 
 vi.mock("@/hooks/useDataStore", async () => {
   const { useCallback, useEffect, useState } = await import("react");
+  const noProducts = { items: [] }; // one object, as the hook keeps its state
   return {
     useBusinesses: () => data.businesses,
+    useProducts: () => noProducts,
     useCustomers: (_fy?: string, _businessId?: string, enabled = true) => {
       const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
       const [error, setError] = useState<string | null>(null);
@@ -139,10 +141,64 @@ describe("Create All and a bill's own tax (A-01)", () => {
     // A-06: bill #26's tax rows read as goods tripled it; nothing compared it with the total the bill shows.
     serve([0.03, 0.03], [216300, 72100]);
     await dropBills(2);
-    expect(screen.getByText("(bill total ₹72,100.00)")).toBeInTheDocument();
+    expect(screen.getByText("bill shows ₹72,100.00")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Create All/ }));
     await waitFor(() => expect(toast).toHaveBeenCalled());
     expect(creates()).toBe(1);
+  });
+});
+
+describe("A bill whose firm wasn't found (review of P2-G2, R9)", () => {
+  it("Create All leaves it, asking Sale or Purchase: it was booked a purchase unasked", async () => {
+    serve([0.03, 0.03]);
+    const read = server.post;
+    let n = 0;
+    server.post = async (url: string, body?: unknown) => {
+      const r = (await read(url, body)) as { data: Record<string, unknown> };
+      // The second bill read with neither GSTIN one of ours.
+      return url === "ai/invoice/process/" && ++n === 2 ? { data: { ...r.data, matched_business: null, detected_type: null } } : r;
+    };
+    await dropBills(2);
+    // Its firm picked by hand, its type not.
+    fireEvent.change(screen.getAllByLabelText("Firm").find((box) => (box as HTMLSelectElement).value === "")!,
+      { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create All/ }));
+    expect(await screen.findByText("Pick Sale or Purchase.")).toBeInTheDocument();
+    expect(creates()).toBe(1);
+  });
+});
+
+describe("A bill on file when it was read (review of P2-G5a, I-1)", () => {
+  // Its number may be misread (bill 58 read as 53, and sale 53 is on file): only its own Create can tell.
+  function serveOnFile(which: number[]) {
+    serve([0.03, 0.03]);
+    const read = server.post;
+    let n = 0;
+    server.post = async (url: string, body?: unknown) => {
+      const r = (await read(url, body)) as { data: Record<string, unknown> };
+      if (url !== "ai/invoice/process/" || !which.includes(++n)) return r;
+      return { data: { ...r.data, already_on_file: { id: 450 + n, message: `Bill J-${n} of 14-09-2026 is already on file.` } } };
+    };
+  }
+
+  it("Create All leaves it to its card, creates the rest, and says so", async () => {
+    serveOnFile([2]);
+    await dropBills(2);
+    fireEvent.click(screen.getByRole("button", { name: /Create All/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(creates()).toBe(1);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "1 invoice created",
+      description: "1 bill left for you to check: it's on file already." }));
+  });
+
+  it("creates none when every bill is on file, and says how to go on", async () => {
+    serveOnFile([1, 2]);
+    await dropBills(2);
+    fireEvent.click(screen.getByRole("button", { name: /Create All/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(creates()).toBe(0);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "2 bills left for you to check",
+      description: "Create one on file already from its card only if it's another bill." }));
   });
 });
 
@@ -170,7 +226,7 @@ describe("A bill for another of our firms (A-12)", () => {
     const { container } = render(<MemoryRouter><AIInvoiceImport /></MemoryRouter>);
     fireEvent.change(container.querySelector<HTMLInputElement>('input[type="file"]')!,
       { target: { files: [new File(["jpeg"], "bill.jpg", { type: "image/jpeg" })] } });
-    return screen.findByRole("button", { name: "Create Invoice" }, { timeout: 5000 });
+    return screen.findByRole("button", { name: /^Create purchase/ }, { timeout: 5000 });
   }
 
   it("its card asks first, as Add Inward Bill does, and records it when told to", async () => {
@@ -215,7 +271,7 @@ describe("An inter-firm bill's firm (A-13)", () => {
     const { container } = render(<MemoryRouter><AIInvoiceImport /></MemoryRouter>);
     fireEvent.change(container.querySelector<HTMLInputElement>('input[type="file"]')!,
       { target: { files: [new File(["jpeg"], "bill.jpg", { type: "image/jpeg" })] } });
-    await screen.findByRole("button", { name: "Create Invoice" }, { timeout: 5000 });
+    await screen.findByRole("button", { name: /^Create sale and purchase/ }, { timeout: 5000 });
     expect(screen.getByDisplayValue("KIRAN GOLD HOUSE")).toBeDisabled();
   });
 });

@@ -14,11 +14,14 @@ type Party = {
 };
 
 /**
- * The bill form's tax warnings for a bill AI import has read, before it is created. The server books a sale to a
- * buyer without a GSTIN only to an existing customer of the bill's firm, matched by name, and fills that record's
- * empty address and PAN from the bill; so the warnings read the record with the bill's values in its gaps. A
- * placeholder like "URP" on the bill is no GSTIN, and the record's stands. The sums are rounded to the paisa, as the
- * bill form's are, so an exact ₹50,000 counts. AI import reads no payment mode, so the cash limit can't be checked here.
+ * The bill form's tax warnings for a bill AI import has read, before it is created, on the buyer Create will book:
+ * the bill's firm's customer of that name, else for a bill with no GSTIN another firm's of that name, which Create
+ * takes (A-05), its empty address, PAN and State filled from the bill, as Create fills them; and a buyer on no file as
+ * Create makes him, the bill's own name, address, PAN and State (A-05, A-22). The warnings skipped him, the paper
+ * book's usual walk-in, and a cash sale of ₹2,40,000 to him warned of nothing (review of P2-G5a, M-10). A placeholder
+ * like "URP" on the bill is no GSTIN, and the record's stands. The sums are rounded to the paisa, as the bill form's
+ * are, so an exact ₹50,000 counts. The payment mode is the bill's as read or picked on the card: the cash limit
+ * couldn't be checked before the reader read it (A-30).
  */
 export function aiImportTaxWarnings(
   type: "outward" | "inward",
@@ -27,15 +30,19 @@ export function aiImportTaxWarnings(
     customer_gst_number?: string;
     customer_address?: string;
     customer_pan_number?: string;
+    customer_state_name?: string;
+    payment_mode?: string;
     line_items: Line[];
   },
   customers: Party[],
   businessId?: string,
 ): TaxWarning[] {
   const key = (name?: string | null) => (name || "").trim().toLowerCase();
-  const record = customers.find((c) => key(c.name) === key(bill.customer_name)
-    && (!businessId || !c.businesses || c.businesses.map(String).includes(String(businessId))));
-  if (!record) return [];
+  const named = (c: Party) => key(c.name) === key(bill.customer_name);
+  const record = customers.find((c) => named(c)
+    && (!businessId || !c.businesses || c.businesses.map(String).includes(String(businessId))))
+    ?? (hasGstin(bill.customer_gst_number) ? undefined : customers.find(named));
+  const party: Party = record ?? { name: bill.customer_name };
   const total = round2(bill.line_items.reduce((s, li) => s + bookedAmount(li, type), 0));
   const tax = round2(bill.line_items.reduce((s, li) => s + bookedTax(li, type), 0));
   const filled = (own?: string | null, read?: string) => (own || "").trim() || (read || "").trim();
@@ -43,13 +50,14 @@ export function aiImportTaxWarnings(
     type,
     subtotal: round2(total - tax),
     total,
-    paymentMode: "",
+    paymentMode: bill.payment_mode || "",
     customer: {
-      name: record.name,
-      gst_number: hasGstin(bill.customer_gst_number) ? bill.customer_gst_number : record.gst_number,
-      address: filled(record.address, bill.customer_address),
-      pan_number: filled(record.pan_number, bill.customer_pan_number),
-      state_name: record.state_name,
+      name: party.name,
+      gst_number: hasGstin(bill.customer_gst_number) ? bill.customer_gst_number : party.gst_number,
+      address: filled(party.address, bill.customer_address),
+      pan_number: filled(party.pan_number, bill.customer_pan_number),
+      // An empty State takes the bill's too, as Create now fills it (review of P2-G5a, M-11).
+      state_name: filled(party.state_name, bill.customer_state_name),
     },
   });
 }
