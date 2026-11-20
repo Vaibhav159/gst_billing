@@ -198,9 +198,14 @@ export async function restoreBackup(
   return report;
 }
 
-/** What a restore did, as the Backup page says it: what failed is the firms refused and the bills refused, every one. */
+/**
+ * What a restore did, as the Backup page says it: what failed is the firms, products and customers refused and the
+ * bills refused, every one. Bills, not the server's messages, one a refused line: the bills skipped and not on file
+ * (full review of PR 2, R3-M7).
+ */
 export function restoreSummary(report: RestoreReport) {
-  const failed = report.skipped.length + report.invoices.errorCount;
+  const bills = Math.max(report.invoices.skipped - report.invoices.alreadyOnFile, 0) || report.invoices.errorCount;
+  const failed = report.skipped.length + bills;
   const first = [...report.skipped, ...report.invoices.errors].slice(0, 3);
   return {
     failed,

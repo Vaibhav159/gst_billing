@@ -313,3 +313,13 @@ describe("a restored customer's firms (full review of PR 2, R3-M6)", () => {
                                                                ["GONE FIRM", undefined]]);
   });
 });
+
+describe("a restore's failures are bills, not the server's messages (full review of PR 2, R3-M7)", () => {
+  it("counts a bill refused for three of its lines once", () => {
+    // Bills refused are those skipped and not on file: one bill of three refused lines read "3 failed".
+    const report = { businesses: 0, products: 0, customers: 0, skipped: [],
+                     invoices: { created: 4, skipped: 2, errors: ["Invoice 9 item 'A': x", "Invoice 9 item 'B': x",
+                                 "Invoice 9 item 'C': x"], errorCount: 3, alreadyOnFile: 1 } };
+    expect(restoreSummary(report)).toMatchObject({ failed: 1, title: "Restore finished with errors" });
+  });
+});

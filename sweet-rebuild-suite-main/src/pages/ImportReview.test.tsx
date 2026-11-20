@@ -192,6 +192,30 @@ describe("the Excel import's review", () => {
   });
 });
 
+describe("the toast counts bills, not the server's messages (full review of PR 2, R3-M7)", () => {
+  it("one bill refused for two of its lines, beside one imported, is one failed, and not all of them", async () => {
+    // Bill 72's two lines are both products not in the list: two messages, one bill. It read "Imported 1, 2 failed",
+    // in red, as if both bills sent had failed.
+    toast.mockClear();
+    apiPost.mockResolvedValueOnce({ data: { created: 1, skipped: 1, error_count: 2, already_on_file: [], already_on_file_count: 0,
+      errors: ["Invoice 72 item 'Gold': not in the list.", "Invoice 72 item 'Silver': not in the list."], created_bills: [{ row: 0 }] } });
+    review(bill("71", "2026-05-10"), bill("72", "2026-05-10", "KAMLA DEVI"));
+    fireEvent.click(await screen.findByRole("button", { name: "Import 2 Invoices" }));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Imported 1, 1 failed",
+      variant: "default" })));
+  });
+
+  it("a bill on file is no failure", async () => {
+    toast.mockClear();
+    apiPost.mockResolvedValueOnce({ data: { created: 0, skipped: 2, error_count: 1, already_on_file_count: 1,
+      already_on_file: ["Invoice 73: skipped, already on file."], errors: ["Invoice 74: bad"], created_bills: [] } });
+    review(bill("73", "2026-05-10"), bill("74", "2026-05-10", "KAMLA DEVI"));
+    fireEvent.click(await screen.findByRole("button", { name: "Import 2 Invoices" }));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Imported 0, 1 failed",
+      variant: "destructive" })));
+  });
+});
+
 describe("the duplicate check's party (review of P2-G3b, I-1)", () => {
   // Every bill in the sheet's dates is checked since A-23, and by number, firm, date and type alone another supplier's
   // purchase and another party's sale of that number and date were "Duplicate", locked. A bill on file is the row's
