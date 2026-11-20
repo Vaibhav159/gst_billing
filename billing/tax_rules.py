@@ -287,6 +287,15 @@ def place_of_supply_problem(code):
     return ""
 
 
+def worked_out_place(code):
+    """A place of supply the app works out (from a bill's heads, a GSTIN or a State), as it is stored: one
+    place_of_supply_problem refuses, the Centre's 99 above all, is none, and the server goes by the parties, as PR 3's
+    form leaves a registered buyer of it. Stored, the GSTR-1 upload refused it (the place-99 ruling, full review of PR 2).
+    Apply it to the end of a chain, never inside it: an IGST bill's 99 dropped inside fell back to the counter's place
+    and was booked CGST + SGST. A place a file states is checked with place_of_supply_problem instead, and refused."""
+    return "" if place_of_supply_problem(code) else code
+
+
 def place_from_heads(business, customer, cgst, sgst, igst):
     """The place of supply a sale's own heads give (review of B-05), or "".
 

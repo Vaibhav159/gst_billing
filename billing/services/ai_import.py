@@ -36,6 +36,7 @@ from billing.tax_rules import (
     place_from_heads,
     slab_names,
     state_name_from_gstin,
+    worked_out_place,
 )
 from billing.utils import AIInvoiceProcessor, bill_date
 
@@ -628,6 +629,10 @@ def create_from_ai(request):
         # goods were handed over (review of P2-G2, M5).
         if not place and type_of_invoice == INVOICE_TYPE_OUTWARD:
             place = place_code(invoice_data.get("place_of_supply")) or default_place_of_supply(business, customer)
+        # The chain's end, not inside it: the Centre's 99 is stored as none, the
+        # parties deciding, so an IGST bill to a buyer of 99 stays IGST (the
+        # place-99 ruling, full review of PR 2).
+        place = worked_out_place(place)
         invoice = Invoice.objects.create(
             customer=customer,
             business=business,

@@ -46,6 +46,7 @@ from billing.tax_rules import (
     supply_direction_known,
     to_paise,
     unit_split,
+    worked_out_place,
 )
 
 logger = logging.getLogger(__name__)
@@ -126,9 +127,11 @@ def _row_place(inv_data, business, customer):
         for head in HEADS:
             with contextlib.suppress(ValueError):
                 heads[head] += _figure(item, head)
+    # Worked out, a place the file doesn't state can't be refused for it: the Centre's 99 is stored as none (the
+    # place-99 ruling, full review of PR 2).
     if not any(heads.values()):
-        return default_place_of_supply(business, customer), ""
-    return place_from_heads(business, customer, heads["cgst"], heads["sgst"], heads["igst"]), ""
+        return worked_out_place(default_place_of_supply(business, customer)), ""
+    return worked_out_place(place_from_heads(business, customer, heads["cgst"], heads["sgst"], heads["igst"])), ""
 
 
 def _row_round_off(inv_data, lines, lots=Decimal("0"), sale=False):
