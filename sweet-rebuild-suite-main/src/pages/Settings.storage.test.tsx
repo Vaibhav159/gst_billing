@@ -6,8 +6,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { patchPreferences, businesses, mobile } = vi.hoisted(() => ({
+const { patchPreferences, businesses, mobile, toast } = vi.hoisted(() => ({
   patchPreferences: vi.fn(),
+  toast: vi.fn(),
   businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE" }, { id: "2", name: "SHREE JEWELLERS" }] },
   mobile: { mobileMode: "expert", setMobileMode: () => {} },
 }));
@@ -16,12 +17,12 @@ vi.mock("@/hooks/usePreferences", () => ({
 }));
 vi.mock("@/hooks/useDataStore", () => ({ useBusinesses: () => businesses }));
 vi.mock("@/contexts/MobileModeContext", () => ({ useMobileMode: () => mobile }));
-vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: {} })) } }));
 
 import Settings from "./Settings";
 
-afterEach(() => { localStorage.clear(); patchPreferences.mockReset(); });
+afterEach(() => { localStorage.clear(); patchPreferences.mockReset(); toast.mockReset(); });
 
 const saveOffline = async () => {
   render(<MemoryRouter><Settings /></MemoryRouter>);
@@ -45,5 +46,19 @@ describe("the settings kept on this browser, offline", () => {
     patchPreferences.mockImplementation(async () => { localStorage.setItem("gst_last_user", "9"); throw new Error("offline"); });
     await saveOffline();
     expect(localStorage.getItem("gst_app_settings")).toBeNull();
+  });
+
+  // Offline, it said "Saved locally — will apply on this device", and the bar "All changes saved", under the banner's
+  // "Nothing can be saved until you reconnect" (review of D-13 and D-19, S-6).
+  it("are said not saved, as the offline banner says, and Save stays to try again", async () => {
+    localStorage.setItem("gst_last_user", "7");
+    patchPreferences.mockRejectedValue(new Error("offline"));
+    await saveOffline();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Settings not saved",
+      description: expect.stringContaining("Nothing can be saved until you reconnect"),
+    }));
+    expect(screen.getByRole("button", { name: /Save Settings/ })).toBeEnabled();
+    expect(screen.queryByText("All changes saved")).toBeNull();
   });
 });

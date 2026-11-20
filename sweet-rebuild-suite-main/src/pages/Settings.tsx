@@ -109,8 +109,9 @@ export default function Settings() {
     } catch {
       // Offline or server hiccup: keep the local mirror so nothing is lost.
       writeUserKey(SETTINGS_STORAGE_KEY, JSON.stringify(settings), owner);
-      setDirty(false);
-      toast({ title: "Saved locally", description: "Could not reach the server — will apply on this device.", variant: "destructive" });
+      // Not saved, as the offline banner says (D-19), and Save stays to try again: it said "Saved locally — will apply
+      // on this device", and the bar "All changes saved" (review of D-13, S-6).
+      toast({ title: "Settings not saved", description: "Could not reach the server. Nothing can be saved until you reconnect; then save again.", variant: "destructive" });
     }
   };
 
@@ -121,8 +122,9 @@ export default function Settings() {
         <div className="flex items-center justify-between p-4 rounded-xl bg-secondary/20">
           <div>
             <p className="text-[13px] font-semibold text-foreground">{mobileMode === "easy" ? "Easy Mode" : "Expert Mode"}</p>
+            {/* Kept by this phone, not with the account's preferences the page's subtitle names (review of D-13, S-6). */}
             <p className="text-[11px] text-muted-foreground mt-0.5">
-              {mobileMode === "easy" ? "Simplified daily workflow" : "Full features & reports"}
+              {mobileMode === "easy" ? "Simplified daily workflow" : "Full features & reports"} · On this phone
             </p>
           </div>
           <div className="flex items-center gap-2">
