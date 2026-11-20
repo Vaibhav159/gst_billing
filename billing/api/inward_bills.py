@@ -29,7 +29,7 @@ from billing.services.ai_import import _printed_total, bill_on_file, firm_key, m
 from billing.tax_rules import GST_SLABS, gstin_problem, has_gstin, is_interstate, itc_refusal, normalize_rate
 from billing.utils import AIInvoiceProcessingError, AIInvoiceProcessor
 
-from .inward_bills_service import compute_lines, find_duplicate, gstin_conflict, gstin_matches
+from .inward_bills_service import compute_lines, find_duplicate, gstin_conflict, gstin_matches, lock_firms
 from .mixins import AuditLogMixin
 from .permissions import RoleBasedPermission
 from .serializers import InwardBillListSerializer, InwardBillSerializer
@@ -108,9 +108,12 @@ class InwardBillListCreateView(APIView):
 
     @transaction.atomic
     def post(self, request):
-        business = Business.objects.filter(
-            id=request.data.get("business_id") or request.data.get("business")
-        ).first()
+        # Its firm locked before its duplicate check, as every purchase door
+        # locks it: AI import's lock didn't stop this door, and one purchase
+        # saved here while AI import created it was booked twice, its credit
+        # twice (full review of PR 2, R1-I4).
+        firm_id = request.data.get("business_id") or request.data.get("business")
+        business = next(iter(lock_firms([firm_id])), None) if str(firm_id or "").isdigit() else None
         if business is None:
             return Response({"error": "Unknown business."}, status=status.HTTP_400_BAD_REQUEST)
 
