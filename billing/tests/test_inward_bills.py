@@ -27,6 +27,12 @@ class InwardBillsServiceTest(SimpleTestCase):
             (D("7028.16"), D("7028.16"), D("0")),
         )
 
+    def test_a_lines_tax_is_split_as_every_other_door_splits_it(self):
+        # Rs 549.50 at 3%: Rs 16.49 of tax, CGST its half rounded up and SGST the rest, as tax_rules.split_tax gives it
+        # (H13). Each head rounded apart, it was 8.24 + 8.24 = 16.48, a paisa of credit off the same bill through AI
+        # import (full review of PR 2, R1-S2). New bookings only: a bill's money stands.
+        self.assertEqual(resolve_tax(D("549.50"), D("0.03"), intra=True), (D("8.25"), D("8.24"), D("0")))
+
     def test_resolve_tax_inter(self):
         self.assertEqual(
             resolve_tax(D("76889.09"), D("0.03"), intra=False),
@@ -36,10 +42,11 @@ class InwardBillsServiceTest(SimpleTestCase):
     def test_compute_lines_intra_amounts(self):
         lines = [{"taxable": D("3883.5"), "rate": D("0.03")}]
         out, total = compute_lines(lines, intra=True)
-        self.assertEqual(out[0]["cgst"], D("58.25"))
+        # Rs 116.505 of tax is 116.51: CGST 58.26, SGST the rest (R1-S2).
+        self.assertEqual(out[0]["cgst"], D("58.26"))
         self.assertEqual(out[0]["sgst"], D("58.25"))
-        self.assertEqual(out[0]["amount"], D("4000.00"))
-        self.assertEqual(total, D("4000.00"))
+        self.assertEqual(out[0]["amount"], D("4000.01"))
+        self.assertEqual(total, D("4000.01"))
 
     def test_compute_lines_inter_sets_igst_only(self):
         lines = [{"taxable": D("76889.09"), "rate": D("0.03")}]
@@ -240,10 +247,10 @@ class InwardBillAPITest(BaseAPITestCase):
         self.assertEqual(resp.status_code, 201, resp.data)
         inv = Invoice.objects.get(invoice_number="N-1", type_of_invoice=INVOICE_TYPE_INWARD)
         li = inv.lineitem_set.get()
-        self.assertEqual(li.cgst, D("58.25"))
+        self.assertEqual(li.cgst, D("58.26"))
         self.assertEqual(li.sgst, D("58.25"))
         self.assertEqual(li.igst, D("0"))
-        self.assertEqual(inv.total_amount, D("4000.00"))
+        self.assertEqual((inv.round_off, inv.total_amount), (D("-0.01"), D("4000.00")))
         self.assertTrue(bool(inv.source_file))
         supplier = Customer.objects.get(gst_number="22ZZZZZ0000Z1Z5")
         self.assertIn(self.business, list(supplier.businesses.all()))

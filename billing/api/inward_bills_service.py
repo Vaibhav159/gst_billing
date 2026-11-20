@@ -12,7 +12,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.db.models.functions import Trim, Upper
 
 from billing.constants import INVOICE_TYPE_INWARD
-from billing.tax_rules import clean_gstin
+from billing.tax_rules import clean_gstin, split_tax
 
 _CENT = Decimal("0.01")
 
@@ -23,18 +23,15 @@ def _r(value):
 
 
 def resolve_tax(taxable, rate, intra):
-    """Split a line's tax.
+    """Split a line's tax, taxable * rate to the paisa, as every door splits it (tax_rules.split_tax).
 
-    intra-state -> CGST == SGST == taxable * rate / 2, IGST 0.
-    inter-state -> IGST == taxable * rate, CGST == SGST == 0.
-    Returns ``(cgst, sgst, igst)`` as 2-dp Decimals.
+    intra-state -> CGST its half rounded up, SGST the rest, IGST 0. Each head
+    rounded apart, Rs 16.49 was 8.24 + 8.24, a paisa of credit off the same bill
+    through AI import (full review of PR 2, R1-S2).
+    inter-state -> IGST the tax, CGST == SGST == 0.
+    Returns ``(cgst, sgst, igst)`` in whole paise.
     """
-    taxable = Decimal(taxable)
-    rate = Decimal(rate)
-    if intra:
-        half = _r(taxable * rate / 2)
-        return (half, half, Decimal("0.00"))
-    return (Decimal("0.00"), Decimal("0.00"), _r(taxable * rate))
+    return split_tax(Decimal(taxable) * Decimal(rate), not intra)
 
 
 def compute_lines(lines, intra):
