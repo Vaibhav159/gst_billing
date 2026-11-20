@@ -28,6 +28,8 @@ export async function allCreditNotes(params: Params = {}): Promise<DjangoCreditN
 /** The filters an Excel export is made with: the firm ("all" or none for every firm), its dates, and sales/purchases. */
 export interface CreditNoteExportFilters {
   businessId?: string | number | null;
+  /** One party's notes ("all" or none for everyone's). */
+  customerId?: string | number | null;
   /** YYYY-MM-DD, by the note's date. */
   startDate?: string;
   endDate?: string;
@@ -39,5 +41,6 @@ export interface CreditNoteExportFilters {
 export async function creditNotesForExport(filters: CreditNoteExportFilters): Promise<DjangoCreditNote[]> {
   if (String(filters.typeFilter ?? "").toUpperCase() === "INWARD") return [];
   const firm = filters.businessId != null && String(filters.businessId) !== "all" ? filters.businessId : undefined;
-  return allCreditNotes({ business: firm, date_from: filters.startDate, date_to: filters.endDate });
+  const party = filters.customerId != null && String(filters.customerId) !== "all" ? filters.customerId : undefined;
+  return allCreditNotes({ business: firm, customer: party, date_from: filters.startDate, date_to: filters.endDate });
 }

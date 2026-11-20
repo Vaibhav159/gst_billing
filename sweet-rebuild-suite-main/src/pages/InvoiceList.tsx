@@ -3,6 +3,7 @@ import IconButton from "@/components/ui/IconButton";
 import DataError from "@/components/DataError";
 import { formatApiError } from "@/utils/apiError";
 import type { Invoice } from "@/hooks/useDataStore";
+import type { DjangoCreditNote } from "@/types/api";
 import { fetchAllInvoices } from "@/hooks/useDataStore";
 import { toCSV, downloadCSV } from "@/utils/csv";
 import { gstTypeOf } from "@/utils/taxRules";
@@ -36,6 +37,7 @@ import { bulkDeleteToast, deleteEach, deleteWithFeedback, invoiceDeleteName } fr
 import { useIsMobile } from "@/hooks/use-mobile";
 import MobileFilterSheet from "@/components/mobile/MobileFilterSheet";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
+import { creditNotesForExport } from "@/utils/creditNotesForExport";
 import { everyCustomer } from "@/utils/everyCustomer";
 import { dayMonth, narrowPeriod, periodDates } from "@/utils/periodName";
 import { exportFileName, exportKind } from "@/utils/pdfFileName";
@@ -255,7 +257,20 @@ function BillsList({ tabs }: { tabs: React.ReactNode }) {
   // The desktop's Export menu and the phone's ⋯ both (B-20).
   const handleExportExcel = async () => {
     let all: Invoice[];
-    try { all = await fetchAllInvoices(apiFilters, { withItems: true }); } catch (e) {
+    let creditNotes: DjangoCreditNote[] = [];
+    // The period's credit notes, for the same firm, party and dates (C-30). A list narrowed to some bills
+    // (a search, a slab, a payment mode, a check) has no notes of its own to set against them.
+    const narrowed = !!(apiFilters.search || apiFilters.gstRate || apiFilters.segment || apiFilters.dups
+      || apiFilters.empty || apiFilters.noHsn || apiFilters.badHsn
+      || (apiFilters.paymentFilter && apiFilters.paymentFilter !== "all"));
+    try {
+      all = await fetchAllInvoices(apiFilters, { withItems: true });
+      if (!narrowed) {
+        const dates = periodDates(apiFilters);
+        creditNotes = await creditNotesForExport({ businessId: apiFilters.businessId, customerId: apiFilters.customerId,
+          startDate: dates?.start, endDate: dates?.end, typeFilter: apiFilters.typeFilter });
+      }
+    } catch (e) {
       toast({ title: "Export failed", description: formatApiError(e, "Could not load invoices."), variant: "destructive" });
       return;
     }
@@ -264,7 +279,7 @@ function BillsList({ tabs }: { tabs: React.ReactNode }) {
       const everyone = await everyCustomer(customers, !!moreCustomers);
       // Its Summary names the firm and the period the list shows (C-39).
       const period = narrowPeriod(apiFilters) ?? (apiFilters.fyFilter === "all" ? "All years" : `FY ${apiFilters.fyFilter}`);
-      downloadReportExcel({ invoices: all, businesses, customers: everyone, firm: exportFirm, period }, exportName("GST-invoices", "xlsx"), { includePayment: includeSplit });
+      downloadReportExcel({ invoices: all, businesses, customers: everyone, firm: exportFirm, period, creditNotes }, exportName("GST-invoices", "xlsx"), { includePayment: includeSplit });
     } catch (e) {
       // It made no file, said nothing, and toasted "Excel Exported" (C-10).
       toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });

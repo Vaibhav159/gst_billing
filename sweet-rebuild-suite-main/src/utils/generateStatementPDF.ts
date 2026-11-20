@@ -16,7 +16,8 @@ interface StatementOptions {
   customerAddress?: string;
   dateRange: { from: string; to: string };
   invoices: StatementInvoice[];
-  totals: { outward: number; inward: number; net: number };
+  /** `notes`: credit notes, for goods that came back (C-30); each row's type is "CREDIT_NOTE". */
+  totals: { outward: number; inward: number; net: number; notes?: number };
   /** The firm it is from, or null for a statement of every firm's bills (C-29). */
   firm: { name: string; gstin?: string } | null;
 }
@@ -98,7 +99,7 @@ export function generateStatementPDF(opts: StatementOptions): Blob {
     pdf.text(inv.date, cols.date, y);
     pdf.text(inv.invoiceNumber.length > 14 ? inv.invoiceNumber.slice(0, 14) + "..." : inv.invoiceNumber, cols.invoice, y);
     pdf.text(inv.businessName.length > 20 ? inv.businessName.slice(0, 20) + "..." : inv.businessName, cols.business, y);
-    pdf.text(sale ? "Sale" : "Purchase", cols.type, y);
+    pdf.text(sale ? "Sale" : inv.type === "CREDIT_NOTE" ? "Credit note" : "Purchase", cols.type, y);
     pdf.text(fmt(inv.amount), cols.amount, y, { align: "right" });
     pdf.text(signed(inv.balance), cols.total, y, { align: "right" });
     y += 5;
@@ -111,14 +112,17 @@ export function generateStatementPDF(opts: StatementOptions): Blob {
   y += 6;
 
   pdf.setFontSize(9);
+  const notes = opts.totals.notes || 0;
   const totals = [
     ["Total sales", fmt(opts.totals.outward)],
+    ...(notes ? [["Less credit notes", fmt(notes)]] : []),
     ["Total purchases", fmt(opts.totals.inward)],
-    ["Net billed (sales less purchases)", signed(opts.totals.net)],
+    [notes ? "Net billed (sales less credit notes and purchases)" : "Net billed (sales less purchases)", signed(opts.totals.net)],
   ];
   totals.forEach(([label, value], i) => {
-    pdf.setFont("helvetica", i === 2 ? "bold" : "normal");
-    if (i === 2) pdf.setFontSize(10);
+    const last = i === totals.length - 1;
+    pdf.setFont("helvetica", last ? "bold" : "normal");
+    if (last) pdf.setFontSize(10);
     pdf.text(label, w - 110, y);
     pdf.text(value, w - 14, y, { align: "right" });
     y += 5;

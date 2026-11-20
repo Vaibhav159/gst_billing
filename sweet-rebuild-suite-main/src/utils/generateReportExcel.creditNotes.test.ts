@@ -148,4 +148,15 @@ describe("the workbook taken back by the import screen (C-30)", () => {
     expect(read[0].invoices.map((i) => [i.billNo, i.invoiceDate, i.supplyType])).toEqual([
       ["T-1", "2026-07-10", "Outward Supply"], ["T-2", "2026-07-12", "Outward Supply"], ["P-1", "2026-07-10", "Inward Supply"]]);
   });
+
+  it("skips a sheet named Credit Notes, whatever its columns say", async () => {
+    // A bills sheet under the notes' name: before the importer skipped it by name, it was read as sales.
+    const wb = await book();
+    const firmSheet = wb.SheetNames.find((name) => name.toLowerCase() !== "summary") as string;
+    const renamed = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(renamed, wb.Sheets[firmSheet], "Credit Notes");
+    const out = XLSX.write(renamed, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+    expect(parseInvoiceExcel(out).firms).toEqual([]);
+  });
 });
+
