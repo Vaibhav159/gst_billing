@@ -348,7 +348,10 @@ export default function ImportReview() {
 
       let status: ValidationResult["status"] = "ready";
       let why: string | undefined;
-      if (!businessMatch) status = "missing_business";
+      if (!businessMatch) {
+        status = "missing_business";
+        if (hasGstin(inv.firmGSTIN)) why = `No firm on file has GSTIN ${inv.firmGSTIN}.`;
+      }
       // A date it couldn't read went through ticked, and the import was a 500 (A-02).
       else if (!isImportDate(inv.invoice_date)) status = "bad_date";
       else if (isDuplicate) {
@@ -744,7 +747,7 @@ export default function ImportReview() {
                           : <span className="text-muted-foreground" title={`On file for ${v.customerMatch!.name}`}>{v.customerMatch!.gst_number}</span>
                       }
                     </td>
-                    <td className="px-3 py-2 max-w-[120px] truncate" title={inv.firmName}>
+                    <td className="px-3 py-2 max-w-[120px] truncate" title={v.status === "missing_business" && v.why ? v.why : inv.firmName}>
                       <span className="inline-flex items-center gap-1 min-w-0"><span className="truncate">{inv.firmName}</span>{v.businessMatch && <Check className="w-3 h-3 text-success shrink-0" aria-label="Firm matched" />}</span>
                     </td>
                     <td className="px-3 py-2 text-center">

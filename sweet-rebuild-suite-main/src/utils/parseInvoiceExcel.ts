@@ -515,17 +515,18 @@ export interface ImportReadyInvoice {
 
 /**
  * The firm on file a sheet or a bill is for, as the import's review matches it: the firm picked, else the one of its
- * GSTIN, else the first whose name holds its firm's name (its tab, or its title row). The review and the import page
- * both match through this: a sheet named by its tab, under "Auto-detect", kept no firm GSTIN, and a sale to another
- * State was worked out as CGST + SGST (review of P2-G3b's fix round, I-a).
+ * GSTIN, else, for a sheet that names none, the first whose name holds its firm's name (its tab, or its title row).
+ * The review and the import page both match through this: a sheet named by its tab, under "Auto-detect", kept no firm
+ * GSTIN, and a sale to another State was worked out as CGST + SGST (review of P2-G3b's fix round, I-a). A sheet that
+ * names a GSTIN no firm has is no firm's: matched by its name, a Maharashtra registration's sales went under the
+ * Rajasthan firm of that trade name, their heads worked out against Maharashtra (full review of PR 2, R3-M4).
  */
 export function matchFirm<F extends { id: string | number; name: string; gst_number?: string | null }>(
   firms: F[], name: string, gstin: string, picked?: string,
 ): F | null {
-  return (picked && picked !== "all" ? firms.find(f => String(f.id) === picked) : undefined)
-    ?? (hasGstin(gstin) ? firms.find(f => f.gst_number?.toLowerCase() === gstin.toLowerCase()) : undefined)
-    ?? (name ? firms.find(f => f.name.toLowerCase().includes(name.toLowerCase())) : undefined)
-    ?? null;
+  if (picked && picked !== "all") return firms.find(f => String(f.id) === picked) ?? null;
+  if (hasGstin(gstin)) return firms.find(f => f.gst_number?.trim().toLowerCase() === gstin.trim().toLowerCase()) ?? null;
+  return (name ? firms.find(f => f.name.toLowerCase().includes(name.toLowerCase())) : undefined) ?? null;
 }
 
 /** Optional Product master used to resolve HSN + GST rate from Commodity name. */
