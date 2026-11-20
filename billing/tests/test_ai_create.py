@@ -271,6 +271,20 @@ class AICreateTests(TestCase):
         self.assertEqual(mirror.customer.gst_number, self.seller.gst_number)
         self.assertEqual(Customer.objects.filter(gst_number=self.seller.gst_number).count(), 1)
 
+    def test_the_mirror_purchase_keeps_each_lines_unit(self):
+        # A-15's twin (full review of PR 2, R1-I1): 1.150 ct of diamonds and 4 nos of hallmarking were 1.150 gms and
+        # 4 gms in the buying firm's books.
+        buyer = Business.objects.create(name="LODHA MUMBAI", gst_number="27ABCDE1234A1Z5", state_name="MAHARASHTRA")
+        data = self._post(inter_firm=True, inter_firm_buyer_business_id=buyer.id, invoice_data={
+            **self._payload()["invoice_data"], "line_items": [
+                {"product_name": "Diamond", "hsn_code": "710239", "quantity": 1.15, "rate": 50000,
+                 "gst_tax_rate": 0.0025, "unit": "ct"},
+                {"product_name": "Hallmarking", "hsn_code": "998346", "quantity": 4, "rate": 45, "gst_tax_rate": 0.18,
+                 "unit": "nos"}]})
+        units = [list(Invoice.objects.get(id=data[key]).lineitem_set.order_by("id").values_list("unit", flat=True))
+                 for key in ("invoice_id", "inward_invoice_id")]
+        self.assertEqual(units, [["ct", "nos"], ["ct", "nos"]])
+
     def test_re_uploading_an_inter_firm_bill_does_not_duplicate_the_mirror(self):
         buyer = Business.objects.create(name="LODHA MUMBAI", gst_number="27ABCDE1234A1Z5", state_name="MAHARASHTRA")
         first = self._post(inter_firm=True, inter_firm_buyer_business_id=buyer.id)

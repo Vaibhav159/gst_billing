@@ -489,6 +489,9 @@ def create_from_ai(request):
                         cgst=li.cgst,
                         sgst=li.sgst,
                         igst=li.igst,
+                        # The sale's unit: 1.150 ct of diamonds was 1.150 gms in the buying firm's books (full review
+                        # of PR 2, R1-I1; A-15's twin).
+                        unit=li.unit,
                     )
                     for li in LineItem.objects.filter(invoice=primary_invoice)
                 ],
