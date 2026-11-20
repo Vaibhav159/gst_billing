@@ -814,11 +814,18 @@ def gstr_export(view, request):
                 )
 
     # Credit notes in the period (C-30): CDNR, CDNUR, or off the B2CS row.
-    cdnr_data, cdnur = {}, []
+    cdnr_data, cdnur, note_list = {}, [], []
     notes = list(notes_for(request))
     for note in notes:
         table, inter, pos = note_table(note)
         slabs = note_slabs(note)
+        # Each note as the GSTR-1 tab lists it, with where it is filed.
+        note_list.append({
+            "id": note.id, "nt_num": note.note_number, "nt_dt": note.note_date.isoformat(),
+            "party_name": note.party_name, "invoice_id": note.invoice_id, "inum": note.invoice.invoice_number,
+            "table": table, "pos": pos, "val": float(note.total_amount),
+            **{k: float(sum((slab[k] for slab in slabs.values()), Decimal("0"))) for k in ("txval", "camt", "samt", "iamt")},
+        })
         entry = {
             "id": note.id, "ntty": "C", "nt_num": note.note_number, "nt_dt": note.note_date.strftime("%d-%m-%Y"),
             "val": float(note.total_amount), "pos": pos, "inum": note.invoice.invoice_number,
@@ -870,7 +877,8 @@ def gstr_export(view, request):
             h["iamt"] -= float(line.igst)
     hsn = {tab: list(rows.values()) for tab, rows in hsn_agg.items()}
 
-    gstr1 = {"b2b": b2b, "b2cs": b2cs, "b2cl": b2cl, "cdnr": list(cdnr_data.values()), "cdnur": cdnur, "hsn": hsn}
+    gstr1 = {"b2b": b2b, "b2cs": b2cs, "b2cl": b2cl, "cdnr": list(cdnr_data.values()), "cdnur": cdnur, "hsn": hsn,
+             "credit_notes": note_list}
 
     # ── GSTR-3B ──
     outward_items = items_all.filter(invoice__type_of_invoice="outward")
