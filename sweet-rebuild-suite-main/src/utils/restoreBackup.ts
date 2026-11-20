@@ -158,10 +158,10 @@ export async function restoreBackup(
   const haveCust = await existingNames(api, "customers/");
   // Each backup firm's id to the firm on file of its name, or the one just restored: posted without its firms, a
   // customer not yet billed came back in no firm's list (full review of PR 2, R3-M6).
-  const backupFirms = new Map((data.businesses || []).map((b: any) => [String(b?.id), b]));
-  const firmsOf = (c: any) => (Array.isArray(c.businesses) ? c.businesses : [])
-    .map((id: any) => haveBiz.get(lower(backupFirms.get(String(id?.id ?? id))?.name)))
-    .filter((id: unknown) => id !== undefined && id !== null);
+  const backupFirms = new Map<string, { name?: string }>((data.businesses || []).map((b) => [String(b?.id), b]));
+  const firmsOf = (c: { businesses?: unknown }) => (Array.isArray(c.businesses) ? c.businesses : [])
+    .map((id: unknown) => haveBiz.get(lower(backupFirms.get(String((id as { id?: unknown } | null)?.id ?? id))?.name)))
+    .filter((id) => id !== undefined && id !== null);
   for (const c of data.customers || []) {
     if (!c?.name || haveCust.has(lower(c.name))) continue;
     const firms = firmsOf(c);
