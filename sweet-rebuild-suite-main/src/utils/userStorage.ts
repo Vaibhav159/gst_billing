@@ -22,6 +22,8 @@ export const USER_KEYS = {
   settingsUnsent: "gst_app_settings_unsent",
   // The day the ITC-aging scan last ran: with the notifications it fills gone, the next person got none that day.
   complianceScan: "gst_compliance_scan_date",
+  // Practice bills (utils/practiceStore): this person's, on this device only, never sent anywhere.
+  practice: "gst_practice_bills",
 } as const;
 
 /**

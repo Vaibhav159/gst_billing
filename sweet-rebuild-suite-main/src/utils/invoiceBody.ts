@@ -1,8 +1,14 @@
 import type { Invoice } from "@/utils/mockData";
 import { lineItemToStoredRate } from "@/utils/gstRate";
 
-/** What a bill's create is given: the invoice, with its key and whether a duplicate warning was overridden (W-1, W-2). */
-export type InvoiceToSend = Partial<Invoice> & { intentKey?: string; overrideWarnings?: boolean };
+/**
+ * What a bill's create is given: the invoice, with its key and whether a duplicate warning was overridden (W-1, W-2);
+ * `draftId`, the saved draft the bill is made from, removed with it; `challanLines`, the challan pieces it bills, marked
+ * billed with it (billing/api/documents.py consume_for_bill), in the same transaction.
+ */
+export type InvoiceToSend = Partial<Invoice> & {
+  intentKey?: string; overrideWarnings?: boolean; draftId?: number; challanLines?: { id: number; quantity: string }[];
+};
 
 /**
  * The body of a bill's create, as POST invoices/ is sent it: one function, so the bill form sets what is on file
@@ -18,6 +24,8 @@ export function invoiceCreateBody(data: InvoiceToSend): Record<string, unknown> 
   const apiPayload: Record<string, unknown> = {};
   if (data.intentKey) apiPayload.intent_key = data.intentKey;
   if (data.overrideWarnings) apiPayload.override_warnings = true;
+  if (data.draftId) apiPayload.draft_id = data.draftId;
+  if (data.challanLines?.length) apiPayload.challan_lines = data.challanLines;
 
   if (data.customerId) apiPayload.customer = data.customerId;
   if (data.businessId) apiPayload.business = data.businessId;
