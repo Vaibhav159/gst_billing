@@ -8,7 +8,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 from billing.constants import INVOICE_TYPE_INWARD
-from billing.models import Business, Customer, Invoice
+from billing.models import AuditLog, Business, Customer, Invoice
 from billing.services.line_items import known_unit
 
 
@@ -278,6 +278,42 @@ class AICreateTests(TestCase):
         self.assertEqual(first["inward_invoice_id"], second["inward_invoice_id"])
         self.assertTrue(second["inward_duplicate"])
         self.assertEqual(Invoice.objects.filter(business=buyer).count(), 1)
+
+    def test_a_bill_created_is_written_in_the_audit_log_as_bulk_import_writes_its_own(self):
+        # PR 1's review of G7, S4: AI import's create wrote no entry, the only door of its kind besides the CSV one.
+        data = self._post()
+        log = AuditLog.objects.get(entity="invoice")
+        self.assertEqual((log.action, log.entity_id, log.entity_name, log.user.username, log.details),
+                         ("imported", data["invoice_id"], "#AI-1 - MUMBAI BUYER", "editor_ai",
+                          "Imported from AI (1 items, total: 10300.00)"))
+
+    def test_the_inter_firm_purchase_beside_it_is_written_too(self):
+        buyer = Business.objects.create(name="LODHA MUMBAI", gst_number="27ABCDE1234A1Z5", state_name="MAHARASHTRA")
+        data = self._post(inter_firm=True, inter_firm_buyer_business_id=buyer.id)
+        self.assertEqual(sorted(AuditLog.objects.filter(entity="invoice").values_list("action", "entity_id", "entity_name",
+                                                                                     "details")),
+                         sorted([("imported", data["invoice_id"], "#AI-1 - MUMBAI BUYER",
+                                  "Imported from AI (1 items, total: 10300.00)"),
+                                 ("imported", data["inward_invoice_id"], "#AI-1 - LODHA JEWELLERS",
+                                  "Imported from AI (1 items, total: 10300.00)")]))
+
+    def test_a_refused_or_duplicate_create_writes_none(self):
+        self._post()
+        written = AuditLog.objects.count()
+        self._post()  # the same bill again: "duplicate"
+        payload = self._payload()
+        payload["invoice_data"]["invoice_date"] = ""  # refused: no date
+        self.assertEqual(self.client.post(reverse("ai-invoice-create"), payload, format="json").status_code, 400)
+        self.assertEqual(AuditLog.objects.count(), written)
+
+    def test_a_purchase_completing_a_sale_on_file_is_written_alone(self):
+        # The sale a duplicate, the buying firm's purchase beside it new: only the purchase was created.
+        buyer = Business.objects.create(name="LODHA MUMBAI", gst_number="27ABCDE1234A1Z5", state_name="MAHARASHTRA")
+        first = self._post()
+        second = self._post(inter_firm=True, inter_firm_buyer_business_id=buyer.id)
+        self.assertEqual((second["duplicate"], second["inward_duplicate"]), (True, False))
+        self.assertEqual(list(AuditLog.objects.filter(entity="invoice").order_by("id").values_list("entity_id", flat=True)),
+                         [first["invoice_id"], second["inward_invoice_id"]])
 
     def test_missing_fields_are_a_400_not_a_500(self):
         r = self.client.post(reverse("ai-invoice-create"), {"business_id": self.seller.id}, format="json")

@@ -367,6 +367,16 @@ class OnFileTest(TestCase):
         # Paper series restart each April.
         self.assertIsNone(self._sale("53", "2027-04-02"))
 
+    def test_a_sale_number_cased_apart_is_on_file_as_create_says(self):
+        # Review of P2-G5a, M-2 (S-9): "gt-53" read beside GT-53 on file said nothing; the card was ready, and Create
+        # refused it ("already has bill GT-53 in 2026-27"), its year's check case-blind.
+        from billing.models import Invoice
+
+        gt = Invoice.objects.create(business=self.firm, customer=self.buyer, invoice_number="GT-53",
+                                    invoice_date="2026-09-11", type_of_invoice="outward")
+        self.assertEqual(self._sale("gt-53", "2026-09-12"),
+                         {"id": gt.id, "message": "Bill GT-53 of 11-09-2026 is already on file."})
+
     def test_a_bill_whose_date_wasnt_read_is_not_matched_on_its_number_alone(self):
         self.assertIsNone(self._sale("53", ""))
 

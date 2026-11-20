@@ -13,10 +13,13 @@ const { data, server, toast } = vi.hoisted(() => ({
   data: {
     businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }] },
     customers: { items: [], refetch: () => {}, error: null },
+    products: { items: [] },
   },
   server: { post: (() => Promise.resolve({})) as (url: string, body?: unknown) => Promise<unknown>, posts: [] as string[] },
 }));
-vi.mock("@/hooks/useDataStore", () => ({ useBusinesses: () => data.businesses, useCustomers: () => data.customers }));
+vi.mock("@/hooks/useDataStore", () => ({
+  useBusinesses: () => data.businesses, useCustomers: () => data.customers, useProducts: () => data.products,
+}));
 vi.mock("@/utils/api", () => ({ default: { post: (url: string, body?: unknown) => { server.posts.push(url); return server.post(url, body); } } }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
 
@@ -60,7 +63,7 @@ describe("reading bills on the AI import page", () => {
     const cleared = vi.fn();
     Object.defineProperty(input, "value", { configurable: true, get: () => "", set: cleared });
     drop(photo(), photo());
-    expect(await screen.findAllByRole("button", { name: "Create Invoice" })).toHaveLength(1);
+    expect(await screen.findAllByRole("button", { name: /^Create purchase/ })).toHaveLength(1);
     expect(screen.getAllByText("bill.jpg")).toHaveLength(1);
     expect(reads()).toBe(1);
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: "bill.jpg: already in the list" }));
@@ -76,16 +79,19 @@ describe("reading bills on the AI import page", () => {
     // By its type with no extension (a share from a phone), and by its extension with no type (Safari).
     drop(photo("scan", "application/pdf"), photo("bill.webp", ""));
     expect(await screen.findByRole("button", { name: /Create All 2/ })).toBeInTheDocument();
-    expect(screen.getByLabelText("A PDF")).toBeInTheDocument();
-    expect(container.querySelectorAll("img")).toHaveLength(1);
+    // The PDF's card has no picture to break; the photo's has one.
+    expect(screen.getByLabelText("A PDF").closest(".elevated-card")!.querySelectorAll("img")).toHaveLength(0);
+    expect(container.querySelectorAll("img").length).toBeGreaterThan(0);
   });
 
   it("says a bill is on file once it is read, linking to it (A-33)", async () => {
     server.post = () => Promise.resolve(reading({}, { already_on_file: { id: 454, message: "Bill J-28 of 14-09-2026 is already on file." } }));
     page().drop(photo());
     expect(await screen.findByText("Bill J-28 of 14-09-2026 is already on file.")).toBeInTheDocument();
-    expect(screen.getByText("Already Exists")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /View/ })).toHaveAttribute("href", "/billing/invoice/454");
+    // Still to review: a misread number on file is another bill, and its own Create decides (review of P2-G5a, I-1).
+    expect(screen.getByRole("button", { name: "Review" })).toBeInTheDocument();
+    expect(screen.queryByText("Already Exists")).toBeNull();
   });
 
   it("asks for the bill's date before Create, showing what was read (A-18)", async () => {
@@ -93,7 +99,7 @@ describe("reading bills on the AI import page", () => {
       ? reading({ invoice_date: "", invoice_date_as_read: "15th of Sept" }) : { data: { invoice_id: 77 } });
     page().drop(photo());
     expect(await screen.findByText("Read as: 15th of Sept")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Create Invoice" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Create purchase/ }));
     expect(await screen.findByText("Type the bill's date.")).toBeInTheDocument();
     expect(server.posts.filter((url) => url !== "ai/invoice/process/")).toEqual([]);
   });

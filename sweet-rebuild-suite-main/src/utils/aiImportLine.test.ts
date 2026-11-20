@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bookedAmount, bookedTax, fromAiReading, gstinMisread, gstinWarning, linesWithoutRate, rateChoice, rateFromChoice, taxDiffers, totalDiffers } from "./aiImportLine";
+import { bookedAmount, bookedTax, booksIgst, fromAiReading, gstinMisread, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers } from "./aiImportLine";
 
 describe("AI import review lines (M19)", () => {
   it("shows a stored rate as its slab, not rounded to one decimal", () => {
@@ -136,3 +136,97 @@ describe("gstinWarning: what's wrong with a misread GSTIN (review of P2-G1, S1)"
     expect(gstinWarning({ customer_gst_number: "" })).toBe("");
   });
 });
+
+// Board 1's bill: JAIPUR BULLION's J-28 to KIRAN GOLD HOUSE, printed at ₹3,32,804.
+const J28 = [
+  { quantity: 29.197, rate: 8026.06, gst_tax_rate: 0.03 },
+  { quantity: 1.829, rate: 40552.19, gst_tax_rate: 0.0025 },
+  { quantity: 1, rate: 15661.08, gst_tax_rate: 0.05 },
+  { quantity: 12, rate: 45, gst_tax_rate: 0.18 },
+];
+
+describe("lineNote: what the product list replaced on a line, said under it (A-16, board 1)", () => {
+  it("names the bill's own words and HSN where the list's were taken", () => {
+    expect(lineNote({ product_name: "Gold Ornaments 22K", printed_name: "22K Gold Ornaments (916)", hsn_code: "711319",
+      hsn_as_read: "7113" }, true)).toBe('Read as "22K Gold Ornaments (916)" with HSN 7113: the list\'s name and full HSN taken');
+    expect(lineNote({ product_name: "Hallmarking Charges", printed_name: "Hallmarking", hsn_code: "998346" }, true))
+      .toBe('Read as "Hallmarking": the list\'s name taken');
+    expect(lineNote({ product_name: "Gold Ornaments 22K", printed_name: "Gold Ornaments 22K", hsn_code: "711319",
+      hsn_as_read: "7113" }, true)).toBe("Read with HSN 7113: the list's full HSN taken");
+  });
+
+  it("calls it the full HSN only while it still starts with the one read (review of P2-G5a, M-13)", () => {
+    expect(lineNote({ product_name: "Gold Ornaments 22K", printed_name: "Gold Ornaments 22K", hsn_code: "710813",
+      hsn_as_read: "7113" }, true)).toBe("Read with HSN 7113: the list's HSN taken");
+  });
+
+  it("says only what was read for a name that isn't the list's (review of P2-G5a, M-12)", () => {
+    // Rule 2 keeps the bill's own short description for goods not on the list, a part or SKU code left out: the note
+    // said the list's name was taken, and the product counts need to know it wasn't.
+    expect(lineNote({ product_name: "Gold Chain 22K", printed_name: "SKU-1234 Gold Chain 22K", hsn_code: "7113" }, false))
+      .toBe('Read as "SKU-1234 Gold Chain 22K"');
+  });
+
+  it("says a line is as on the bill, its case and spacing aside, and nothing when the bill's words weren't read", () => {
+    expect(lineNote({ product_name: "Making Charges (Job Work)", printed_name: "Making  charges (job work)",
+      hsn_code: "998892" }, true)).toBe("As on the bill");
+    expect(lineNote({ product_name: "Gold", hsn_code: "7113" }, false)).toBe("");
+  });
+});
+
+describe("storedTotal: the bill's total as the server stores it (P2-G1, S2)", () => {
+  it("keeps a purchase's printed total within a rupee of its lines, the rest its round-off (A-40)", () => {
+    expect(storedTotal({ line_items: J28, total_amount: 332804 }, "inward")).toEqual({ total: 332804, roundOff: 0.31, asShown: true });
+    // Further off it's a misread: the lines' sum, the bill's own total shown beside it.
+    expect(storedTotal({ line_items: J28, total_amount: 330000 }, "inward")).toEqual({ total: 332803.69, roundOff: 0, asShown: false });
+    expect(storedTotal({ line_items: J28, total_amount: 0 }, "inward")).toEqual({ total: 332803.69, roundOff: 0, asShown: false });
+  });
+
+  it("rounds a sale to the rupee, half up (B-42), as shown only when that is the bill's own total", () => {
+    const sale = (rate: number, total: number) => storedTotal({ line_items: [{ quantity: 1, rate, gst_tax_rate: 0 }], total_amount: total }, "outward");
+    expect(sale(1000.4, 1000)).toEqual({ total: 1000, roundOff: -0.4, asShown: true });
+    expect(sale(999.5, 1000)).toEqual({ total: 1000, roundOff: 0.5, asShown: true });
+    expect(sale(1000.4, 1001)).toEqual({ total: 1000, roundOff: -0.4, asShown: false });
+  });
+});
+
+describe("taxHeads: the heads the server books, each line's tax split as split_tax splits it", () => {
+  it("halves each line's tax, CGST the half rounded up", () => {
+    expect(taxHeads(J28, "inward", false)).toEqual({ cgst: 4047.9, sgst: 4047.88, igst: 0 });
+  });
+
+  it("books it all as IGST across States", () => {
+    expect(taxHeads(J28, "inward", true)).toEqual({ cgst: 0, sgst: 0, igst: 8095.78 });
+  });
+
+  it("adds the heads up to the paisa: ₹10.10 and ₹20.20 of tax are ₹30.30, not 30.299999999999997", () => {
+    const lines = [{ quantity: 1, rate: 202, gst_tax_rate: 0.05 }, { quantity: 1, rate: 404, gst_tax_rate: 0.05 }];
+    expect(taxHeads(lines, "inward", true).igst).toBe(30.3);
+    expect(taxHeads(lines, "inward", false)).toEqual({ cgst: 15.15, sgst: 15.15, igst: 0 });
+  });
+});
+
+describe("booksIgst: whether the server books the tax as IGST (supply_interstate)", () => {
+  const firm = { gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" };
+  const bill = (over: Record<string, unknown> = {}) => ({ customer_gst_number: "", customer_state_name: "", cgst_total: 0,
+    sgst_total: 0, igst_total: 0, place_of_supply: "", ...over });
+
+  it("takes a purchase's supplier's State, by GSTIN else as read, against the firm's", () => {
+    expect(booksIgst("inward", bill({ customer_gst_number: "08BBBBB0000B1ZT" }), firm)).toBe(false);
+    expect(booksIgst("inward", bill({ customer_gst_number: "24AAACG1234A1Z5" }), firm)).toBe(true);
+    expect(booksIgst("inward", bill({ customer_state_name: "GUJARAT" }), firm)).toBe(true);
+    // Unknown on either side is local, the safe default.
+    expect(booksIgst("inward", bill({ customer_gst_number: "24AAACG1234A1Z5" }), {})).toBe(false);
+  });
+
+  it("takes a sale's place from the heads it charged, else the place it prints, else where the goods were handed over", () => {
+    const buyer24 = { customer_gst_number: "24AAACG1234A1Z5" };
+    expect(booksIgst("outward", bill({ ...buyer24, cgst_total: 1500, sgst_total: 1500 }), firm)).toBe(false);
+    expect(booksIgst("outward", bill({ ...buyer24, igst_total: 3000 }), firm)).toBe(true);
+    expect(booksIgst("outward", bill({ place_of_supply: "24" }), firm)).toBe(true);
+    // A walk-in from Gujarat at the counter pays CGST + SGST (IGST Act s.10(1)(a)); a registered buyer's goods go there.
+    expect(booksIgst("outward", bill({ customer_state_name: "GUJARAT" }), firm)).toBe(false);
+    expect(booksIgst("outward", bill(buyer24), firm)).toBe(true);
+  });
+});
+
