@@ -399,6 +399,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           date: ch.challan_date, type: "OUTWARD", paymentMode: "", isIGST: ch.lines.some((li) => Number(li.igst) > 0),
           placeOfSupply: ch.place_of_supply || "",
         });
+        setChallanNote(ch.note || "");
         placeFor.current = `${ch.business}|${ch.customer}`;
         loaded.current = { parties: placeFor.current, place: ch.place_of_supply || "", heads: ch.lines };
         setBillParty(ch.party_name ? {
@@ -545,6 +546,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   }, [form.date]);
 
   const [dirty, setDirty] = useState(false);
+  // A challan's note: the courier and its AWB, or anything else (board 1).
+  const [challanNote, setChallanNote] = useState("");
   const [showQuickCustomer, setShowQuickCustomer] = useState(false);
   // The device copy found on opening, offered back: one never sent, as before, or one whose Save was sent and that
   // isn't on file or couldn't be checked (W-1). `offered` is that copy, restored as it was offered.
@@ -1224,7 +1227,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     if (isChallan) {
       const body = {
         business: form.businessId, customer: form.customerId, challan_number: invoiceNumber, challan_date: form.date,
-        place_of_supply: form.placeOfSupply, lines: invoiceItems.map(linePayload),
+        place_of_supply: form.placeOfSupply, note: challanNote.trim(), lines: invoiceItems.map(linePayload),
       };
       try {
         const saved = mode === "edit" && id ? await challansApi.update(Number(id), body) : await challansApi.create(body);
@@ -1681,7 +1684,14 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
                     </span>
                   </div>
                 )}
-                {/* No payment on a challan: nothing is paid for goods on approval. */}
+                {/* No payment on a challan: nothing is paid for goods on approval. Its note says how it went. */}
+                {isChallan && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="challan-note" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Note (courier, AWB)</label>
+                    <input id="challan-note" value={challanNote} maxLength={255} placeholder="e.g. courier, AWB 7741 2208"
+                      onChange={(e) => { setChallanNote(e.target.value); setDirty(true); }} className="premium-input w-full" />
+                  </div>
+                )}
                 {!isChallan && (
                   <div className="space-y-1.5">
                     <label htmlFor="invoice-payment" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Payment</label>
