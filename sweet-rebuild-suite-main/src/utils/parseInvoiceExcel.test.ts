@@ -597,3 +597,26 @@ describe("parseInvoiceExcel — the template's Qty and Rate headings, old and ne
     expect(rows.map((r) => [r.billNo, r.partyName, r.qty > 0, r.rate > 0])).toEqual([["1", "ANIL GUPTA", true, true]]);
   });
 });
+
+describe("a workbook on Excel's 1904 date system (full review of PR 2, R3-M2)", () => {
+  // Excel for Mac's old default: a cell Excel shows as 15-09-2023 holds 43722, read by the 1900 system as 2019-09-14,
+  // and the bill was booked four years and a day early.
+  const book = (date1904: boolean) => {
+    const ws = XLSX.utils.aoa_to_sheet([
+      ["Bill No.", "Invoice Date", "Party Name", "GST Number", "Commodity", "Qty", "Rate"],
+      ["1", { t: "n", v: date1904 ? 43722 : 45184, z: "dd-mm-yyyy" }, "ANIL GUPTA", "", "Gold Ornaments", 1, 6000],
+    ]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "AARAV JEWELLERS");
+    if (date1904) wb.Workbook = { WBProps: { date1904: true } } as XLSX.WorkBook["Workbook"];
+    return XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+  };
+
+  it("reads a date cell as Excel shows it", () => {
+    expect(parseInvoiceExcel(book(true)).firms[0].invoices[0].invoiceDate).toBe("2023-09-15");
+  });
+
+  it("and a 1900-system workbook's as before", () => {
+    expect(parseInvoiceExcel(book(false)).firms[0].invoices[0].invoiceDate).toBe("2023-09-15");
+  });
+});

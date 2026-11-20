@@ -100,8 +100,10 @@ const SECTION_MARKERS = new Set(["outward supply", "inward supply", "outward", "
 
 /**
  * A date as the API takes it (YYYY-MM-DD), or the text as written when it isn't one, for the review to mark (A-02).
+ * `date1904`: the workbook counts its date cells from 1904, as Excel for Mac's did: read from 1900, 15-09-2023 was
+ * 2019-09-14 (full review of PR 2, R3-M2).
  */
-export function normalizeDate(dateStr: string): string {
+export function normalizeDate(dateStr: string, date1904 = false): string {
   const s = strVal(dateStr);
   if (!s) return "";
   // An Excel date cell, as its serial number (45184 is 15 Sep 2023): read as text it was sent as the year 45184, and
@@ -109,7 +111,7 @@ export function normalizeDate(dateStr: string): string {
   if (/^\d{5}(\.\d+)?$/.test(s)) {
     const serial = parseFloat(s);
     if (serial < 20000 || serial >= 80000) return s;
-    const d = XLSX.SSF.parse_date_code(serial);
+    const d = XLSX.SSF.parse_date_code(serial, { date1904 });
     return calendarDate(d.y, d.m, d.d) ?? s;
   }
   // YYYY-MM-DD already, or a sheet's date and time.
@@ -212,7 +214,7 @@ function detectColumnMap(row: any[]): Record<string, number> {
 /**
  * Parse a single sheet into firm data.
  */
-function parseSheet(ws: XLSX.WorkSheet, sheetName: string): ParsedFirmSheet {
+function parseSheet(ws: XLSX.WorkSheet, sheetName: string, date1904 = false): ParsedFirmSheet {
   const range = XLSX.utils.decode_range(ws["!ref"] || "A1");
   const rows: any[][] = [];
   // Each cell's formatted text, beside its value: a GST rate formatted as a
@@ -392,7 +394,7 @@ function parseSheet(ws: XLSX.WorkSheet, sheetName: string): ParsedFirmSheet {
         supplyType: currentSupplyType,
         sNo: sNo || invoices.length + 1,
         billNo,
-        invoiceDate: invoiceDate ? normalizeDate(invoiceDate) : "",
+        invoiceDate: invoiceDate ? normalizeDate(invoiceDate, date1904) : "",
         partyName,
         gstNumber: gstNumber === "-" ? "" : gstNumber,
         commodity,
@@ -460,7 +462,7 @@ export function parseInvoiceExcel(data: ArrayBuffer): ParsedExcelResult {
 
     const ws = wb.Sheets[sheetName];
     if (!ws["!ref"]) continue;
-    const parsed = parseSheet(ws, sheetName);
+    const parsed = parseSheet(ws, sheetName, !!wb.Workbook?.WBProps?.date1904);
     if (parsed.invoices.length > 0) {
       firms.push(parsed);
     }
