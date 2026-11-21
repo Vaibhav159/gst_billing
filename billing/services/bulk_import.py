@@ -17,7 +17,16 @@ from django.utils.text import capfirst
 from rest_framework import status
 from rest_framework.response import Response
 
-from billing.api.inward_bills_service import fy_start, gstin_conflict, inward_number_key, lock_firms, supplier_key
+from billing.api.inward_bills_service import (
+    firm_of_gstin,
+    fy_start,
+    gstin_conflict,
+    gstin_key,
+    inward_number_key,
+    lock_firms,
+    shared_gstin_words,
+    supplier_key,
+)
 from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD, normalize_payment_mode
 from billing.models import AuditLog, Customer, Invoice, LineItem, Product
 from billing.party import is_same, on_bill
@@ -309,10 +318,13 @@ def _same_party(bill, customer, name, gstin):
             or is_same("party_gstin", bill.gst_number, gstin))
 
 
-def _row_firm(name, gstin, by_gstin, by_name):
+def _row_firm(name, gstin, firms, by_name):
     """The firm a row sent with none picked is booked under, else None and why, when it can say.
 
-    By the GSTIN the row gives, else its name case aside. A GSTIN that is none of ours is another firm's bill, by its
+    By the GSTIN the row gives, upper-cased with the spaces out, else its name case aside. One firm of the GSTIN is
+    that firm whatever the row names it; two or more, the one it names exactly, else none, saying why (firm_of_gstin):
+    the newest firm of a GSTIN took every row, and a restore after a rename booked the firm's whole book again under
+    the firm its old name made (the audit rerun's O-1). A GSTIN that is none of ours is another firm's bill, by its
     exact name only (one whose GSTIN was corrected since the backup): an editor's restore of a backup holding AARAV
     JEWELLERS MUMBAI (27), a firm not in the book, booked Mumbai's sale under AARAV JEWELLERS (08), its CGST + SGST
     re-filed as IGST, with no word (full review of PR 2, R1-I2). With no GSTIN, a name inside a firm's (a tab that
@@ -320,8 +332,12 @@ def _row_firm(name, gstin, by_gstin, by_name):
     reads it: the branch's row, AARAV JEWELLERS MUMBAI with no GSTIN, was booked under AARAV JEWELLERS (re-check
     RC1-2)."""
     key = name.lower()
-    if has_gstin(gstin):
-        firm = by_gstin.get(gstin.strip().lower()) or by_name.get(key)
+    if has_gstin(gstin_key(gstin)):
+        firm, sharing = firm_of_gstin(firms, gstin, name)
+        if sharing:
+            return None, (f"{shared_gstin_words(gstin, sharing)}, and this row names "
+                          f"{'neither' if len(sharing) == 2 else 'none of them'}: correct the firm's name in the file.")
+        firm = firm or by_name.get(key)
         return firm, "" if firm else f"its firm's GSTIN {gstin} ({name}) is none of ours. Add the firm, then import it again."
     if not key:
         return None, ""
@@ -364,7 +380,6 @@ def _import_rows(request, all_businesses):
 
     # Every business, locked by the caller (small table, usually <10 rows)
     biz_by_id = {b.pk: b for b in all_businesses}
-    biz_by_gstin = {b.gst_number.strip().lower(): b for b in all_businesses if has_gstin(b.gst_number)}
     biz_by_name = {(b.name or "").lower(): b for b in all_businesses}
 
     forced_business = None
@@ -763,7 +778,7 @@ def _import_rows(request, all_businesses):
                     # Resolve business from cache
                     business, problem = forced_business, ""
                     if not business:
-                        business, problem = _row_firm(firm_name, firm_gstin, biz_by_gstin, biz_by_name)
+                        business, problem = _row_firm(firm_name, firm_gstin, all_businesses, biz_by_name)
 
                     if not business:
                         errors.append(
