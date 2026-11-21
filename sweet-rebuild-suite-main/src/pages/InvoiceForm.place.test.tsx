@@ -33,7 +33,11 @@ const { create, update, stored, data, legacy } = vi.hoisted(() => {
     update: vi.fn().mockResolvedValue({}),
     legacy,
     stored: { ...legacy } as Record<string, unknown>,
-    data: { firms, customers: [local, walkIn, dealer, homeDealer], local, walkIn, dealer, homeDealer },
+    data: {
+      firms, customers: [local, walkIn, dealer, homeDealer], local, walkIn, dealer, homeDealer,
+      // The customer as the server has them now, read again when the person comes back to the tab (NEW 10).
+      fresh: null as Record<string, unknown> | null,
+    },
   };
 });
 
@@ -50,7 +54,8 @@ vi.mock("@/utils/api", () => ({
     get: vi.fn((url: string) => Promise.resolve({
       data: url.startsWith("invoices/next_invoice_number") ? { next_invoice_number: "21" }
         : url.startsWith("invoices/check_duplicate") ? { exists: false }
-        : url.startsWith("invoices/9/") ? stored : [],
+        : url.startsWith("invoices/9/") ? stored
+        : url.startsWith("customers/") && data.fresh ? data.fresh : [],
     })),
     post: vi.fn(),
   },
@@ -60,6 +65,7 @@ afterEach(() => {
   create.mockClear();
   update.mockClear();
   data.customers = [data.local, data.walkIn, data.dealer, data.homeDealer];
+  data.fresh = null;
   for (const key of Object.keys(stored)) delete stored[key];
   Object.assign(stored, legacy);
   localStorage.clear();
@@ -391,5 +397,69 @@ describe("a buyer of State 99, the Centre's jurisdiction (review of D-29)", () =
     expect(screen.queryByRole("radio", { name: /Sent to the buyer/ })).toBeNull();
     expect(screen.getByText("GST Type")).toBeInTheDocument();
     expect(await confirm(await openReview(/Create Invoice/), create)).toEqual(expect.objectContaining({ placeOfSupply: "" }));
+  });
+});
+
+describe("a buyer whose State the app can't read (the audit rerun's NEW 10)", () => {
+  // A customer on file with a State the app couldn't read got the shop's State, CGST + SGST, and no "Sent to the buyer",
+  // with no word why: goods sent to them couldn't be billed IGST until their State was corrected, and nothing said so.
+  const UNREAD = /"Sent to the buyer" isn't offered: this customer's State, "Odisa", isn't one the app knows, so the bill is taxed in the shop's State\./;
+
+  it("offers Sent to the buyer for an old name it now reads: Orissa is Odisha", async () => {
+    data.customers = [...data.customers, { id: "10", name: "ORISSA WALK-IN", gst_number: "", state_name: "ORISSA" }];
+    await renderNew(sale("10"));
+    expect(counter()).toBeChecked();
+    expect(sent("Odisha (21)")).not.toBeChecked();
+    expect(screen.queryByText(UNREAD)).toBeNull();
+  });
+
+  it("says why there's no Sent to the buyer, and where to correct the State", async () => {
+    data.customers = [...data.customers, { id: "11", name: "ODISA WALK-IN", gst_number: "", state_name: "Odisa" }];
+    await renderNew(sale("11"));
+    expect(screen.queryByRole("radio")).toBeNull();
+    const words = screen.getByText(UNREAD);
+    expect(words).toHaveTextContent("Correct their State in a new tab; this bill reads it again when you come back.");
+    const link = within(words).getByRole("link", { name: "Correct their State" });
+    expect(link).toHaveAttribute("href", "/billing/customer/edit/11");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(await confirm(await openReview(/Create Invoice/), create)).toEqual(expect.objectContaining({ placeOfSupply: "08", isIGST: false }));
+  });
+
+  it("reads the State again when the person comes back from correcting it", async () => {
+    const odisa = { id: "11", name: "ODISA WALK-IN", gst_number: "", state_name: "Odisa" };
+    data.customers = [...data.customers, odisa];
+    await renderNew(sale("11"));
+    expect(screen.getByText(UNREAD)).toBeInTheDocument();
+    data.fresh = { ...odisa, state_name: "Odisha" };
+    const shown = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      fireEvent(document, new Event("visibilitychange"));
+      expect(await screen.findByRole("radio", { name: "Sent to the buyer · Odisha (21)" })).not.toBeChecked();
+      expect(counter()).toBeChecked();
+      expect(screen.queryByText(UNREAD)).toBeNull();
+    } finally {
+      shown.mockRestore();
+    }
+  });
+
+  it("says nothing on an edit, which bills the party as the bill has them", async () => {
+    data.customers = [data.local, { ...data.walkIn, state_name: "Odisa" }, data.dealer, data.homeDealer];
+    await renderEdit();
+    expect(screen.queryByText(/isn't one the app knows/)).toBeNull();
+  });
+
+  it("says nothing for a buyer with no State on file: a walk-in is served at the counter", async () => {
+    data.customers = [...data.customers, { id: "12", name: "WALK-IN", gst_number: "", state_name: "" }];
+    await renderNew(sale("12"));
+    expect(screen.queryByText(/isn't one the app knows/)).toBeNull();
+    expect(screen.getByText("Rajasthan (08)")).toBeInTheDocument();
+  });
+
+  it("says nothing on a purchase, whose supplier's State decides as before", async () => {
+    data.customers = [...data.customers, { id: "11", name: "ODISA SUPPLIER", gst_number: "", state_name: "Odisa" }];
+    await renderNew(sale("11"));
+    expect(screen.getByText(/isn't one the app knows/)).toBeInTheDocument();
+    fireEvent.change(screen.getByDisplayValue("Outward (Sales)"), { target: { value: "INWARD" } });
+    expect(screen.queryByText(/isn't one the app knows/)).toBeNull();
   });
 });

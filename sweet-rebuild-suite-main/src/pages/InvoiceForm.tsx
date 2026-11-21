@@ -505,6 +505,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Past the customers the page loads, the picker asks the server as the shop types (B-08): customer #1,001 found
   // "No results" and couldn't be billed. Each found is kept, so a pick stays in the list through the next search.
   const [foundCustomers, setFoundCustomers] = useState<typeof allCustomers>([]);
+  // A customer read again from the server, over the loaded list's copy: their State corrected in another tab (NEW 10).
+  const [freshCustomer, setFreshCustomer] = useState<(typeof allCustomers)[number] | null>(null);
   // Said while it asks and when it couldn't: "No results found" sent the shop to New (review of G6).
   const [customerSearchState, setCustomerSearchState] = useState<"idle" | "searching" | "failed">("idle");
   const customerSearch = useRef(0);
@@ -548,7 +550,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         pan_number: fallbackEntities.customer.pan_number,
       } as any);
     }
-    return list;
+    return freshCustomer ? list.map((c) => (String(c.id) === String(freshCustomer.id) ? freshCustomer : c)) : list;
   })();
 
   const localProducts = (() => {
@@ -699,6 +701,24 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const keptPlace = parties === loaded.current.parties ? loaded.current.place : "";
   const sentCode = placeable([form.placeOfSupply, keptPlace].find((code) => code && code !== firmCode) || buyerCode);
   const placeChoice = isSale && partiesKnown && !!firmCode && !!sentCode && sentCode !== firmCode;
+  // A buyer's State on file that the app can't read, an old name aside (the audit rerun's NEW 10): the bill is taxed in
+  // the shop's State and "Sent to the buyer" isn't offered, so a new bill says why and where to correct it, and reads
+  // the customer again when the person comes back to the tab. A blank State is a walk-in served here, and says nothing.
+  // An edit bills the party as the bill has them (B-27), which a correction of the customer doesn't change.
+  const unreadState = mode === "create" && isSale && partiesKnown && !!firmCode && !!selectedCustomer && !buyerCode
+    ? (selectedCustomer.state_name || "").trim() : "";
+  const unreadId = unreadState && selectedCustomer ? String(selectedCustomer.id) : "";
+  useEffect(() => {
+    if (!unreadId) return;
+    const onShow = () => {
+      if (document.visibilityState !== "visible") return;
+      api.get(`customers/${unreadId}/`)
+        .then((res) => { if (res.data && String(res.data.id) === unreadId) setFreshCustomer(res.data); })
+        .catch((err) => logger.error("Customer read failed", err));
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
+  }, [unreadId]);
   const gstBadge = (
     <span className={cn("premium-badge text-[10px]", form.isIGST ? "bg-warning/12 text-warning" : "bg-success/12 text-success")}>
       {form.isIGST ? "Inter-state · IGST" : "Local · CGST + SGST"}
@@ -1203,12 +1223,22 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                     </div>
                   </fieldset>
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className={cn("space-y-1.5", unreadState && "sm:col-span-2")}>
                     <span className="block text-[11px] font-semibold text-foreground uppercase tracking-wider">{isSale && form.placeOfSupply ? "Place of supply" : "GST Type"}</span>
                     <div className="flex items-center gap-2.5 h-10 flex-wrap" aria-live="polite">
                       {gstBadge}
                       {isSale && form.placeOfSupply && <span className="text-[13px] text-foreground">{placeLabel(form.placeOfSupply)}</span>}
                     </div>
+                    {unreadState && selectedCustomer && (
+                      <p className="text-[12px] text-muted-foreground">
+                        "Sent to the buyer" isn't offered: this customer's State, "{unreadState}", isn't one the app knows, so
+                        the bill is taxed in the shop's State.{" "}
+                        <Link to={`/billing/customer/edit/${selectedCustomer.id}`} target="_blank" rel="noopener" className="font-semibold text-primary hover:underline">
+                          Correct their State
+                        </Link>{" "}
+                        in a new tab; this bill reads it again when you come back.
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
