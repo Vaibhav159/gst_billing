@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { restoreBackup, backupInvoiceToImportRow, restoreSummary } from "./restoreBackup";
+import { restoreBackup, backupInvoiceToImportRow, restoreSummary, firmsToAdd } from "./restoreBackup";
 import fx from "@/test/fixtures/backup-restore.json";
 
 function fakeApi(existing: Record<string, string[]>, bulk: object = { created: 0, skipped: 0, errors: [] as string[] }) {
@@ -570,6 +570,23 @@ describe("a restore after a firm rename (the audit rerun's O-1)", () => {
     const report = await restoreBackup(before(2, "MAHESH JEWELLERS", "NA"), api);
     expect([firmPosts(), report.invoices.notes]).toEqual([["MAHESH JEWELLERS"], []]);
     expect(posts.find((p) => p.url === "invoices/bulk-import/")!.body.invoices[0].firmName).toBe("MAHESH JEWELLERS");
+  });
+
+  // RR-7: the restore's question names each firm it will add, as its firm step decides.
+  it.each([
+    ["renamed and given a new GSTIN, which no key can catch", [{ id: 6, name: "KIRAN GOLD HOUSE PVT LTD", gst_number: "08AAGPL3375F1ZO" }],
+     "KIRAN GOLD HOUSE", KIRAN, [{ name: "KIRAN GOLD HOUSE", gstin: KIRAN, bills: 2 }]],
+    ["renamed, its GSTIN kept", [{ id: 6, name: "KIRAN GOLD HOUSE PVT LTD", gst_number: KIRAN }], "KIRAN GOLD HOUSE", KIRAN, []],
+    ["on file by its name", [{ id: 6, name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }], "kiran gold house", "", []],
+    ["its GSTIN another firm's, its name on file", [{ id: 6, name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" },
+                                                    { id: 7, name: "MEERA ORNAMENTS", gst_number: KIRAN }], "KIRAN GOLD HOUSE", KIRAN, []],
+    ["a placeholder's", [{ id: 1, name: "SHREE GOLD", gst_number: "NA" }], "MAHESH JEWELLERS", "NA", [{ name: "MAHESH JEWELLERS", gstin: "", bills: 2 }]],
+  ])("the question's firms to add are those the restore adds: %s", async (_case, firms, name, gstin, adding) => {
+    const backup = before(6, name, gstin);
+    expect(firmsToAdd(backup, firms)).toEqual(adding);
+    const { api, firmPosts } = server(firms);
+    await restoreBackup(backup, api);
+    expect(firmPosts()).toEqual(adding.map((f) => f.name));
   });
 
   it("restores a backup's two firms of one GSTIN as two, onto a book with neither", async () => {

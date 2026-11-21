@@ -14,7 +14,7 @@
 import { mapDjangoInvoice } from "@/hooks/useDataStore";
 import type { AxiosInstance } from "axios";
 import { formatApiError } from "./apiError";
-import { clashWords, firmOfGstin, neitherOf, sameFirmName, sharedGstinWords } from "./gstin";
+import { clashWords, firmOfGstin, gstinKey, hasGstin, neitherOf, sameFirmName, sharedGstinWords } from "./gstin";
 import { percentToRate } from "./gstRate";
 import { hsnProblem } from "./taxRules";
 import { hsnWarning } from "./taxWarnings";
@@ -37,6 +37,9 @@ export interface RestoreReport {
 }
 
 const lower = (v: unknown) => String(v ?? "").trim().toLowerCase();
+
+/** A backup's firm the restore will add (firmsToAdd). */
+export interface FirmToAdd { name: string; gstin: string; bills: number }
 
 /** The rows on file at `path`, each name (lower-cased) to its id; each row to `each` too. */
 async function existingNames(api: AxiosInstance, path: string,
@@ -98,6 +101,27 @@ export function backupInvoiceToImportRow(raw: any, bizById: Map<string, any>, cu
       unit: it.unit || "",
     })),
   };
+}
+
+/**
+ * The backup's firms a restore will add, each with its GSTIN and its bills, as its firm step decides: no firm on file
+ * of its GSTIN, none it clashes with or shares it with, and none of its name. For the question before it (the scoped
+ * re-check's RR-7): a firm renamed and given a new GSTIN (a proprietorship become a Pvt Ltd) matches by neither key,
+ * and the restore adds the old firm and books its whole book again under it.
+ */
+export function firmsToAdd(data: { businesses?: Array<{ id?: unknown; name?: string | null; gst_number?: string | null }>;
+                                   invoices?: Array<{ business?: unknown; businessId?: unknown }> },
+                           firmsOnFile: { name?: string | null; gst_number?: string | null }[]): FirmToAdd[] {
+  const names = new Set(firmsOnFile.map((f) => lower(f.name)));
+  const adding: FirmToAdd[] = [];
+  for (const b of data.businesses || []) {
+    const { firm, sharing, clash } = firmOfGstin(firmsOnFile, b?.gst_number, b?.name);
+    if (firm || sharing.length || clash || !b?.name || names.has(lower(b.name))) continue;
+    names.add(lower(b.name));
+    const bills = (data.invoices || []).filter((inv) => String(inv?.business ?? inv?.businessId) === String(b.id)).length;
+    adding.push({ name: String(b.name), gstin: hasGstin(gstinKey(b.gst_number)) ? gstinKey(b.gst_number) : "", bills });
+  }
+  return adding;
 }
 
 export async function restoreBackup(
