@@ -11,6 +11,9 @@ vi.mock("@/hooks/useDataStore", () => ({
   mapDjangoInvoice: (inv: unknown) => inv,
 }));
 
+// One who makes and imports bills: D-14 shows those tiles to an editor and an admin alone.
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: true, canImport: true }) }));
+
 describe("the Easy home's quick actions (A-07)", () => {
   it("the Easy home has a 'Read Bill Photos' tile beside 'Import Excel' (A-07)", () => {
     render(<MemoryRouter><EasyDashboard selectedFY="2026-27" /></MemoryRouter>);

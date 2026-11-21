@@ -74,7 +74,7 @@ function getMiniTrend(
 }
 
 export default function Dashboard() {
-  const { isAdmin, canCreate } = usePermission();
+  const { isAdmin, canCreate, canEdit } = usePermission();
   const { selectedFY } = useOutletContext<OutletCtx>();
   const [chartMode, setChartMode] = useState<"amount" | "count">("amount");
   const [selectedBusiness, setSelectedBusiness] = useState("all");
@@ -823,9 +823,12 @@ export default function Dashboard() {
                     <Link to={`/billing/invoice/${inv.id}`} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-secondary/40 transition-colors text-muted-foreground hover:text-foreground">
                       <Eye className="w-3.5 h-3.5" />
                     </Link>
-                    <Link to={`/billing/invoice/edit/${inv.id}`} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-secondary/40 transition-colors text-muted-foreground hover:text-foreground">
-                      <Pencil className="w-3.5 h-3.5" />
-                    </Link>
+                    {/* A viewer edits no bill (D-14). */}
+                    {canEdit && (
+                      <Link to={`/billing/invoice/edit/${inv.id}`} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-secondary/40 transition-colors text-muted-foreground hover:text-foreground">
+                        <Pencil className="w-3.5 h-3.5" />
+                      </Link>
+                    )}
                     <Link to={`/billing/invoice/${inv.id}/print`} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-secondary/40 transition-colors text-muted-foreground hover:text-foreground">
                       <Printer className="w-3.5 h-3.5" />
                     </Link>

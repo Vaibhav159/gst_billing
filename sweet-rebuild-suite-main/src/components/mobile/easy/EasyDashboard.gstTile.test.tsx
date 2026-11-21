@@ -40,6 +40,9 @@ vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
   },
 }));
 
+// One who makes and imports bills: D-14 shows those tiles to an editor and an admin alone.
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: true, canImport: true }) }));
+
 beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
 afterEach(() => {
   vi.useRealTimers();
