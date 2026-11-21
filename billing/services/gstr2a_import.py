@@ -621,7 +621,8 @@ def import_file(
         # The firm locked before any duplicate check, as every purchase door
         # locks it: a bill booked here while Add Inward Bill or AI import saved
         # it was booked twice, its credit twice (full review of PR 2, R1-I4).
-        lock_firms([business_id])
+        # The firm itself to find_duplicate, which reads its GSTIN's firms (WK-2): its id cost a query a row.
+        firm = next(iter(lock_firms([business_id])), business_id)
         repaired = []
         for rows in _bills(preview.parsed_rows):
             row = rows[0]
@@ -717,7 +718,7 @@ def import_file(
                 result.created_suppliers += 1
             # The one inward rule (M28): the same bill entered on the inward
             # form as "SJ-101" is this file's "SJ/101".
-            existing = find_duplicate(business_id, row.invoice_number, cust, row.invoice_date)
+            existing = find_duplicate(firm, row.invoice_number, cust, row.invoice_date)
             if existing:
                 left_out = _left_out(existing, rows, value)
                 if left_out:

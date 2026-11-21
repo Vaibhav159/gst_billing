@@ -198,7 +198,7 @@ def bill_on_file(business_id, kind, read, buyer_id=None):
         bill = (Invoice.objects.filter(business_id=business_id, type_of_invoice=INVOICE_TYPE_OUTWARD,
                                        invoice_number__iexact=number,
                                        invoice_date__range=(start, date(start.year + 1, 3, 31)))
-                .only("id", "invoice_number", "invoice_date").first())
+                .only("id", "invoice_number", "invoice_date", "business_id").first())
         seller = bill and buyer_id and Business.objects.filter(id=business_id).first()
         if seller:
             party = firm_party(seller)
@@ -215,7 +215,9 @@ def bill_on_file(business_id, kind, read, buyer_id=None):
         bill = supplier and find_duplicate(business_id, number, supplier, day)
     if not bill:
         return None
-    return {"id": bill.id, "message": f"Bill {bill.invoice_number} of {bill.invoice_date:%d-%m-%Y} is already on file."}
+    # A purchase on file under another firm of its GSTIN names it (WK-2).
+    under = f", under {bill.business.name}" if str(bill.business_id) != str(business_id) else ""
+    return {"id": bill.id, "message": f"Bill {bill.invoice_number} of {bill.invoice_date:%d-%m-%Y} is already on file{under}."}
 
 
 def log_import(request, invoice, items):
@@ -645,6 +647,8 @@ def create_from_ai(request):
             # Primary already exists — still ensure the inter-firm
             # inward mirror is present (completes half-done pairs).
             inward_invoice_id, inward_duplicate = ensure_inward_mirror(existing)
+            # A purchase on file under another firm of its GSTIN names it (WK-2).
+            under = f" for {existing.business.name}" if existing.business_id != business.id else ""
             return Response(
                 {
                     "success": True,
@@ -658,7 +662,7 @@ def create_from_ai(request):
                     "inward_duplicate": inward_duplicate,
                     "message": (
                         f"Invoice {inv_number} from {customer.name} on "
-                        f"{inv_date} already exists — skipped duplicate."
+                        f"{inv_date} already exists{under} — skipped duplicate."
                     ),
                 }
             )
