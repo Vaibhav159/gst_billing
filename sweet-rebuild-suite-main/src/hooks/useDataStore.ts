@@ -598,7 +598,8 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
             ...(it.storedLineId ? { stored_line_id: it.storedLineId } : {}),
           };
         }),
-      });
+        // The create's time limit (review R1-4, W-7): an edit never answered showed "Saving…" for good.
+      }, { timeout: SAVE_TIME_LIMIT_MS });
       setItems((prev) => prev.map((it) => (String(it.id) === String(id) ? mapDjangoInvoice(res.data) : it)));
       return;
     }

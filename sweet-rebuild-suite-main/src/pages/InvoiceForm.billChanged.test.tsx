@@ -96,3 +96,76 @@ describe("InvoiceForm, a bill changed since it was opened (W-5)", () => {
     expect(update.mock.calls[1][2]).toBe("2026-11-21T15:42:10.500000+05:30");
   });
 });
+
+describe("InvoiceForm, an edit's save never answered (review R1-4, W-7)", () => {
+  // The edit had no time limit and no words for it: "Saving…" stayed for good, with Go back and Escape off, and a
+  // refresh lost the change, as an edit keeps no copy on the device.
+  const NO_ANSWER = "No answer from the server yet. The change may already be saved.";
+  const unheard = { code: "ECONNABORTED", message: "timeout of 45000ms exceeded" };
+
+  for (const [what, err] of [["no answer in the time limit", unheard], ["the server's own failure (502)", { response: { status: 502, data: "" } }]] as const) {
+    it(`says the change may be saved after ${what}, with Reload, and keeps what was typed`, async () => {
+      update.mockRejectedValueOnce(err);
+      await openAndRetype("6600");
+      await save();
+      const sheet = screen.getByRole("dialog", { name: "Review invoice before saving" });
+      const said = await within(sheet).findByRole("alert", { name: "No answer from the server" });
+      expect(said).toHaveTextContent(NO_ANSWER);
+      expect(within(said).getByRole("button", { name: "Reload" })).toBeInTheDocument();
+      // Not "Update Failed": the change may be on file.
+      expect(within(sheet).getByRole("button", { name: /Confirm & Save/ })).toBeEnabled();
+      // Escape works again, and the words stay on the form, the typing with them.
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Review invoice before saving" })).toBeNull());
+      expect(screen.getByRole("alert", { name: "No answer from the server" })).toHaveTextContent(NO_ANSWER);
+      expect(rateBox()).toHaveValue("6600");
+    });
+  }
+
+  it("lets Go back close the review, and a resend goes with the version opened, so a saved change gets W-5's 409", async () => {
+    update.mockRejectedValueOnce(unheard);
+    await openAndRetype("6600");
+    await save();
+    const sheet = screen.getByRole("dialog", { name: "Review invoice before saving" });
+    await within(sheet).findByRole("alert", { name: "No answer from the server" });
+    fireEvent.click(within(sheet).getAllByRole("button", { name: "Go back" })[0]);
+    expect(screen.queryByRole("dialog", { name: "Review invoice before saving" })).toBeNull();
+
+    // The first had gone in: the server refuses the resend in its words, which name the change.
+    update.mockRejectedValueOnce(refused);
+    await save();
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(update.mock.calls[1][2]).toBe("2026-11-21T15:40:00.000001+05:30");
+    const note = await within(screen.getByRole("dialog", { name: "Review invoice before saving" }))
+      .findByRole("alert", { name: "Bill changed since you opened it" });
+    expect(note).toHaveTextContent(WORDS);
+    expect(screen.queryByText(NO_ANSWER)).toBeNull();
+  });
+
+  it("drops the words once a resend is answered", async () => {
+    update.mockRejectedValueOnce(unheard);
+    await openAndRetype("6600");
+    await save();
+    await within(screen.getByRole("dialog", { name: "Review invoice before saving" })).findByRole("alert", { name: "No answer from the server" });
+    // Refused in words of its own, nothing saved: the first send's missing answer is no longer the news.
+    update.mockRejectedValueOnce({ response: { status: 400, data: { error: "This month is marked filed." } } });
+    fireEvent.click(screen.getByRole("button", { name: /Confirm & Save/ }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Confirm & Save/ })).toBeEnabled());
+    expect(screen.queryByText(NO_ANSWER)).toBeNull();
+    expect(rateBox()).toHaveValue("6600");
+  });
+
+  it("brings the bill as saved with Reload", async () => {
+    update.mockRejectedValueOnce(unheard);
+    await openAndRetype("6600");
+    await save();
+    const said = await within(screen.getByRole("dialog", { name: "Review invoice before saving" }))
+      .findByRole("alert", { name: "No answer from the server" });
+    onFile.bill = { ...onFile.bill, updated_at: "2026-11-21T15:41:00.000000+05:30", line_items: [{ ...onFile.line, rate: "6600.000" }] };
+    fireEvent.click(within(said).getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(screen.queryByRole("alert", { name: "No answer from the server" })).toBeNull());
+    await waitFor(() => expect(rateBox()).toHaveValue("6600"));
+    expect(screen.queryByRole("dialog", { name: "Review invoice before saving" })).toBeNull();
+  });
+});

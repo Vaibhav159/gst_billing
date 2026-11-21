@@ -83,6 +83,10 @@ const DRAFT_OFFER_WORDS = {
 // One grid: # 20 px, Qty, Unit 76 px, Rate, Amount, then GST% 56 px and the bin 28 px, which Tax spans; the product
 // takes Qty to Amount. At 1024 px Qty gets about 100 px, Rate 120, Amount 140 (Rs 18,51,85,050.00) and Tax 92. The
 // grid spaces the cells, so they lose their padding, and the heads sit at their boxes' left.
+// An edit's save with no answer in its time limit, or the server's own failure (review R1-4, W-7): the change may
+// have gone in. Said in W-5's note, with its Reload, until the next save's answer.
+const EDIT_UNHEARD = { words: "No answer from the server yet. The change may already be saved.", label: "No answer from the server" };
+
 const LINE_GRID = "grid grid-cols-[20px_minmax(0,1fr)_76px_minmax(0,1.2fr)_minmax(0,1.4fr)_56px_28px] gap-x-2 items-center px-5";
 const LINE_PLACE: Record<string, string> = {
   "#": "col-start-1 row-start-1",
@@ -231,9 +235,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // The saved bill's own copy of its party (B-27), with the customer it was made out to.
   const [billParty, setBillParty] = useState<{ customerId: string; party: BilledParty } | null>(null);
   // The version of the bill this form opened, its updated_at, sent with the save (W-5): another tab's or device's save
-  // since is refused, where the second save took the bill whole. The server's words then stay here until Reload.
+  // since is refused, where the second save took the bill whole. The server's words then stay here until Reload, as do
+  // the words for a save never answered, which may have gone in (review R1-4).
   const openedVersion = useRef("");
-  const [changedSince, setChangedSince] = useState<string | null>(null);
+  const [changedSince, setChangedSince] = useState<{ words: string; label: string } | null>(null);
   const [loadTurn, setLoadTurn] = useState(0);
 
   // Fetch invoice by ID directly from API when editing
@@ -1011,6 +1016,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         setIsSaving(false); // let user retry the submit after a failure
       }
     } else if (id) {
+      setChangedSince((note) => (note === EDIT_UNHEARD ? null : note));
       try {
         await updateInvoice(id, {
           invoiceNumber,
@@ -1036,8 +1042,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         leave(backTo(true));
       } catch (err: any) {
         // Saved since this form opened it (W-5): the server's words stay on the form and the review, with Reload.
-        if (err?.response?.status === 409 && err.response.data?.error === "bill_changed") setChangedSince(formatApiError(err));
-        else toast({ title: `Update Failed ${errorTag(err)}`, description: formatApiError(err, "Update failed."), variant: "destructive", duration: 12000 });
+        if (err?.response?.status === 409 && err.response.data?.error === "bill_changed") {
+          setChangedSince({ words: formatApiError(err), label: "Bill changed since you opened it" });
+        } else if (maybeBooked(err)) {
+          // The typing stays; a resend after a change that went in gets the 409 above, which says so.
+          setChangedSince(EDIT_UNHEARD);
+        } else toast({ title: `Update Failed ${errorTag(err)}`, description: formatApiError(err, "Update failed."), variant: "destructive", duration: 12000 });
         setDirty(true);
         setIsSaving(false);
       }
@@ -1045,9 +1055,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   };
 
   const changedNote = changedSince && (
-    <div role="alert" aria-label="Bill changed since you opened it" className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2.5 text-[12px] text-warning">
+    <div role="alert" aria-label={changedSince.label} className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2.5 text-[12px] text-warning">
       <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-      <span className="flex-1">{changedSince}</span>
+      <span className="flex-1">{changedSince.words}</span>
       <button type="button" onClick={reloadBill} className="premium-btn-outline shrink-0 h-9 px-3 text-[12px]">Reload</button>
     </div>
   );
