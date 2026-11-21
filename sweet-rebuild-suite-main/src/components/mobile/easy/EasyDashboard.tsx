@@ -6,6 +6,7 @@ import { useDashboardStats, mapDjangoInvoice } from "@/hooks/useDataStore";
 import { cn } from "@/utils/utils";
 import { fyMonthBounds } from "@/utils/localDate";
 import { useMemo } from "react";
+import { usePermission } from "@/hooks/usePermission";
 
 interface Props {
   selectedFY: string;
@@ -16,6 +17,8 @@ const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "Ju
 const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export default function EasyDashboard({ selectedFY }: Props) {
+  // A viewer makes and imports nothing: none of those for one, the rest as before (D-14, A-41).
+  const { canCreate, canImport } = usePermission();
   const { data: statsData, isLoading } = useDashboardStats({ fyFilter: selectedFY });
   const totals = statsData?.totals || { outward: 0, inward: 0, count: 0, tax: 0, outward_count: 0 };
   // The month whose return is being filed (B-33, C-40): last month until the 20th, when its GSTR-3B is due, then this
@@ -54,7 +57,7 @@ export default function EasyDashboard({ selectedFY }: Props) {
       </div>
 
       {/* Hero: Create Invoice */}
-      <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }}>
+      {canCreate && <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }}>
         <Link
           to="/billing/invoice/add"
           className="block w-full rounded-2xl bg-gradient-to-br from-primary to-primary/80 p-6 glow-primary transition-all active:scale-[0.98]"
@@ -69,7 +72,7 @@ export default function EasyDashboard({ selectedFY }: Props) {
             </div>
           </div>
         </Link>
-      </motion.div>
+      </motion.div>}
 
       {/* GST tile — Easy Mode users still need a one-tap path to the filing
           numbers (sales, purchases, net tax). Putting it just under the
@@ -121,22 +124,30 @@ export default function EasyDashboard({ selectedFY }: Props) {
 
       {/* Quick Actions. Reading bill photos first, beside Import Excel: the Easy home had no way into AI import (A-07). */}
       <div className="grid grid-cols-2 gap-3">
-        <Link to="/billing/invoice/ai-import" className="flex items-center gap-3 p-3.5 rounded-xl border border-primary/45 bg-secondary/10 hover:bg-primary/8 transition-all">
-          <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/15 flex items-center justify-center"><Camera className="w-4 h-4 text-primary" /></div>
-          <div><p className="text-[12px] font-semibold text-foreground">Read Bill Photos</p></div>
-        </Link>
-        <Link to="/billing/invoice/import" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
-          <div className="w-9 h-9 rounded-xl bg-chart-2/10 border border-chart-2/15 flex items-center justify-center"><Upload className="w-4 h-4 text-chart-2" /></div>
-          <div><p className="text-[12px] font-semibold text-foreground">Import Excel</p></div>
-        </Link>
-        <Link to="/billing/customer/new" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
-          <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/15 flex items-center justify-center"><Users className="w-4 h-4 text-primary" /></div>
-          <div><p className="text-[12px] font-semibold text-foreground">Add Customer</p></div>
-        </Link>
-        <Link to="/billing/product/new" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
-          <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/15 flex items-center justify-center"><Package className="w-4 h-4 text-primary" /></div>
-          <div><p className="text-[12px] font-semibold text-foreground">Add Product</p></div>
-        </Link>
+        {canImport && (
+          <>
+            <Link to="/billing/invoice/ai-import" className="flex items-center gap-3 p-3.5 rounded-xl border border-primary/45 bg-secondary/10 hover:bg-primary/8 transition-all">
+              <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/15 flex items-center justify-center"><Camera className="w-4 h-4 text-primary" /></div>
+              <div><p className="text-[12px] font-semibold text-foreground">Read Bill Photos</p></div>
+            </Link>
+            <Link to="/billing/invoice/import" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
+              <div className="w-9 h-9 rounded-xl bg-chart-2/10 border border-chart-2/15 flex items-center justify-center"><Upload className="w-4 h-4 text-chart-2" /></div>
+              <div><p className="text-[12px] font-semibold text-foreground">Import Excel</p></div>
+            </Link>
+          </>
+        )}
+        {canCreate && (
+          <>
+            <Link to="/billing/customer/new" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
+              <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/15 flex items-center justify-center"><Users className="w-4 h-4 text-primary" /></div>
+              <div><p className="text-[12px] font-semibold text-foreground">Add Customer</p></div>
+            </Link>
+            <Link to="/billing/product/new" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
+              <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/15 flex items-center justify-center"><Package className="w-4 h-4 text-primary" /></div>
+              <div><p className="text-[12px] font-semibold text-foreground">Add Product</p></div>
+            </Link>
+          </>
+        )}
         <Link to="/billing/reports" className="flex items-center gap-3 p-3.5 rounded-xl border border-border/40 bg-secondary/10 hover:bg-primary/8 transition-all">
           <div className="w-9 h-9 rounded-xl bg-chart-3/10 border border-chart-3/15 flex items-center justify-center"><BarChart3 className="w-4 h-4 text-chart-3" /></div>
           <div><p className="text-[12px] font-semibold text-foreground">Reports</p></div>

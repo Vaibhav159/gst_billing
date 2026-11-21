@@ -2,6 +2,7 @@ import { useNavigate } from "react-router-dom";
 import { Settings, LogOut, Wrench, User, ReceiptText, Building2, Database, History, Users } from "lucide-react";
 import { useMobileMode } from "@/contexts/MobileModeContext";
 import { useAuth } from "@/contexts/AuthContext";
+import { usePermission } from "@/hooks/usePermission";
 import BottomSheet, { SheetLink } from "../BottomSheet";
 
 const items = [
@@ -27,12 +28,15 @@ export default function EasyMoreDrawer({ open, onOpenChange }: Props) {
   const navigate = useNavigate();
   const { setMobileMode } = useMobileMode();
   const { logout: authLogout } = useAuth();
+  // The users routes are an admin's (AdminOnlyPermission): offered as the top bar offers them (D-14).
+  const { canManageUsers } = usePermission();
+  const shown = items.filter((item) => canManageUsers || item.href !== "/billing/users");
   const close = () => onOpenChange(false);
 
   return (
     <BottomSheet open={open} onOpenChange={onOpenChange} title="More">
       <div className="p-3 space-y-1">
-        {items.map((item) => (
+        {shown.map((item) => (
           <SheetLink key={item.href} to={item.href} match={item.match} icon={item.icon} label={item.label} onNavigate={close} />
         ))}
 
