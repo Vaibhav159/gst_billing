@@ -3,7 +3,7 @@
  * E-way Bill form, whose Save the server refuses (a POST). The API takes a viewer's GETs alone; an editor edits, makes
  * bills and saves an e-way bill. View Bill, Print, WhatsApp and Copy link read, and stay.
  */
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -31,10 +31,13 @@ vi.mock("@/hooks/useDataStore", () => ({
 }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("@/utils/api", () => ({ default: { get: vi.fn(async () => ({ data: { eway_bill_number: "123456789012",
+  transporter_name: "RAJ ROADWAYS", transport_mode: "Road", vehicle_type: "Regular", vehicle_number: "RJ14AB1234" } })),
+  post: vi.fn() } }));
 
 import InvoiceDetail from "./InvoiceDetail";
 
-afterEach(() => { who.role = "viewer"; phone.on = false; });
+afterEach(() => { who.role = "viewer"; phone.on = false; delete (invoice as { eway_bill_number?: string }).eway_bill_number; });
 
 function open(role: string, onPhone = false) {
   who.role = role;
@@ -72,6 +75,22 @@ describe("a bill's page for a viewer (D-14, B-34)", () => {
     expect(screen.getByRole("link", { name: /Print/ })).toBeInTheDocument();
     expect(screen.getByTitle("WhatsApp")).toBeInTheDocument();
   });
+});
+
+// The e-way form is the one place a bill's saved e-way bill shows. Hidden from a viewer outright, its number and vehicle
+// went with it; a viewer opens it read-only once one is saved, with nothing to save.
+describe("a bill's saved e-way bill for a viewer (D-14)", () => {
+  for (const onPhone of [false, true]) {
+    it(`opens read-only on ${onPhone ? "a phone" : "a desktop"}: the details shown, every box locked, no Save`, async () => {
+      Object.assign(invoice, { eway_bill_number: "123456789012" });
+      open("viewer", onPhone);
+      fireEvent.click(onPhone ? screen.getByTitle("E-way Bill") : screen.getByRole("button", { name: /E-way Bill/ }));
+      expect(await screen.findByDisplayValue("123456789012")).toBeDisabled();
+      expect(screen.getByDisplayValue("RAJ ROADWAYS")).toBeDisabled();
+      expect(screen.queryByRole("button", { name: /Save E-way Bill/ })).toBeNull();
+      expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+    });
+  }
 });
 
 describe("a bill's page for an editor (D-14)", () => {

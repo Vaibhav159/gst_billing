@@ -42,9 +42,11 @@ export default function InvoiceDetail() {
   const [showEway, setShowEway] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  // A viewer edits nothing, makes no bill and saves no e-way bill (a POST): none of those for one (D-14, B-34).
+  // A viewer edits nothing, makes no bill and saves no e-way bill (a POST): none of those for one (D-14, B-34). A saved
+  // e-way bill shows only in its form, so a viewer opens that read-only once there is one.
   const { canDelete, canCreate, canEdit } = usePermission();
   const { item: inv, isLoading, candidates, refetch: refetchInvoice } = useInvoice(slug, bizSlug, fy);
+  const ewayOpens = canEdit || !!inv?.eway_bill_number;
   // Six of the buyer's bills, for the five others listed below: one may be this bill (B-24). It read 50.
   const { items: invoices, remove: removeInvoice } = useInvoices(inv ? { customerId: inv.customerId } : undefined, !!inv, 6);
   const { item: biz } = useBusiness(inv?.businessId);
@@ -354,7 +356,7 @@ export default function InvoiceDetail() {
             </button>
             {canEdit && <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline text-[13px] border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>}
             {canCreate && <button onClick={duplicate} className="premium-btn-ghost text-[13px]"><Copy className="w-4 h-4" /> Duplicate</button>}
-            {canEdit && <button onClick={() => setShowEway(!showEway)} className="premium-btn-ghost text-[13px]"><Truck className="w-4 h-4" /> E-way Bill</button>}
+            {ewayOpens && <button onClick={() => setShowEway(!showEway)} className="premium-btn-ghost text-[13px]"><Truck className="w-4 h-4" /> E-way Bill</button>}
             <Link to={printUrl} className="premium-btn-primary text-[13px] bg-success"><Printer className="w-4 h-4" /> View Bill</Link>
             {canCreate && <Link to="/billing/invoice/add" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> New</Link>}
             {moreMenu("premium-btn-ghost text-[13px] px-3")}
@@ -419,7 +421,7 @@ export default function InvoiceDetail() {
 
       {/* E-way Bill Form */}
       {showEway && dbId && (
-        <EwayBillForm invoiceId={dbId} onClose={() => setShowEway(false)} onSaved={refetchInvoice} />
+        <EwayBillForm invoiceId={dbId} onClose={() => setShowEway(false)} onSaved={refetchInvoice} readOnly={!canEdit} />
       )}
 
       <div className={cn("grid gap-6", isMobile ? "grid-cols-1" : "grid-cols-1 lg:grid-cols-3")}>
@@ -682,7 +684,7 @@ export default function InvoiceDetail() {
           <div className="flex items-center gap-1 min-[360px]:gap-1.5">
             {canEdit && <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>}
             <Link to={printUrl} className="premium-btn-primary flex-1 !px-3 text-[12px] h-10 bg-success"><Printer className="w-3.5 h-3.5" /> Print</Link>
-            {canEdit && <button onClick={() => setShowEway(true)} className="premium-btn-outline h-10 !px-3 text-[12px] border-chart-2/30 text-chart-2" title="E-way Bill"><Truck className="w-3.5 h-3.5" /></button>}
+            {ewayOpens && <button onClick={() => setShowEway(true)} className="premium-btn-outline h-10 !px-3 text-[12px] border-chart-2/30 text-chart-2" title="E-way Bill"><Truck className="w-3.5 h-3.5" /></button>}
             <button onClick={() => navigate(`${printUrl}?share=1`)} className="premium-btn-outline h-10 !px-3 text-[12px] border-success/30 text-success" title="WhatsApp"><MessageCircle className="w-3.5 h-3.5" /></button>
             {moreMenu("premium-btn-outline h-10 !px-3 text-[12px] border-border text-muted-foreground")}
           </div>
