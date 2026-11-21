@@ -4,7 +4,7 @@ import {
   Upload, Download, FileText, ArrowLeft, CheckCircle2, AlertTriangle,
   FileSpreadsheet, Info, Package, Users, Receipt, Plus,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useBusinesses, useProducts } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { motion, AnimatePresence } from "framer-motion";
@@ -100,7 +100,10 @@ export default function ImportPage({ type }: ImportPageProps) {
   const navigate = useNavigate();
   const { items: businesses } = useBusinesses();
   // Products fetched only when generating the import template (invoice flow)
-  const { items: productsForTemplate } = useProducts(undefined, undefined, type === "invoice");
+  const { items: productsForTemplate, isLoading: productsLoading } = useProducts(undefined, undefined, type === "invoice");
+  // A file dropped while the product list loads, read once it is in: read before, it took nothing from the list, and a
+  // blank HSN the server books as its product's was "none" in the review, its rate and unit none too (HSN review, HSN-4).
+  const [waiting, setWaiting] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [bizFilter, setBizFilter] = useState("all");
@@ -129,9 +132,10 @@ export default function ImportPage({ type }: ImportPageProps) {
     }
     setFile(f);
     setOutcome(null);
+    setWaiting(f && type === "invoice" && productsLoading ? f : null);
 
     // Invoices, from a sheet or a CSV, are parsed for the review
-    if (f && type === "invoice") {
+    if (f && type === "invoice" && !productsLoading) {
       const reader = new FileReader();
       reader.onload = (e) => {
         try {
@@ -204,6 +208,12 @@ export default function ImportPage({ type }: ImportPageProps) {
       reader.readAsArrayBuffer(f);
     }
   };
+  useEffect(() => {
+    if (!waiting || productsLoading) return;
+    setWaiting(null);
+    if (file === waiting) handleFile(waiting);  // not when it was removed meanwhile
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, productsLoading]);
 
   // Customers and products: invoices, a sheet's or a CSV's, are imported from the review page.
   const handleImport = async () => {
@@ -451,7 +461,7 @@ export default function ImportPage({ type }: ImportPageProps) {
                   <motion.div key="file" initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="space-y-1.5">
                     <FileText className="w-10 h-10 text-success/70 mx-auto" />
                     <p className="text-[14px] font-semibold text-foreground">{file.name}</p>
-                    <p className="text-[12px] text-muted-foreground">{(file.size / 1024).toFixed(1)} KB · Click to swap</p>
+                    <p className="text-[12px] text-muted-foreground">{(file.size / 1024).toFixed(1)} KB · {waiting ? "Reading your product list first…" : "Click to swap"}</p>
                   </motion.div>
                 ) : (
                   <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-1.5">

@@ -16,7 +16,7 @@ const { fetchAllInvoices, store, toast, useCustomers } = vi.hoisted(() => ({
     businesses: { items: [{ id: "1", name: "AARAV JEWELLERS", gst_number: "08AARAV1234A1ZM" },
                           { id: "2", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }] },
     customers: { items: [], refetch: () => {} },
-    products: { items: [] as { name: string; hsn: string; gstRate: number; defaultUnit: string }[] },
+    products: { items: [] as { name: string; hsn: string; gstRate: number; defaultUnit: string }[], isLoading: false },
   },
 }));
 vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
@@ -36,16 +36,19 @@ function Review() {
     <p>review: {parsedInvoices.map((i) => `${i.invoiceNumber} ${i.invoice_date} ${i.firmName} ${i.firmGSTIN}`).join("; ")}</p>
     <p>heads: {parsedInvoices.map((i) => `CGST ${i.totalCGST} SGST ${i.totalSGST} IGST ${i.totalIGST}`).join("; ")}</p>
     <p>units: {parsedInvoices.flatMap((i) => i.items.map((line) => line.unit)).join(", ")}</p>
+    <p>hsn: {parsedInvoices.flatMap((i) => i.items.map((line) => `${line.hsn} at ${line.gstRate}%`)).join(", ")}</p>
   </>;
 }
 
+const tree = () => <MemoryRouter initialEntries={["/billing/invoice/import"]}>
+  <Routes>
+    <Route path="/billing/invoice/import" element={<ImportPage type="invoice" />} />
+    <Route path="/billing/import/review" element={<Review />} />
+  </Routes>
+</MemoryRouter>;
+
 function page() {
-  render(<MemoryRouter initialEntries={["/billing/invoice/import"]}>
-    <Routes>
-      <Route path="/billing/invoice/import" element={<ImportPage type="invoice" />} />
-      <Route path="/billing/import/review" element={<Review />} />
-    </Routes>
-  </MemoryRouter>);
+  return render(tree());
 }
 
 const upload = (csv: string, name = "bills.csv") => fireEvent.change(document.getElementById("file-input")!,
@@ -192,6 +195,25 @@ describe("the page's rules no test held (review of P2-G3b, M-6)", () => {
       expect(await screen.findByText("units: ct")).toBeInTheDocument();
     } finally {
       store.products.items = [];
+    }
+  });
+
+  it("reads a file dropped before the product list is in once it is, as the server books it (HSN review, HSN-4)", async () => {
+    // Read at once with no list, a blank HSN the server books as its product's was "none" in the review ("Check HSN"),
+    // and the line had no rate ("No GST rate") and no unit.
+    store.products = { items: [], isLoading: true };
+    try {
+      const view = page();
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "1" } });
+      upload(csv);
+      expect(await screen.findByText(/Reading your product list first/)).toBeInTheDocument();
+      expect(screen.queryByText(/^review:/)).toBeNull();
+      store.products = { items: [{ name: "Gold Ornaments", hsn: "711319", gstRate: 3, defaultUnit: "ct" }], isLoading: false };
+      view.rerender(tree());
+      expect(await screen.findByText("hsn: 711319 at 3%")).toBeInTheDocument();
+      expect(screen.getByText("units: ct")).toBeInTheDocument();
+    } finally {
+      store.products = { items: [], isLoading: false };
     }
   });
 
