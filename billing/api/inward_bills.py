@@ -26,7 +26,16 @@ from billing.gstin import validate as gstin_valid
 from billing.models import AuditLog, Business, Customer, Invoice, InwardCapture, LineItem
 from billing.period_lock import assert_period_unlocked
 from billing.services.ai_import import _printed_total, bill_on_file, firm_key, match_products, our_firm, spaceless
-from billing.tax_rules import GST_SLABS, gstin_problem, has_gstin, is_interstate, itc_refusal, normalize_rate
+from billing.tax_rules import (
+    GST_SLABS,
+    gstin_problem,
+    has_gstin,
+    is_interstate,
+    itc_refusal,
+    no_quantity,
+    no_quantity_words,
+    normalize_rate,
+)
 from billing.utils import AIInvoiceProcessingError, AIInvoiceProcessor
 
 from .inward_bills_service import compute_lines, find_duplicate, gstin_conflict, gstin_matches, lock_firms
@@ -172,10 +181,10 @@ class InwardBillListCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         # A line of -1 was booked with negative tax, cutting the purchase's credit, and a 0 as a Rs 0 line: neither
-        # matched the supplier's GSTR-1 (walkthrough W-12). Before the supplier is resolved, so nothing is made.
-        if no_quantity := [str(n) for n, (qty, _) in enumerate(figures, start=1) if qty <= 0]:
-            return Response({"error": f"Line {', '.join(no_quantity)}: the quantity must be more than 0."},
-                            status=status.HTTP_400_BAD_REQUEST)
+        # matched the supplier's GSTR-1 (walkthrough W-12). Nor did 0.0004, stored as 0.000 beside its money (WK-6).
+        # Before the supplier is resolved, so nothing is made.
+        if unweighed := [n for n, (qty, _) in enumerate(figures, start=1) if no_quantity(qty)]:
+            return Response({"error": no_quantity_words(unweighed)}, status=status.HTTP_400_BAD_REQUEST)
         # The bill's printed total, if sent, read as the lines' figures are: "5,73,800" was a 500 (review of P2-G1, S7).
         raw_total = request.data.get("bill_total")
         try:
