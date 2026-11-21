@@ -242,13 +242,16 @@ class KeyLookupTest(IntentTestCase):
             resp = self._list(intent_key=key)
             self.assertEqual((resp.status_code, resp.data["count"]), (200, 0), key)
 
-    def test_an_empty_key_is_no_filter(self):
-        # As on the create (§1.2, ruled 21 Nov): "?intent_key=" is the list as without it.
+    def test_an_empty_or_blank_key_gives_an_empty_list(self):
+        # The walkthrough re-check's WK-4: "?intent_key=" gave the whole list, its rows carrying no key, so a page
+        # could take somebody else's bill for its device copy's and drop the copy. A lookup's safe answer is "not
+        # found"; the create still reads an empty key as none (§1.2).
         self._post(intent_key=KEY)
         self._post(number="82")
-        resp = self._list(intent_key="")
-        self.assertEqual((resp.status_code, resp.data["count"]), (200, Invoice.objects.count()))
-        self.assertEqual(resp.data["count"], self._list().data["count"])
+        for key in ("", "   "):
+            resp = self._list(intent_key=key)
+            self.assertEqual((resp.status_code, resp.data["count"], resp.data["results"]), (200, 0, []), repr(key))
+        self.assertEqual(self._list().data["count"], Invoice.objects.count())
 
     def test_a_viewer_sees_it_and_no_sign_in_is_a_401(self):
         first = self._post(intent_key=KEY)
