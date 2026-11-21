@@ -292,10 +292,12 @@ export default function AIInvoiceImport() {
     const inFlight = files.filter((f) => f.status === "processing").length;
     const slots = AUTO_PROCESS_CONCURRENCY - inFlight;
     if (slots <= 0) return;
-    const pending = files.filter((f) => f.status === "pending");
+    // Only the bills dropped in this tab: one kept from another tab may be being read there, and is offered as
+    // "Process N with AI" (G5b's concern 4).
+    const pending = files.filter((f) => f.status === "pending" && reads.droppedHere(f.id));
     if (pending.length === 0) return;
     pending.slice(0, slots).forEach((f) => { void processOne(f); });
-  }, [files, processOne]);
+  }, [files, processOne, reads]);
 
   const processAll = async () => {
     const pending = files.filter((f) => f.status === "pending" || f.status === "error");
@@ -408,6 +410,12 @@ export default function AIInvoiceImport() {
     }
     updateFile(entry.id, { creating: true });
     try {
+      // Created or removed in another tab, the device no longer holds it: put right and created there, it was booked
+      // twice (G5b's concern 4).
+      if (!(await reads.stillKept(entry.id))) {
+        updateFile(entry.id, { errorMsg: "Created or removed in another tab." });
+        return false;
+      }
       return await sendCreate(entry, ask);
     } finally {
       updateFile(entry.id, { creating: false });

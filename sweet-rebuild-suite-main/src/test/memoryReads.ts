@@ -20,7 +20,13 @@ export function memoryReads() {
       photos: [...photos.values()].sort((a, b) => a.id.localeCompare(b.id)).map((p) => ({ ...p })),
     }),
     add: async (card, photo) => { refuse("add"); photos.set(photo.id, { ...photo }); cards.set(card.id, copy(card)); },
-    putCard: async (card) => { refuse("putCard"); cards.set(card.id, copy(card)); },
+    putCard: async (card) => {
+      refuse("putCard");
+      if (!cards.has(card.id)) return false;
+      cards.set(card.id, copy(card));
+      return true;
+    },
+    hasCard: async (id) => cards.has(id),
     putPhoto: async (photo) => { refuse("putPhoto"); photos.set(photo.id, { ...photo }); },
     remove: async (ids) => { refuse("remove"); for (const id of ids) { cards.delete(id); photos.delete(id); } },
   };

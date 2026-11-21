@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Extracted, FileEntry } from "./aiImportEntry";
-import { openReads, resetKeptReads, type KeptCard, type KeptReads } from "./keptReads";
+import { KeptReads, openReads, resetKeptReads, type KeptCard } from "./keptReads";
 import { memoryReads } from "@/test/memoryReads";
 
 let device: ReturnType<typeof memoryReads>;
@@ -279,5 +279,54 @@ describe("the reads held while the app is open (A-19)", () => {
     nobody.close();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:c");
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:d");
+  });
+});
+
+describe("two tabs on the page (G5b's concern 4)", () => {
+  /** A tab: its own memory, this device. */
+  async function tab() {
+    const reads = new KeptReads("7", device);
+    await reads.settled();
+    return reads;
+  }
+
+  it("a tab finds the bills another dropped, waiting, as not its own to read; those dropped in it are", async () => {
+    const first = await tab();
+    // A drop of 10: 4 being read, 6 waiting their turn.
+    add(first, ...Array.from({ length: 10 }, (_, i) => card(`b${i + 1}`, { status: i < 4 ? "processing" : "pending" })));
+    await first.settled();
+    const second = await tab();
+    expect(second.snapshot().entries.filter((e) => e.status === "pending")).toHaveLength(10);
+    expect(second.snapshot().entries.filter((e) => second.droppedHere(e.id))).toEqual([]);
+    add(second, card("new"));
+    expect(second.droppedHere("new")).toBe(true);
+    expect(first.droppedHere("b5")).toBe(true);
+  });
+
+  it("a bill created or removed in one tab isn't held by the device for the other, even after an edit there", async () => {
+    const first = await tab();
+    add(first, card("a", { status: "ready", extracted: READ }), card("b", { status: "ready", extracted: READ }));
+    await first.settled();
+    const second = await tab();
+    expect([await second.stillKept("a"), await second.stillKept("b")]).toEqual([true, true]);
+    change(first, "a", { status: "created", createdInvoiceId: 77 });
+    first.update((prev) => prev.filter((e) => e.id !== "b"));
+    await first.settled();
+    // Put right in the second tab: the edit isn't written back over the bill created.
+    change(second, "a", { extracted: { ...READ, invoice_number: "J-29" } });
+    await second.settled();
+    expect(device.cards.has("a")).toBe(false);
+    expect([await second.stillKept("a"), await second.stillKept("b")]).toEqual([false, false]);
+  });
+
+  it("a card never kept, or a device that can't say, is taken as held", async () => {
+    const nowhere = new KeptReads("7", null);
+    nowhere.update(() => [card("a")]);
+    expect(await nowhere.stillKept("a")).toBe(true);
+    const reads = await tab();
+    device.fail.add = true;
+    add(reads, card("unkept"));
+    await reads.settled();
+    expect(await reads.stillKept("unkept")).toBe(true);
   });
 });
