@@ -120,7 +120,7 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
   };
 
   return (
-    <div className="elevated-card rounded-[18px] overflow-hidden flex flex-col">
+    <div className="elevated-card rounded-[18px] overflow-hidden overflow-clip flex flex-col">
       {/* The filter, and the changes for the bills shown; it wraps on a narrow window, as board 3's. */}
       <div className="flex flex-wrap items-center gap-2.5 px-4 py-3 border-b border-border/60">
         <div role="group" aria-label="Show" className="flex gap-1 p-[3px] rounded-[10px] bg-background/60 border border-border/60">
