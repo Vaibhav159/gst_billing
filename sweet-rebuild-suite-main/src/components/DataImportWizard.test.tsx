@@ -261,3 +261,22 @@ describe("the wizard while it imports (full review of PR 2, R3-M5)", () => {
     expect(createCustomer).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("a product's HSN code GSTR-1 won't take (PR 1's hand-on to PR 2, C-19)", () => {
+  // GSTR-1's HSN summary takes codes of 4, 6 or 8 digits. The product form refuses "71131"; the wizard saved it without
+  // a word, and every sale of it filed so. Noted, as a misread GSTIN is, and saved: this is how an old book's products
+  // come back. A blank code stays refused.
+  it("is noted on its row, and saved as typed", async () => {
+    createProduct.mockClear();
+    await load("products", "Product Name,HSN Code,GST Rate (%)\nGold Ornaments,71131,3\nSilver Coin,7106,3\n"
+      + "Gold Chain,711319,3\nDiamond Ring,71131910,3\nNo Code,,3\n");
+    fireEvent.click(screen.getByRole("button", { name: /Map Columns/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Import 5 Records/ }));
+    expect(await screen.findByText("4 of 5 imported")).toBeInTheDocument();
+    expect(createProduct.mock.calls.map(([p]) => [p.name, p.hsn])).toEqual([
+      ["Gold Ornaments", "71131"], ["Silver Coin", "7106"], ["Gold Chain", "711319"], ["Diamond Ring", "71131910"]]);
+    expect(screen.getByText("Row 2: HSN 71131 isn't 4, 6 or 8 digits; saved as typed: correct it in Products.")).toBeInTheDocument();
+    expect(screen.queryAllByText(/HSN \d+ isn't/)).toHaveLength(1);
+    expect(screen.getByText("Row 6: missing HSN Code")).toBeInTheDocument();
+  });
+});

@@ -7,7 +7,7 @@ import { useCustomers, useProducts, useBusinesses, generateId } from "@/hooks/us
 import { motion, AnimatePresence } from "framer-motion";
 import { todayLocal } from "@/utils/localDate";
 import { findHeader } from "@/utils/importHeaders";
-import { gstStateName } from "@/utils/taxRules";
+import { gstStateName, hsnProblem } from "@/utils/taxRules";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
 import { fileText } from "@/utils/csv";
 import { hasGstin, validateGstin } from "@/utils/gstin";
@@ -235,6 +235,10 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
             businesses: [linkFirm],
           });
         } else if (entity === "products") {
+          // A code GSTR-1 won't take (C-19), saved without a word, filed every sale of the product so. Saved and said, as
+          // a misread GSTIN is: this is how an old book's products come back (PR 1's hand-on to PR 2).
+          const hsn = hsnProblem(mapped.hsn);
+          if (hsn) rowNotes.push(`Row ${idx + 2}: ${hsn}; saved as typed: correct it in Products.`);
           await createProduct({
             id, name: mapped.name, hsn: mapped.hsn, gstRate: parseFloat(mapped.gstRate) || 0,
             description: mapped.description || "", createdAt: now,
