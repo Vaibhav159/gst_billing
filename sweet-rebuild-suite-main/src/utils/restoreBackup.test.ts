@@ -37,7 +37,8 @@ describe("restoreBackup — through the API, with the server's counts (E1)", () 
     expect([report.businesses, report.products, report.customers]).toEqual([1, 1, 1]);
     const created = posts.filter((p) => !p.url.includes("bulk-import")).map((p) => [p.url, p.body.name]);
     expect(created).toEqual([["businesses/", "LODHA JEWELLERS"], ["products/", "Diamond"], ["customers/", "New Buyer"]]);
-    expect(report.invoices).toEqual({ created: 1, skipped: 0, errors: [], errorCount: 0, alreadyOnFile: 0 });
+    expect(report.invoices).toEqual({ created: 1, skipped: 0, errors: [], errorCount: 0, alreadyOnFile: 0, notes: [],
+                                      noteCount: 0 });
   });
 
   it("posts a product's rate as the stored fraction, not the percent", async () => {
@@ -56,7 +57,7 @@ describe("restoreBackup — through the API, with the server's counts (E1)", () 
     expect(bulk.map((p) => p.body.invoices.length)).toEqual([100, 100, 50]);
     // The server sends 20 messages of each kind a request, and how many there were.
     expect(report.invoices).toEqual({ created: 270, skipped: 30, errors: ["Row 3: bad", "Row 3: bad", "Row 3: bad"],
-                                      errorCount: 12, alreadyOnFile: 18 });
+                                      errorCount: 12, alreadyOnFile: 18, notes: [], noteCount: 0 });
   });
 
   it("counts the messages when a reply gives no error_count, as a server from before it does (review of P2-G3b, M-6)", async () => {
@@ -321,5 +322,26 @@ describe("a restore's failures are bills, not the server's messages (full review
                      invoices: { created: 4, skipped: 2, errors: ["Invoice 9 item 'A': x", "Invoice 9 item 'B': x",
                                  "Invoice 9 item 'C': x"], errorCount: 3, alreadyOnFile: 1 } };
     expect(restoreSummary(report)).toMatchObject({ failed: 1, title: "Restore finished with errors" });
+  });
+});
+
+describe("bulk import's notes on a restore (full review of PR 2, R1-M4)", () => {
+  const note = (n: number) => `Invoice ${n} of 10-05-2026: its total 10500.00 is Rs 199.59 from its lines (10300.41). `
+    + "Booked at its lines, rounded to the rupee.";
+
+  it("are kept from every chunk, and counted past the 20 a reply sends", async () => {
+    const invoices = Array.from({ length: 150 }, (_, i) => ({ ...backup.invoices[0], invoiceNumber: String(i + 1) }));
+    const { api } = fakeApi({}, { created: 100, skipped: 0, errors: [], notes: [note(1)], note_count: 21 });
+    const report = await restoreBackup({ businesses: backup.businesses, invoices }, api);
+    expect([report.invoices.notes, report.invoices.noteCount]).toEqual([[note(1), note(1)], 42]);
+  });
+
+  it("are said apart from the failures, as no failure, with how many more", () => {
+    const report = { businesses: 0, products: 0, customers: 0, skipped: [],
+                     invoices: { created: 5, skipped: 0, errors: [], errorCount: 0, alreadyOnFile: 0,
+                                 notes: [note(1), note(2), note(3), note(4)], noteCount: 25 } };
+    expect(restoreSummary(report)).toEqual({ failed: 0, title: "Restore Complete",
+      description: "Created 0 businesses, 0 products, 0 customers · 5 invoices imported, 0 already on file · "
+        + `Notes: ${note(1)} | ${note(2)} | ${note(3)} …and 22 more.` });
   });
 });

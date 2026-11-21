@@ -22,7 +22,10 @@ export interface RestoreReport {
   customers: number;
   // Refusals (errors, 20 messages a request; errorCount all of them) apart from bills already on file: a restore over
   // current data, the usual case, was reported as failed (review of P2-G3a, I1).
-  invoices: { created: number; skipped: number; errors: string[]; errorCount: number; alreadyOnFile: number };
+  invoices: { created: number; skipped: number; errors: string[]; errorCount: number; alreadyOnFile: number;
+              // Bills booked with a caveat, no failure: a total far from its lines, booked at its lines; 20 a reply,
+              // and how many there were (full review of PR 2, R1-M4).
+              notes?: string[]; noteCount?: number };
   // Firms the server wouldn't add, or a prefix it wouldn't take, and why: a restore by someone who may not add a firm
   // stopped at the first (D-16), and so did a firm whose prefix predates the prefix check (review of G8, I3). The
   // products and customers it refused, likewise (review of P2-G1, I1; full review of PR 2, R3-I2).
@@ -93,7 +96,7 @@ export async function restoreBackup(
   api: AxiosInstance,
   onProgress?: (label: string) => void,
 ): Promise<RestoreReport> {
-  const report: RestoreReport = { businesses: 0, products: 0, customers: 0, invoices: { created: 0, skipped: 0, errors: [], errorCount: 0, alreadyOnFile: 0 }, skipped: [] };
+  const report: RestoreReport = { businesses: 0, products: 0, customers: 0, invoices: { created: 0, skipped: 0, errors: [], errorCount: 0, alreadyOnFile: 0, notes: [], noteCount: 0 }, skipped: [] };
 
   onProgress?.("businesses");
   const haveBiz = await existingNames(api, "businesses/");
@@ -194,6 +197,8 @@ export async function restoreBackup(
     report.invoices.errors.push(...(res.data?.errors || []));
     report.invoices.errorCount += Number(res.data?.error_count ?? res.data?.errors?.length) || 0;
     report.invoices.alreadyOnFile += Number(res.data?.already_on_file_count) || 0;
+    report.invoices.notes!.push(...(res.data?.notes || []));
+    report.invoices.noteCount! += Number(res.data?.note_count ?? res.data?.notes?.length) || 0;
   }
   return report;
 }
@@ -207,11 +212,16 @@ export function restoreSummary(report: RestoreReport) {
   const bills = Math.max(report.invoices.skipped - report.invoices.alreadyOnFile, 0) || report.invoices.errorCount;
   const failed = report.skipped.length + bills;
   const first = [...report.skipped, ...report.invoices.errors].slice(0, 3);
+  // Notes apart, after the failures, and no failure: the bill was booked (R1-M4).
+  const notes = report.invoices.notes ?? [];
+  const noteCount = Math.max(report.invoices.noteCount ?? 0, notes.length);
+  const more = noteCount > 3 ? ` …and ${noteCount - 3} more.` : "";
   return {
     failed,
     title: failed ? "Restore finished with errors" : "Restore Complete",
     description: `Created ${report.businesses} businesses, ${report.products} products, ${report.customers} customers · `
       + `${report.invoices.created} invoices imported, ${report.invoices.alreadyOnFile} already on file`
-      + (failed ? ` · ${failed} failed: ${first.join(" | ")}` : ""),
+      + (failed ? ` · ${failed} failed: ${first.join(" | ")}` : "")
+      + (notes.length ? ` · Notes: ${notes.slice(0, 3).join(" | ")}${more}` : ""),
   };
 }

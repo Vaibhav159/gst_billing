@@ -187,7 +187,8 @@ export default function Backup() {
       toast({ title: summary.title, description: summary.description, variant: summary.failed ? "destructive" : undefined });
       setImporting(false);
       // Leave the result on screen long enough to read before the lists refresh.
-      window.setTimeout(() => window.location.reload(), summary.failed ? 12000 : 5000);
+      // And its notes (R1-M4).
+      window.setTimeout(() => window.location.reload(), summary.failed || report.invoices.noteCount ? 12000 : 5000);
     } catch (err) {
       setImporting(false);
       toast({
