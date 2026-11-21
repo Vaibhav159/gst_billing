@@ -388,6 +388,17 @@ class AllOrNothingTests(TransactionTestCase):
         self.assertTrue(User.objects.get(pk=self.asha.pk).check_password(NEW))
         self.assertFalse(renews(phone["refresh"]))
 
+    def test_a_failure_ending_the_sessions_at_the_django_admins_active_box_leaves_the_account_on(self):
+        # Review "wave", W4: the sweep is in the change view's transaction.
+        phone = sign_in("asha")
+        owner = User.objects.create_user(username="owner", password=OLD, is_superuser=True, is_staff=True)
+        self.client.force_login(owner)
+        url = reverse("admin:auth_user_change", args=[self.asha.pk])
+        with dropping_at("token_blacklist_blacklistedtoken"), self.assertRaises(OperationalError):
+            self.client.post(url, django_admin_user_form(self.asha, active=False))
+        self.assertTrue(User.objects.get(pk=self.asha.pk).is_active)
+        self.assertNothingChanged(phone)
+
     def test_a_failure_ending_the_sessions_in_changepassword_puts_the_old_password_back(self):
         # manage.py changepassword (R4, M1 b): the same, through billing's command.
         phone = from_before_the_mark(self.asha)
@@ -572,5 +583,55 @@ class DeactivationEndsSessionsTests(TestCase):
     def test_a_change_that_leaves_the_account_on_ends_nothing(self):
         phone = sign_in("asha")
         self.status(role="viewer", is_active=True)
+        self.assertTrue(works(phone["access"]))
+        self.assertTrue(renews(phone["refresh"]))
+
+
+def django_admin_user_form(user, active, first_name=""):
+    """The Django admin's change form for a person, as it posts it with Save pressed."""
+    joined = timezone.localtime(user.date_joined)
+    data = {
+        "username": user.username, "first_name": first_name, "last_name": "", "email": "",
+        "date_joined_0": joined.strftime("%Y-%m-%d"), "date_joined_1": joined.strftime("%H:%M:%S"),
+        "groups": [g.pk for g in user.groups.all()], "_save": "Save",
+    }
+    if active:
+        data["is_active"] = "on"
+    return data
+
+
+class TheDjangoAdminsActiveBoxTests(TestCase):
+    """S6's twin (review "wave", W4): the Django admin's user form has an Active box, and its save ended no session, so
+    unticked and ticked again it brought the stolen phone an account was turned off for back, as Deactivate and
+    Activate on the users page did before S6."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.asha = User.objects.create_user(username="asha", password=OLD)
+        self.asha.groups.add(Group.objects.get_or_create(name="editor")[0])
+        owner = User.objects.create_user(username="owner", password=OLD, is_superuser=True, is_staff=True)
+        self.client.force_login(owner)
+
+    def save(self, active, first_name=""):
+        r = self.client.post(reverse("admin:auth_user_change", args=[self.asha.pk]),
+                             django_admin_user_form(self.asha, active, first_name=first_name))
+        self.assertEqual(r.status_code, 302, r.content.decode()[:2000])
+        self.asha.refresh_from_db()
+
+    def test_unticked_then_ticked_again_the_old_session_stays_over(self):
+        phone = sign_in("asha")
+        self.save(active=False)
+        self.assertFalse(self.asha.is_active)
+        self.assertFalse(works(phone["access"]))
+        self.save(active=True)
+        self.assertTrue(self.asha.is_active)
+        self.assertFalse(renews(phone["refresh"]))
+        self.assertTrue(works(sign_in("asha")["access"]), "signed in afresh")
+
+    def test_a_save_that_leaves_the_box_as_it_was_ends_nothing(self):
+        phone = sign_in("asha")
+        self.save(active=True, first_name="Asha")
+        self.assertEqual(self.asha.first_name, "Asha")
         self.assertTrue(works(phone["access"]))
         self.assertTrue(renews(phone["refresh"]))
