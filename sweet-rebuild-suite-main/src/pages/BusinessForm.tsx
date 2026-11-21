@@ -12,7 +12,7 @@ import {
 import { motion } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
 import { useGstinLookup } from "@/hooks/useGstinLookup";
-import { validateGstin } from "@/utils/gstin";
+import { gstinKey, validateGstin } from "@/utils/gstin";
 import GstinStatus from "@/components/GstinStatus";
 import { cn } from "@/utils/utils";
 import { formatApiError, errorTag } from "@/utils/apiError";
@@ -45,7 +45,7 @@ export default function BusinessForm() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { create: createBusiness, update: updateBusiness } = useBusinesses();
+  const { items: firms = [], create: createBusiness, update: updateBusiness } = useBusinesses();
   const isEdit = !!id;
   const { item: existing } = useBusiness(isEdit ? id : undefined);
   // The GSTIN every bill files under and the bank account sales bills ask payment into are the admin's (D-16), and so
@@ -174,6 +174,15 @@ export default function BusinessForm() {
       data = fd;
     } else {
       data = payload;
+    }
+    // A GSTIN another firm has is asked about, naming that firm, and allowed (the audit rerun's O-1; the user's answer
+    // of 21 Nov, "Warn, then allow"): a branch under one registration keeps its own bill book. In capitals with the
+    // spaces out; not on an edit that keeps the firm's own GSTIN. The server takes it either way.
+    const gstin = locked ? "" : gstinKey(form.gst_number);
+    const sharing = gstin && gstin !== gstinKey(existing?.gst_number)
+      ? firms.filter((b) => String(b.id) !== String(id ?? "") && gstinKey(b.gst_number) === gstin) : [];
+    if (sharing.length && !confirm(`GSTIN already used by ${sharing.map((b) => b.name).join(", ")}: ${isEdit ? "save" : "add"} anyway?`)) {
+      return;
     }
     try {
       if (isEdit) {
