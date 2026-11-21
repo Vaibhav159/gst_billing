@@ -1,7 +1,7 @@
 import { useState, useCallback } from "react";
 import { formatApiError } from "@/utils/apiError";
 import { Upload, FileText, CheckCircle2, AlertTriangle, ArrowRight, ArrowLeft, X } from "lucide-react";
-import { cn } from "@/utils/utils";
+import { cn, pluralize } from "@/utils/utils";
 import { useToast } from "@/hooks/use-toast";
 import { useCustomers, useProducts, useBusinesses, generateId } from "@/hooks/useDataStore";
 import { motion, AnimatePresence } from "framer-motion";
@@ -418,7 +418,7 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
                   || (entity === "customers" && !linkFirm)}
                 className="premium-btn-primary flex-1 disabled:opacity-40"
               >
-                {progress !== null ? `Importing ${progress} of ${rows.length}…` : `Import ${rows.length} Records`}
+                {progress !== null ? `Importing ${progress} of ${rows.length}…` : `Import ${pluralize(rows.length, "Record")}`}
                 {progress === null && <ArrowRight className="w-3.5 h-3.5" />}
               </button>
             </div>
@@ -440,7 +440,7 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
               <div className="flex items-start gap-2 text-[12px] text-destructive bg-destructive/5 rounded-xl p-4 text-left mx-auto max-w-md">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <p className="font-semibold">{importResult.failures.length} rows failed</p>
+                  <p className="font-semibold">{pluralize(importResult.failures.length, "row")} failed</p>
                   <ul className="text-[11px] opacity-80 mt-1 space-y-0.5 max-h-32 overflow-y-auto">
                     {importResult.failures.map((f, i) => <li key={i}>{f}</li>)}
                   </ul>

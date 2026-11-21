@@ -875,7 +875,7 @@ export default function ImportReview() {
           ) : (
             <Plus className="w-4 h-4" />
           )}
-          {importing ? "Importing..." : checkingDuplicates ? "Checking for duplicates…" : `Import ${selectedInvoices.size} Invoices`}
+          {importing ? "Importing..." : checkingDuplicates ? "Checking for duplicates…" : `Import ${pluralize(selectedInvoices.size, "Invoice")}`}
         </button>
       </div>
     </div>

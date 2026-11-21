@@ -115,7 +115,14 @@ describe("the Excel import's review", () => {
     expect(within(rowOf("KAMLA DEVI")).getByRole("checkbox")).not.toBeChecked();
     expect(within(rowOf("ANIL GUPTA")).getByRole("checkbox")).toBeChecked();
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Import 1 Invoices" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 1 Invoice" })).toBeEnabled();
+  });
+
+  it("says 'Import 1 Invoice' for one bill ticked, and 'Import 2 Invoices' for two (rerun NEW 6)", async () => {
+    review(bill("21", "2026-05-10"), bill("22", "2026-05-10"));
+    expect(await screen.findByRole("button", { name: "Import 2 Invoices" })).toBeEnabled();
+    fireEvent.click(within(rowOf("22")).getByRole("checkbox"));
+    expect(screen.getByRole("button", { name: /^Import 1 Invoices?$/ })).toHaveTextContent(/^Import 1 Invoice$/);
   });
 
   it("waits for the duplicate check, and keeps what was unticked when it comes in", async () => {
@@ -127,13 +134,13 @@ describe("the Excel import's review", () => {
     await act(async () => arrive([]));
     expect(within(rowOf("2026-05-10")).getByRole("checkbox")).not.toBeChecked();
     expect(within(rowOf("2026-05-11")).getByRole("checkbox")).toBeChecked();
-    expect(screen.getByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Import 1 Invoice\b/ })).toBeEnabled();
   });
 
   it("says when it couldn't check for duplicates, and lets the import go ahead", async () => {
     fetchAllInvoices.mockRejectedValueOnce(new Error("offline"));
     review(bill("8", "2026-05-10"));
-    expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: /Import 1 Invoice\b/ })).toBeEnabled();
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Couldn't check for duplicates" }));
   });
 
@@ -151,7 +158,7 @@ describe("the Excel import's review", () => {
 
   it("the pencil opens every line of a bill, and a saved second line changes that line (A-38)", async () => {
     review(twoLines());
-    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    await screen.findByRole("button", { name: "Import 1 Invoice" });
     const row = rowOf("2026-05-12");
     fireEvent.click(within(row).getByRole("button"));
     // Each line's quantity and rate, named for a screen reader, its product in the title.
@@ -166,7 +173,7 @@ describe("the Excel import's review", () => {
     expect(within(row).getByText("₹71,585.00")).toBeInTheDocument();
     apiPost.mockResolvedValueOnce({ data: { created: 1, skipped: 0, errors: [], error_count: 0, already_on_file: [],
       already_on_file_count: 0, created_bills: [{ row: 0 }] } });
-    fireEvent.click(screen.getByRole("button", { name: "Import 1 Invoices" }));
+    fireEvent.click(screen.getByRole("button", { name: "Import 1 Invoice" }));
     await vi.waitFor(() => expect(apiPost).toHaveBeenCalled());
     const sent = apiPost.mock.calls.at(-1)![1].invoices[0];
     expect(sent.items[0]).toEqual(twoLines().items[0]);
@@ -216,7 +223,7 @@ describe("the Excel import's review", () => {
     apiPost.mockResolvedValueOnce({ data: { created: 0, skipped: 25, errors: ["Invoice 11: bad"], error_count: 25,
       already_on_file: [], already_on_file_count: 0, created_bills: [] } });
     review(bill("11", "2026-05-11"));
-    fireEvent.click(await screen.findByRole("button", { name: /Import 1 Invoices/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Import 1 Invoice\b/ }));
     await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Imported 0, 25 failed" })));
   });
 });
@@ -252,7 +259,7 @@ describe("the duplicate check's party (review of P2-G3b, I-1)", () => {
   it("lets another supplier's purchase of that number and date be ticked: the server books it", async () => {
     fetchAllInvoices.mockResolvedValueOnce([onFile("1", "2026-04-01", "SHREE GOLD", "", "INWARD")]);
     review(bill("1", "2026-04-01", "RAJ BULLION", { type: "INWARD" }));
-    expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: /Import 1 Invoice\b/ })).toBeEnabled();
     expect(within(rowOf("RAJ BULLION")).getByText("New Customer")).toBeInTheDocument();
     expect(within(rowOf("RAJ BULLION")).getByRole("checkbox")).toBeChecked();
   });
@@ -265,7 +272,7 @@ describe("the duplicate check's party (review of P2-G3b, I-1)", () => {
     apiPost.mockResolvedValueOnce({ data: { created: 0, skipped: 1, errors: [refusal], error_count: 1,
       already_on_file: [], already_on_file_count: 0, created_bills: [] } });
     review(bill("53", "2026-04-01", "KAMLA DEVI"));
-    const importButton = await screen.findByRole("button", { name: /Import 1 Invoices/ });
+    const importButton = await screen.findByRole("button", { name: /Import 1 Invoice\b/ });
     expect(within(rowOf("KAMLA DEVI")).getByRole("checkbox")).toBeChecked();
     fireEvent.click(importButton);
     await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
@@ -295,7 +302,7 @@ describe("the duplicate check's party (review of P2-G3b, I-1)", () => {
   it("tells one trade name's two registrations apart: the Mumbai branch's bill isn't the Jaipur branch's", async () => {
     fetchAllInvoices.mockResolvedValueOnce([onFile("7", "2026-04-01", "SHREE JEWELLERS", "08AAACS1234A1Z1", "INWARD")]);
     review(bill("7", "2026-04-01", "SHREE JEWELLERS", { type: "INWARD", customerGST: "27AAACS1234A1Z2" }));
-    expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: /Import 1 Invoice\b/ })).toBeEnabled();
     expect(screen.queryByText("Duplicate")).not.toBeInTheDocument();
   });
 
@@ -303,7 +310,7 @@ describe("the duplicate check's party (review of P2-G3b, I-1)", () => {
     // The sheet's SHREE JEWELLERS is the customer on file, 08; the bill on file of that name is 27's.
     fetchAllInvoices.mockResolvedValueOnce([onFile("9", "2026-04-01", "SHREE JEWELLERS", "27AAACS1234A1Z5", "INWARD")]);
     review(bill("9", "2026-04-01", "SHREE JEWELLERS", { type: "INWARD" }));
-    expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: /Import 1 Invoice\b/ })).toBeEnabled();
     expect(screen.queryByText("Duplicate")).not.toBeInTheDocument();
   });
 });
@@ -318,7 +325,7 @@ describe("a bill's heads against the GSTIN it will carry (full review of PR 2, R
     apiPost.mockClear();
     apiPost.mockResolvedValueOnce({ data: { created: 1, skipped: 0, errors: [], error_count: 0, already_on_file: [],
       already_on_file_count: 0, created_bills: [{ row: 0 }] } });
-    fireEvent.click(await screen.findByRole("button", { name: "Import 1 Invoices" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Import 1 Invoice" }));
     await vi.waitFor(() => expect(apiPost).toHaveBeenCalled());
     const sent = apiPost.mock.calls.at(-1)![1].invoices[0];
     return { bill: [sent.totalCGST, sent.totalSGST, sent.totalIGST], line: [sent.items[0].cgst, sent.items[0].sgst, sent.items[0].igst],
@@ -327,7 +334,7 @@ describe("a bill's heads against the GSTIN it will carry (full review of PR 2, R
 
   it("files the parser's heads by the GSTIN on file once the party is matched, and shows it", async () => {
     review(worked("MUMBAI GEMS"));
-    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    await screen.findByRole("button", { name: "Import 1 Invoice" });
     const row = rowOf("51");
     expect(within(row).getByText("27AAACM1234A1Z8")).toHaveAttribute("title", "On file for MUMBAI GEMS");
     expect(within(row).getByText("₹300.00")).toBeInTheDocument();
@@ -336,7 +343,7 @@ describe("a bill's heads against the GSTIN it will carry (full review of PR 2, R
 
   it("files them again when a GSTIN is typed in with the pencil", async () => {
     review(worked("RAJ BULLION"));
-    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    await screen.findByRole("button", { name: "Import 1 Invoice" });
     const row = rowOf("51");
     fireEvent.click(within(row).getByRole("button"));
     fireEvent.change(row.querySelectorAll('input[type="text"]')[1], { target: { value: "27AAACM1234A1Z8" } });
@@ -372,7 +379,7 @@ describe("the duplicate check's firm and type, which no test held (full review o
 describe("a sheet that names a GSTIN no firm has (full review of PR 2, R3-M4)", () => {
   it("is \"No Business\", saying so, under the firm its title names", async () => {
     review({ ...bill("300", "2026-02-06", "MUMBAI GEMS"), firmGSTIN: "27ABCDE1234F1Z0" }, bill("301", "2026-02-06"));
-    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    await screen.findByRole("button", { name: "Import 1 Invoice" });
     const row = rowOf("300");
     expect(within(row).getByText("No Business")).toBeInTheDocument();
     expect(within(row).queryByLabelText("Firm matched")).toBeNull();
@@ -422,7 +429,7 @@ describe("a GSTIN whose check digit fails (full review of PR 2, R3-I4)", () => {
   it("is a row to fix, unticked, in AI import's words, and the pencil corrects it", async () => {
     review(bill("SJ-9", "2026-05-10", "SHREE SUPPLIERS", { type: "INWARD", customerGST: "08ABCDE1234F1Z9" }),
            bill("43", "2026-05-10"));
-    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    await screen.findByRole("button", { name: "Import 1 Invoice" });
     const row = rowOf("SJ-9");
     expect(within(row).getByText("Check GSTIN")).toBeInTheDocument();
     expect(within(row).getByRole("checkbox")).not.toBeChecked();
@@ -450,7 +457,7 @@ describe("a line no one gave a GST rate (full review of PR 2, R3-C1)", () => {
 
   it("is a row to fix, unticked, saying why", async () => {
     review(noRate(), bill("42", "2026-05-10"));
-    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    await screen.findByRole("button", { name: "Import 1 Invoice" });
     const row = rowOf("41");
     expect(within(row).getByText("No GST rate")).toBeInTheDocument();
     expect(within(row).getByRole("checkbox")).not.toBeChecked();
@@ -460,7 +467,7 @@ describe("a line no one gave a GST rate (full review of PR 2, R3-C1)", () => {
 
   it("stays so after an edit of its weight, and the post never carries it at 0%", async () => {
     review(noRate(), bill("42", "2026-05-10"));
-    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    await screen.findByRole("button", { name: "Import 1 Invoice" });
     const row = rowOf("41");
     fireEvent.click(within(row).getByRole("button"));
     fireEvent.change(within(row).getByLabelText("Line 1 quantity"), { target: { value: "10.5" } });
@@ -471,7 +478,7 @@ describe("a line no one gave a GST rate (full review of PR 2, R3-C1)", () => {
     apiPost.mockClear();
     apiPost.mockResolvedValueOnce({ data: { created: 1, skipped: 0, errors: [], error_count: 0, already_on_file: [],
       already_on_file_count: 0, created_bills: [{ row: 0 }] } });
-    fireEvent.click(screen.getByRole("button", { name: "Import 1 Invoices" }));
+    fireEvent.click(screen.getByRole("button", { name: "Import 1 Invoice" }));
     await vi.waitFor(() => expect(apiPost).toHaveBeenCalled());
     const sent = apiPost.mock.calls.at(-1)![1].invoices;
     expect(sent.map((inv: { invoiceNumber: string }) => inv.invoiceNumber)).toEqual(["42"]);
@@ -508,7 +515,7 @@ describe("the review's ticks, totals and dates (review of P2-G3b, M-6)", () => {
   it("takes the same number on another date for another bill: April's bill 1 isn't last April's", async () => {
     // ANIL GUPTA's bill 1 of 2025-04-01 is on file.
     review(bill("1", "2026-04-01"));
-    expect(await screen.findByRole("button", { name: /Import 1 Invoices/ })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: /Import 1 Invoice\b/ })).toBeEnabled();
     expect(screen.queryByText("Duplicate")).not.toBeInTheDocument();
   });
 
@@ -566,7 +573,7 @@ describe("a sale's HSN code GSTR-1 won't take (PR 1's hand-on to PR 2, C-19)", (
 
   it("leaves a warned row's tick for the person to take off (the review's probe D2, HSN-6)", async () => {
     review(withHsn("H6", "OUTWARD", "71131"));
-    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    await screen.findByRole("button", { name: "Import 1 Invoice" });
     const box = within(rowOf("H6")).getByRole("checkbox");
     expect(box).toBeEnabled();
     fireEvent.click(box);
