@@ -371,7 +371,8 @@ class CreditNoteTests(DocumentsTestCase):
 
     def test_a_number_is_unique_and_at_most_16_characters(self):
         assert self.note(["1", "0"], note_number="CN-7").status_code == 201
-        assert self.note(["1", "0"], note_number="CN-7").status_code == 409
+        clash = self.note(["2", "0"], note_number="CN-7")  # other pieces: the same ones are W-3's twin
+        assert (clash.status_code, clash.data["error"]) == (409, "duplicate_credit_note_number")
         assert self.note(["1", "0"], note_number="CN/2026-27/123456").status_code == 400
 
     def test_a_number_takes_the_portals_characters_only(self):
@@ -395,11 +396,12 @@ class CreditNoteTests(DocumentsTestCase):
         assert self.note(["0", "0.001"]).status_code == 400
 
     def test_each_note_has_50_paise_of_leeway(self):
-        # Four quarters of a 10 g line at Rs 100: Rs 257.50 each, rounded to Rs 258, the bill Rs 1,030.
+        # Four quarters of a 10 g line at Rs 100: Rs 257.50 each, rounded to Rs 258, the bill Rs 1,030. Each
+        # return of the same quarter is recorded anyway (W-3's twin check).
         bill = self.bill(number="301", lines=[piece("Gold rings 22K", "10.000", "100")]).data
         line = LineItem.objects.get(invoice_id=bill["id"])
         made = [self.client.post("/api/credit-notes/", {
-            "invoice": bill["id"], "note_date": "2026-11-20",
+            "invoice": bill["id"], "note_date": "2026-11-20", "override_warnings": True,
             "lines": [{"source_line_id": line.id, "quantity": "2.500"}]}, format="json") for _ in range(4)]
         assert [r.status_code for r in made] == [201] * 4, made[-1].data
         assert [r.data["total_amount"] for r in made] == ["258.000"] * 4
@@ -412,7 +414,7 @@ class CreditNoteTests(DocumentsTestCase):
         sold = LineItem.objects.get(invoice_id=bill["id"])
         for _ in range(3):
             response = self.client.post("/api/credit-notes/", {
-                "invoice": bill["id"], "note_date": "2026-11-20",
+                "invoice": bill["id"], "note_date": "2026-11-20", "override_warnings": True,  # each a return anyway
                 "lines": [{"source_line_id": sold.id, "quantity": "1.000"}]}, format="json")
             assert response.status_code == 201, response.data
         credited = [line for note in CreditNote.objects.filter(invoice_id=bill["id"]) for line in note.lines.all()]
@@ -898,8 +900,9 @@ class NoteRaceTests(DocumentsSetup, TransactionTestCase):
 
         def post(number):
             client = self.as_(self.editor)
+            # Recorded anyway, so W-3's twin check lets the second by and the limit is what's tested.
             results.append(client.post("/api/credit-notes/", {
-                "invoice": sale["id"], "note_date": "2026-11-20", "note_number": number,
+                "invoice": sale["id"], "note_date": "2026-11-20", "note_number": number, "override_warnings": True,
                 "lines": [{"source_line_id": ring, "quantity": "5.200"}]}, format="json").status_code)
             connection.close()
 
