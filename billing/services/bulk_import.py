@@ -315,15 +315,17 @@ def _row_firm(name, gstin, by_gstin, by_name):
     By the GSTIN the row gives, else its name case aside. A GSTIN that is none of ours is another firm's bill, by its
     exact name only (one whose GSTIN was corrected since the backup): an editor's restore of a backup holding AARAV
     JEWELLERS MUMBAI (27), a firm not in the book, booked Mumbai's sale under AARAV JEWELLERS (08), its CGST + SGST
-    re-filed as IGST, with no word (full review of PR 2, R1-I2). With no GSTIN, a name inside a firm's, or holding
-    one, is that firm only when it is one firm's."""
+    re-filed as IGST, with no word (full review of PR 2, R1-I2). With no GSTIN, a name inside a firm's (a tab that
+    shortens it) is that firm only when it is one firm's. A name holding a firm's and more is no firm's, as the review
+    reads it: the branch's row, AARAV JEWELLERS MUMBAI with no GSTIN, was booked under AARAV JEWELLERS (re-check
+    RC1-2)."""
     key = name.lower()
     if has_gstin(gstin):
         firm = by_gstin.get(gstin.strip().lower()) or by_name.get(key)
         return firm, "" if firm else f"its firm's GSTIN {gstin} ({name}) is none of ours. Add the firm, then import it again."
     if not key:
         return None, ""
-    near = [firm for known, firm in by_name.items() if known and (key in known or known in key)]
+    near = [firm for known, firm in by_name.items() if key in known]
     return by_name.get(key) or (near[0] if len(near) == 1 else None), ""
 
 

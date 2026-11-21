@@ -535,9 +535,10 @@ export interface ImportReadyInvoice {
  * their heads worked out against Maharashtra (full review of PR 2, R3-M4). The server books such a row by its exact
  * name, for a restore of a firm whose GSTIN was corrected since; the review leaves it to fix.
  *
- * A name, as the server's _row_firm reads it: the exact name, case aside; else a name inside a firm's, or a firm's
- * inside it, only when it is one firm's. The first firm whose name held the sheet's was a firm the server then refused
- * or never picked (full review of PR 2, R1-I2).
+ * A name, as the server's _row_firm reads it: the exact name, case aside; else a name inside a firm's (a tab that
+ * shortens it), only when it is one firm's. The first firm whose name held the sheet's was a firm the server then
+ * refused or never picked (full review of PR 2, R1-I2). A name holding a firm's and more is no firm's: a branch's sheet,
+ * AARAV JEWELLERS MUMBAI, not in the book and with no GSTIN row, was filed under AARAV JEWELLERS (re-check RC1-2).
  */
 export function matchFirm<F extends { id: string | number; name: string; gst_number?: string | null }>(
   firms: F[], name: string, gstin: string, picked?: string,
@@ -548,7 +549,7 @@ export function matchFirm<F extends { id: string | number; name: string; gst_num
   if (!key) return null;
   const exact = firms.find(f => (f.name || "").toLowerCase() === key);
   if (exact) return exact;
-  const near = firms.filter(f => { const known = (f.name || "").toLowerCase(); return !!known && (known.includes(key) || key.includes(known)); });
+  const near = firms.filter(f => (f.name || "").toLowerCase().includes(key));
   return near.length === 1 ? near[0] : null;
 }
 
