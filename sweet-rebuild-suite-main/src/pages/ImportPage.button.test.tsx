@@ -86,9 +86,14 @@ describe("what the customer and product pages say after an import (full review o
     await act(async () => { fireEvent.click(button); });
   }
 
+  // One outcome, one set of words: the toast said "Import done" over "Nothing imported", and "Imported with problems"
+  // over "Import finished with errors" (re-check RC2-S1).
+  const toasted = () => toast.mock.calls.at(-1)?.[0].title;
+
   it("a refused import: 'Nothing imported', its first reason, no tick and no View Invoices", async () => {
     await imported("customer", { customers_created: 0, errors: ["Row 2 (ANIL): its GSTIN is mistyped."], notes: [] });
     expect(screen.getByText("Nothing imported")).toBeInTheDocument();
+    expect(toasted()).toBe("Nothing imported");
     expect(screen.getByText("Row 2 (ANIL): its GSTIN is mistyped.")).toBeInTheDocument();
     expect(screen.queryByText("Import Complete!")).toBeNull();
     expect(document.querySelector(".text-success")).toBeNull();
@@ -100,17 +105,20 @@ describe("what the customer and product pages say after an import (full review o
     await imported("customer", { customers_created: 1, errors: ["Row 3 (KAMLA): no name."], notes: [] });
     expect(screen.getByText("Import finished with errors")).toBeInTheDocument();
     expect(screen.queryByText("Import Complete!")).toBeNull();
+    expect(toasted()).toBe("Import finished with errors");
   });
 
   it("an import that made nothing and refused nothing isn't complete either", async () => {
     await imported("customer", { customers_created: 0, errors: [], notes: ["ANIL: on file, linked to AARAV JEWELLERS."] });
     expect(screen.getByText("Nothing imported")).toBeInTheDocument();
     expect(screen.getByText("ANIL: on file, linked to AARAV JEWELLERS.")).toBeInTheDocument();
+    expect(toasted()).toBe("Nothing imported");
   });
 
   it("a whole import is complete, and offers the page's own list", async () => {
     await imported("product", { products_created: 1, errors: [], notes: [] });
     expect(screen.getByText("Import Complete!")).toBeInTheDocument();
+    expect(toasted()).toBe("Import Complete!");
     expect(screen.getByRole("link", { name: /View Products/ })).toHaveAttribute("href", "/billing/product/list");
   });
 });
