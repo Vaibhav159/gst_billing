@@ -94,15 +94,18 @@ export function hsnWarning(
 }
 
 /**
- * The bill form's HSN warning for a sale in an import's review, or "" (PR 1's hand-on to PR 2): its row is corrected in
- * the sheet, or its product in Products after the import. A line's HSN is the one bulk import books, the sheet's, or for
- * a blank one its product's, which the parser fills from the product list as the server does. Only a sale: GSTR-1's HSN
- * summary is of sales, and a purchase's supplier code blocks no filing. A warning, not a hold: the row stays ticked.
+ * The bill form's HSN warning for a sale in an import's review, or "" (PR 1's hand-on to PR 2). A line's HSN is the one
+ * bulk import books: the sheet's, or for a blank one its product's, which the parser fills from the product list as the
+ * server does. So it is corrected in the sheet, or in Products for a line the sheet gives none, and the file uploaded
+ * again: corrected in Products after the import, a bill imported kept the code it was booked with (HSN review, HSN-1).
+ * Only a sale: GSTR-1's HSN summary is of sales, and a purchase's supplier code blocks no filing. A warning, not a hold:
+ * the row stays ticked.
  */
 export function importHsnWarning(bill: { type: string; items: { productName: string; hsn: string }[] }): string {
   if ((bill.type || "").toUpperCase() !== "OUTWARD") return "";
   return hsnWarning(bill.items.map((item) => ({ name: item.productName, hsn: item.hsn })),
-    (one) => `Correct ${one ? "it" : "them"} in the sheet, or in Products after the import.`)?.text ?? "";
+    (one) => `Correct ${one ? "it" : "them"} in the sheet, or in Products if the sheet gives none, `
+      + "then upload the file again.")?.text ?? "";
 }
 
 export function taxWarnings(input: TaxWarningInput): TaxWarning[] {
