@@ -229,6 +229,35 @@ describe("a capture's read and the file box (review of P2-G4, M-8: W20, W23)", (
     expect(await screen.findByDisplayValue("J-7")).toBeInTheDocument();
   });
 
+  it("fills Payment with the mode read off the bill, as AI import books it (R2-I2, A-30's twin)", async () => {
+    // A bill with "Cash" circled was saved "Not recorded" here and booked cash through AI import.
+    const payment = () => screen.getByRole("option", { name: "— Not recorded" }).closest("select") as HTMLSelectElement;
+    for (const mode of ["cash", "bank", "credit", "mixed"]) {
+      extract.mockResolvedValueOnce(read({ payment_mode: mode }));
+      upload();
+      await screen.findByDisplayValue("J-7");
+      expect(payment().value).toBe(mode);
+      cleanup();
+    }
+  });
+
+  it("leaves Payment as it is when the read gives no mode, or one it doesn't offer (R2-I2)", async () => {
+    const payment = () => screen.getByRole("option", { name: "— Not recorded" }).closest("select") as HTMLSelectElement;
+    extract.mockResolvedValueOnce(read({ payment_mode: "" })).mockResolvedValueOnce(read({ payment_mode: "upi" }))
+      .mockResolvedValueOnce(read());
+    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
+    fireEvent.click(screen.getByRole("button", { name: /Enter details manually/ }));
+    fireEvent.change(payment(), { target: { value: "credit" } });
+    for (const name of ["none.jpg", "upi.jpg", "unsaid.jpg"]) {
+      fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["jpeg"], name, { type: "image/jpeg" })] } });
+      await waitFor(() => expect(extract.mock.calls.map(([f]) => f.name)).toContain(name));
+      await screen.findByDisplayValue("J-7");
+      expect(payment().value).toBe("credit");
+    }
+  });
+
   it("offers WebP photos in its file box, as the server reads them (A-33)", () => {
     const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
     expect(container.querySelector('input[type="file"]')!.getAttribute("accept")).toContain("image/webp");
