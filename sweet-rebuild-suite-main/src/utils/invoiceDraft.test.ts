@@ -130,6 +130,25 @@ describe("a line holds what was typed (UX7)", () => {
   });
 });
 
+describe("a minus typed in a figure (W-14, review R2-1)", () => {
+  // Kept in the box as typed and flagged, as a comma-decimal is: dropped at the key, "-2" typed became 2 without a word.
+  it("is a figure problem, in the quantity's words or the rate's", () => {
+    for (const text of ["-2", "-", "-0.5", "10-2", "-1,000"]) {
+      expect(figureProblem(text)).toBe("A quantity can't be below 0. Goods that came back go on a credit note.");
+    }
+    expect(figureProblem("-6500", "rate")).toBe("A rate can't be below 0.");
+    expect(figureProblem("6500", "rate")).toBeNull();
+  });
+
+  it("bills nothing and sends nothing below 0", () => {
+    expect(lineMoney({ qty: "-2", rate: "1000", gstRate: 3 })).toEqual({ amount: 0, tax: 0 });
+    expect(lineMoney({ qty: "10-2", rate: "1000", gstRate: 3 })).toEqual({ amount: 0, tax: 0 });
+    expect(lineMoney({ qty: "2", rate: "-6500", gstRate: 3 })).toEqual({ amount: 0, tax: 0 });
+    expect(lineToSave({ ...draftFromStored(stored, "k10"), qty: "-2", rate: "-6500" }, false))
+      .toMatchObject({ qty: 0, rate: 0, amount: 0, cgst: 0, sgst: 0, igst: 0 });
+  });
+});
+
 describe("a stored line keeps its money while its figures are as loaded (review of B-12)", () => {
   // A supplier's bill with a 4-decimal weight: stored at the bill's taxable, Rs 62,294.96, with its weight rounded to
   // 10.124. Worked out again from 10.124 x 6,153.50 it came to Rs 62,298.03, so changing only the payment mode moved
