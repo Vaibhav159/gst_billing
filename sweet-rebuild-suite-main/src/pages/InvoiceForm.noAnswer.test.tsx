@@ -8,7 +8,7 @@
  *   on file, with its number, and open it; a number another bill took shows the server's words, which name that bill,
  *   with a way to open it.
  */
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
@@ -158,5 +158,60 @@ describe("a save with no answer within its time limit (W-7)", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(reviewGone()).toBe(true));
     expect(numberBox().value).toBe("KGH/2026-27/81");
+  }, 30000);
+});
+
+describe("a lost answer (W-8)", () => {
+  it("says the bill is on file, with its number, and opens it: no \"Create Failed\"", async () => {
+    await saveBill("502");
+    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill KGH/2026-27/81 is on file", description: ON_FILE }));
+    expect(failedToast()).toBe(false);
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
+  it("when it can't check, says the bill may already be saved; Confirm again gets the bill on file, opens it, and makes nothing", async () => {
+    server.lookupFails = 1;
+    await saveBill("502");
+    const sheet = review();
+    expect(await within(sheet).findByText(/The bill may already be saved/)).toBeInTheDocument();
+    await within(sheet).findByText(/couldn't be checked just now/);
+    fireEvent.click(within(sheet).getByRole("button", { name: "Confirm & Save" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect(sentKey(1)).toBe(sentKey(0));
+    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      description: "Already saved: this is bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER. Nothing was saved twice.",
+    }));
+    expect(failedToast()).toBe(false);
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+});
+
+describe("a number another bill took (W-8)", () => {
+  it("shows the server's words, which name the bill on file, with a way to open it", async () => {
+    server.booked.push({ id: 399, invoice_number: "KGH/2026-27/81", invoice_date: "2026-09-13", party_name: "PATEL DIAMONDS", customer_name: "PATEL" });
+    await saveBill("number taken");
+    const sheet = review();
+    expect(await within(sheet).findByText(
+      "An outward invoice with this number already exists for this business in the same financial year: bill KGH/2026-27/81 of 13-09-2026 for PATEL DIAMONDS.",
+    )).toBeInTheDocument();
+    const open = await within(sheet).findByRole("link", { name: "Open bill KGH/2026-27/81" });
+    expect(open).toHaveAttribute("href", "/billing/invoice/399");
+    expect(open).toHaveAttribute("target", "_blank");
+    // Looked up by its number, the firm and the bill's financial year, as the server's rule has it.
+    expect(new URLSearchParams(server.numberLookups[0])).toEqual(new URLSearchParams({
+      invoice_number: "KGH/2026-27/81", business_id: "1", type_of_invoice: "outward", start_date: "2026-04-01", end_date: "2027-03-31",
+    }));
+    expect(failedToast()).toBe(false);
+    // Another number, and it saves.
+    fireEvent.click(within(sheet).getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.change(numberBox(), { target: { value: "P-82" } });
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    expect(within(review()).queryByText(/already exists/)).toBeNull();
+    fireEvent.click(within(review()).getByRole("button", { name: "Confirm & Save" }));
+    expect(await screen.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
+    expect(server.booked.map((r) => r.invoice_number)).toEqual(["KGH/2026-27/81", "P-82"]);
   }, 30000);
 });

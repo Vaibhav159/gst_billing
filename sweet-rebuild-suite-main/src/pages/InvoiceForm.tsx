@@ -33,7 +33,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useMobileMode } from "@/contexts/MobileModeContext";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
-import { todayLocal, invoiceDateWarning } from "@/utils/localDate";
+import { todayLocal, invoiceDateWarning, fyBounds } from "@/utils/localDate";
 import { round2, formatMoney, formatRate, billTotal, formatRoundOff, roundOffLabel } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
 import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
@@ -59,11 +59,13 @@ const deviceCopy = (form: object, items: DraftLine[], numberTyped: boolean, inte
   JSON.stringify({ form, items, numberTyped, savedAt: new Date().toISOString(), intentKey, sentAt });
 
 /**
- * What the review says of a save that didn't end in a bill: a purchase the server calls a duplicate (W-2); no answer,
- * while the bill is looked up by its key or couldn't be, and then not on file (W-7).
+ * What the review says of a save that didn't end in a bill: a purchase the server calls a duplicate (W-2); no answer or
+ * a lost one, while the bill is looked up by its key or couldn't be, and then not on file (W-7, W-8); a sale's number
+ * another bill has, in the server's words, with that bill once found (W-8).
  */
 type SaveTrouble =
   | { kind: "duplicate"; words: string; existing?: { id: string; number: string } }
+  | { kind: "numberTaken"; words: string; existing?: BillOnFile }
   | { kind: "noAnswer"; words: string; checking: boolean }
   | { kind: "notOnFile" };
 
@@ -831,6 +833,19 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     else setSaveTrouble((t) => (t?.kind === "noAnswer" ? { kind: "notOnFile" } : t));
   };
 
+  // The sale on file under a number the server refused (W-8), for the review's Open: the firm's, that number, in the
+  // bill's financial year, as the server's one-number rule has it. Its words name it already, so a failure is quiet.
+  const findNumberTaken = async (number: string) => {
+    const [y, m] = form.date.split("-").map(Number);
+    const { start, end } = fyBounds(m >= 4 ? y : y - 1);
+    const params = new URLSearchParams({ invoice_number: number, business_id: form.businessId, type_of_invoice: "outward", start_date: start, end_date: end });
+    try {
+      const { data } = await api.get(`invoices/?${params.toString()}`);
+      const row = (Array.isArray(data) ? data : data?.results)?.[0];
+      if (row && onPage.current) setSaveTrouble((t) => (t?.kind === "numberTaken" ? { ...t, existing: billOnFile(row) } : t));
+    } catch { /* the words name the bill */ }
+  };
+
   const performSave = async (next = false) => {
     // Guard against rapid double-clicks creating duplicate invoices.
     // setIsSaving is reset only inside the create/update branches below
@@ -926,15 +941,28 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         // way on. Nothing was booked.
         const refusal = err?.response?.status === 409 && err.response.data?.error === "duplicate" ? err.response.data : null;
         const words: string = refusal?.detail || "An inward bill with this number already exists for this firm.";
-        // No answer, within the time limit or at all (W-7): not an error, as the bill may be on file. The review says so
-        // and looks it up by its key.
-        const unheard = !err?.response;
-        const noAnswer = "No answer from the server yet. The bill may already be saved.";
+        // No answer, within the time limit or at all (W-7), or a lost one, the server's or its proxy's failure (W-8: a 502
+        // after the bill was saved): not an error, as the bill may be on file. The review says so and looks it up by its
+        // key.
+        const unheard = maybeBooked(err);
+        const noAnswer = err?.response
+          ? `The server's answer was lost (${err.response.status}). The bill may already be saved.`
+          : "No answer from the server yet. The bill may already be saved.";
         if (unheard && onPage.current) {
           setSaveTrouble({ kind: "noAnswer", words: noAnswer, checking: true });
           setDirty(true);
           setIsSaving(false);
           void checkSaved(key);
+          return;
+        }
+        // A sale's number another bill has (W-8): the server's words name that bill. On the review, with a way to open
+        // it, not "Create Failed".
+        const taken = err?.response?.status === 409 && err.response.data?.error === "duplicate_invoice_number";
+        if (taken && onPage.current) {
+          setSaveTrouble({ kind: "numberTaken", words: formatApiError(err, "This number is another bill's.") });
+          void findNumberTaken(invoiceNumber);
+          setDirty(true);
+          setIsSaving(false);
           return;
         }
         toast(refusal
@@ -1459,6 +1487,21 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
             )}
             {saveTrouble?.kind === "notOnFile" && (
               <p role="status" className="mx-5 mt-4 text-[12px] text-muted-foreground">It isn't on file. Save it again when ready: it can't be saved twice.</p>
+            )}
+            {saveTrouble?.kind === "numberTaken" && (
+              <div role="alert" className="mx-5 mt-4 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12px] flex gap-2">
+                <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="space-y-1">
+                  <p>{saveTrouble.words}</p>
+                  <p className="text-muted-foreground">Go back and change the number to save this bill.</p>
+                  {/* In a tab of its own: the bill typed here stays as it is. */}
+                  {saveTrouble.existing && (
+                    <Link to={`/billing/invoice/${saveTrouble.existing.id}`} target="_blank" rel="noopener" className="font-semibold text-primary hover:underline">
+                      Open bill {saveTrouble.existing.number}
+                    </Link>
+                  )}
+                </div>
+              </div>
             )}
             {saveTrouble?.kind === "duplicate" && (
               <div role="alert" className="mx-5 mt-4 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12px] flex gap-2">
