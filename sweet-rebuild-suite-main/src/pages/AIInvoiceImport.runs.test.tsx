@@ -214,6 +214,41 @@ describe("two tabs: a bill created or removed in the other isn't created here (G
   });
 });
 
+describe("Create's toasts say what was written (review R4's S-2)", () => {
+  it("a bill Create finds on file isn't counted created", async () => {
+    const answer = server.post;
+    server.post = (url, body) => {
+      if (url !== "ai/invoice/create/") return answer(url, body);
+      server.posts.pop(); // counted again by answer()
+      const number = JSON.parse(String((body as FormData).get("invoice_data"))).invoice_number;
+      return number === "J-3" ? Promise.resolve({ data: { invoice_id: 53, invoice_number: "J-3", duplicate: true } }) : answer(url, body);
+    };
+    const view = page();
+    view.drop(photo("J-1.jpg", 1), photo("J-2.jpg", 2), photo("J-3.jpg", 3));
+    await waitFor(() => expect(createReady(3)).toBeEnabled(), { timeout: 5000 });
+    fireEvent.click(createReady(3));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "2 invoices created, 1 already on file" })));
+  });
+
+  it("a bill between our firms whose sale was on file says only its purchase was written", async () => {
+    const answer = server.post;
+    server.post = (url, body) => {
+      if (url === "ai/invoice/process/") {
+        return answer(url, body).then((r) => ({ data: { ...(r as { data: object }).data, inter_firm: true,
+          inter_firm_buyer_business: { id: 2, name: "AARAV JEWELLERS", gst_number: "08AARAV1234A1ZM" }, detected_type: "outward" } }));
+      }
+      return Promise.resolve({ data: { invoice_id: 53, invoice_number: "J-1", duplicate: true, inward_invoice_id: 54, inward_duplicate: false } });
+    };
+    const view = page();
+    view.drop(photo("J-1.jpg", 1));
+    fireEvent.click(await screen.findByRole("button", { name: /^Create sale and purchase/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Inter-firm: the sale was on file already; its purchase created",
+      description: "A sale for KIRAN GOLD HOUSE and a purchase for AARAV JEWELLERS, #J-1" })));
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Inter-firm: 2 entries created" }));
+  });
+});
+
 describe("a bill's one firm is its card's (review R4-3)", () => {
   it("a firm un-picked on the card leaves the bill out of Ready and Create All, its row saying so", async () => {
     const view = page();
