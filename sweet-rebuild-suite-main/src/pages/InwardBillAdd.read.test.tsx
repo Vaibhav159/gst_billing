@@ -240,6 +240,29 @@ describe("a capture's read and the file box (review of P2-G4, M-8: W20, W23)", (
     expect(box).toBeDisabled();
   });
 
+  it("refuses a file over 20 MB before uploading it, in the words it gives the server's front's 413 (R2-S5)", async () => {
+    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
+    const big = new File(["pdf"], "scan.pdf", { type: "application/pdf" });
+    Object.defineProperty(big, "size", { value: 21 * 1024 * 1024 });
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [big] } });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Couldn't read this bill",
+      description: "This file is too big: the most is 20 MB. Fill the details in by hand." })));
+    expect(extract).not.toHaveBeenCalled();
+    expect(toast.mock.calls.at(-1)![0].action).toBeUndefined();
+    // Nor kept to be sent on Save.
+    expect(screen.getByText("Choose a file…")).toBeInTheDocument();
+  });
+
+  it("says nginx's 413 for a file too big in those words, not that the bill couldn't be read (R2-S5)", async () => {
+    extract.mockRejectedValueOnce({ response: { status: 413, data: "<html><h1>413 Request Entity Too Large</h1></html>" } });
+    upload();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Couldn't read this bill",
+      description: "This file is too big: the most is 20 MB. Fill the details in by hand." })));
+    expect(toast.mock.calls.at(-1)![0].action).toBeUndefined();
+  });
+
   it("fills Payment with the mode read off the bill, as AI import books it (R2-I2, A-30's twin)", async () => {
     // A bill with "Cash" circled was saved "Not recorded" here and booked cash through AI import.
     const payment = () => screen.getByRole("option", { name: "— Not recorded" }).closest("select") as HTMLSelectElement;

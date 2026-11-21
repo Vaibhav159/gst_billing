@@ -42,6 +42,8 @@ const ACCEPTED_MIME = new Set([
 const ACCEPTED_EXT = /\.(jpe?g|png|heic|heif|webp|pdf)$/i;
 const ACCEPT_ATTR = ".jpg,.jpeg,.png,.heic,.heif,.webp,.pdf,image/jpeg,image/png,image/heic,image/heif,image/webp,application/pdf";
 const MAX_FILE_BYTES = 20 * 1024 * 1024; // 20MB
+// The server reads a PDF up to 14 MB (utils._MAX_PDF_BYTES): one past it was uploaded whole, then refused (R2-S5).
+const MAX_PDF_BYTES = 14 * 1024 * 1024;
 
 const isPdf = (f: File) => f.type === "application/pdf" || /\.pdf$/i.test(f.name);
 // One file is one file: dropped twice, a photo was read twice (A-35).
@@ -157,6 +159,10 @@ export default function AIInvoiceImport() {
       }
       if (f.size > MAX_FILE_BYTES) {
         rejected.push(`${f.name}: ${(f.size / 1024 / 1024).toFixed(1)}MB > 20MB cap`);
+        continue;
+      }
+      if (isPdf(f) && f.size > MAX_PDF_BYTES) {
+        rejected.push(`${f.name}: ${(f.size / 1024 / 1024).toFixed(1)}MB > 14MB cap for a PDF`);
         continue;
       }
       // HEIC can't be previewed by <img> directly in most browsers — keep

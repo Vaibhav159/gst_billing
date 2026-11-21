@@ -152,6 +152,19 @@ describe("what a failed read says on the AI import page", () => {
   });
 });
 
+describe("a PDF too big to read is refused before it is uploaded (R2-S5)", () => {
+  it("refuses a PDF over 14 MB at the drop, and takes a photo of that size", async () => {
+    // Uploaded whole first, the server then refused it: "This PDF is too big to read".
+    const sized = (file: File, mb: number) => Object.defineProperty(file, "size", { value: mb * 1024 * 1024 });
+    const { drop } = page();
+    drop(sized(photo("scan.pdf", "application/pdf"), 15));
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "1 file rejected", description: "scan.pdf: 15.0MB > 14MB cap for a PDF" }));
+    expect(screen.queryByText("scan.pdf")).toBeNull();
+    drop(sized(photo("big.jpg"), 15));
+    await waitFor(() => expect(reads()).toBe(1));
+  });
+});
+
 describe("one file is added once (A-35; review of P2-G4, M-8: W04, W06)", () => {
   it("skips a file already on a card when it is dropped again", async () => {
     const { drop } = page();

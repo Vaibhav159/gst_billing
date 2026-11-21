@@ -44,6 +44,10 @@ const emptyLine: FormLine = {
   product_name: "", hsn_code: "", quantity: "", rate: "", gst_percent: "", unit: "gms",
 };
 
+/** The most the server takes (inward_bills' 20 MB), and what a file past it is told, here and at nginx's 413 (R2-S5). */
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const TOO_BIG = "This file is too big: the most is 20 MB.";
+
 /** The Payment box's choices, as the server keeps a bill's payment mode. */
 const PAYMENT_MODES = ["bank", "cash", "credit", "mixed"];
 
@@ -257,6 +261,13 @@ export default function InwardBillAdd() {
     }
     // A read under way or done says for itself whether this one failed (R2-M2).
     clearFailure();
+    // Refused before it's uploaded whole: the server refuses it, and past 25 MB nginx did, read as "couldn't be read".
+    if (f.size > MAX_FILE_BYTES) {
+      // Nor sent on Save.
+      setFile(null);
+      readFailed({ reason: TOO_BIG, retry: false });
+      return;
+    }
     setExtracting(true);
     try {
       const res = await extractInwardBill(f, business);
@@ -629,6 +640,8 @@ function failureOf(e: unknown): ReadFailure {
   }
   const { status = 0, data } = err.response;
   if (status === 403) return { reason: "You can view bills but not import them.", retry: false, byHand: false };
+  // nginx's own page, past its 25 MB: "The bill couldn't be read" (R2-S5).
+  if (status === 413) return { reason: TOO_BIG, retry: false };
   // The server in front gave up waiting: nginx answers 504 at 95 s, before the app's own time-out (review of P2-G4, S-7).
   if (status === 502 || status === 504) return { reason: NO_ANSWER_IN_TIME, retry: true };
   const said = data && typeof data === "object" ? (data as { error?: unknown; detail?: unknown }) : {};
