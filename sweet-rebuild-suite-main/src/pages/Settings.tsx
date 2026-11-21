@@ -14,7 +14,7 @@ import { Switch } from "@/components/ui/switch";
 
 import { fetchPreferences, patchPreferences, SETTINGS_STORAGE_KEY } from "@/hooks/usePreferences";
 import { todayLocal } from "@/utils/localDate";
-import { signedInHere, writeUserKey } from "@/utils/userStorage";
+import { removeUserKey, settingsUnsentHere, signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
 
 // No Financial Year, Default GST, Auto-detect IGST, Show HSN codes or Amount in words (D-13): nothing read them. A
 // copy the server still holds is left there, and goes back with a save as it came.
@@ -49,14 +49,17 @@ export default function Settings() {
   const { mobileMode, setMobileMode } = useMobileMode();
   const { items: businesses } = useBusinesses();
   const [settings, setSettings] = useState(() => loadSettings(businesses[0]?.id || ""));
+  // The settings kept here are a save that didn't reach the server (review "wave", W6): opened again, the page said
+  // "All changes saved" over them, with no Save. They open unsaved, saying so, until a save gets through.
+  const [unsent, setUnsent] = useState(settingsUnsentHere);
 
   // Server copy wins over the localStorage mirror once it arrives, so the
-  // same preferences follow the user to any device.
+  // same preferences follow the user to any device. Not over an unsent save: it fills only what that lacks.
   useEffect(() => {
     let alive = true;
     fetchPreferences().then((server) => {
       if (alive && server && Object.keys(server).length > 0) {
-        setSettings((p) => ({ ...p, ...server }));
+        setSettings((p) => (settingsUnsentHere() ? { ...server, ...p } : { ...p, ...server }));
       }
     });
     return () => { alive = false; };
@@ -65,7 +68,7 @@ export default function Settings() {
   // `dirty` tracks whether any field has changed since the last save.
   // Drives the save bar's enabled state + label, so the sticky button isn't
   // a phantom CTA when nothing's pending.
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(unsent);
 
   // useState initializer runs before businesses load (async fetch), so
   // defaultBusinessId starts empty and stays empty even after the dropdown
@@ -105,10 +108,14 @@ export default function Settings() {
     try {
       await patchPreferences(settings);
       setDirty(false);
+      removeUserKey(USER_KEYS.settingsUnsent, owner);
+      setUnsent(false);
       toast({ title: "Settings Saved", description: "Saved to your account — they follow you to any device." });
     } catch {
-      // Offline or server hiccup: keep the local mirror so nothing is lost.
+      // Offline or server hiccup: keep the local mirror so nothing is lost, marked as not on the server (W6).
       writeUserKey(SETTINGS_STORAGE_KEY, JSON.stringify(settings), owner);
+      writeUserKey(USER_KEYS.settingsUnsent, "1", owner);
+      setUnsent(true);
       // Not saved, as the offline banner says (D-19), and Save stays to try again: it said "Saved locally — will apply
       // on this device", and the bar "All changes saved" (review of D-13, S-6).
       toast({ title: "Settings not saved", description: "Could not reach the server. Nothing can be saved until you reconnect; then save again.", variant: "destructive" });
@@ -225,9 +232,11 @@ export default function Settings() {
           <button onClick={async () => {
             if (!confirm("Reset all preferences to defaults? Business data is untouched.")) return;
             localStorage.removeItem(SETTINGS_STORAGE_KEY);
+            localStorage.removeItem(USER_KEYS.settingsUnsent);
             const defaults = loadSettings(businesses[0]?.id || "");
             setSettings(defaults);
             setDirty(false);
+            setUnsent(false);
             try { await patchPreferences(Object.fromEntries(Object.keys(defaults).map((k) => [k, null]))); } catch { /* offline — mirror already cleared */ }
             toast({ title: "Preferences Reset", description: "Back to defaults.", variant: "destructive" });
           }}
@@ -247,6 +256,8 @@ export default function Settings() {
         <div className="flex-1 min-w-0">
           <h1 className={cn("font-display font-bold text-foreground tracking-tight", isMobile ? "text-xl" : "text-3xl")}>Settings</h1>
           <p className="text-xs text-muted-foreground mt-0.5">Preferences are saved to your account</p>
+          {/* In the Unsaved changes mark's words' colour and weight: the change is here, not on the server (W6). */}
+          {unsent && <p className="text-[11px] font-semibold text-warning mt-0.5">Not saved yet: save again once you're online.</p>}
         </div>
         {/* Unsaved-changes indicator — gives the user a peripheral signal so
             they don't navigate away mid-edit and lose the change. */}

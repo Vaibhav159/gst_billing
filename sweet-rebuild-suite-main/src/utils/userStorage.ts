@@ -12,6 +12,9 @@ export const USER_KEYS = {
   // The person's own preferences, kept here for offline: the next person saw the last one's default firm, prefix and
   // GST rate on Settings, and a Save filed them under their own account (review of G7).
   settings: "gst_app_settings",
+  // Set while those settings are a save that didn't reach the server: Settings opened again said "All changes saved"
+  // over them (review "wave", W6).
+  settingsUnsent: "gst_app_settings_unsent",
   // The day the ITC-aging scan last ran: with the notifications it fills gone, the next person got none that day.
   complianceScan: "gst_compliance_scan_date",
 } as const;
@@ -47,6 +50,25 @@ export function writeUserKey(key: string, value: string, owner: string | null) {
     localStorage.setItem(key, value);
   } catch {
     // Storage full or blocked: nothing kept.
+  }
+}
+
+/** Remove one of USER_KEYS only while `owner` is still the one signed in here, as writeUserKey writes. */
+export function removeUserKey(key: string, owner: string | null) {
+  try {
+    if (localStorage.getItem(LAST_USER_KEY) !== owner) return;
+    localStorage.removeItem(key);
+  } catch {
+    // Storage blocked: nothing was kept.
+  }
+}
+
+/** Whether the settings kept here are a save that didn't reach the server (review "wave", W6). */
+export function settingsUnsentHere(): boolean {
+  try {
+    return localStorage.getItem(USER_KEYS.settingsUnsent) !== null;
+  } catch {
+    return false;
   }
 }
 
