@@ -1275,3 +1275,121 @@ describe("the GST page opened on a month (B-33)", () => {
     expect(screen.getByText("Full Year · FY 2026-27")).toBeInTheDocument();
   });
 });
+
+// NEW 3's shape on this page (the scoped review's R2): the trend's stats and the filing tabs' export showed whichever
+// answer landed last, so a firm and then a month picked quickly could leave the year's 3B figures under October's pill.
+// Only the latest question's answer and loading count, as useGSTSummary and NEW 3's useDashboardStats have it.
+describe("late answers on the filing tabs and the trend (R2, NEW 3's shape)", () => {
+  type Held = { resolve: (value: unknown) => void; reject: (reason: unknown) => void };
+  const threeB = (camt: number) => ({ data: { ...EXPORT, gstr3b: { sup_details: { osup_det: { camt, samt: camt, iamt: 0 } }, itc_elg: {}, tax_pmt: null } } });
+  const shown = (camt: number) => screen.queryAllByText(formatMoney(camt)).length > 0;
+  /** The 3B tab, with its exports for the firm's year and for `months` held until told, the rest answered. */
+  const holding = (months: Record<string, number | null>) => {
+    answer(summary(zero, zero, zero));
+    const answered = get.getMockImplementation()!;
+    const held: Record<string, Held> = {};
+    get.mockImplementation((url: string) => {
+      const asked = String(url);
+      if (asked.startsWith("invoices/gstr_export") && asked.includes("business_id=1")) {
+        const from = /start_date=(\d{4}-\d\d)-01/.exec(asked)?.[1] ?? "";
+        const span = asked.includes("end_date=2027-03-31") ? "year" : from;
+        const camt = months[span];
+        if (camt === undefined) return answered(url);
+        if (camt !== null) return Promise.resolve(threeB(camt));
+        return new Promise((resolve, reject) => { held[span] = { resolve, reject }; });
+      }
+      return answered(url);
+    });
+    renderPage("/billing/gst-summary?tab=gstr3b");
+    return held;
+  };
+
+  it("keeps the firm's year, landing after October, off October's pill", async () => {
+    const held = holding({ year: null, "2026-10": 1111.11 });
+    pickFirm();
+    await waitFor(() => expect(held.year).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await waitFor(() => expect(shown(1111.11)).toBe(true));
+    held.year.resolve(threeB(9999.99));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shown(9999.99)).toBe(false);
+    expect(shown(1111.11)).toBe(true);
+    // The tab's cache knows October's figures as October's: back from the summary, nothing is asked again.
+    const asks = get.mock.calls.filter(([url]) => String(url).startsWith("invoices/gstr_export")).length;
+    fireEvent.click(screen.getByRole("button", { name: /^Summary/ }));
+    fireEvent.click(screen.getByRole("button", { name: /GSTR-3B/ }));
+    expect(shown(1111.11)).toBe(true);
+    expect(get.mock.calls.filter(([url]) => String(url).startsWith("invoices/gstr_export")).length).toBe(asks);
+  });
+
+  it("keeps the firm's year, landing first, from ending October's wait", async () => {
+    const held = holding({ year: null, "2026-10": null });
+    pickFirm();
+    await waitFor(() => expect(held.year).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await waitFor(() => expect(held["2026-10"]).toBeDefined());
+    held.year.resolve(threeB(9999.99));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shown(9999.99)).toBe(false);
+    expect(screen.getByText("Loading GSTR-3B…")).toBeInTheDocument();
+    held["2026-10"].resolve(threeB(1111.11));
+    await waitFor(() => expect(shown(1111.11)).toBe(true));
+  });
+
+  it("keeps a month left before its answer off the month gone back to", async () => {
+    const held = holding({ "2026-09": 5555.55, "2026-10": null });
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    await waitFor(() => expect(shown(5555.55)).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await waitFor(() => expect(held["2026-10"]).toBeDefined());
+    // Back to September, whose figures the tab has: shown at once, not left loading.
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    await waitFor(() => expect(shown(5555.55)).toBe(true));
+    held["2026-10"].resolve(threeB(1111.11));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shown(1111.11)).toBe(false);
+    expect(shown(5555.55)).toBe(true);
+  });
+
+  /** The trend's stats, all firms' held until told, the firm's as `firm` (held when null). */
+  const statsHolding = (firm: number | null) => {
+    answer(summary(zero, zero, zero));
+    const answered = get.getMockImplementation()!;
+    const held: Record<string, Held> = {};
+    const stats = (tax: number) => ({ data: { ...STATS, monthly: [{ ...STATS.monthly[0], outward_tax: tax }] } });
+    get.mockImplementation((url: string) => {
+      const asked = String(url);
+      if (!asked.startsWith("invoices/stats")) return answered(url);
+      const who = asked.includes("business_id=1") ? "firm" : "all";
+      if (who === "firm" && firm !== null) return Promise.resolve(stats(firm));
+      return new Promise((resolve, reject) => { held[who] = { resolve, reject }; });
+    });
+    renderPage();
+    const trend = () => screen.getByRole("heading", { name: "Monthly tax trend" }).closest(".elevated-card") as HTMLElement;
+    return { held, stats, trend };
+  };
+
+  it("keeps all firms' trend, landing after the firm's, off the firm picked", async () => {
+    const { held, stats, trend } = statsHolding(250000);
+    await waitFor(() => expect(held.all).toBeDefined());
+    pickFirm();
+    await waitFor(() => expect(within(trend()).getByText(formatCompactCurrency(250000))).toBeInTheDocument());
+    held.all.resolve(stats(900000));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(trend()).queryByText(formatCompactCurrency(900000))).toBeNull();
+    expect(within(trend()).getByText(formatCompactCurrency(250000))).toBeInTheDocument();
+  });
+
+  it("keeps all firms' trend, landing first, off the firm picked while the firm's is coming", async () => {
+    const { held, stats, trend } = statsHolding(null);
+    await waitFor(() => expect(held.all).toBeDefined());
+    pickFirm();
+    await waitFor(() => expect(held.firm).toBeDefined());
+    held.all.resolve(stats(900000));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(trend()).queryByText(formatCompactCurrency(900000))).toBeNull();
+    held.firm.resolve(stats(250000));
+    await waitFor(() => expect(within(trend()).getByText(formatCompactCurrency(250000))).toBeInTheDocument());
+  });
+});
