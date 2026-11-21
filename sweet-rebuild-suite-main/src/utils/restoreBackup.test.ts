@@ -349,11 +349,15 @@ describe("bulk import's notes on a restore (full review of PR 2, R1-M4)", () => 
 describe("a restore's HSN codes GSTR-1 won't take (PR 1's hand-on to PR 2, C-19)", () => {
   // GSTR-1's HSN summary takes codes of 4, 6 or 8 digits. A backup's sales come back through bulk import, which books a
   // line's own code, or for a blank one its product's on file; and its products through the products API, which takes
-  // any code. Both came back without a word. Noted, as the Backup wizard notes a product, and restored as today.
-  function onFileApi(products: { name: string; hsn_code: string }[], bulk: object) {
+  // any code. Both came back without a word. Noted, a product as the product file notes it, and restored as today.
+  // `bulk` is bulk import's reply, or one a chunk of 100 bills.
+  function onFileApi(products: { name: string; hsn_code: string }[], bulk: object | object[]) {
+    const replies = Array.isArray(bulk) ? bulk : [bulk];
+    let sent = 0;
     const api = {
       get: vi.fn(async (url: string) => ({ data: { results: url.startsWith("products/") ? products : [], next: null } })),
-      post: vi.fn(async (url: string) => ({ data: url.includes("bulk-import") ? bulk : { id: 1 } })),
+      post: vi.fn(async (url: string) => ({ data: url.includes("bulk-import") ? replies[Math.min(sent++, replies.length - 1)]
+        : { id: 1 } })),
     };
     return api as unknown as Parameters<typeof restoreBackup>[1];
   }
@@ -401,5 +405,59 @@ describe("a restore's HSN codes GSTR-1 won't take (PR 1's hand-on to PR 2, C-19)
     const report = await restoreBackup({ businesses: backup.businesses, products: [{ name: "Silver Coin", hsn: "7106" }],
       invoices: [bill("S5", "OUTWARD", ["Silver Coin", "7106"], ["Gold Chain", "711319"], ["Diamond Ring", "71131910"])] }, api);
     expect([report.invoices.notes, report.invoices.noteCount]).toEqual([[], 0]);
+  });
+
+  // The review's probes C1 and C2 (HSN review, HSN-6): the two mutants no test killed.
+  it("names a second chunk's bill by its own row: the server's row is the chunk's", async () => {
+    const bills = Array.from({ length: 101 }, (_, i) => bill(`S${i + 1}`, "OUTWARD", ["Gold Chain", i === 100 ? "71131" : "711319"]));
+    const report = await restoreBackup({ invoices: bills }, onFileApi([], [
+      { created: 0, skipped: 100, errors: [], created_bills: [] }, { created: 1, skipped: 0, errors: [], created_bills: [{ row: 0 }] }]));
+    expect(report.invoices.notes).toEqual(["Invoice S101 of 15-09-2026: GSTR-1 takes HSN codes of 4, 6 or 8 digits: "
+      + "Gold Chain has 71131. Correct it in Products, then pick the product again on this bill."]);
+  });
+
+  it("goes by a line's own code before its product's, as bulk import books it", async () => {
+    // The product on file has 71131; the line's own 711319 is booked: no note. Its blank twin books 71131: a note.
+    const report = await restoreBackup({ invoices: [bill("S1", "OUTWARD", ["Gold Ornaments", "711319"]),
+      bill("S2", "OUTWARD", ["Gold Ornaments", ""])] }, onFileApi([{ name: "Gold Ornaments", hsn_code: "71131" }],
+      { created: 2, skipped: 0, errors: [], created_bills: [{ row: 0 }, { row: 1 }] }));
+    expect(report.invoices.notes).toEqual(["Invoice S2 of 15-09-2026: GSTR-1 takes HSN codes of 4, 6 or 8 digits: "
+      + "Gold Ornaments has 71131. Correct it in Products, then pick the product again on this bill."]);
+  });
+});
+
+describe("a backup's numbers where text was (HSN review, HSN-3)", () => {
+  // A backup made by hand or by another tool may hold a JSON number. Restored before the HSN notes, the server saved it
+  // as text; read as text by the notes, "71131".trim stopped the restore there: no product after it, no customer and
+  // no bill came back.
+  const api = (bulks: object[] = [{ created: 0, skipped: 0, errors: [] }]) => {
+    let sent = 0;
+    const posts: { url: string; body: Record<string, unknown> }[] = [];
+    return { posts, api: {
+      get: vi.fn(async () => ({ data: { results: [], next: null } })),
+      post: vi.fn(async (url: string, body: Record<string, unknown>) => {
+        posts.push({ url, body });
+        return { data: url.includes("bulk-import") ? bulks[Math.min(sent++, bulks.length - 1)] : { id: 1 } };
+      }),
+    } as unknown as Parameters<typeof restoreBackup>[1] };
+  };
+
+  it("restores a product whose HSN is a number, noted as text, and the customers after it", async () => {
+    const { api: server, posts } = api();
+    const report = await restoreBackup({ products: [{ name: "Gold Coin", hsn: 71131, gstRate: 3 }, { name: "Silver Coin", hsn: 7106 }],
+      customers: [{ name: "New Buyer" }], invoices: [] }, server);
+    expect([report.products, report.customers]).toEqual([2, 1]);
+    expect(posts.filter((p) => p.url === "products/").map((p) => p.body.hsn_code)).toEqual(["71131", "7106"]);
+    expect(report.invoices.notes).toEqual(["Product 'Gold Coin': HSN 71131 isn't 4, 6 or 8 digits. Saved as given; check it."]);
+  });
+
+  it("restores a sale whose line names its product by a number, and the bills after it", async () => {
+    const sale = (n: string, productName: string | number) => ({ ...backup.invoices[0], invoiceNumber: n,
+      items: [{ ...backup.invoices[0].items[0], productName, hsn: "711319" }] });
+    const bills = [sale("S1", 916), ...Array.from({ length: 100 }, (_, i) => sale(`S${i + 2}`, "Gold"))];
+    const { api: server } = api([{ created: 100, skipped: 0, errors: [], created_bills: Array.from({ length: 100 }, (_, row) => ({ row })) },
+      { created: 1, skipped: 0, errors: [], created_bills: [{ row: 0 }] }]);
+    const report = await restoreBackup({ businesses: backup.businesses, invoices: bills }, server);
+    expect([report.invoices.created, report.invoices.notes]).toEqual([101, []]);
   });
 });

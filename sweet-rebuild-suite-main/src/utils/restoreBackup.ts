@@ -139,7 +139,7 @@ export async function restoreBackup(
 
   onProgress?.("products");
   // An HSN code GSTR-1 won't take, or none on a sale's line, is restored as today and said (C-19): a product's as the
-  // Backup wizard says it, a sale's line's as the bill form does, by the code bulk import books, the line's own, else
+  // product file says it, a sale's line's as the bill form does, by the code bulk import books, the line's own, else
   // its product's on file. ponytail: the product by its name, case aside, the first listed; bulk import tries the exact
   // name first, so two products named apart only by case may differ.
   const hsnNotes: string[] = [];
@@ -150,7 +150,8 @@ export async function restoreBackup(
   const haveProd = await existingNames(api, "products/", (p) => knowHsn(p.name, p.hsn_code));
   for (const pr of data.products || []) {
     if (!pr?.name || haveProd.has(lower(pr.name))) continue;
-    const hsn = pr.hsn || pr.hsn_code || "";
+    // As text: a backup's JSON number, which the server saves as text, stopped the restore here (HSN review, HSN-3).
+    const hsn = String(pr.hsn || pr.hsn_code || "");
     try {
       await api.post("products/", {
         // The rate as stored: the server reads an old 0.25 or 1 as its slab, as the app does, and refuses a rate off
@@ -220,8 +221,9 @@ export async function restoreBackup(
     for (const { row } of res.data?.created_bills ?? []) {
       const bill = chunk[row];
       if (String(bill?.type || "").toUpperCase() !== "OUTWARD") continue;
-      const warning = hsnWarning(bill.items.map((it: { productName: string; hsn: string }) => ({
-        name: it.productName, hsn: String(it.hsn || "").trim() || productHsn.get(lower(it.productName)) || "" })));
+      const warning = hsnWarning(bill.items.map((it: { productName: unknown; hsn: unknown }) => ({
+        name: String(it.productName ?? ""),
+        hsn: String(it.hsn || "").trim() || productHsn.get(lower(it.productName)) || "" })));
       const day = String(bill.invoice_date || "").split("-").reverse().join("-");
       if (warning) hsnNotes.push(`Invoice ${bill.invoiceNumber} of ${day}: ${warning.text}`);
     }
