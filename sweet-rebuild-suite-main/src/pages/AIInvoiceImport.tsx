@@ -1130,8 +1130,10 @@ const LINE_LABEL = "text-[10px] font-semibold text-muted-foreground uppercase tr
 const BOX = "!h-11 sm:!h-10 !text-[15px] sm:!text-sm !px-3";
 /** A line's boxes, a touch smaller on a wider screen (board 1). */
 const LINE_BOX = "!h-11 sm:!h-[38px] !text-[15px] sm:!text-sm !px-2.5";
-/** The GST list's States, as the server keeps them, labelled as bills print them. */
+/** The GST list's States, as the server keeps them, labelled as bills print them. Not the Centre's 99: no place goods are
+ * supplied in, and a walk-in given it made an IGST sale's place 99 (the place-99 ruling; review R4's S-9). */
 const STATE_OPTIONS = Object.entries(STATE_CODES)
+  .filter(([code]) => code !== "99")
   .map(([code, name]) => ({ value: normalizeStateName(name), label: `${name} (${code})` }))
   .sort((a, b) => a.label.localeCompare(b.label));
 /** The unit Create books a line in when it has none and its name is none of the list's goods (line_items._line_unit). */

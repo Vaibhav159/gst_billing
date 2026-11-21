@@ -230,6 +230,17 @@ describe("booksIgst: whether the server books the tax as IGST (supply_interstate
     expect(booksIgst("outward", bill({ customer_state_name: "GUJARAT" }), firm)).toBe(false);
     expect(booksIgst("outward", bill(buyer24), firm)).toBe(true);
   });
+
+  it("a place it works out as 99 is none, the parties deciding, as the server stores it (the place-99 ruling)", () => {
+    // A bill printing place 99, the Centre's jurisdiction and no place goods go: none, so a walk-in's is local.
+    expect(booksIgst("outward", bill({ place_of_supply: "99" }), firm)).toBe(false);
+    expect(booksIgst("outward", bill({ customer_gst_number: "08BBBBB0000B1ZT", place_of_supply: "99" }), firm)).toBe(false);
+    expect(booksIgst("outward", bill({ customer_gst_number: "24AAACG1234A1Z5", place_of_supply: "99" }), firm)).toBe(true);
+    // Checked at the chain's end: an IGST bill to a buyer of 99 stays IGST. Dropped inside the chain, its 99 fell back
+    // to the counter's place, and it was booked CGST + SGST.
+    expect(booksIgst("outward", bill({ customer_state_name: "CENTRE JURISDICTION", igst_total: 3000 }), firm)).toBe(true);
+    expect(booksIgst("outward", bill({ customer_state_name: "CENTRE JURISDICTION", cgst_total: 1500, sgst_total: 1500 }), firm)).toBe(false);
+  });
 });
 
 
