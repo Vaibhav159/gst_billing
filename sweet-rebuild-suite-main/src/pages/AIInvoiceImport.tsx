@@ -596,7 +596,9 @@ export default function AIInvoiceImport() {
           <StatChip label="Pending" value={stats.pending} color="text-muted-foreground bg-secondary/40" />
           <StatChip label="Processing" value={stats.processing} color="text-primary bg-primary/10" spinning={stats.processing > 0} />
           <StatChip label="Ready" value={tally.ready} color="text-success bg-success/[0.12]" />
-          <StatChip label="Needs a look" value={tally.check} color="text-warning bg-warning/[0.12]" />
+          {/* The bills the table's "Needs a look" shows, a bill not read among them: two numbers under one name, where
+              board 3 has one (review R4's S-5). */}
+          <StatChip label="Needs a look" value={tally.check + tally.notRead} color="text-warning bg-warning/[0.12]" />
           <StatChip label="Created" value={stats.created} color="text-success bg-success/10" />
           <StatChip label="On file already" value={tally.onFile} color="text-chart-3 bg-chart-3/[0.12]" />
           <StatChip label="Not read" value={tally.notRead} color="text-destructive bg-destructive/[0.12]" />
