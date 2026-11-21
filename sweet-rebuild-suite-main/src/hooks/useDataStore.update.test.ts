@@ -21,7 +21,7 @@ describe("useInvoices().update", () => {
     await act(() => result.current.update(9, { paymentMode: "bank", items: [line] as never }));
     expect(post).toHaveBeenCalledWith("invoices/9/update_line_items/", expect.objectContaining({
       invoice: expect.objectContaining({ payment_mode: "bank" }),
-    }));
+    }), expect.anything());
   });
 
   it("sends a mode set back to not recorded as blank", async () => {
@@ -77,6 +77,18 @@ describe("useInvoices().update and the version the form opened (W-5)", () => {
     const { result } = renderHook(() => useInvoices());
     await act(() => result.current.update(9, { items: [line] as never }));
     expect(post.mock.calls[0][1]).not.toHaveProperty("version");
+  });
+});
+
+describe("useInvoices().update's time limit (review R1-4, W-7)", () => {
+  // The create's 45 s: an edit never answered showed "Saving…" for good, Go back and Escape off.
+  it("gives the edit's save the create's time limit", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { items: [line] as never }, "2026-11-21T10:15:02.123456+05:30"));
+    const [url, , config] = post.mock.calls[0];
+    expect(url).toBe("invoices/9/update_line_items/");
+    expect(config).toEqual(expect.objectContaining({ timeout: 45_000 }));
   });
 });
 
