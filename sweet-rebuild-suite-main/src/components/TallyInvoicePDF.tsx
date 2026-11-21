@@ -19,6 +19,7 @@ import { storedShowsIGST } from "@/utils/taxRules";
 import { STATE_CODES, stateInfo } from "@/utils/taxRules";
 import { bankDetailRows, COPY_MARK, documentTitle, partyLabels, declarationText, isInwardDocument, type InvoiceCopy } from "@/utils/printDocument";
 import rupeeSignFont from "@/assets/fonts/rupeeSignFont";
+import { withoutEmojiDeep } from "@/utils/pdfText";
 
 // The built-in Times fonts are WinAnsi-encoded and have no ₹: the PDF writer
 // cut U+20B9 down to the byte 0xB9, which printed as "¹". This font is Tinos
@@ -331,7 +332,9 @@ function TableHeader() {
 
 // ── Main Component ──────────────────────────────────────
 
-export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl, copies }: TallyInvoicePDFProps) {
+export default function TallyInvoicePDF(props: TallyInvoicePDFProps) {
+  // The Times fonts have no emoji: 💍 printed as "=•" (W-4). Left out of every name, address and note printed here.
+  const { invoice, business, customer, qrDataUrl, copies } = withoutEmojiDeep(props);
   const hsnSummary = buildHSNSummary(invoice);
   const totalHSNTax = hsnSummary.reduce((a, h) => a + h.totalTax, 0);
   const totalHSNTaxable = hsnSummary.reduce((a, h) => a + h.taxableValue, 0);
