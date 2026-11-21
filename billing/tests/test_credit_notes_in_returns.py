@@ -175,6 +175,70 @@ class FiledByTheBillTests(DocumentsTestCase):
         assert portal["meta"]["issues"] == []
 
 
+class RestoredPlace99Tests(DocumentsTestCase):
+    """A bill restored with a place worked out as 99 (PR 2's place-99 ruling: stored as none, the parties deciding)
+    takes its credit note, and GSTR-1 files the note at the place the bill files at, in each table (move to PR 3's
+    head, step 2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(self.admin)
+        # The Centre's 99, by State and by GSTIN: the place of supply each bill's heads give.
+        Customer.objects.create(name="CJ WALKIN", state_name="CENTRE JURISDICTION").businesses.add(self.firm)
+        Customer.objects.create(name="CENTRE OFFICE", gst_number="99AAACC1234A1Z5").businesses.add(self.firm)
+
+    def restore(self, number, party, gstin, state, qty, rate):
+        """The bill as restoreBackup sends a backup's, its place blank as the backup holds it, IGST at 3%."""
+        taxable = D(qty) * D(rate)
+        igst = taxable * D("0.03")
+        return {"invoiceNumber": number, "invoice_date": "2026-11-05", "customerName": party, "customerGST": gstin,
+                "partyName": party, "partyAddress": "", "partyGstin": gstin, "partyState": state,
+                "firmName": self.firm.name, "firmGSTIN": self.firm.gst_number, "type": "OUTWARD", "placeOfSupply": "",
+                "total": float(taxable + igst), "roundOff": 0, "paymentMode": "",
+                "items": [{"productName": "Gold chain 22K", "hsn": "711319", "gstRate": 3, "qty": float(qty),
+                           "rate": float(rate), "cgst": 0, "sgst": 0, "igst": float(igst),
+                           "amount": float(taxable + igst), "unit": "gms"}]}
+
+    def test_its_note_posts_and_files_at_the_bills_place_in_every_table(self):
+        rows = [self.restore("R-1", "CJ WALKIN", "", "CENTRE JURISDICTION", "10", "1000"),  # B2CS, inter-state
+                self.restore("R-2", "CENTRE OFFICE", "99AAACC1234A1Z5", "", "10", "1000"),  # B2B
+                self.restore("R-3", "CJ WALKIN", "", "CENTRE JURISDICTION", "20", "7400")]  # B2CL
+        data = self.client.post("/api/invoices/bulk-import/", {"invoices": rows}, format="json").data
+        assert (data["created"], data["errors"]) == (3, [])
+        bills = {inv.invoice_number: inv for inv in Invoice.objects.all()}
+        assert {n: b.place_of_supply for n, b in bills.items()} == {"R-1": "", "R-2": "", "R-3": ""}
+        for bill in bills.values():
+            line = bill.lineitem_set.get()
+            response = self.client.post("/api/credit-notes/", {"invoice": bill.id, "note_date": "2026-11-20", "lines": [
+                {"source_line_id": line.id, "quantity": "5.000"}]}, format="json")
+            assert response.status_code == 201, response.data
+            assert response.data["place_of_supply"] == ""
+        notes = {n.invoice.invoice_number: n.note_number for n in CreditNote.objects.select_related("invoice")}
+
+        file = self.client.get("/api/invoices/gstr1-portal-json/",
+                               {"business_id": self.firm.id, "month": 11, "year": 2026}).data["file"]
+        (b2b,) = file["b2b"]
+        (cdnr,) = file["cdnr"]
+        assert (cdnr["ctin"], cdnr["nt"][0]["nt_num"]) == (b2b["ctin"], notes["R-2"])
+        assert cdnr["nt"][0]["pos"] == b2b["inv"][0]["pos"] == "99"
+        (b2cl,) = file["b2cl"]
+        (cdnur,) = file["cdnur"]
+        assert (cdnur["nt_num"], cdnur["pos"]) == (notes["R-3"], b2cl["pos"]) == (notes["R-3"], "99")
+        # The note comes off the bill's own B2CS row: one row, half the bill's 10,000.
+        (b2cs,) = file["b2cs"]
+        assert (b2cs["sply_ty"], b2cs["pos"], b2cs["txval"], b2cs["iamt"]) == ("INTER", "99", 5000.0, 150.0)
+
+        export = self.client.get("/api/invoices/gstr_export/", {"business_id": self.firm.id,
+                                                               "start_date": "2026-11-01",
+                                                               "end_date": "2026-11-30"}).data["gstr1"]
+        filed = {n["nt_num"]: (n["table"], n["pos"]) for n in export["credit_notes"]}
+        assert filed == {notes["R-1"]: ("b2cs", "99"), notes["R-2"]: ("cdnr", "99"), notes["R-3"]: ("cdnur", "99")}
+        assert export["b2b"][0]["inv"][0]["pos"] == export["cdnr"][0]["nt"][0]["pos"]
+        assert export["b2cl"][0]["pos"] == export["cdnur"][0]["pos"]
+        (b2cs,) = export["b2cs"]
+        assert (b2cs["pos"], b2cs["txval"]) == ("99", 5000.0)
+
+
 class NegativeCarryTests(DocumentsTestCase):
     """A month whose notes are more than its sales carries the rest on, and says so (R1-F10)."""
 

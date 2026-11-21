@@ -88,22 +88,41 @@ export interface SavedCreditNote {
   lines?: { source_line_id?: number | string | null; quantity?: number | string }[];
 }
 type Keyed = { id?: number | string };
-type ListedBill = { id: number; business?: number | string; invoice_number?: string; invoice_date?: string; line_items?: { id: number }[] };
+type ListedBill = { id: number; business?: number | string; invoice_number?: string; invoice_date?: string; line_items?: { id: number }[];
+                    party_name?: string; party_gstin?: string; customer_name?: string };
+type Party = { name: string; gstin: string };
+
+const spaced = (v: unknown) => String(v ?? "").trim().split(/\s+/).join(" ").toLowerCase();
+const gstinOf = (v: unknown) => (hasGstin(String(v ?? "")) ? String(v).trim().toUpperCase() : "");
+
+/** Whether two parties are one, as bulk import finds a sale on file (PR 2's `_same_party`): one GSTIN, else one name,
+ *  case and spaces aside, when the GSTINs don't disagree. */
+function sameParty(a: Party, b: Party) {
+  const [ga, gb] = [gstinOf(a.gstin), gstinOf(b.gstin)];
+  return ga && gb ? ga === gb : spaced(a.name) === spaced(b.name);
+}
 
 /**
- * The backup's credit notes, posted after the bills (C-30). Each finds its bill on file by firm, number and date, and
- * each line the bill's line at the same place as on the backup's copy of that bill (a restored bill's lines are new
- * rows, made in that order). A note whose bill or line can't be found is reported, not guessed; one already on file is
- * left alone.
+ * The backup's credit notes, posted after the bills (C-30). Each finds its bill on file by firm, number, date and the
+ * party the backup's copy of it names: by the first three alone, another party's bill of that number and date, beside
+ * which bulk import refuses the backup's bill (PR 2), took the note. Each line is the bill's line at the same place as
+ * on the backup's copy of that bill (a restored bill's lines are new rows, made in that order). A note whose bill or
+ * line can't be found is reported, not guessed; one already on file is left alone.
  */
-async function restoreCreditNotes(notes: SavedCreditNote[], data: { businesses?: (Keyed & { name?: string })[]; invoices?: (Keyed & { line_items?: Keyed[] })[] },
-  api: AxiosInstance) {
+async function restoreCreditNotes(notes: SavedCreditNote[], data: { businesses?: (Keyed & { name?: string })[]; customers?: unknown[];
+  invoices?: (Keyed & { line_items?: Keyed[] })[] }, api: AxiosInstance) {
   const result = { created: 0, alreadyOnFile: 0, errors: [] as string[] };
   const firmIds = new Map((await everyRow<{ id: number; name?: string }>(api, "businesses/?page_size=500")).map((b) => [lower(b.name), b.id]));
   const onFile = new Set((await everyRow<SavedCreditNote>(api, "credit-notes/?page_size=200"))
     .map((n) => `${n.business}|${n.note_number}|${n.note_date}`));
   const backupFirms = new Map((data.businesses || []).map((b) => [String(b.id), b]));
   const backupBills = new Map((data.invoices || []).map((inv) => [String(inv.id), inv]));
+  const custById = new Map((data.customers || []).map((c) => [String((c as Keyed)?.id), c]));
+  // The party the backup's bill is booked to, as its bulk-import row names it: the bill's copy, else its record's.
+  const partyOf = (raw: unknown): Party => {
+    const row = backupInvoiceToImportRow(raw, backupFirms, custById);
+    return { name: row.partyName || row.customerName || "", gstin: gstinOf(row.partyGstin) || row.customerGST || "" };
+  };
   const sorted = [...notes].sort((a, b) => String(a.note_date).localeCompare(String(b.note_date)) || Number(a.id) - Number(b.id));
   for (const note of sorted) {
     const label = `Credit note ${note.note_number} (bill ${note.invoice_number} of ${note.invoice_date})`;
@@ -121,13 +140,18 @@ async function restoreCreditNotes(notes: SavedCreditNote[], data: { businesses?:
       business_id: String(firmId), invoice_number: String(note.invoice_number ?? ""), start_date: String(note.invoice_date ?? ""),
       end_date: String(note.invoice_date ?? ""), type_of_invoice: "outward", include_items: "true", page_size: "10",
     });
-    const found = (await everyRow<ListedBill>(api, `invoices/?${query.toString()}`)).filter((inv) =>
+    const dated = (await everyRow<ListedBill>(api, `invoices/?${query.toString()}`)).filter((inv) =>
       inv.invoice_number === note.invoice_number && inv.invoice_date === note.invoice_date && String(inv.business) === String(firmId));
+    const backupBill = backupBills.get(String(note.invoice));
+    const party = backupBill ? partyOf(backupBill) : null;
+    const found = party ? dated.filter((inv) => sameParty({ name: inv.party_name || inv.customer_name || "", gstin: inv.party_gstin || "" }, party)) : dated;
     if (found.length !== 1) {
-      result.errors.push(`${label}: ${found.length ? "more than one bill matches it" : "its bill isn't on file"}, so it wasn't restored.`);
+      const other = dated[0]?.party_name || dated[0]?.customer_name;
+      result.errors.push(`${label}: ${found.length ? "more than one bill matches it"
+        : dated.length ? `bill ${note.invoice_number} of that date on file is ${other}'s, not ${party?.name}'s` : "its bill isn't on file"}, so it wasn't restored.`);
       continue;
     }
-    const saved = backupBills.get(String(note.invoice))?.line_items || [];
+    const saved = backupBill?.line_items || [];
     const restored = [...(found[0].line_items || [])].sort((a, b) => Number(a.id) - Number(b.id));
     const lines = (note.lines || []).map((line) => {
       const at = saved.findIndex((s) => String(s.id) === String(line.source_line_id));
