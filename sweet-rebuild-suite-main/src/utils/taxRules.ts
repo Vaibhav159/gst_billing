@@ -28,7 +28,7 @@ export function normalizeStateName(name?: string | null): string {
  * heads agree (M16).
  */
 export function stateCodeOf(gstin?: string | null, stateName?: string | null): string {
-  return stateCode(gstin) || CODE_BY_NAME[normalizeStateName(stateName)] || "";
+  return stateCode(gstin) || stateNameCode(stateName);
 }
 
 /**
@@ -107,6 +107,31 @@ const CODE_BY_NAME: Record<string, string> = Object.fromEntries(
   Object.entries(STATE_CODES).map(([code, name]) => [normalizeStateName(name), code]),
 );
 
+/**
+ * Older and other names of today's States, as the GST list's code, keyed as stateNameCode reads a name (the audit
+ * rerun's NEW 10, which C-41's ruling left): a customer on file with "ORISSA" read as no State, so the bill form gave a
+ * bill to Odisha the shop's State and no "Sent to the buyer" choice. The merged UT is the list's 26; its two old halves
+ * keep their own, 25 and 26, as the list has them (review of P2-G4, S-8). Mirrors tax_rules.STATE_ALIASES;
+ * src/test/fixtures/state-aliases.json holds both.
+ */
+export const STATE_ALIASES: Record<string, string> = {
+  "ORISSA": "21", "PONDICHERRY": "34", "UTTARANCHAL": "05",
+  "DADRA AND NAGAR HAVELI AND DAMAN AND DIU": "26", "DAMAN AND DIU AND DADRA AND NAGAR HAVELI": "26",
+  "NCT OF DELHI": "07", "NATIONAL CAPITAL TERRITORY OF DELHI": "07", "NEW DELHI": "07",
+  "ANDAMAN AND NICOBAR": "35", "JAMMU KASHMIR": "01", "J AND K": "01", "TAMILNADU": "33",
+  "CHATTISGARH": "22", "CHHATISGARH": "22", "TELENGANA": "36", "ANDHRA PRADESH NEW": "37",
+};
+
+/**
+ * A State's name as its 2-digit GST code, or "" for none: the list's own name, "&" as "AND", case, spaces, brackets,
+ * dots, commas and dashes aside; else an older or other name (STATE_ALIASES). Every reader of a State name reads it
+ * through this. Mirrors tax_rules.state_name_code.
+ */
+export function stateNameCode(name?: string | null): string {
+  const key = normalizeStateName((name || "").replace(/[().,-]/g, " "));
+  return CODE_BY_NAME[key] || STATE_ALIASES[key] || "";
+}
+
 /** A State's name and code as a bill prints them: "Rajasthan (08)". A code the table doesn't know shows as it is. */
 export function placeLabel(code: string): string {
   return STATE_CODES[code] ? `${STATE_CODES[code]} (${code})` : code;
@@ -167,7 +192,7 @@ export function stateInfo(gstin: string | null | undefined, stateName: string | 
  */
 export function gstStateName(typed: string | null | undefined, gstin?: string | null): string {
   const t = (typed || "").trim();
-  const code = !t ? stateCode(gstin) : /^\d{1,2}$/.test(t) ? t.padStart(2, "0") : CODE_BY_NAME[normalizeStateName(t)];
+  const code = !t ? stateCode(gstin) : /^\d{1,2}$/.test(t) ? t.padStart(2, "0") : stateNameCode(t);
   return code && STATE_CODES[code] ? normalizeStateName(STATE_CODES[code]) : "";
 }
 

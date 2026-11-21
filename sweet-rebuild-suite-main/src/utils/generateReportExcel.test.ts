@@ -372,7 +372,7 @@ describe("generateReportExcel's place of supply and GSTR-1 table (C-16)", () => 
   it("gives a sale with no known State the firm's place, as GSTR-1 files it", async () => {
     const invoices = [
       sale({ id: "5", party: { name: "WALK-IN", address: "", gst_number: "", state_name: "" } }),
-      sale({ id: "6", party: { name: "WALK-IN", address: "", gst_number: "", state_name: "ORISSA" } }),
+      sale({ id: "6", party: { name: "WALK-IN", address: "", gst_number: "", state_name: "KALINGA" } }),
       sale({ id: "7", party: { name: "GUJARAT WALK-IN", address: "", gst_number: "", state_name: "GUJARAT" } }),
     ];
     const ws = (await workbookOf(generateReportExcel({ invoices, businesses: firm, customers: tCustomers }))).Sheets["TEST JEWELLERS"];
