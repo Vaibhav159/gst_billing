@@ -27,6 +27,7 @@ from billing.tax_rules import (
     GST_SLABS,
     clean_gstin,
     gstin_problem,
+    hsn_problem,
     normalize_state_name,
     place_code,
     slab_names,
@@ -475,6 +476,10 @@ def process_product_csv(file_content: bytes) -> dict[str, int | list[str]]:
                 # A raw database error, and the file's other rows lost (A-26).
                 result["errors"].append(f"Product '{product_name}': its HSN code is blank. Row skipped.")
                 continue
+            # One GSTR-1 won't take (C-19) is saved and said, as the customer file says a GSTIN: refused, an old book's
+            # products couldn't come back, and the products API takes any code (PR 1's hand-on to PR 2).
+            wrong = hsn_problem(hsn_code)
+            caveat = f"Product '{product_name}': {wrong}. Saved as given; check it." if wrong else ""
             values = {"name": product_name, "hsn_code": hsn_code, "description": row.get("description", "")}
             if problem := _too_long(Product, values):
                 result["errors"].append(f"Product '{product_name}': {problem} Row skipped.")
@@ -488,6 +493,8 @@ def process_product_csv(file_content: bytes) -> dict[str, int | list[str]]:
                 )
                 continue
             taken.add(product_name)
+            if caveat:
+                result["notes"].append(caveat)
             result["products_created"] += 1
 
     return result

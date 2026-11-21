@@ -140,6 +140,18 @@ class CsvPagesTest(CsvImportCase):
         self.assertEqual(set(Product.objects.values_list("name", flat=True)) & {"Gold Chain", "Gold Ring", "No Hsn"},
                          {"Gold Chain", "Gold Ring"})
         self.assertEqual(r.data["products_created"], 2)
+        self.assertEqual(r.data["errors"], ["Product 'No Hsn': its HSN code is blank. Row skipped."])
+
+    def test_an_hsn_gstr1_wont_take_is_saved_and_noted(self):
+        # PR 1's rule (C-19), its hand-on to PR 2: GSTR-1 takes HSN codes of 4, 6 or 8 digits, and "71131" went into
+        # the portal file unremarked. Warned, not refused: the products API takes any HSN, and this file is how an old
+        # book's products come back. A code of 4, 6 or 8 digits is no note.
+        r = self._upload("product", b"Product Name,HSN Code,GST Rate (%)\nGold Ornaments,71131,3\nSilver Coin,7106,3\n"
+                                    b"Gold Chain,711319,3\nDiamond Ring,71131910,3\nSilver Payal,7113110,3\n", firm=False)
+        self.assertEqual((r.status_code, r.data["products_created"], r.data["errors"]), (201, 5, []), r.data)
+        self.assertEqual(Product.objects.get(name="Gold Ornaments").hsn_code, "71131")
+        self.assertEqual(r.data["notes"], ["Product 'Gold Ornaments': HSN 71131 isn't 4, 6 or 8 digits. Saved as given; check it.",
+                                           "Product 'Silver Payal': HSN 7113110 isn't 4, 6 or 8 digits. Saved as given; check it."])
 
     def test_the_names_said_arent_written_into_the_log(self):
         # A-44: the reply names the parties; the log holds the file's name, size and counts.
