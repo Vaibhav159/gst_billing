@@ -1102,10 +1102,11 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
         # One intent's bill (W-1): has a device copy's save become a bill? In
         # any year, with the other filters; a malformed key finds none, never
-        # a 400, so a lookup can't fail a page.
+        # a 400, so a lookup can't fail a page. So does an empty or blank one:
+        # read as no filter, it gave the whole list, whose rows carry no key,
+        # and a page could take another bill for its copy's (WK-4).
         intent_key = self.request.query_params.get("intent_key")
-        # An empty one is no filter, as an empty key is no key on the create (ruled 21 Nov).
-        if intent_key:
+        if intent_key is not None:
             queryset = queryset.filter(intent_key=intent_key) if INTENT_KEY.fullmatch(intent_key) else queryset.none()
 
         # Filter by business
