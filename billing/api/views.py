@@ -2814,6 +2814,10 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         queryset = super().get_queryset().annotate(
             restored_before=Exists(_restore_logs(OuterRef("entity"), OuterRef("entity_id")))
         )
+        # The users page's changes are an admin's to read, as users/ is (review "wave", W1): every role reads this log,
+        # and the Dashboard's Recent Activity, so a viewer read who was made an admin or given a new password, by whom.
+        if not AdminOnlyPermission().has_permission(self.request, self):
+            queryset = queryset.exclude(entity="user")
 
         action_filter = self.request.query_params.get("action")
         if action_filter and action_filter != "all":

@@ -87,7 +87,9 @@ function prettyValue(field: string, val: string | null): string {
 export default function AuditLog() {
   // Undo is admin-only server-side now (audit C1); don't show a button that 403s.
   // A viewer makes no bill, so its empty log offers none (D-14).
-  const { canDelete, canCreate } = usePermission();
+  // The users page's changes are an admin's, as the page is: the server gives no one else a "user" entry (review "wave",
+  // W1), so no one else is offered the type.
+  const { canDelete, canCreate, canManageUsers } = usePermission();
   const isMobile = useIsMobile();
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 400);
@@ -182,7 +184,8 @@ export default function AuditLog() {
           </select>
           <select value={entityFilter} onChange={(e) => setEntityFilter(e.target.value)} className="premium-select text-[12px]">
             <option value="all">All Types</option>
-            {Object.entries(entityConfig).map(([key, cfg]) => <option key={key} value={key}>{cfg.label}</option>)}
+            {Object.entries(entityConfig).filter(([key]) => key !== "user" || canManageUsers)
+              .map(([key, cfg]) => <option key={key} value={key}>{cfg.label}</option>)}
           </select>
           {(search || actionFilter !== "all" || entityFilter !== "all") && (
             <button

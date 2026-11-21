@@ -342,6 +342,39 @@ class UserChangesWrittenDownTest(TestCase):
         self.assertFalse(AuditLog.objects.filter(entity="user").exists())
 
 
+class UserEntriesForAdminsTest(TestCase):
+    """Review "wave", W1: users/ is an admin's, but every role reads the Audit Log, so a viewer or an editor read who was
+    made an admin, given a new password or turned off, and by whom ("meera · Changed the role from editor to admin ·
+    boss"), on the log and the Dashboard's Recent Activity."""
+
+    def setUp(self):
+        boss = _user("boss", "admin")
+        self.meera = _user("meera", "editor")
+        Group.objects.get_or_create(name="admin")
+        for change in ({"role": "admin"}, {"password": "N3w-pass-45678"}, {"is_active": False}):
+            r = _client(boss).patch(reverse("user-management"), {"user_id": self.meera.id, **change}, format="json")
+            self.assertEqual(r.status_code, 200, r.data)
+        firm = Business.objects.create(name="KIRAN GOLD HOUSE", gst_number="22AAAAA0000A1Z5")
+        AuditLog.objects.create(action="created", entity="business", entity_id=firm.pk, entity_name=firm.name)
+
+    def _read(self, user, **query):
+        r = _client(user).get(reverse("auditlog-list"), query)
+        self.assertEqual(r.status_code, 200)
+        return sorted((x["entity"], x["details"]) for x in r.data["results"])
+
+    def test_a_viewer_and_an_editor_read_none_of_them(self):
+        for who in (_user("vikas", "viewer"), _user("esha", "editor")):
+            self.assertEqual(self._read(who), [("business", "")], who.username)
+            self.assertEqual(self._read(who, entity="user"), [], who.username)
+
+    def test_a_staff_admin_and_the_owner_read_them(self):
+        users_rows = [("user", "Changed the role from editor to admin"), ("user", "Deactivated"),
+                      ("user", "Set a new password")]
+        for who in (_user("staff_admin", "admin"), _user("owner", owner=True)):
+            self.assertEqual(self._read(who), [("business", ""), *users_rows], who.username)
+            self.assertEqual(self._read(who, entity="user"), users_rows, who.username)
+
+
 class AuditLogPostTest(TestCase):
     """D-31: what the browser may write in the audit log, and about what."""
 
