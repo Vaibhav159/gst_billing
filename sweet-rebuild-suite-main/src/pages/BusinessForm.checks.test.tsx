@@ -31,7 +31,8 @@ function fillNew(name: string, email = "") {
   renderAt("/billing/business/new", <BusinessForm />, "/billing/business/new");
   type("e.g. Sharma Gold Pvt Ltd", name);
   type("Full address with pin code...", "Surajpole, Udaipur 313001");
-  type("e.g. 27AABCS1429B1Z1", "08AAGPL3375F1ZO");
+  // A GSTIN no other firm has: one KIRAN has is asked about since PR 2's O-1 ("Warn, then allow").
+  type("e.g. 27AABCS1429B1Z1", "08DLTFT2681H1ZV");
   type("10-digit number", "9123456780");
   if (email) type("info@business.com", email);
   fireEvent.click(screen.getByRole("button", { name: /Create Business/ }));
