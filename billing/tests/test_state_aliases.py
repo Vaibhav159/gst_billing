@@ -141,3 +141,101 @@ class StoredSaleOfAnOtherStateNameTest(BaseAPITestCase):
         self.assertEqual(Invoice.objects.get(invoice_number="K-NEW").place_of_supply, "21")
         self.assertIn({"sply_ty": "INTER", "pos": "21", "typ": "OE", "rt": 3.0, "txval": 60000.0, "iamt": 1800.0,
                        "csamt": 0}, self._file()[0]["b2cs"])
+
+
+class StoredSaleFilesByItsHeadsTest(BaseAPITestCase):
+    """The walkthrough re-check's WK-3: RR-2 read a stored sale that records no place by the GST list's own names, so a
+    sale booked IGST, Rs 1,800, to a walk-in on file as "ORISSA" (an import before NEW 10 kept a file's IGST when the
+    State read as none) filed as local B2CS 08, its IGST out of GSTR-1 while GSTR-3B kept it, and two checks
+    contradicted each other. Such a sale files as it was booked, by its heads: IGST in the party's State, read with
+    the aliases; CGST + SGST in the firm's own State. Heads that don't say (none, or both) read as RR-2 reads them."""
+
+    def setUp(self):
+        super().setUp()
+        self.firm = Business.objects.create(name="KIRAN GOLD HOUSE", gst_number="08VRHFA2322D1ZI",
+                                            state_name="RAJASTHAN")
+
+    def _sale(self, number, state, grams=10, rate="0.03", igst=True, place=""):
+        buyer = Customer.objects.create(name=f"BUYER {number}", state_name=state)
+        inv = Invoice.objects.create(invoice_number=number, invoice_date=date(2025, 7, 10), business=self.firm,
+                                     customer=buyer, type_of_invoice="outward", party_name=buyer.name,
+                                     party_state=state, place_of_supply=place)
+        taxable = Decimal(grams) * 6000
+        tax = (taxable * Decimal(rate)).quantize(Decimal("0.01"))
+        heads = (Decimal(0), Decimal(0), tax) if igst else (tax / 2, tax / 2, Decimal(0))
+        LineItem.objects.create(invoice=inv, customer=buyer, product_name="Gold Ornaments 22K", hsn_code="711319",
+                                quantity=Decimal(grams), rate=Decimal("6000"), gst_tax_rate=Decimal(rate),
+                                cgst=heads[0], sgst=heads[1], igst=heads[2], amount=taxable + tax, unit="gms")
+        return inv
+
+    def _file(self):
+        r = self.client.get(reverse("invoice-gstr1-portal-json"),
+                            {"business_id": self.firm.id, "month": 7, "year": 2025})
+        self.assertEqual(r.status_code, 200, r.data)
+        return r.data["file"], [(i["title"], i["detail"]) for i in r.data["meta"]["issues"]]
+
+    def test_an_igst_sale_to_an_orissa_walk_in_files_inter_state_in_odisha(self):
+        # The re-check's probe: as NEW 10 filed it, with nothing to check.
+        self._sale("K-IG-1", "ORISSA")
+        file, issues = self._file()
+        self.assertEqual(file["b2cs"], [{"sply_ty": "INTER", "pos": "21", "typ": "OE", "rt": 3.0, "txval": 60000.0,
+                                         "iamt": 1800.0, "csamt": 0}])
+        self.assertEqual(issues, [])
+        # Over Rs 1 lakh, B2CL in Odisha.
+        self._sale("K-IG-2", "ORISSA", grams=30)
+        self.assertEqual([(row["pos"], [i["inum"] for i in row["inv"]]) for row in self._file()[0]["b2cl"]],
+                         [("21", ["K-IG-2"])])
+
+    def test_the_cgst_sgst_probe_still_files_local(self):
+        # RR-2's case, in the firm's State, its words true: it was booked CGST + SGST.
+        self._sale("K-OLD-1", "ORISSA", grams=20, igst=False)
+        file, issues = self._file()
+        self.assertEqual(file["b2cs"], [{"sply_ty": "INTRA", "pos": "08", "typ": "OE", "rt": 3.0, "txval": 120000.0,
+                                         "camt": 1800.0, "samt": 1800.0, "csamt": 0}])
+        self.assertEqual(issues, [("K-OLD-1", ('BUYER K-OLD-1\'s State "ORISSA" reads as Odisha (21) on new bills, but '
+                                               "this sale records no place of supply, so it is filed as it was booked: "
+                                               "as local. If the goods were sent there, set its place of supply on the "
+                                               "bill."))])
+
+    def test_a_cgst_sgst_sale_to_another_states_walk_in_files_local_as_booked(self):
+        # Read by the parties' States it filed inter-state and its CGST + SGST dropped out of the file.
+        self._sale("K-GJ-1", "GUJARAT", igst=False)
+        file, issues = self._file()
+        self.assertEqual(file["b2cs"], [{"sply_ty": "INTRA", "pos": "08", "typ": "OE", "rt": 3.0, "txval": 60000.0,
+                                         "camt": 900.0, "samt": 900.0, "csamt": 0}])
+        self.assertEqual(issues, [("K-GJ-1", ('BUYER K-GJ-1\'s State "GUJARAT" is Gujarat (24), but this sale records '
+                                              "no place of supply, so it is filed as it was booked: as local. If the "
+                                              "goods were sent there, set its place of supply on the bill."))])
+        # Its IGST twin files in Gujarat, as before.
+        self._sale("K-GJ-2", "GUJARAT")
+        self.assertIn({"sply_ty": "INTER", "pos": "24", "typ": "OE", "rt": 3.0, "txval": 60000.0, "iamt": 1800.0,
+                       "csamt": 0}, self._file()[0]["b2cs"])
+
+    def test_an_igst_sale_to_a_state_the_app_cant_read_is_named_as_today(self):
+        self._sale("K-KA-1", "KALINGA")
+        file, issues = self._file()
+        self.assertEqual([(row["sply_ty"], row["pos"]) for row in file["b2cs"]], [("INTRA", "08")])
+        self.assertEqual(issues, [
+            ("K-KA-1", ('BUYER K-KA-1\'s State "KALINGA" isn\'t one the app knows, so the sale is filed as local. '
+                        "Correct the State on the customer.")),
+            ("K-KA-1", "a local sale carries IGST: run fix_tax_heads")])
+
+    def test_a_sale_whose_heads_dont_say_reads_as_rr2(self):
+        # No tax: no heads to go by, so the GST list's names, and words that say only what is known.
+        self._sale("K-NIL-1", "ORISSA", rate="0")
+        file, issues = self._file()
+        self.assertEqual([(row["sply_ty"], row["pos"]) for row in file["b2cs"]], [("INTRA", "08")])
+        self.assertEqual(issues, [("K-NIL-1", ('BUYER K-NIL-1\'s State "ORISSA" reads as Odisha (21) on new bills, but '
+                                               "this sale records no place of supply and its tax doesn't say where the "
+                                               "goods went, so it is filed as local. If the goods were sent there, set "
+                                               "its place of supply on the bill."))])
+
+    def test_a_recorded_place_is_unchanged(self):
+        # Its place says where the goods went, whatever its heads: Odisha, its CGST + SGST named to put right.
+        inv = self._sale("K-PL-1", "ORISSA", igst=False, place="21")
+        self.assertEqual(classify_b2c(self.firm, Invoice.objects.prefetch_related("lineitem_set").get(pk=inv.pk)),
+                         ("b2cs", True, "21", False))
+        file, issues = self._file()
+        self.assertEqual([(row["sply_ty"], row["pos"]) for row in file["b2cs"]], [("INTER", "21")])
+        self.assertEqual([title for title, _ in issues], ["K-PL-1"])
+        self.assertIn("an inter-state sale carries CGST/SGST", issues[0][1])

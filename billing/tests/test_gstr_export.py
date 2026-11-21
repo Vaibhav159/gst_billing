@@ -258,11 +258,14 @@ class ExportWarnsOnPreRepairRowsTest(GSTRExportTest):
         """gstr1_portal_json already flagged it; the export handed the same row
         over silently. A walk-in with no place of supply recorded is settled by
         its place, set on the bill: fix_tax_heads moves nothing there (review of
-        G8, M7)."""
+        G8, M7). Filed as it was booked, local, since the walkthrough re-check's
+        WK-3, and said so, as the portal file says it."""
         self._invoice(self.b2c_other_state, "PRE-REPAIR", "50000", igst=False)
         data = self._export()
-        self.assertTrue(any("PRE-REPAIR" in w and "set its place of supply on the bill" in w for w in data["warnings"]),
-                        data["warnings"])
+        self.assertIn('PRE-REPAIR: WALK-IN KOCHI\'s State "KERALA" is Kerala (32), but this sale records no place of '
+                      "supply, so it is filed as it was booked: as local. If the goods were sent there, set its place "
+                      "of supply on the bill.", data["warnings"])
+        self.assertEqual([(r["sply_ty"], r["pos"]) for r in data["gstr1"]["b2cs"]], [("INTRA", "22")])
 
     def test_a_sale_sent_to_another_state_carrying_cgst_sgst_is_for_the_repair(self):
         inv = self._invoice(self.b2c_other_state, "SENT", "50000", igst=False)

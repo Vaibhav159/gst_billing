@@ -9,6 +9,7 @@ re-filed. src/utils/taxPlacementParity.test.ts reads the same file.
 """
 
 import json
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,6 +49,10 @@ class TaxPlacementParityTest(SimpleTestCase):
             with self.subTest(case=case["case"]):
                 sale = SimpleNamespace(party=_party(case["party"]), place_of_supply=case["place"], total_amount=case["total"],
                                        type_of_invoice="outward")
+                if "heads" in case:
+                    # The stored sale's tax, as its lines carry it (WK-3).
+                    line = SimpleNamespace(**{head: Decimal(str(value)) for head, value in case["heads"].items()})
+                    sale.lineitem_set = SimpleNamespace(all=lambda line=line: [line])
                 table, _inter, pos, _downgraded = classify_b2c(_party(case["firm"]), sale)
                 self.assertEqual((table, pos), (case["table"], case["pos"]))
 
