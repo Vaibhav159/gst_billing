@@ -5,6 +5,7 @@
  * books a key once, and answers a second send with the bill on file (`already_booked`).
  */
 import api from "@/utils/api";
+import { formatMoney } from "@/utils/money";
 
 /** A new bill's key: a UUID, or as random a key of the server's shape where the address isn't https. */
 export function newIntentKey(): string {
@@ -24,21 +25,56 @@ export const isIntentKey = (key: unknown): key is string => typeof key === "stri
 export const SAVE_TIME_LIMIT_MS = 45_000;
 const LOOKUP_TIME_LIMIT_MS = 20_000;
 
-/** A bill on file, as the shop names it. */
-export type BillOnFile = { id: string; number: string; date: string; party: string };
+/**
+ * A bill on file, as the shop names it, with its total as the server stores it and its customer's id, to set against
+ * what the form holds (review R1-1).
+ */
+export type BillOnFile = { id: string; number: string; date: string; party: string; total?: string; customer?: string };
 
 type BillRow = {
   id: string | number; invoice_number?: string; invoice_date?: string; party_name?: string | null; customer_name?: string | null;
+  total_amount?: string | number | null; customer?: string | number | { id: string | number; name?: string } | null;
 };
 
-export const billOnFile = (row: BillRow): BillOnFile => ({
-  id: String(row.id), number: row.invoice_number ?? "", date: row.invoice_date ?? "", party: row.party_name || row.customer_name || "",
-});
+export const billOnFile = (row: BillRow): BillOnFile => {
+  // The list sends the customer's id; a bill's own page may nest it.
+  const customer = typeof row.customer === "object" ? row.customer?.id : row.customer;
+  return {
+    id: String(row.id), number: row.invoice_number ?? "", date: row.invoice_date ?? "", party: row.party_name || row.customer_name || "",
+    total: row.total_amount == null ? undefined : String(row.total_amount), customer: customer == null ? undefined : String(customer),
+  };
+};
+
+/** A date as the server words it: 14-09-2026. */
+const dayWords = (date: string) => {
+  const [y, m, d] = date.split("-");
+  return d && m && y ? `${d}-${m}-${y}` : date;
+};
 
 /** "Already saved: bill 81 of 14-09-2026 for Patel Diamonds." (contract §6), the date as the server words it. */
 export function onFileWords(bill: BillOnFile): string {
-  const [y, m, d] = bill.date.split("-");
-  return `Already saved: bill ${bill.number} of ${d && m && y ? `${d}-${m}-${y}` : bill.date} for ${bill.party}.`;
+  return `Already saved: bill ${bill.number} of ${dayWords(bill.date)} for ${bill.party}.`;
+}
+
+/** What the form, or a bill's device copy, holds of the bill: its total, when the copy kept one. */
+export type BillHeld = { number: string; date: string; customerId: string; total?: number };
+
+/**
+ * Whether the bill on file isn't what the form or its copy holds (review R1-1): the server keeps the bill as first sent
+ * (contract §1.3), so a change made after a lost answer isn't on it. The total as stored, to the paisa; the number, the
+ * date and the customer. What the bill or the copy doesn't carry isn't compared.
+ */
+export function differsFromFile(bill: BillOnFile, held: BillHeld): boolean {
+  const paise = (n: string | number) => Math.round(Number(n) * 100);
+  return bill.number !== held.number.trim() || bill.date !== held.date
+    || (bill.customer !== undefined && bill.customer !== String(held.customerId))
+    || (bill.total !== undefined && held.total !== undefined && paise(bill.total) !== paise(held.total));
+}
+
+/** The bill as on file, and the way to the change that isn't on it (review R1-1). */
+export function firstSavedWords(bill: BillOnFile): string {
+  const what = bill.total !== undefined ? `${formatMoney(Number(bill.total))} of ${dayWords(bill.date)}` : `dated ${dayWords(bill.date)}`;
+  return `Bill ${bill.number} is on file as first saved: ${what} for ${bill.party}. The change made since isn't on it: open the bill and edit it.`;
 }
 
 /**

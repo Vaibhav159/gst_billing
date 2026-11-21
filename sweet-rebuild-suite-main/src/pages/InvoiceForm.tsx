@@ -37,7 +37,7 @@ import { todayLocal, invoiceDateWarning, fyBounds } from "@/utils/localDate";
 import { round2, formatMoney, formatRate, billTotal, formatRoundOff, roundOffLabel } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
 import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
-import { billOnFile, dropDeviceCopy, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending, type BillOnFile } from "@/utils/billIntent";
+import { billOnFile, differsFromFile, dropDeviceCopy, firstSavedWords, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending, type BillHeld, type BillOnFile } from "@/utils/billIntent";
 import { usePermission } from "@/hooks/usePermission";
 import { phoneDigits } from "@/utils/phone";
 
@@ -49,14 +49,21 @@ const PAYMENT_MODES = paymentModes.map(([value, label]): [string, string] => [va
 
 /** The bill's device copy, as the form writes it: one written before a field was added lacks it. */
 type DeviceCopy = {
-  form?: { businessId?: string; customerId?: string; invoiceNumber?: string; type?: string; placeOfSupply?: string };
+  form?: { businessId?: string; customerId?: string; invoiceNumber?: string; date?: string; type?: string; placeOfSupply?: string };
   items?: { rate?: string | number }[];
-  numberTyped?: unknown; intentKey?: unknown; sentAt?: unknown;
+  numberTyped?: unknown; intentKey?: unknown; sentAt?: unknown; total?: unknown;
 };
 
-// The bill's device copy as it stands, with its key and when its Save was sent (W-1).
-const deviceCopy = (form: object, items: DraftLine[], numberTyped: boolean, intentKey: string, sentAt: string | null) =>
-  JSON.stringify({ form, items, numberTyped, savedAt: new Date().toISOString(), intentKey, sentAt });
+// The bill's device copy as it stands, with its key and when its Save was sent (W-1), and its total, to set against the
+// bill on file (review R1-1).
+const deviceCopy = (form: object, items: DraftLine[], numberTyped: boolean, intentKey: string, sentAt: string | null, total: number) =>
+  JSON.stringify({ form, items, numberTyped, savedAt: new Date().toISOString(), intentKey, sentAt, total });
+
+// What a device copy holds of its bill: a copy written before copies kept their total has none.
+const heldIn = (copy: DeviceCopy): BillHeld => ({
+  number: String(copy.form?.invoiceNumber ?? ""), date: String(copy.form?.date ?? ""), customerId: String(copy.form?.customerId ?? ""),
+  total: typeof copy.total === "number" ? copy.total : undefined,
+});
 
 /**
  * What the review says of a save that didn't end in a bill: a purchase the server calls a duplicate (W-2); no answer or
@@ -387,7 +394,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const [draftOffer, setDraftOffer] = useState<null | "unsent" | "notOnFile" | "unchecked">(null);
   const offered = useRef<DeviceCopy | null>(null);
   // A sent copy's bill, found on file on opening: shown as saved, with a way to open it, and the copy gone (W-1).
-  const [seenOnFile, setSeenOnFile] = useState<BillOnFile | null>(null);
+  const [seenOnFile, setSeenOnFile] = useState<{ bill: BillOnFile; words: string } | null>(null);
+  // The words for it: a copy written after its send may hold a change made since, which isn't on the bill (review R1-1).
+  const showOnFile = (bill: BillOnFile, copy: DeviceCopy, key: string) => {
+    dropDeviceCopy(DRAFT_KEY, key);
+    setSeenOnFile({ bill, words: copy.sentAt && differsFromFile(bill, heldIn(copy)) ? firstSavedWords(bill) : onFileWords(bill) });
+  };
 
   const DRAFT_KEY = USER_KEYS.draft;
   // Whose draft this is: once someone else signs in from another tab, or this person signs out there, a hidden or
@@ -439,8 +451,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       .then((bill) => {
         if (!alive) return;
         if (!bill) { setDraftOffer(sent ? "notOnFile" : "unsent"); return; }
-        dropDeviceCopy(DRAFT_KEY, key);
-        setSeenOnFile(bill);
+        showOnFile(bill, draft, key);
       })
       // Offline: offered back all the same, as a save sent again with its key can't book it twice.
       .catch(() => { if (alive) setDraftOffer(sent ? "unchecked" : "unsent"); });
@@ -452,7 +463,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // closed or reloaded: the last 2 seconds of typing used to miss the draft.
   useEffect(() => {
     if (mode !== "create" || !dirty) return;
-    const write = () => writeUserKey(DRAFT_KEY, deviceCopy(form, items, numberTyped.current, intentKey.current, sentAt.current), draftOwner.current);
+    // The total as this render works it out (held, below), kept with the copy (review R1-1).
+    const write = () => writeUserKey(DRAFT_KEY, deviceCopy(form, items, numberTyped.current, intentKey.current, sentAt.current, held.current.total ?? 0), draftOwner.current);
     // A phone may kill a hidden tab without a pagehide.
     const onHide = () => { if (document.visibilityState === "hidden") write(); };
     const t = setTimeout(write, 2000);
@@ -473,13 +485,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     // A bill whose Save was sent is looked up once more first (review R1-2): it may have been saved since it was
     // offered, by its own late answer or another tab. On file, it is shown so, and isn't put back.
     const key = draft?.intentKey;
-    if ((offer === "notOnFile" || offer === "unchecked") && isIntentKey(key)) {
+    if (draft && (offer === "notOnFile" || offer === "unchecked") && isIntentKey(key)) {
       try {
         const bill = await lookUpIntent(key);
         if (!onPage.current) return;
         if (bill) {
-          dropDeviceCopy(DRAFT_KEY, key);
-          setSeenOnFile(bill);
+          showOnFile(bill, draft, key);
           return;
         }
         offer = "notOnFile";
@@ -647,6 +658,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const { roundOff, total } = billTotal(savedHeads.map((l) => l.amount), {
     sale: form.type === "OUTWARD", before: storedBill.current?.lines, roundOff: storedBill.current?.roundOff,
   });
+  // What this form holds, set against a bill found on file after its send (review R1-1): read when the bill is found, as
+  // the form may be changed while it is looked up.
+  const held = useRef<BillHeld>({ number: "", date: "", customerId: "", total: 0 });
+  held.current = { number: form.invoiceNumber, date: form.date, customerId: form.customerId, total };
   const viewCGST = round2(savedHeads.reduce((s, l) => s + l.cgst, 0));
   const viewSGST = round2(savedHeads.reduce((s, l) => s + l.sgst, 0));
 
@@ -884,10 +899,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   };
 
   // The bill on file, however the page learnt it (an already_booked answer, or the lookup after no answer): its copy
-  // goes, while it is still this bill's, and the bill opens with the words for it (W-1, W-7, W-8).
+  // goes, while it is still this bill's, and the bill opens with the words for it (W-1, W-7, W-8). The server keeps the
+  // bill as first sent: a change made since isn't on it, which is said until it is closed (review R1-1).
   const billIsOnFile = (bill: BillOnFile, key: string, detail?: string) => {
     dropDeviceCopy(DRAFT_KEY, key);
-    toast({ title: `Bill ${bill.number} is on file`, description: detail || onFileWords(bill) });
+    toast(differsFromFile(bill, held.current)
+      ? { title: `Bill ${bill.number} is on file`, description: firstSavedWords(bill), duration: Infinity }
+      : { title: `Bill ${bill.number} is on file`, description: detail || onFileWords(bill) });
     leave(`/billing/invoice/${bill.id}`);
   };
 
@@ -950,7 +968,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       // The device copy says the bill was sent, as it was sent (W-1): autosave is off from here, and a copy that outlives
       // the answer is looked up before it is offered back, and keeps its number.
       sentAt.current = new Date().toISOString();
-      writeUserKey(DRAFT_KEY, deviceCopy(form, items, numberTyped.current, key, sentAt.current), draftOwner.current);
+      writeUserKey(DRAFT_KEY, deviceCopy(form, items, numberTyped.current, key, sentAt.current, total), draftOwner.current);
       // A reload of a duplicated bill copied it again, from the history entry, with a new key and the next number. A key
       // handed there outlived its bill: a reload or Back handed it to the next bill, answered with this one (review R1-8).
       const handed = (location.state as { intentKey?: unknown } | null)?.intentKey !== undefined;
@@ -1129,7 +1147,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     <div className={cn("space-y-5 animate-fade-in", isMobile ? "p-4 pb-28" : "p-6 lg:p-8 space-y-6")}>
       <Breadcrumbs items={[{ label: "Invoices", href: "/billing/invoice/list" }, { label: mode === "create" ? "New Invoice" : "Edit Invoice" }]} />
 
-      {seenOnFile && <BillOnFileNotice words={onFileWords(seenOnFile)} to={`/billing/invoice/${seenOnFile.id}`} onDismiss={() => setSeenOnFile(null)} />}
+      {seenOnFile && <BillOnFileNotice words={seenOnFile.words} to={`/billing/invoice/${seenOnFile.bill.id}`} onDismiss={() => setSeenOnFile(null)} />}
       {draftOffer && <DraftRestoreBanner message={DRAFT_OFFER_WORDS[draftOffer]} onRestore={restoreDraft} onDiscard={discardDraft} />}
       {changedNote}
 
