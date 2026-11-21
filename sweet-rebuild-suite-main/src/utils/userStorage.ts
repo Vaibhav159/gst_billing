@@ -67,3 +67,16 @@ export function clearUserStorage() {
     }
   }
 }
+
+/**
+ * A page the browser brings back from its back-forward cache is loaded again: after logout, Back could show the last
+ * person's AI-read bills (photos, parties, GSTINs) from the page's memory on a shared PC, no login asked. Loaded again,
+ * the app sends it to the login page (review R4's S-10). Set once, as the app starts; gives back its undoing.
+ */
+export function reloadWhenRestored(win: Window = window): () => void {
+  const onShow = (e: Event) => {
+    if ((e as PageTransitionEvent).persisted) win.location.reload();
+  };
+  win.addEventListener("pageshow", onShow);
+  return () => win.removeEventListener("pageshow", onShow);
+}
