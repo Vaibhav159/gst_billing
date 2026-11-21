@@ -24,6 +24,8 @@ import { signedInHere, USER_DATABASES } from "./userStorage";
 
 /** A card as kept: all of it but its photo (kept beside it), the page's URL of that, and a create under way. */
 export type KeptCard = Omit<FileEntry, "file" | "previewUrl" | "preview" | "creating"> & {
+  /** The version of the card's shape it was kept in (KEPT_VERSION); none before 1. */
+  version?: number;
   /** gst_last_user when the page opened. */
   owner: string;
   /** Its place in the list: when it was dropped. */
@@ -54,6 +56,17 @@ export interface ReadsBackend {
 export type ReadsSnapshot = { entries: FileEntry[]; notKept: string[]; loaded: boolean; creatingAll: number };
 
 const STORES = ["cards", "photos"];
+/**
+ * The shape of a kept card, for a later version to read an earlier one's by: a card kept with no version, read without
+ * a default, would throw on a field added since, as `entry.firmMatch.buyer` would (review R4's S-6).
+ */
+const KEPT_VERSION = 1;
+/** What a card kept with a field missing is given for it. */
+const CARD_DEFAULTS: Omit<FileEntry, "id" | "file" | "previewUrl" | "preview" | "creating"> = {
+  type: "inward", status: "pending", extracted: null, matchedBusiness: null, businessOverrideId: "", errorMsg: "",
+  onFile: "", typeConfirmed: false, createdInvoiceId: null, expanded: false, keyIndex: null, keyTotal: null,
+  interFirm: false, interFirmBuyer: null, firmMatch: {},
+};
 let seq = 0;
 /** A place in the list after every card so far, in this tab or another. */
 const nextOrder = () => Date.now() * 1000 + (seq++ % 1000);
@@ -65,7 +78,8 @@ function keptState(e: FileEntry, owner: string, order: number): Omit<KeptCard, "
   delete state.previewUrl;
   delete state.preview;
   delete state.creating;
-  return { ...(state as Omit<KeptCard, "owner" | "order" | "savedAt">), status: e.status === "processing" ? "pending" : e.status, owner, order };
+  return { ...(state as Omit<KeptCard, "owner" | "order" | "savedAt">), status: e.status === "processing" ? "pending" : e.status,
+    version: KEPT_VERSION, owner, order };
 }
 
 /** A kept card as the page holds it, its photo given a URL of its own. */
@@ -74,7 +88,10 @@ function heldEntry(card: KeptCard, photo: KeptPhoto): FileEntry {
   delete state.owner;
   delete state.order;
   delete state.savedAt;
-  return { ...(state as Omit<FileEntry, "file" | "previewUrl" | "preview" | "creating">), file: photo.file,
+  delete state.version;
+  // Each field it lacks, or kept as nothing, given its default.
+  const given = Object.fromEntries(Object.entries(state).filter(([, v]) => v !== null && v !== undefined));
+  return { ...CARD_DEFAULTS, ...(given as Partial<FileEntry>), id: card.id, file: photo.file,
     preview: photo.preview || "", previewUrl: URL.createObjectURL(photo.file), creating: false };
 }
 

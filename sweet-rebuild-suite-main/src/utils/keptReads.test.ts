@@ -100,6 +100,23 @@ describe("the reads kept on this device (A-19)", () => {
     expect([...device.photos.keys()]).toEqual(["ravi-1"]);
   });
 
+  it("keeps each card with its version, and gives a card kept with fields missing their defaults (review R4's S-6)", async () => {
+    const reads = await opened();
+    add(reads, card("a"));
+    await reads.settled();
+    expect(device.cards.get("a")!.version).toBe(1);
+    // A card an earlier version kept, before firmMatch and the rest: read without a default, firmMatch.buyer threw.
+    device.cards.set("old", { id: "old", status: "ready", extracted: READ, owner: "7", order: 2, savedAt: "2026-11-07T10:00:00.000Z" } as unknown as KeptCard);
+    device.photos.set("old", { id: "old", file: photo("old.jpg"), preview: "" });
+    reload();
+    const again = await opened();
+    const old = again.snapshot().entries.find((e) => e.id === "old")!;
+    expect(old.firmMatch).toEqual({});
+    expect([old.type, old.typeConfirmed, old.businessOverrideId, old.matchedBusiness, old.interFirm, old.errorMsg, old.onFile])
+      .toEqual(["inward", false, "", null, false, "", ""]);
+    expect(old.extracted).toEqual(READ);
+  });
+
   it("gives back no card whose photo is gone, and the others all the same", async () => {
     leftOnDevice("whole", "7", 1);
     leftOnDevice("no-photo", "7", 2);
