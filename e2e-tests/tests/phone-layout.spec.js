@@ -124,7 +124,12 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
 
         await page.goto('/billing/inward-bills/add');
         await expect(page.getByRole('heading', { name: 'Add Inward Bill' })).toBeVisible();
-        await expectToFit(page, 'add');
+        // The form open, as board 5 has it with its totals: measured before, only its first step was (G5c's concern 2).
+        // "Enter details manually" waits for the buying firm, as in money-paths.
+        await page.getByRole('combobox').click();
+        await page.getByRole('option', { name: 'TEST JEWELLERS' }).click();
+        await page.getByRole('button', { name: /Enter details manually/ }).click();
+        await expectToFit(page, 'add', [page.getByText("Saved as the bill's total")]);
       } finally {
         await page.request.delete(`/api/inward-captures/${captureId}/`, { headers });
         await page.request.delete(`/api/invoices/${billId}/`, { headers });
