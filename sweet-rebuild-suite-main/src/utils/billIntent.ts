@@ -20,6 +20,8 @@ export function newIntentKey(): string {
 /** The server's shape for a key (contract §1.2): 8 to 64 letters, digits and dashes. */
 export const isIntentKey = (key: unknown): key is string => typeof key === "string" && /^[A-Za-z0-9-]{8,64}$/.test(key);
 
+/** How long a bill's create waits for its answer (W-7): a phone that lost its line showed "Saving…" for good. */
+export const SAVE_TIME_LIMIT_MS = 45_000;
 const LOOKUP_TIME_LIMIT_MS = 20_000;
 
 /** A bill on file, as the shop names it. */

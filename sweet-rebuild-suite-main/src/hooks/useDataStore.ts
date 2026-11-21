@@ -8,6 +8,7 @@ import { Invoice, Product } from "@/utils/mockData";
 import { rateToPercent, lineItemToStoredRate, percentToRate } from "@/utils/gstRate";
 import { fyBounds, fyMonthBounds } from "@/utils/localDate";
 import { halveTax, lineTaxable, round2 } from "@/utils/money";
+import { SAVE_TIME_LIMIT_MS } from "@/utils/billIntent";
 // Re-exported: several pages import { Invoice } from this module because it
 // is where the invoice hooks live.
 export type { Invoice, Product };
@@ -551,7 +552,8 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
       });
     }
 
-    const res = await api.post<any>("invoices/", apiPayload);
+    // Its own time limit (W-7), not every request's: a save never answered showed "Saving…" for good.
+    const res = await api.post<any>("invoices/", apiPayload, { timeout: SAVE_TIME_LIMIT_MS });
     const createdInvoice = res.data;
 
     setItems((prev) => [...prev, mapDjangoInvoice(createdInvoice)]);
