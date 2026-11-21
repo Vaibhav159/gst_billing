@@ -38,3 +38,24 @@ describe("the page scrolls in the window, so bars can stick", () => {
     expect(others).toEqual([]);
   });
 });
+
+/**
+ * A pop-up that locks the page's scroll (Radix's dialogs, sheets, menus and selects, and the Ctrl+K search, through
+ * react-remove-scroll) writes `body[data-scroll-locked] { overflow: hidden !important }`. With html clipping, body's
+ * overflow stays on body, so body became a scroll container again and every stuck bar jumped back to its place in the
+ * page until the pop-up closed. The window is locked instead, and body keeps its own overflow: the library's rule has
+ * one element and an attribute, these two elements and an attribute, so they win.
+ */
+describe("a pop-up that locks the page leaves the bars where they are", () => {
+  it("locks the window, not body", () => {
+    const html = rules("html:has(> body[data-scroll-locked])");
+    expect(html).toHaveLength(1);
+    expect(decls(html[0])).toEqual(["overflow: hidden"]);
+  });
+
+  it("keeps body clipping, not scrolling, over the library's rule", () => {
+    const body = rules("html body[data-scroll-locked]");
+    expect(body).toHaveLength(1);
+    expect(decls(body[0])).toEqual(["overflow-x: clip !important", "overflow-y: visible !important"]);
+  });
+});
