@@ -25,8 +25,9 @@ import { deleteWithFeedback } from "@/utils/deleteFeedback";
 export default function InwardBills() {
   const navigate = useNavigate();
   const { toast } = useToast();
-  // Admins only: the API refuses DELETE for editors and viewers.
-  const { canDelete } = usePermission();
+  // Admins only: the API refuses DELETE for editors and viewers. A viewer records no purchase and captures none: no
+  // Capture, Add or Fill in for one (C-32, A-41).
+  const { canDelete, canCreate } = usePermission();
   const [captures, setCaptures] = useState<InwardCaptureRow[]>([]);
   useEffect(() => {
     let alive = true;
@@ -118,14 +119,16 @@ export default function InwardBills() {
           </p>
         </div>
         {/* One group at the right: as three children spread across the header, Capture floated mid-way (C-38). */}
-        <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={() => navigate("/billing/inward-bills/capture")}>
-            <Camera className="h-4 w-4 mr-1.5" /> Capture
-          </Button>
-          <Button onClick={() => navigate("/billing/inward-bills/add")}>
-            <Plus className="h-4 w-4 mr-1.5" /> Add Inward Bill
-          </Button>
-        </div>
+        {canCreate && (
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={() => navigate("/billing/inward-bills/capture")}>
+              <Camera className="h-4 w-4 mr-1.5" /> Capture
+            </Button>
+            <Button onClick={() => navigate("/billing/inward-bills/add")}>
+              <Plus className="h-4 w-4 mr-1.5" /> Add Inward Bill
+            </Button>
+          </div>
+        )}
       </div>
 
       {captures.length > 0 && (
@@ -157,7 +160,7 @@ export default function InwardBills() {
                   </p>
                 </div>
                 <div className="flex items-center gap-1 ml-auto">
-                  <button onClick={() => navigate(`/billing/inward-bills/add?capture=${c.id}`)} className="premium-btn-ghost h-8 text-[12px]" title="Fill in the bill from this photo"><Pencil className="w-3.5 h-3.5" /> Fill in</button>
+                  {canCreate && <button onClick={() => navigate(`/billing/inward-bills/add?capture=${c.id}`)} className="premium-btn-ghost h-8 text-[12px]" title="Fill in the bill from this photo"><Pencil className="w-3.5 h-3.5" /> Fill in</button>}
                   {canDelete && (
                     <button
                       onClick={async () => {
@@ -221,7 +224,7 @@ export default function InwardBills() {
           ) : items.length === 0 ? (
             <div className="rounded-lg border bg-card py-12 text-center text-muted-foreground">
               <FileText className="h-8 w-8 mx-auto mb-2 opacity-40" />
-              No inward bills yet. Tap <span className="font-medium">Add Inward Bill</span> to record one.
+              No inward bills yet.{canCreate && <> Tap <span className="font-medium">Add Inward Bill</span> to record one.</>}
             </div>
           ) : (
             items.map((b) => {
@@ -293,7 +296,7 @@ export default function InwardBills() {
               <TableRow>
                 <TableCell colSpan={9} className="text-center py-12 text-muted-foreground">
                   <FileText className="h-8 w-8 mx-auto mb-2 opacity-40" />
-                  No inward bills yet. Click <span className="font-medium">Add Inward Bill</span> to record one.
+                  No inward bills yet.{canCreate && <> Click <span className="font-medium">Add Inward Bill</span> to record one.</>}
                 </TableCell>
               </TableRow>
             ) : (
