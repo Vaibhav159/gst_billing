@@ -251,8 +251,9 @@ export default function ChallanDetail() {
             ))}
           </div>
         </div>
+        {/* Just above the tab bar, as PR 3's save bars: at bottom-16 the buttons' lower edge sat under it. */}
         {canCreate && withBuyer.length > 0 && createPortal(
-          <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom flex gap-2">
+          <div className="fixed above-tab-bar left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 flex gap-2">
             <button type="button" onClick={() => ask("rest")} disabled={restBack} className="premium-btn-outline flex-1 h-11 text-[13px] disabled:opacity-50">Came back…</button>
             <button type="button" onClick={makeBill} disabled={!keptOk} className="premium-btn-outline flex-1 h-11 text-[13px] !border-primary/50 !text-primary !font-semibold disabled:opacity-50">Make bill ({tickedLines.length})</button>
           </div>,

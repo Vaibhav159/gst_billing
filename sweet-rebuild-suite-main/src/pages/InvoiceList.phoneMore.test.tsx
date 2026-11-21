@@ -16,7 +16,7 @@ const { asked, exported, toast, csvs, excels, who } = vi.hoisted(() => ({
   exported: [] as { filters: InvoiceFilters; opts: unknown }[],
   toast: vi.fn(),
   csvs: [] as { text: string; name: string }[],
-  excels: [] as { data: { invoices: unknown[]; period: string }; name: string; opts: unknown }[],
+  excels: [] as { data: { invoices: unknown[]; period: string; creditNotes?: unknown[] }; name: string; opts: unknown }[],
   who: { role: "admin" },
 }));
 const BILL = {
@@ -45,6 +45,9 @@ vi.mock("@/utils/csv", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/utils/csv")>()),
   downloadCSV: (text: string, name: string) => { csvs.push({ text, name }); },
 }));
+// The period's credit notes go into the Excel with the bills (the features lane's F13, moved into the export the
+// desktop and the phone's ⋯ share when the lane moved onto this PR).
+vi.mock("@/utils/creditNotesForExport", () => ({ creditNotesForExport: () => Promise.resolve([{ id: 7, note_number: "CN/2026-27/1" }]) }));
 vi.mock("@/utils/generateReportExcel", () => ({
   downloadReportExcel: (data: { invoices: unknown[]; period: string }, name: string, opts: unknown) => { excels.push({ data, name, opts }); },
 }));
@@ -127,6 +130,7 @@ describe("the phone invoice list's ⋯ (B-20)", () => {
     fireEvent.click(within(await openMore()).getByRole("menuitem", { name: "Export to Excel" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith({ title: "Excel Exported", description: "1 invoice" }));
     expect(excels[0].data.invoices).toEqual([BILL]);
+    expect(excels[0].data.creditNotes).toEqual([{ id: 7, note_number: "CN/2026-27/1" }]);
     expect(excels[0].data.period).toBe("FY 2026-27");
     expect(excels[0].name).toMatch(/GST-invoices.*\.xlsx$/);
     expect(excels[0].opts).toEqual({ includePayment: false });

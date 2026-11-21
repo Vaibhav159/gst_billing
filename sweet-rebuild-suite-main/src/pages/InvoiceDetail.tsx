@@ -732,9 +732,10 @@ export default function InvoiceDetail() {
       </div>
 
       {/* Mobile Bottom Action Bar, at <body>: the page root animates in with
-          a transform, which made it the bar's containing block (UX4). */}
+          a transform, which made it the bar's containing block (UX4). Just above the tab bar, as PR 3's save bars:
+          at bottom-16 its buttons' lower edge sat 2 px under the tab bar, the inset's padding replacing py-3's. */}
       {isMobile && createPortal(
-        <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
+        <div className="fixed above-tab-bar left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3">
           {/* Fits 320-390 px (D-37; review, m8): every button 12 px a side (!px-3: the premium buttons' px-4 and px-5
               beat a plain px-3, so the icon buttons were 48 px), 4 px gaps below 360 px, 6 from 360. Edit and Print
               still grow into any room. */}
