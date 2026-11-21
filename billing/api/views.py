@@ -3,7 +3,7 @@ import csv
 import logging
 import re
 from calendar import monthrange
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -71,7 +71,7 @@ from billing.utils import (
     process_product_csv,
 )
 
-from .inward_bills_service import find_duplicate, lock_firms
+from .inward_bills_service import find_duplicate, fy_start, lock_firms
 from .mixins import AuditLogMixin, ProtectedDeleteMixin
 from .permissions import AdminOnlyPermission, RoleBasedPermission, get_user_role
 from .serializers import (
@@ -91,6 +91,11 @@ from .serializers import (
 # artifacts like 3.0000000000000004 in filing figures (audit A12).
 
 logger = logging.getLogger(__name__)
+
+
+def _bill_words(bill):
+    """A bill as the shop names it: "bill 81 of 14-09-2026 for Patel Diamonds", the party as on the bill."""
+    return f"bill {bill.invoice_number} of {bill.invoice_date:%d-%m-%Y} for {bill.party_name or bill.customer.name}"
 
 
 def _party(model, value, field):
@@ -1247,9 +1252,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             if problem:
                 return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
 
+        bill = serializer.validated_data
         try:
             with transaction.atomic():
-                bill = serializer.validated_data
                 # One supplier bill, one purchase (walkthrough W-2): this door booked a purchase with no check, so a
                 # lost answer, two tabs or a restored copy booked it again, its credit again. The rule and the lock
                 # are every purchase door's, the firm locked first; override_warnings books it anyway, as on Add
@@ -1283,13 +1288,20 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # The DB-level guard (uniq_outward_number_per_business_fy) caught a
             # duplicate the read-then-write suggestion raced past. Same shape
             # as the pre-save duplicate check so the frontend shows its normal
-            # duplicate dialog instead of a generic failure.
+            # duplicate dialog instead of a generic failure. It names the bill
+            # on file: after a lost answer, that is the one just saved (W-8).
+            start = fy_start(bill.get("invoice_date"))
+            clash = start and Invoice.objects.nocache().select_related("customer").filter(
+                business=bill.get("business"), invoice_number=bill.get("invoice_number"),
+                type_of_invoice=INVOICE_TYPE_OUTWARD, invoice_date__range=(start, date(start.year + 1, 3, 31)),
+            ).first()
             return Response(
                 {
                     "error": "duplicate_invoice_number",
                     "detail": (
                         "An outward invoice with this number already exists for "
-                        "this business in the same financial year."
+                        "this business in the same financial year"
+                        + (f": {_bill_words(clash)}." if clash else ".")
                     ),
                 },
                 status=status.HTTP_409_CONFLICT,
