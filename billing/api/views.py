@@ -3379,6 +3379,10 @@ class UserManagementView(APIView):
         # Profile could change a password).
         if user.pk == request.user.pk and request.data.get("password"):
             return Response({"error": "Change your own password on Profile."}, status=400)
+        # An owner is an admin whatever their groups (get_user_role): setting one to viewer left him an admin, while the
+        # log said he was made a viewer (review "wave", W2). Their password and status are the owner's to change.
+        if user.is_superuser and new_role and new_role != get_user_role(user):
+            return Response({"error": "An owner's role can't be changed here."}, status=400)
 
         # Before any change, so a refused password leaves the role and status as they were.
         problem = request.data.get("password") and _password_problem(request.data["password"], user)

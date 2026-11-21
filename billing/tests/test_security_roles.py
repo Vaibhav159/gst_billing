@@ -63,6 +63,22 @@ class UserManagementGuardTest(TestCase):
     def test_the_owner_can_manage_another_owner(self):
         partner = _user("partner", owner=True)
         self.assertEqual(self._patch(self.owner, user_id=partner.id, is_active=False).status_code, 200)
+        self.assertEqual(self._patch(self.owner, user_id=partner.id, password="N3w-pass-45678").status_code, 200)
+
+    def test_an_owners_role_isnt_changed_here(self):
+        # Review "wave", W2: an owner is an admin whatever their groups (get_user_role), so the owner setting a partner
+        # owner to viewer left him an admin, while the log said "Changed the role from admin to viewer".
+        partner = _user("partner", owner=True)
+        partner.groups.add(Group.objects.get_or_create(name="admin")[0])
+        Group.objects.get_or_create(name="viewer")
+        r = self._patch(self.owner, user_id=partner.id, role="viewer")
+        self.assertEqual((r.status_code, r.data["error"]), (400, "An owner's role can't be changed here."))
+        partner.refresh_from_db()
+        self.assertEqual(list(partner.groups.values_list("name", flat=True)), ["admin"])
+        self.assertFalse(AuditLog.objects.exists())
+        # Sent as it is, it changes nothing, and is no refusal.
+        self.assertEqual(self._patch(self.owner, user_id=partner.id, role="admin").status_code, 200)
+        self.assertFalse(AuditLog.objects.exists())
 
     def test_a_django_admin_login_is_the_owners_to_change_too(self):
         # R4, S4: a staff admin could set the password of an is_staff account that isn't an owner (an accountant's
