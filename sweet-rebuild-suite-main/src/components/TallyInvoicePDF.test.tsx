@@ -241,3 +241,18 @@ describe("TallyInvoicePDF's round-off (B-42)", () => {
     expect(text).toContain("(+)641.68");
   });
 });
+
+describe("TallyInvoicePDF and emoji (W-4)", () => {
+  // The Times fonts have none: 💍 printed as "=•", in the Buyer and the Consignee alike.
+  it("prints the party's and product's names without their emoji, the rest as typed", async () => {
+    const [text] = pageTexts(await render({
+      ...props,
+      customer: { ...props.customer, name: "Asha 💍 Jewellers", address: "8 Demo Road 🏠" },
+      invoice: { ...props.invoice, items: [{ ...props.invoice.items[0], productName: "Silver 💎 Utensils" }] },
+    } as Props));
+    expect(text).toContain("Asha Jewellers");
+    expect(text).toContain("8 Demo Road");
+    expect(text).toContain("Silver Utensils");
+    expect(text).not.toMatch(/Asha \S+ Jewellers|=/);
+  });
+});
