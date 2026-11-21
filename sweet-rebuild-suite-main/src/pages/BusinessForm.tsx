@@ -413,8 +413,9 @@ export default function BusinessForm() {
           </motion.div>
 
           {/* ── Sidebar ── */}
-          {/* The whole column sticks, not its first card: the Tips card under it slid under the stuck card. */}
-          <motion.div variants={fadeUp} className="lg:col-span-4 space-y-5 lg:sticky lg:top-24 lg:self-start">
+          {/* The whole column sticks, not its first card: the Tips card under it slid under the stuck card. It ends as far
+              above the window's bottom as it starts below the top bar, and scrolls inside on a short laptop. */}
+          <motion.div variants={fadeUp} className="lg:col-span-4 space-y-5 lg:sticky lg:top-24 lg:self-start lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto">
             <div className="elevated-card rounded-2xl p-6 space-y-3">
               <button type="submit" className="premium-btn-primary w-full h-11 text-[14px] font-semibold">
                 <Save className="w-4 h-4" /> {isEdit ? "Update Business" : "Create Business"}
