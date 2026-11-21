@@ -17,7 +17,7 @@ const Name = ({ text }: { text: string }) => <span title={text} className="block
 
 /** Board 3's footer: the reads kept on this device (A-19), or, where some can't be, what closing the tab does. */
 const KEPT = "Reads are kept on this device until you create or remove them: leaving the page loses none.";
-const NOT_KEPT = "Some reads aren't kept on this device: closing this tab loses them.";
+export const NOT_KEPT = "Some reads aren't kept on this device: closing this tab loses them.";
 
 const FILTERS: Array<[Filter, string]> = [["check", "Needs a look"], ["all", "All"], ["ready", "Ready"], ["onFile", "On file"]];
 const TINT: Record<Tint, string> = {

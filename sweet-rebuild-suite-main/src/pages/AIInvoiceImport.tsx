@@ -19,7 +19,7 @@ import { formatApiError } from "@/utils/apiError";
 import { STATE_CODES, normalizeStateName } from "@/utils/taxRules";
 import { bookedAmount, bookedTaxable, booksIgst, fromAiReading, gstinWarning, lineNote, linesWithoutRate, pickProductWords, rateChoice, rateFromChoice, sentLine, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "@/utils/aiImportLine";
 import { counts, isReady, type Patch } from "@/utils/aiBatch";
-import AIBatchTable from "@/components/AIBatchTable";
+import AIBatchTable, { NOT_KEPT } from "@/components/AIBatchTable";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { GST_SLABS } from "@/utils/gstRate";
 import { formatMoney, round2 } from "@/utils/money";
@@ -418,6 +418,20 @@ export default function AIInvoiceImport() {
   // stay cards one under another, with the strip's Create All (board 2).
   const isMobile = useIsMobile();
   const asTable = files.length > 1 && !isMobile;
+
+  // The table's footer says when a read isn't kept. A phone's cards and one bill's card have none, and a phone's
+  // browser doesn't show the closing prompt: a tab discarded while WhatsApp was looked at lost every read unsaid
+  // (review R4-7). Said once there, in a toast, until every read is kept again.
+  const saidNotKept = useRef(false);
+  useEffect(() => {
+    if (allKept) {
+      saidNotKept.current = false;
+      return;
+    }
+    if (asTable || saidNotKept.current) return;
+    saidNotKept.current = true;
+    toast({ title: "Not kept on this device", description: NOT_KEPT });
+  }, [allKept, asTable, toast]);
 
   /** Creates the bills ready to create; resolves to how many the server refused. */
   const createAll = async (): Promise<number> => {
