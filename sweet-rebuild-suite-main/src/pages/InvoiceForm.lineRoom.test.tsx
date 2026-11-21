@@ -39,36 +39,6 @@ function renderNew() {
 const cellOf = (el: HTMLElement) => el.closest("td") as HTMLElement;
 
 describe("the bill form's lines on a laptop or tablet (B-06, D-01)", () => {
-  it("gives Qty 15% and Rate 16% of the table, from Unit and Tax", async () => {
-    renderNew();
-    const qty = await screen.findByLabelText("Quantity, line 1");
-    const widths = [...qty.closest("table")!.querySelectorAll("col")].map((col) => col.style.width);
-    // #, Product, GST%, Qty, Unit, Rate, Amount, Tax, remove
-    expect(widths).toEqual(["3%", "21%", "7%", "15%", "9%", "16%", "13%", "10%", "6%"]);
-  });
-
-  it("pads the Qty, Unit and Rate cells and boxes 8 px, and Tax 12 px", async () => {
-    renderNew();
-    const qty = await screen.findByLabelText("Quantity, line 1");
-    const rate = screen.getByLabelText("Rate, line 1");
-    const unit = screen.getByDisplayValue("gms");
-    for (const box of [qty, unit, rate]) {
-      expect(box).toHaveClass("px-2");
-      expect(cellOf(box)).toHaveClass("!px-2");
-    }
-    const row = cellOf(qty).closest("tr")!;
-    const tax = row.querySelectorAll("td")[7];
-    expect(tax).toHaveClass("!px-3");
-    // The headings line up with their cells: the same padding, and below 1280 px the same place in the line's grid.
-    const heads = [...qty.closest("table")!.querySelectorAll("th")];
-    const pads = ["", "", "!px-2", "!px-2", "!px-2", "!px-2", "!pl-3", "!px-3", ""];
-    heads.forEach((th, i) => {
-      const own = th.className.split(" ").filter((c) => !c.startsWith("max-xl:"));
-      expect(own.filter(Boolean)).toEqual(pads[i] ? [pads[i]] : []);
-      expect(th.className).toBe(row.querySelectorAll("td")[i].className.split(" ").filter((c) => c.startsWith("!") || c.startsWith("max-xl:")).join(" "));
-    });
-  });
-
   // The product picker stood 40 px beside 36 px boxes (review of B-06, M6); the board draws all four at 36.
   it("makes the line's product picker as tall as its Qty, Unit and Rate boxes", async () => {
     renderNew();
@@ -89,58 +59,53 @@ describe("the bill form's lines on a laptop or tablet (B-06, D-01)", () => {
       expect(picker).not.toHaveClass("h-9");
     }
   });
-
-  // With Qty's cell and Tax's padding tighter, a 0.25% badge ran under the Qty box and an amount closer to its tax
-  // from 1024 to 1180 px (review of B-06, I1): the GST% cell is padded 8 px a side and Amount 12 on the left.
-  it("keeps the GST badge and the amount clear of the next column", async () => {
-    renderNew();
-    const qty = await screen.findByLabelText("Quantity, line 1");
-    const cells = cellOf(qty).closest("tr")!.querySelectorAll("td");
-    expect(cells[2]).toHaveClass("!px-2");
-    expect(cells[6]).toHaveClass("!pl-3");
-  });
 });
 
 // Below 1280 px (a 1024 px laptop, a tablet) the product read "Gol…", the unit "g", a 150000.00 rate "150000.0", and a
 // 6-lakh amount ran into its tax (audit rerun: B-06 + D-01, NEW 4). Board 1 (a), approved 21 Nov: each line two rows,
-// #, the product, GST% and the bin on top, Qty, Unit, Rate, Amount and Tax under them, with their heads. From 1280 px
-// the table is as before (the classes all carry max-xl:).
-describe("the bill form's lines below 1280 px: two rows a line (B-06 + D-01, NEW 4)", () => {
-  const GRID = "max-xl:grid-cols-[20px_minmax(0,1fr)_76px_minmax(0,1.2fr)_minmax(0,1.4fr)_56px_28px]";
+// #, the product, GST% and the bin on top, Qty, Unit, Rate, Amount and Tax under them, with their heads. One row cut the
+// product at 1280 to 1920 px too (the card stops at 911 px), and the user answered "Yes, two rows" (21 Nov): so every
+// width that shows the table has two rows, and the classes carry no width prefix.
+describe("the bill form's lines on a laptop or tablet: two rows a line (B-06 + D-01, NEW 4)", () => {
+  const GRID = "grid-cols-[20px_minmax(0,1fr)_76px_minmax(0,1.2fr)_minmax(0,1.4fr)_56px_28px]";
 
   it("lays the table out as blocks, and each line and the heads as one grid", async () => {
     renderNew();
     const qty = await screen.findByLabelText("Quantity, line 1");
     const table = qty.closest("table")!;
-    expect(table).toHaveClass("max-xl:block");
-    expect(table.querySelector("colgroup")).toHaveClass("max-xl:hidden");
-    expect(table.querySelector("thead")).toHaveClass("max-xl:block");
-    expect(table.querySelector("tbody")).toHaveClass("max-xl:block");
-    for (const tr of [table.querySelector("thead tr")!, cellOf(qty).closest("tr")!]) expect(tr).toHaveClass("max-xl:grid", GRID, "max-xl:gap-x-2", "max-xl:px-5");
+    expect(table).toHaveClass("block");
+    // No one-row column widths are left to apply.
+    expect(table.querySelector("colgroup")).toBeNull();
+    expect(table.querySelector("thead")).toHaveClass("block");
+    expect(table.querySelector("tbody")).toHaveClass("block");
+    for (const tr of [table.querySelector("thead tr")!, cellOf(qty).closest("tr")!]) expect(tr).toHaveClass("grid", GRID, "gap-x-2", "px-5");
     // The heads sit at their boxes' left, as on the board (a th centres itself unless its row says otherwise); GST% stays
     // centred over its badge.
-    expect(table.querySelector("thead tr")).toHaveClass("max-xl:text-left");
+    expect(table.querySelector("thead tr")).toHaveClass("text-left");
   });
 
   it("puts #, the product (four columns wide), GST% and the bin on the first row; Qty, Unit, Rate, Amount and Tax on the second", async () => {
     renderNew();
     const qty = await screen.findByLabelText("Quantity, line 1");
     const cells = [...cellOf(qty).closest("tr")!.querySelectorAll("td")];
-    const place = (el: Element) => el.className.split(" ").filter((c) => /^max-xl:(col|row)-/.test(c)).sort().join(" ");
+    const place = (el: Element) => el.className.split(" ").filter((c) => /^(col|row)-/.test(c)).sort().join(" ");
     expect(cells.map(place)).toEqual([
-      "max-xl:col-start-1 max-xl:row-start-1",
-      "max-xl:col-span-4 max-xl:col-start-2 max-xl:row-start-1",
-      "max-xl:col-start-6 max-xl:row-start-1",
-      "max-xl:col-start-2 max-xl:row-start-2",
-      "max-xl:col-start-3 max-xl:row-start-2",
-      "max-xl:col-start-4 max-xl:row-start-2",
-      "max-xl:col-start-5 max-xl:row-start-2",
-      "max-xl:col-span-2 max-xl:col-start-6 max-xl:row-start-2",
-      "max-xl:col-start-7 max-xl:row-start-1",
+      "col-start-1 row-start-1",
+      "col-span-4 col-start-2 row-start-1",
+      "col-start-6 row-start-1",
+      "col-start-2 row-start-2",
+      "col-start-3 row-start-2",
+      "col-start-4 row-start-2",
+      "col-start-5 row-start-2",
+      "col-span-2 col-start-6 row-start-2",
+      "col-start-7 row-start-1",
     ]);
     // The grid spaces the boxes, so no cell is padded there; the product's picker takes its whole width.
-    for (const cell of cells) expect(cell).toHaveClass("max-xl:!p-0");
-    expect(cells[2]).toHaveClass("max-xl:text-center");
+    for (const cell of cells) expect(cell).toHaveClass("!p-0");
+    expect(cells[2]).toHaveClass("text-center");
+    // Each heading sits in its cell's place in the grid.
+    const heads = [...qty.closest("table")!.querySelectorAll("th")];
+    expect(heads.map(place)).toEqual(cells.map(place));
   });
 });
 

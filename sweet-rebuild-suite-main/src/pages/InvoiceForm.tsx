@@ -76,32 +76,27 @@ const DRAFT_OFFER_WORDS = {
   unchecked: "A bill was being saved when this page closed. It couldn't be checked just now. Restore it? Saving checks first, so it can't be saved twice.",
 };
 
-// The lines table's tighter cells, headings with them (table-premium's are 20 px a side): Qty, Unit and Rate 8 px, so
-// they show what was typed (B-06); Tax 12; GST% 8 and Amount 12 on the left, so a 0.25% badge clears the Qty box and an
-// amount keeps the room before the tax it had (review of B-06).
-const LINE_CELL_PAD: Record<string, string> = {
-  "GST%": "!px-2", Qty: "!px-2", Unit: "!px-2", "Rate (₹/unit)": "!px-2", Amount: "!pl-3", Tax: "!px-3",
-};
-// Below 1280 px each line is two rows, as Inward Bill's lines on a tablet (B-06 + D-01, NEW 4; board 1 (a), approved
-// 21 Nov): #, the whole product, GST% and the bin on top; Qty, Unit, Rate, Amount and Tax under them, with their heads.
+// Each line is two rows, as Inward Bill's lines on a tablet (B-06 + D-01, NEW 4; board 1 (a), approved 21 Nov): #, the
+// whole product, GST% and the bin on top; Qty, Unit, Rate, Amount and Tax under them, with their heads. The board kept
+// one row from 1280 px, but one row cut the product at every width from 1280 to 1920 px (the card stops at 911 px) and
+// the unit at 1280, and the user answered "Yes, two rows" (21 Nov): so every width that shows the table has two rows.
 // One grid: # 20 px, Qty, Unit 76 px, Rate, Amount, then GST% 56 px and the bin 28 px, which Tax spans; the product
 // takes Qty to Amount. At 1024 px Qty gets about 100 px, Rate 120, Amount 140 (Rs 18,51,85,050.00) and Tax 92. The
-// grid spaces the cells, so they lose their padding, and the heads sit at their boxes' left. From 1280 px it is the
-// table as before.
-const LINE_GRID = "max-xl:grid max-xl:grid-cols-[20px_minmax(0,1fr)_76px_minmax(0,1.2fr)_minmax(0,1.4fr)_56px_28px] max-xl:gap-x-2 max-xl:items-center max-xl:px-5";
+// grid spaces the cells, so they lose their padding, and the heads sit at their boxes' left.
+const LINE_GRID = "grid grid-cols-[20px_minmax(0,1fr)_76px_minmax(0,1.2fr)_minmax(0,1.4fr)_56px_28px] gap-x-2 items-center px-5";
 const LINE_PLACE: Record<string, string> = {
-  "#": "max-xl:col-start-1 max-xl:row-start-1",
-  Product: "max-xl:col-start-2 max-xl:col-span-4 max-xl:row-start-1",
-  "GST%": "max-xl:col-start-6 max-xl:row-start-1 max-xl:text-center",
-  Qty: "max-xl:col-start-2 max-xl:row-start-2",
-  Unit: "max-xl:col-start-3 max-xl:row-start-2",
-  "Rate (₹/unit)": "max-xl:col-start-4 max-xl:row-start-2",
-  Amount: "max-xl:col-start-5 max-xl:row-start-2",
-  Tax: "max-xl:col-start-6 max-xl:col-span-2 max-xl:row-start-2",
-  "": "max-xl:col-start-7 max-xl:row-start-1",
+  "#": "col-start-1 row-start-1",
+  Product: "col-start-2 col-span-4 row-start-1",
+  "GST%": "col-start-6 row-start-1 text-center",
+  Qty: "col-start-2 row-start-2",
+  Unit: "col-start-3 row-start-2",
+  "Rate (₹/unit)": "col-start-4 row-start-2",
+  Amount: "col-start-5 row-start-2",
+  Tax: "col-start-6 col-span-2 row-start-2",
+  "": "col-start-7 row-start-1",
 };
-/** A line cell's or its head's classes: its padding from 1280 px, and its place in the grid below. */
-const lineCell = (head: string) => cn(LINE_CELL_PAD[head], LINE_PLACE[head], "max-xl:!p-0");
+/** A line cell's or its head's classes: its place in the grid, and no padding of its own. */
+const lineCell = (head: string) => cn(LINE_PLACE[head], "!p-0");
 
 export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const { id } = useParams<{ id: string }>();
@@ -1237,24 +1232,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 </div>
               ) : (
                 <div className="overflow-visible">
-                  <table className="table-premium max-xl:block" style={{ tableLayout: "fixed", width: "100%" }}>
-                    <colgroup className="max-xl:hidden">
-                      <col style={{ width: "3%" }} />
-                      <col style={{ width: "21%" }} />
-                      <col style={{ width: "7%" }} />
-                      <col style={{ width: "15%" }} />
-                      <col style={{ width: "9%" }} />
-                      <col style={{ width: "16%" }} />
-                      <col style={{ width: "13%" }} />
-                      <col style={{ width: "10%" }} />
-                      <col style={{ width: "6%" }} />
-                    </colgroup>
-                    <thead className="max-xl:block"><tr className={cn(LINE_GRID, "max-xl:gap-y-1.5 max-xl:py-2.5 max-xl:text-left")}>{["#", "Product", "GST%", "Qty", "Unit", "Rate (₹/unit)", "Amount", "Tax", ""].map((h) => <th key={h} className={lineCell(h)}>{h}</th>)}</tr></thead>
-                    <tbody className="max-xl:block">
+                  <table className="table-premium block" style={{ width: "100%" }}>
+                    <thead className="block"><tr className={cn(LINE_GRID, "gap-y-1.5 py-2.5 text-left")}>{["#", "Product", "GST%", "Qty", "Unit", "Rate (₹/unit)", "Amount", "Tax", ""].map((h) => <th key={h} className={lineCell(h)}>{h}</th>)}</tr></thead>
+                    <tbody className="block">
                       {items.map((item, i) => {
                         const { amount, tax, gstRate } = calcItem(item);
                         return (
-                          <motion.tr key={item._key} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }} className={cn(LINE_GRID, "max-xl:gap-y-2 max-xl:py-3")}>
+                          <motion.tr key={item._key} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }} className={cn(LINE_GRID, "gap-y-2 py-3")}>
                             <td className={cn("text-muted-foreground font-mono text-[12px]", lineCell("#"))}>{i + 1}</td>
                             <td className={lineCell("Product")}><SearchableSelect label={`Product, line ${i + 1}`} value={item.productId} onChange={(val) => handleProductChange(i, val)} options={localProducts.map((p) => ({ value: String(p.id), label: p.name, sublabel: p.hsn }))} placeholder="Search Product" triggerClassName="h-9" /></td>
                             <td className={lineCell("GST%")}><span className="premium-badge bg-success/12 text-success">{gstRate}%</span></td>
