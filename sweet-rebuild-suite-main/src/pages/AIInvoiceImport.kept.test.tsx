@@ -20,12 +20,21 @@ const { data, server, toast } = vi.hoisted(() => ({
   server: {
     post: (() => Promise.resolve({})) as (url: string, body?: unknown) => Promise<unknown>,
     posts: [] as Array<{ url: string; body?: unknown }>,
+    // Whether a bill is on file, asked with no read (W-17).
+    onFile: null as { id: number; message: string } | null,
+    gets: [] as Array<{ url: string; params?: Record<string, unknown> }>,
   },
 }));
 vi.mock("@/hooks/useDataStore", () => ({
   useBusinesses: () => data.businesses, useCustomers: () => data.customers, useProducts: () => data.products,
 }));
-vi.mock("@/utils/api", () => ({ default: { post: (url: string, body?: unknown) => { server.posts.push({ url, body }); return server.post(url, body); } } }));
+vi.mock("@/utils/api", () => ({ default: {
+  post: (url: string, body?: unknown) => { server.posts.push({ url, body }); return server.post(url, body); },
+  get: (url: string, config?: { params?: Record<string, unknown> }) => {
+    server.gets.push({ url, params: config?.params });
+    return Promise.resolve({ data: { already_on_file: server.onFile } });
+  },
+} }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
 
 const reading = () => ({
@@ -48,6 +57,8 @@ let urls = 0;
 beforeEach(() => {
   toast.mockClear();
   server.posts = [];
+  server.gets = [];
+  server.onFile = null;
   server.post = (url) => Promise.resolve(url === "ai/invoice/process/" ? reading() : { data: { invoice_id: 77, invoice_number: "J-28" } });
   device = memoryReads();
   resetKeptReads(device);
@@ -235,6 +246,49 @@ describe("the AI import page keeps its bills (A-19)", () => {
     fireEvent.click(await createButton());
     expect(await screen.findByText("Created or removed in another tab.")).toBeInTheDocument();
     expect(server.posts.filter((p) => p.url === "ai/invoice/create/")).toHaveLength(0);
+  });
+
+  describe("a bill whose Create another tab began, that tab since closed (W-17)", () => {
+    // Tab A pressed Create and was closed before its answer: the server booked the bill, and its claim held the card on
+    // the device for 2 minutes. The page opened again said "Being created in another tab" when there was none.
+    async function heldByAClosedTab() {
+      const first = page();
+      first.drop(photo());
+      await createButton();
+      await written();
+      first.unmount();
+      const [card] = device.cards.values();
+      device.cards.set(card.id, { ...card, claim: { by: "a-closed-tab", at: Date.now() } });
+      reload();
+      page();
+      fireEvent.click(await createButton());
+    }
+    const creates = () => server.posts.filter((p) => p.url === "ai/invoice/create/");
+
+    it("asks the server, and a bill on file is said so, with its number, date and View, and leaves the list", async () => {
+      server.onFile = { id: 77, message: "Bill J-28 of 14-09-2026 is already on file." };
+      await heldByAClosedTab();
+      expect(await screen.findByText("Bill J-28 of 14-09-2026 is already on file.")).toBeInTheDocument();
+      expect(screen.queryByText(/another tab/)).toBeNull();
+      expect(screen.getByRole("link", { name: "View →" })).toHaveAttribute("href", "/billing/invoice/77");
+      expect(creates()).toHaveLength(0);
+      // Asked as the read asks it, the card's own fields.
+      expect(server.gets).toEqual([{ url: "ai/invoice/on-file/", params: {
+        business_id: "1", type_of_invoice: "inward", invoice_number: "J-28", invoice_date: "2026-09-14",
+        customer_name: "JAIPUR BULLION", customer_gst_number: "08BBBBB0000B1ZT" } }]);
+      // Gone from the device, as a created bill goes: not back on the next visit.
+      await written();
+      expect(device.cards.size + device.photos.size).toBe(0);
+    });
+
+    it("with nothing on file it keeps today's words, and sends nothing", async () => {
+      await heldByAClosedTab();
+      expect(await screen.findByText("Being created in another tab.")).toBeInTheDocument();
+      expect(server.gets.map((g) => g.url)).toEqual(["ai/invoice/on-file/"]);
+      expect(creates()).toHaveLength(0);
+      await written();
+      expect(device.cards.size).toBe(1);
+    });
   });
 
   it("dropping a kept photo again says it's already in the list", async () => {
