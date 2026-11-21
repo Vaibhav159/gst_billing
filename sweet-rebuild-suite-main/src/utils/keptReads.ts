@@ -104,6 +104,20 @@ export class KeptReads {
     this.emit();
   };
 
+  /**
+   * A bill taken to be read, as the store has it now: one waiting or not read is marked as being read and given back;
+   * one being read already, read, or gone isn't (null). Both of the page's readers, its own and "Process N with AI",
+   * take each bill this way: each took the bills its render or its press showed, and read the same bill twice, the
+   * second answer over the first (review R4-2 = R2-I1).
+   */
+  claim = (id: string): FileEntry | null => {
+    const at = this.snap.entries.find((e) => e.id === id);
+    if (!at || (at.status !== "pending" && at.status !== "error")) return null;
+    const mine: FileEntry = { ...at, status: "processing", errorMsg: "" };
+    this.update((prev) => prev.map((e) => (e.id === id ? mine : e)));
+    return mine;
+  };
+
   /** The page's change to its bills: held at once, and written for each card it touched. */
   update = (change: (prev: FileEntry[]) => FileEntry[]) => {
     const prev = this.snap.entries;
