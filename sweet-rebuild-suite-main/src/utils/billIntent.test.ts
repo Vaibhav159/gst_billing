@@ -3,7 +3,7 @@
  * lookup by it, and which failed saves may still have booked the bill.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dropDeviceCopy, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, onFileWords } from "./billIntent";
+import { dropDeviceCopy, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending } from "./billIntent";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/utils/api", () => ({ default: { get } }));
@@ -96,5 +96,27 @@ describe("the device copy, once its bill is on file (W-1, W-11)", () => {
     localStorage.setItem("gst_invoice_draft", JSON.stringify({ form: {} }));
     dropDeviceCopy("gst_invoice_draft", "key-of-bill-81");
     expect(localStorage.getItem("gst_invoice_draft")).not.toBeNull();
+  });
+});
+
+// Review R1-2: the next Add bill said "it isn't on file" of a bill whose save was still on its way in this tab.
+describe("this tab's creates still on their way", () => {
+  it("are waited for by their key until they end; another key's, or none, isn't waited for", async () => {
+    let answer!: (bill: unknown) => void;
+    const request = whileSending("key-of-bill-81", new Promise((resolve) => { answer = resolve; }));
+    const ended: string[] = [];
+    void sendEnded("key-of-bill-81").then(() => ended.push("81"));
+    void sendEnded("key-of-bill-82").then(() => ended.push("82"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ended).toEqual(["82"]);
+    answer({ id: 81 });
+    await expect(request).resolves.toEqual({ id: 81 });
+    await vi.waitFor(() => expect(ended).toEqual(["82", "81"]));
+  });
+
+  it("end on a failure too, which the save still gets", async () => {
+    const request = whileSending("key-of-bill-83", Promise.reject(new Error("timeout of 45000ms exceeded")));
+    await expect(request).rejects.toThrow("timeout");
+    await expect(sendEnded("key-of-bill-83")).resolves.toBeUndefined();
   });
 });

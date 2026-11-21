@@ -52,6 +52,20 @@ export async function lookUpIntent(key: string): Promise<BillOnFile | null> {
   return rows.length ? billOnFile(rows[0]) : null;
 }
 
+// This tab's creates still on their way, by key (review R1-2): after Back and New Invoice, the next form looked the
+// first bill up while the server was still booking it, and said "it isn't on file".
+const sending = new Map<string, Promise<unknown>>();
+
+/** The create of the bill with `key`, kept as on its way until it ends, answered or failed. */
+export function whileSending<T>(key: string, request: Promise<T>): Promise<T> {
+  const kept: Promise<T> = request.finally(() => { if (sending.get(key) === kept) sending.delete(key); });
+  sending.set(key, kept);
+  return kept;
+}
+
+/** Ends once this tab's create of the bill with `key`, if one is on its way, has ended. */
+export const sendEnded = (key: string): Promise<void> => (sending.get(key) ?? Promise.resolve()).then(() => undefined, () => undefined);
+
 /**
  * A failed create after which the bill may be on file (W-7, W-8): no answer at all (the time limit, a dropped line),
  * or the server's or its proxy's own failure (a 502 after the bill was saved). A refusal (4xx) booked nothing.
