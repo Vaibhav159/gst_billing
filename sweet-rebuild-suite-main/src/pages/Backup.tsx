@@ -24,7 +24,9 @@ import { usePermission } from "@/hooks/usePermission";
 const LAST_BACKUP_KEY = "gst_last_backup";
 
 export default function Backup() {
-  const { isAdmin } = usePermission();
+  // Imports and the restore create records, which the server refuses a viewer row by row: the Import panel is for those
+  // who import (D-14), a firm's import for an admin (D-16). The exports and the full backup are everyone's.
+  const { isAdmin, canImport } = usePermission();
   const { toast } = useToast();
   const isMobile = useIsMobile();
   const { items: businesses } = useBusinesses();
@@ -295,7 +297,7 @@ export default function Backup() {
         </p>
       </motion.div>
 
-      <motion.div variants={stagger} initial="hidden" animate="visible" className={cn("grid gap-5", isMobile ? "grid-cols-1" : "grid-cols-1 lg:grid-cols-2 gap-6")}>
+      <motion.div variants={stagger} initial="hidden" animate="visible" className={cn("grid gap-5", isMobile || !canImport ? "grid-cols-1" : "grid-cols-1 lg:grid-cols-2 gap-6")}>
         {/* Export Panel */}
         <motion.div variants={fadeUp} className={cn("elevated-card rounded-2xl space-y-5", isMobile ? "p-4" : "p-7")}>
           <div className="flex items-center gap-3">
@@ -337,7 +339,7 @@ export default function Backup() {
         </motion.div>
 
         {/* Import Panel */}
-        <motion.div variants={fadeUp} className={cn("elevated-card rounded-2xl space-y-5", isMobile ? "p-4" : "p-7")}>
+        {canImport && <motion.div variants={fadeUp} className={cn("elevated-card rounded-2xl space-y-5", isMobile ? "p-4" : "p-7")}>
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-success/10 flex items-center justify-center">
               <Upload className="w-5 h-5 text-success" />
@@ -417,7 +419,7 @@ export default function Backup() {
               </div>
             </div>
           )}
-        </motion.div>
+        </motion.div>}
       </motion.div>
     </div>
   );
