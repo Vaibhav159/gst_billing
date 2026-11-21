@@ -635,3 +635,18 @@ class TheDjangoAdminsActiveBoxTests(TestCase):
         self.assertEqual(self.asha.first_name, "Asha")
         self.assertTrue(works(phone["access"]))
         self.assertTrue(renews(phone["refresh"]))
+
+
+class DeletedPersonTests(TestCase):
+    """Review "wave", X1: a person deleted in the Django admin made their device's renewal a server error (SimpleJWT's
+    objects.get, after this check let a missing person through), not a refusal: the browser kept the tokens, and every
+    page errored."""
+
+    def test_their_device_is_refused_and_signed_out(self):
+        asha = User.objects.create_user(username="asha", password=OLD)
+        phone = sign_in("asha")
+        asha.delete()
+        r = APIClient(raise_request_exception=False).post(reverse("token_refresh"), {"refresh": phone["refresh"]},
+                                                          format="json")
+        self.assertEqual((r.status_code, r.data["detail"]), (401, "User not found"))
+        self.assertFalse(works(phone["access"]))
