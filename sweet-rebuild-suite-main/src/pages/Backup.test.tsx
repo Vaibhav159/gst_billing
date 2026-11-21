@@ -181,4 +181,16 @@ describe("Backup's date range (D-08)", () => {
     expect(dates).toHaveLength(2);
     for (const box of dates) expect(box).toHaveClass("px-2", "text-[11px]");
   });
+
+  // Padded 8 px, each date still needed 122 px and got 100 at 1024: "09/30/202…" (audit rerun, D-08). From 1024 to
+  // 1279 px the Date Range column takes 1.4 shares of the filter row, the three pickers one each: 130 px a date.
+  // From 1280 px the four columns are equal again, as before.
+  it("gives the date range a wider column from 1024 px, and equal columns again from 1280", async () => {
+    get.mockImplementation(async (url: string) => answer(url));
+    renderPage();
+    const grid = document.querySelector('input[type="date"]')!.closest(".grid")!;
+    expect(grid).toHaveClass("grid-cols-2", "lg:grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.4fr)]", "xl:grid-cols-4");
+    expect(grid).not.toHaveClass("lg:grid-cols-4");
+    expect(within(grid as HTMLElement).getByText("Date Range (optional)").closest(".grid > *")).toBe(grid.lastElementChild);
+  });
 });
