@@ -1,0 +1,336 @@
+/**
+ * One intent, one bill (walkthrough W-1; notes/pr2/walk-fixes/CONTRACT.md §1, §6). A bill saved while the page wasn't
+ * looking came back as "an unsaved draft"; Restore gave it the next number, and Save booked the same sale again (seen
+ * 8 times). Each bill typed now carries one key, kept with its device copy and sent with every create of it; a copy
+ * whose Save was sent is looked up before it is offered, keeps its number, and the server answers a second send of
+ * it with the bill on file (`already_booked`). The server here books a key once, as the contract has it.
+ */
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderRoutes } from "@/test/renderRoutes";
+import InvoiceForm from "./InvoiceForm";
+
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string };
+type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string; overrideWarnings?: boolean };
+
+const { get, create, update, server, toast, device } = vi.hoisted(() => {
+  const server = {
+    next: 81,
+    // The server's book, and each key's bill on it.
+    booked: [] as Row[],
+    byKey: {} as Record<string, Row>,
+    // How a create's answer comes: at once; never (the page is gone first); after the time limit; or the request
+    // never reaches the server at all.
+    answer: "now" as "now" | "never" | "late" | "lost before",
+    lookupFails: false,
+    lookups: [] as string[],
+  };
+  const words = (row: Row) => `bill ${row.invoice_number} of ${row.invoice_date.split("-").reverse().join("-")} for ${row.party_name}`;
+  const book = (sent: Sent) => {
+    const had = sent.intentKey ? server.byKey[sent.intentKey] : undefined;
+    if (had) return { ...had, already_booked: true, detail: `Already saved: this is ${words(had)}. Nothing was saved twice.` };
+    const row = { id: 401 + server.booked.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date,
+      party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER" };
+    server.booked.push(row);
+    if (sent.intentKey) server.byKey[sent.intentKey] = row;
+    server.next += 1;
+    return row;
+  };
+  const answer = (url: string) => {
+    const [path, query = ""] = url.split("?");
+    const q = new URLSearchParams(query);
+    if (path === "invoices/" && q.has("intent_key")) {
+      const key = q.get("intent_key")!;
+      server.lookups.push(key);
+      if (server.lookupFails) return Promise.reject(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
+      const row = server.byKey[key];
+      return Promise.resolve({ data: { count: row ? 1 : 0, results: row ? [row] : [] } });
+    }
+    if (path === "invoices/next_invoice_number/") return Promise.resolve({ data: { next_invoice_number: `KGH/2026-27/${server.next}` } });
+    if (path === "invoices/check_duplicate/") return Promise.resolve({ data: { exists: false, message: "" } });
+    if (path === "invoices/9/") {
+      return Promise.resolve({ data: {
+        id: 9, business: 1, customer: 5, invoice_number: "U-1", invoice_date: "2026-09-14", type_of_invoice: "outward",
+        payment_mode: "", is_igst_applicable: false, customer_name: "LOCAL BUYER", business_name: "KIRAN GOLD HOUSE",
+        line_items: [{ id: 7, product_name: "Gold Ornaments 22K", hsn_code: "711319", gst_tax_rate: "0.03", quantity: "10.000",
+          rate: "6000.000", amount: "61800.000", cgst: "900.000", sgst: "900.000", igst: "0.000", unit: "gms" }],
+      } });
+    }
+    if (path === "preferences/") return Promise.resolve({ data: { data: { defaultBusinessId: "1" } } });
+    return Promise.resolve({ data: [] });
+  };
+  return {
+    server,
+    device: { phone: false, mode: "expert" as "easy" | "expert" },
+    toast: vi.fn(),
+    get: vi.fn(answer),
+    update: vi.fn().mockResolvedValue({}),
+    create: vi.fn(async (sent: Sent): Promise<unknown> => {
+      const how = server.answer;
+      if (how === "lost before") return new Promise(() => {});
+      const reply = book(sent);
+      if (how === "never") return new Promise(() => {});
+      if (how === "late") throw Object.assign(new Error("timeout of 45000ms exceeded"), { code: "ECONNABORTED" });
+      return reply;
+    }),
+  };
+});
+
+vi.mock("@/hooks/useDataStore", () => ({
+  useInvoices: () => ({ create, update }),
+  useBusinesses: () => ({ items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" }] }),
+  useCustomers: () => ({ items: [{ id: "5", name: "LOCAL BUYER", gst_number: "", state_name: "RAJASTHAN" }] }),
+  useProducts: () => ({ items: [{ id: "7", name: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, defaultUnit: "gms" }] }),
+  generateId: (prefix: string) => `${prefix}1`,
+  mapDjangoInvoice: (inv: unknown) => inv,
+}));
+vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn() } }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => device.phone }));
+vi.mock("@/contexts/MobileModeContext", () => ({ useMobileMode: () => ({ mobileMode: device.mode, setMobileMode: vi.fn() }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
+
+const DRAFT_KEY = "gst_invoice_draft";
+
+afterEach(() => {
+  localStorage.clear();
+  Object.assign(server, { next: 81, booked: [], byKey: {}, answer: "now", lookupFails: false, lookups: [] });
+  Object.assign(device, { phone: false, mode: "expert" });
+  create.mockClear(); get.mockClear(); update.mockClear(); toast.mockClear();
+});
+
+type Entry = string | { pathname: string; state?: unknown };
+const ADD = "/billing/invoice/add";
+const open = (entries: Entry[] = [ADD], index?: number) => renderRoutes([
+  { path: ADD, element: <InvoiceForm mode="create" /> },
+  { path: "/billing/invoice/edit/:id", element: <InvoiceForm mode="edit" /> },
+], entries, index);
+
+const numberBox = () => screen.getByLabelText("Invoice Number") as HTMLInputElement;
+const pick = (picker: string, text: string) => { fireEvent.click(screen.getByRole("button", { name: picker })); fireEvent.click(screen.getByText(text)); };
+/** A sale of 10 g at ₹6,000 to LOCAL BUYER on 14 Sep, its number the suggested one. */
+async function typeBill() {
+  await waitFor(() => expect(numberBox().value).toBe(`KGH/2026-27/${server.next}`));
+  fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-09-14" } });
+  pick("Customer: Search Customer", "LOCAL BUYER");
+  pick("Product, line 1: Search Product", "Gold Ornaments 22K");
+  fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "10" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6000" } });
+}
+async function save(button: "Confirm & Save" | "Save & next bill" = "Confirm & Save") {
+  const calls = create.mock.calls.length;
+  fireEvent.click(screen.getAllByRole("button", { name: device.phone ? /^Create$/ : /Create Invoice/ })[0]);
+  fireEvent.click(await screen.findByRole("button", { name: button }));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(calls + 1));
+}
+const sentKey = (call: number) => (create.mock.calls[call][0] as Sent).intentKey;
+const copy = () => JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "null");
+const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
+
+describe("the bill's key (CONTRACT.md §1.1)", () => {
+  it("is made when the bill starts, kept with its device copy, and sent unchanged with every create, a refused one's retry too", async () => {
+    open();
+    await typeBill();
+    fireEvent(window, new Event("pagehide"));
+    const key = copy().intentKey;
+    expect(key).toMatch(/^[0-9a-f-]{36}$/);
+    create.mockRejectedValueOnce({ response: { status: 400, data: { invoice_date: ["Enter a valid date."] } } });
+    await save();
+    await screen.findByRole("button", { name: "Confirm & Save" });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Save" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect(sentKey(0)).toBe(key);
+    expect(sentKey(1)).toBe(key);
+    expect(await screen.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
+  }, 30000);
+
+  it("is new for the bill after Save & next bill", async () => {
+    open();
+    await typeBill();
+    await save("Save & next bill");
+    await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/82"));
+    pick("Customer: Search Customer", "LOCAL BUYER");
+    pick("Product, line 1: Search Product", "Gold Ornaments 22K");
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "5000" } });
+    await save("Save & next bill");
+    expect(sentKey(1)).toBeTruthy();
+    expect(sentKey(1)).not.toBe(sentKey(0));
+    expect(server.booked).toHaveLength(2);
+  }, 30000);
+
+  it("is new for a duplicate of a bill, not the device copy's", async () => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ form: { businessId: "1", customerId: "5", invoiceNumber: "77" }, items: [],
+      numberTyped: true, intentKey: "0b6f3c1e-1111-4222-8333-444455556666" }));
+    const duplicateFrom = { businessId: "1", customerId: "5", type: "OUTWARD", paymentMode: "", isIGST: false, placeOfSupply: "08",
+      items: [{ productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: 10, rate: 6000, amount: 61800, cgst: 900, sgst: 900, igst: 0, unit: "gms" }] };
+    open([{ pathname: ADD, state: { duplicateFrom } }]);
+    await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/81"));
+    await save();
+    expect(sentKey(0)).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sentKey(0)).not.toBe("0b6f3c1e-1111-4222-8333-444455556666");
+  }, 30000);
+
+  it("comes back with a restored device copy", async () => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({
+      form: { businessId: "1", customerId: "5", invoiceNumber: "P-77", date: "2026-09-14", type: "OUTWARD", paymentMode: "", isIGST: false },
+      items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
+      numberTyped: true, intentKey: "0b6f3c1e-1111-4222-8333-444455556666" }));
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(numberBox().value).toBe("P-77"));
+    await save();
+    expect(sentKey(0)).toBe("0b6f3c1e-1111-4222-8333-444455556666");
+    // A copy that was never sent isn't looked up.
+    expect(server.lookups).toEqual([]);
+  }, 30000);
+
+  it("can be handed to the form, as a saved draft will hand its own", async () => {
+    open([{ pathname: ADD, state: { intentKey: "draft-9-0b6f3c1e-1111-4222" } }]);
+    await typeBill();
+    await save();
+    expect(sentKey(0)).toBe("draft-9-0b6f3c1e-1111-4222");
+  }, 30000);
+
+  it("isn't sent with an edit", async () => {
+    open(["/billing/invoice/edit/9"]);
+    await waitFor(() => expect(screen.getByDisplayValue("U-1")).toBeInTheDocument());
+    fireEvent.change(screen.getByDisplayValue("U-1"), { target: { value: "U-1A" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update.mock.calls[0][1]).not.toHaveProperty("intentKey");
+    expect(create).not.toHaveBeenCalled();
+  }, 30000);
+});
+
+describe("a device copy saved before bills had keys", () => {
+  it("is given a key on restore and treated as never sent: a suggested number taken since is asked for afresh (B-01)", async () => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({
+      form: { businessId: "1", customerId: "5", invoiceNumber: "KGH/2026-27/81", date: "2026-09-14", type: "OUTWARD", paymentMode: "", isIGST: false },
+      items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
+      numberTyped: false, savedAt: "2026-09-14T10:00:00.000Z" }));
+    server.next = 82;
+    open();
+    expect(await screen.findByText(/You have an unsaved draft/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/82"));
+    await save();
+    expect(sentKey(0)).toMatch(/^[0-9a-f-]{36}$/);
+    expect(server.lookups).toEqual([]);
+  }, 30000);
+});
+
+// The eight sightings (RESULT.md, W-1): six are the bill form's own, in five ways; the two through drafts are the
+// features lane's. In each the server saved the bill and the page never heard its answer.
+type Page = ReturnType<typeof open>;
+const hide = () => {
+  Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+};
+const ways: { way: string; phone?: boolean; entries?: Entry[]; answer?: "never" | "late"; leave: (page: Page) => Promise<void> | void }[] = [
+  { way: "a refresh mid-save (AARAV 493/494; KIRAN 513/514)", leave: (page) => { fireEvent(window, new Event("pagehide")); page.unmount(); } },
+  { way: "the tab closed mid-save (AARAV 495/497)", leave: (page) => { hide(); fireEvent(window, new Event("pagehide")); page.unmount(); } },
+  {
+    way: "Back mid-save, Add bill opened as a page of its own (AARAV 491/492)",
+    entries: ["/elsewhere", ADD],
+    leave: async (page) => { await act(() => page.router.navigate(-1)); expect(screen.getByText("Landed on /elsewhere")).toBeInTheDocument(); page.unmount(); },
+  },
+  { way: "a phone's refresh mid-save, in Easy (AARAV 590/591)", phone: true, leave: (page) => { hide(); page.unmount(); } },
+  {
+    way: "a save never answered, then a refresh (KIRAN 543/544)",
+    answer: "late",
+    leave: async (page) => { await settle(); fireEvent(window, new Event("pagehide")); page.unmount(); },
+  },
+];
+
+describe.each(ways)("W-1: $way", ({ phone, entries, answer = "never", leave }) => {
+  async function savedUnheard() {
+    device.phone = !!phone;
+    device.mode = phone ? "easy" : "expert";
+    const page = open(entries ?? [ADD], entries ? entries.length - 1 : undefined);
+    await typeBill();
+    server.answer = answer;
+    await save();
+    const key = sentKey(0);
+    expect(copy()).toEqual(expect.objectContaining({ intentKey: key, sentAt: expect.any(String) }));
+    await leave(page);
+    server.answer = "now";
+    return key;
+  }
+
+  it("is looked up when Add bill opens again, shown as saved with a way to open it, and its copy goes", async () => {
+    const key = await savedUnheard();
+    open();
+    expect(await screen.findByText("Already saved: bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER.")).toBeInTheDocument();
+    expect(server.lookups).toEqual([key]);
+    expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/billing/invoice/401");
+    expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
+    expect(screen.queryByText(/unsaved draft/)).toBeNull();
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
+  it("when the lookup can't be had, comes back with its own number, and its second save carries the first key: the bill on file opens, and nothing is made", async () => {
+    const key = await savedUnheard();
+    server.lookupFails = true;
+    open();
+    expect(await screen.findByText(/A bill was being saved when this page closed/)).toBeInTheDocument();
+    expect(screen.queryByText(/unsaved draft/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    // Not the next number (82): the bill keeps the number it was sent with.
+    await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/81"));
+    await settle();
+    expect(numberBox().value).toBe("KGH/2026-27/81");
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringMatching(/can't be saved twice/) }));
+    await save();
+    expect(sentKey(1)).toBe(key);
+    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      description: "Already saved: this is bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER. Nothing was saved twice.",
+    }));
+    expect(server.booked).toHaveLength(1);
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+  }, 30000);
+});
+
+describe("W-1: a sent bill that isn't on file", () => {
+  it("is offered back in true words, keeps its number, and is saved once", async () => {
+    const page = open();
+    await typeBill();
+    server.answer = "lost before";
+    await save();
+    const key = sentKey(0);
+    fireEvent(window, new Event("pagehide"));
+    page.unmount();
+    server.answer = "now";
+    open();
+    expect(await screen.findByText(/A bill was being saved when this page closed, and it isn't on file/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/81"));
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringMatching(/isn't on file, so it's back on the form/) }));
+    await save();
+    expect(sentKey(1)).toBe(key);
+    expect(await screen.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+});
+
+describe("W-1: a duplicated bill left mid-save", () => {
+  // The history entry kept the bill it was copied from: a refresh copied it again, with a new key and the next number.
+  it("is looked up after a refresh, not copied again", async () => {
+    const duplicateFrom = { businessId: "1", customerId: "5", type: "OUTWARD", paymentMode: "", isIGST: false, placeOfSupply: "08",
+      items: [{ productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: 10, rate: 6000, amount: 61800, cgst: 900, sgst: 900, igst: 0, unit: "gms" }] };
+    const page = open([{ pathname: ADD, state: { duplicateFrom } }]);
+    await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/81"));
+    server.answer = "never";
+    await save();
+    await waitFor(() => expect(page.router.state.location.state).toBeNull());
+    const kept = page.router.state.location;
+    fireEvent(window, new Event("pagehide"));
+    page.unmount();
+    server.answer = "now";
+    open([{ pathname: kept.pathname, state: kept.state }]);
+    expect(await screen.findByText(/^Already saved: bill KGH\/2026-27\/81 of /)).toBeInTheDocument();
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+});

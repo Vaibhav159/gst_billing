@@ -509,11 +509,16 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
     return items.find((it) => String(it.id) === String(id)) || null;
   }, [items]);
 
-  const create = async (data: Partial<Invoice>) => {
+  /**
+   * `intentKey` is the bill's key (walkthrough W-1; CONTRACT.md §1): every create of one bill sends the same, and the
+   * server books it once.
+   */
+  const create = async (data: Partial<Invoice> & { intentKey?: string }) => {
     // Single-round-trip create: invoice fields + line items in one POST.
     // Backend (InvoiceViewSet.create) bulk-creates the items + sets the
     // total in the same transaction.
     const apiPayload: Record<string, any> = {};
+    if (data.intentKey) apiPayload.intent_key = data.intentKey;
 
     if (data.customerId) apiPayload.customer = data.customerId;
     if (data.businessId) apiPayload.business = data.businessId;
