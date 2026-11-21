@@ -235,13 +235,17 @@ class InwardBillListCreateView(APIView):
         # (business, supplier, number) — the same bill number from two
         # different suppliers is not a duplicate.
         override = str(request.data.get("override_warnings", "")).lower() in ("true", "1")
-        if find_duplicate(business, invoice_number, supplier, invoice_date) and not override:
+        on_file = find_duplicate(business, invoice_number, supplier, invoice_date)
+        if on_file and not override:
             # Refused: the supplier just added, or the GSTIN just written, goes too (review of G7, round 2).
             transaction.set_rollback(True)
             return Response(
                 {"error": "duplicate", "detail":
                  f"An inward bill #{invoice_number} from {supplier.name} already exists "
-                 f"for {business.name}."},
+                 f"for {business.name}.",
+                 # The bill on file, so a page can link to it (walkthrough W-2).
+                 "existing": {"id": on_file.pk, "invoice_number": on_file.invoice_number,
+                              "invoice_date": str(on_file.invoice_date)}},
                 status=status.HTTP_409_CONFLICT,
             )
 
