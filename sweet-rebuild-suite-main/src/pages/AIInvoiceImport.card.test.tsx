@@ -29,7 +29,7 @@ const phone = vi.hoisted(() => ({ on: false }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 
 type Line = { product_name: string; quantity: number; rate: number; hsn_code: string; gst_tax_rate: number | null;
-  amount: number; unit?: string; printed_name?: string; hsn_as_read?: string };
+  amount: number; unit?: string; printed_name?: string; hsn_as_read?: string; from_list?: string[] };
 const line = (over: Partial<Line> = {}): Line => ({ product_name: "Gold Ornaments 22K", quantity: 29.197, rate: 8026.06,
   hsn_code: "711319", gst_tax_rate: 0.03, amount: 234336.87, unit: "gms", ...over });
 
@@ -164,6 +164,51 @@ describe("the AI import card (P2-G5a)", () => {
     fireEvent.change(within(short).getByLabelText("Product · from your list"), { target: { value: "Gold Ornaments 22K" } });
     expect(within(own).getByLabelText("HSN")).toHaveValue("7117");
     expect(within(short).getByLabelText("HSN")).toHaveValue("711319");
+  });
+
+  describe("a pick over a line the server's match filled (re-check RC2-2)", () => {
+    // A handwritten bill, "Gold chain 22K, 12.5 g", no unit, HSN or tax rows; the reader names the line from the list,
+    // and match_products gives it that product's unit and HSN, saying so (from_list). They aren't the bill's: picked
+    // as another product, gold was booked in carats under the diamonds' 710239.
+    const DIAMONDS = { id: "8", name: "Cut & Polished Diamonds", hsn: "710239", gstRate: 0.25, defaultUnit: "ct" };
+    const handwritten = (over: Partial<Line>) => reading({
+      line_items: [line({ quantity: 12.5, rate: 6000, amount: 0, gst_tax_rate: 0, ...over })], total_amount: 0, cgst_total: 0, sgst_total: 0 });
+    async function readAndPick(over: Partial<Line>, pick: string) {
+      data.products.items = [GOLD, DIAMONDS];
+      server.post = (url) => Promise.resolve(url === "ai/invoice/process/" ? handwritten(over) : { data: { invoice_id: 77, invoice_number: "J-28" } });
+      await readOne();
+      fireEvent.change(screen.getByLabelText("Product · from your list"), { target: { value: pick } });
+      fireEvent.click(screen.getByRole("button", { name: /^Create purchase/ }));
+      await waitFor(() => expect(server.bodies).toHaveLength(2));
+      const sent = posted().line_items[0];
+      return [sent.product_name, sent.unit, sent.gst_tax_rate, sent.hsn_code, "from_list" in sent];
+    }
+
+    it("read as diamonds, picked as gold: gms and 711319", async () => {
+      expect(await readAndPick({ product_name: "Cut & Polished Diamonds", unit: "ct", hsn_code: "710239", from_list: ["unit", "hsn_code"] },
+        "Gold Ornaments 22K")).toEqual(["Gold Ornaments 22K", "gms", 0.03, "711319", false]);
+    });
+
+    it("read as gold, picked as diamonds: ct and 710239", async () => {
+      expect(await readAndPick({ product_name: "Gold Ornaments 22K", unit: "gms", hsn_code: "711319", from_list: ["unit", "hsn_code"] },
+        "Cut & Polished Diamonds")).toEqual(["Cut & Polished Diamonds", "ct", 0.0025, "710239", false]);
+    });
+
+    it("keeps the unit and HSN the bill printed, and its short HSN under the list's, through a pick", async () => {
+      expect(await readAndPick({ product_name: "Gold Ornaments 22K", unit: "pcs", hsn_code: "7117", from_list: [] },
+        "Cut & Polished Diamonds")).toEqual(["Cut & Polished Diamonds", "pcs", 0.0025, "7117", false]);
+    });
+
+    it("keeps the bill's short HSN where the list's full one was taken", async () => {
+      expect(await readAndPick({ product_name: "Gold Ornaments 22K", unit: "ct", hsn_code: "711319", hsn_as_read: "7113", from_list: ["hsn_code"] },
+        "Cut & Polished Diamonds")).toEqual(["Cut & Polished Diamonds", "ct", 0.0025, "7113", false]);
+    });
+
+    it("a card read before the match said so: a listed line with that product's unit and HSN is taken as matched", async () => {
+      // As the server gave it until now, and a card kept on this device since has it.
+      expect(await readAndPick({ product_name: "Cut & Polished Diamonds", unit: "ct", hsn_code: "710239" },
+        "Gold Ornaments 22K")).toEqual(["Gold Ornaments 22K", "gms", 0.03, "711319", false]);
+    });
   });
 
   it("shows the taxable and total Create books, to the paisa: 0.013 g at Rs 6,235 is Rs 81.06 (review R4-4)", async () => {

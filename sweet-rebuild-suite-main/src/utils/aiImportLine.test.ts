@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FileEntry } from "./aiImportEntry";
 import { workedOut } from "./aiBatch";
-import { bookedAmount, bookedTax, bookedTaxable, booksIgst, fromAiReading, gstinMisread, gstinWarning, lineNote, linesWithoutProduct, linesWithoutRate, pickProductWords, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "./aiImportLine";
+import { asMatched, bookedAmount, bookedTax, bookedTaxable, booksIgst, fromAiReading, gstinMisread, gstinWarning, lineNote, linesWithoutProduct, linesWithoutRate, pickProductWords, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "./aiImportLine";
 
 describe("AI import review lines (M19)", () => {
   it("shows a stored rate as its slab, not rounded to one decimal", () => {
@@ -274,6 +274,45 @@ describe("withProduct: a product picked for a line (A-16; review of P2-G5a, M-9)
   it("a product with no rate or unit of its own leaves those as the bill had them, not as the last pick did", () => {
     expect(fields(withProduct(withProduct(unread, diamonds), { name: "Making charges", hsn: "", gstRate: null, defaultUnit: "" })))
       .toEqual(["", null, ""]);
+  });
+});
+
+describe("a line the server's match filled from the list (re-check RC2-2)", () => {
+  const diamonds = { name: "Cut & Polished Diamonds", hsn: "710239", gstRate: 0.25, defaultUnit: "ct" };
+  const gold = { name: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, defaultUnit: "gms" };
+  const fields = (li: { unit?: string; gst_tax_rate: number | null; hsn_code: string }) => [li.unit, li.gst_tax_rate, li.hsn_code];
+  const read = (...lines: Array<{ product_name: string; unit: string; hsn_code: string; gst_tax_rate: number | null;
+    hsn_as_read?: string; from_list?: Array<"unit" | "hsn_code"> }>) => fromAiReading({ line_items: lines }).line_items;
+
+  it("a pick replaces what the match filled, as it replaces its own pick's; the read's word for it isn't kept", () => {
+    const [line] = read({ product_name: "Cut & Polished Diamonds", unit: "ct", hsn_code: "710239", gst_tax_rate: 0, from_list: ["unit", "hsn_code"] });
+    expect(line).not.toHaveProperty("from_list");
+    expect(fields(withProduct(line, gold))).toEqual(["gms", 0.03, "711319"]);
+    expect(fields(withProduct(withProduct(line, gold), diamonds))).toEqual(["ct", 0.0025, "710239"]);
+  });
+
+  it("keeps what the bill printed: its own unit and HSN, and the short HSN the list's full one replaced", () => {
+    const [own, short] = read(
+      { product_name: "Gold Ornaments 22K", unit: "pcs", hsn_code: "7117", gst_tax_rate: 0.03, from_list: [] },
+      { product_name: "Gold Ornaments 22K", unit: "ct", hsn_code: "711319", hsn_as_read: "7113", gst_tax_rate: null, from_list: ["hsn_code"] });
+    expect(fields(withProduct(own, diamonds))).toEqual(["pcs", 0.03, "7117"]);
+    expect(fields(withProduct(short, diamonds))).toEqual(["ct", 0.0025, "7113"]);
+  });
+
+  it("on a card read before the match said so, a listed line with that product's unit and HSN is taken as matched", () => {
+    const list = [gold, diamonds];
+    const old = { product_name: "Cut & Polished Diamonds", unit: "ct", hsn_code: "710239", gst_tax_rate: null };
+    expect(fields(withProduct(asMatched(old, list), gold))).toEqual(["gms", 0.03, "711319"]);
+    // Not one with a unit or HSN of its own, one whose short HSN was read, one picked since, or one not on the list.
+    expect(fields(withProduct(asMatched({ ...old, unit: "pcs" }, list), gold))).toEqual(["pcs", 0.03, "710239"]);
+    expect(fields(withProduct(asMatched({ ...old, hsn_code: "7102" }, list), gold))).toEqual(["ct", 0.03, "7102"]);
+    expect(asMatched({ ...old, hsn_as_read: "7102" }, list)).not.toHaveProperty("picked");
+    const picked = withProduct({ product_name: "CPD", unit: "", gst_tax_rate: null, hsn_code: "" }, diamonds);
+    expect(asMatched(picked, list)).toBe(picked);
+    expect(asMatched({ ...old, product_name: "Polki" }, list)).not.toHaveProperty("picked");
+    // A line read since says what the match filled, so it's never guessed.
+    const [bills] = read({ product_name: "Gold Ornaments 22K", unit: "gms", hsn_code: "711319", gst_tax_rate: null, from_list: [] });
+    expect(fields(withProduct(asMatched(bills, list), diamonds))).toEqual(["gms", 0.0025, "711319"]);
   });
 });
 

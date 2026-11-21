@@ -17,7 +17,7 @@ import api from "@/utils/api";
 import { itemUnits } from "@/utils/mockData";
 import { formatApiError } from "@/utils/apiError";
 import { STATE_CODES, normalizeStateName } from "@/utils/taxRules";
-import { bookedAmount, bookedTaxable, booksIgst, fromAiReading, gstinWarning, lineNote, linesWithoutRate, pickProductWords, rateChoice, rateFromChoice, sentLine, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "@/utils/aiImportLine";
+import { asMatched, bookedAmount, bookedTaxable, booksIgst, fromAiReading, gstinWarning, lineNote, linesWithoutRate, pickProductWords, rateChoice, rateFromChoice, sentLine, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "@/utils/aiImportLine";
 import { counts, isReady, type Patch } from "@/utils/aiBatch";
 import AIBatchTable, { NOT_KEPT } from "@/components/AIBatchTable";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -1211,11 +1211,11 @@ function ReviewForm({
   // counts (A-16). Its rate and unit only where the bill showed none: a product whose unit was never set is "gms",
   // and 1.829 ct became 1.829 gms (A-15), and its rate replaced the bill's, on a purchase the credit claimed, as the
   // server's match takes the list's unit only for a line with none (review of P2-G5a, M-9). A later pick replaces
-  // only what a pick filled (withProduct).
+  // only what a pick filled (withProduct), and what the server's match filled (fromAiReading, asMatched: RC2-2).
   const pickProduct = (i: number, typed: string) => {
     const p = products.find((pr) => nameKey(pr.name) === nameKey(typed));
     const li = ex.line_items[i];
-    updateLine(i, p ? withProduct(li, p) : { product_name: typed });
+    updateLine(i, p ? withProduct(asMatched(li, products), p) : { product_name: typed });
   };
   // Read the wrong way round: our firm on the other side. The sides swap, and with them sale and purchase; the other
   // party stays the other party (review of P2-G2, S2). While neither side is ours, only the sides swap: Sale or
