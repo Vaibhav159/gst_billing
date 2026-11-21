@@ -64,6 +64,12 @@ function readError(e: unknown): string {
 /** What a bill's Create wrote: the bill, the one on file already, or nothing. */
 type Created = "created" | "onFile" | false;
 
+/** What a card's edit replaces of a bill: its read, firm and type. Opening it, folding it or its words aren't edits. */
+const EDITED: Array<keyof FileEntry> = ["extracted", "businessOverrideId", "matchedBusiness", "type", "typeConfirmed",
+  "interFirm", "interFirmBuyer"];
+/** Whether a bill was edited since `then`: each edit gives it new objects (re-check RC2-1). */
+const changedSince = (then: FileEntry, now: FileEntry) => EDITED.some((key) => then[key] !== now[key]);
+
 function isAcceptableFile(f: File): boolean {
   if (ACCEPTED_MIME.has(f.type)) return true;
   // Safari often sends no MIME for HEIC — fall back to extension.
@@ -485,8 +491,12 @@ export default function AIInvoiceImport() {
     let failCount = 0;
     // Each bill as it stands at its turn, from the store: a bill removed while it waited was booked all the same and
     // counted created, and one put right was booked as read (review R4-1). Gone, it's skipped and not counted; changed
-    // so that it isn't ready, it's left to its card with the rest to check.
+    // so that it isn't ready, it's left to its card with the rest to check, saying what it needs. Changed at all since
+    // the press, it's left too, saying so: sent as it stood, a correction being typed was booked as far as it was
+    // typed, J-5 retyped J-55 as "J" (re-check RC2-1). Its boxes stay live meanwhile: a waiting bill is still the
+    // person's to put right.
     const queue = ready.map((f) => f.id);
+    const pressed = new Map(ready.map((f) => [f.id, f]));
     const worker = async () => {
       while (queue.length > 0) {
         const id = queue.shift()!;
@@ -494,6 +504,11 @@ export default function AIInvoiceImport() {
         if (!now) continue;
         if (!isReady(now)) {
           if (now.status === "ready" && !now.creating) left.push(now);
+          continue;
+        }
+        if (changedSince(pressed.get(id)!, now)) {
+          updateFile(id, { errorMsg: "Changed during the run: check it, then create it from its card." });
+          left.push(now);
           continue;
         }
         const done = await createOne(now);
