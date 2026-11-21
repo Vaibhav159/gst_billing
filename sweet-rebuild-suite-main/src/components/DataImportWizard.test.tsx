@@ -95,7 +95,7 @@ describe("the Backup page's import wizard (A-27)", () => {
     await load("customers", Uint8Array.from([...text("Name,Address\r\nANIL GUPTA,Shop 4 "), 0x96, ...text(" Market Road")]));
     fireEvent.click(screen.getByRole("button", { name: /Map Columns/ }));
     fireEvent.change(await screen.findByLabelText("Link the customers to"), { target: { value: "1" } });
-    fireEvent.click(screen.getByRole("button", { name: /Import 1 Records/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Import 1 Record\b/ }));
     expect(await screen.findByText("1 of 1 imported")).toBeInTheDocument();
     expect(createCustomer).toHaveBeenLastCalledWith(expect.objectContaining({ address: "Shop 4 – Market Road" }));
   });
@@ -107,6 +107,28 @@ describe("the Backup page's import wizard (A-27)", () => {
     expect(await screen.findByText("2 of 3 imported")).toBeInTheDocument();
     expect(screen.queryByText("Import Complete!")).not.toBeInTheDocument();
     expect(screen.getByText(/^Row 2: .*already exists/)).toBeInTheDocument();
+  });
+
+  it("says '1 row failed' for one (rerun NEW 6)", async () => {
+    const taken = { response: { status: 400, data: { name: ["customer with this Customer Name already exists."] } } };
+    createCustomer.mockRejectedValueOnce(taken);
+    fireEvent.click(await importCustomers("1"));
+    expect(await screen.findByText("2 of 3 imported")).toBeInTheDocument();
+    expect(screen.getByText(/^1 rows? failed$/)).toHaveTextContent(/^1 row failed$/);
+  });
+
+  it("says '2 rows failed' for two", async () => {
+    const taken = { response: { status: 400, data: { name: ["customer with this Customer Name already exists."] } } };
+    createCustomer.mockRejectedValueOnce(taken).mockRejectedValueOnce(taken);
+    fireEvent.click(await importCustomers("1"));
+    expect(await screen.findByText("1 of 3 imported")).toBeInTheDocument();
+    expect(screen.getByText("2 rows failed")).toBeInTheDocument();
+  });
+
+  it("says 'Import 1 Record' for a file of one row (rerun NEW 6's twin)", async () => {
+    await load("products", ["Product Name,HSN Code,GST Rate (%)", "Ring,7113,3"].join("\r\n"));
+    fireEvent.click(screen.getByRole("button", { name: /Map Columns/ }));
+    expect(await screen.findByRole("button", { name: /^Import 1 Records?$/ })).toHaveTextContent(/^Import 1 Record$/);
   });
 });
 
@@ -160,7 +182,7 @@ describe("the wizard's rules no test held (review of P2-G3b, M-6)", () => {
     try {
       await load("customers", "Name\r\nANIL GUPTA");
       fireEvent.click(screen.getByRole("button", { name: /Map Columns/ }));
-      fireEvent.click(await screen.findByRole("button", { name: /Import 1 Records/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /Import 1 Record\b/ }));
       expect(await screen.findByText("1 of 1 imported")).toBeInTheDocument();
       expect(createCustomer).toHaveBeenLastCalledWith(expect.objectContaining({ name: "ANIL GUPTA", businesses: ["1"] }));
     } finally {
@@ -207,7 +229,7 @@ describe("the wizard's firm row (review of P2-G3b's fix round, S-a)", () => {
   it("can't import firms from a file with no GST Number column", async () => {
     await load("businesses", "Business Name,Address,Mobile\r\nKIRAN GOLD HOUSE,Jaipur,9876543210");
     fireEvent.click(screen.getByRole("button", { name: /Map Columns/ }));
-    expect(await screen.findByRole("button", { name: /Import 1 Records/ })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: /Import 1 Record\b/ })).toBeDisabled();
   });
 });
 
