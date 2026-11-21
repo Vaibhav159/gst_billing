@@ -383,6 +383,14 @@ export interface DjangoBillDraft {
  */
 export type AlreadyBooked<T> = T & { already_booked?: boolean; detail?: string };
 
+/** The bill a draft's create names when a bill is on file under its key (409 `already_billed`, review RW-7): nothing was kept. */
+export interface BillUnderKey {
+  id: number;
+  invoice_number: string;
+  invoice_date: string;
+  party: string;
+}
+
 /** The note a 409 `duplicate_credit_note` names: on file, crediting the same pieces of the bill. */
 export interface CreditNoteOnFile {
   id: number;

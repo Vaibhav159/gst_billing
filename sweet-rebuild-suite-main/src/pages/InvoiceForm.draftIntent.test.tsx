@@ -10,6 +10,7 @@ import { Link } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import DraftsTab from "@/components/documents/DraftsTab";
+import { todayLocal } from "@/utils/localDate";
 import InvoiceForm from "./InvoiceForm";
 
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string };
@@ -331,5 +332,92 @@ describe("a bill made from a saved draft carries the draft's key (contract §4)"
       title: "Bill KGH/2026-27/22 is on file", description: "Already saved: this is bill KGH/2026-27/22 of 16-11-2026 for LOCAL BUYER. Nothing was saved twice.",
     }));
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Create Failed/) }));
+  }, 30000);
+});
+
+/** Draft 3 open in tabs A and B; A bills it (bill 401, under the draft's key); B, still typing, saves it: gone. */
+async function goneInTabB() {
+  server.drafts["3"] = draft(3);
+  const tabA = open([`${ADD}?draft=3`]);
+  const tabB = open([`${ADD}?draft=3`]);
+  const inA = within(tabA.container), inB = within(tabB.container);
+  await opened("Kiran", inA);
+  await opened("Kiran", inB);
+  await waitFor(() => expect(inB.getByDisplayValue("KGH/2026-27/22")).toBeInTheDocument());
+  fireEvent.click(inA.getAllByRole("button", { name: /Create Invoice/ })[0]);
+  fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+  expect(await inA.findByText(`Landed on ${LIST}`)).toBeInTheDocument();
+  fireEvent.change(inB.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
+  fireEvent.click(inB.getByRole("button", { name: "Save draft" }));
+  expect(await inB.findByText(/This draft is gone/)).toBeInTheDocument();
+  return inB;
+}
+
+// The scoped review's RW-3: the gone notice's Save as a new draft sent a key of its own, and the new draft's bill booked
+// the sale a second time (bills 401 and 402).
+describe("Save as a new draft, on the notice of a draft another tab billed (review RW-3)", () => {
+  it("sends the bill's own key, not a fresh one, so billing the new draft is answered with the bill already made", async () => {
+    const inB = await goneInTabB();
+    fireEvent.click(inB.getByRole("button", { name: "Save as a new draft" }));
+    expect(await inB.findByText(`Landed on ${DRAFTS}`)).toBeInTheDocument();
+    expect(postKeys()).toEqual([DRAFT_KEY_3]);
+    // Later, someone bills the new draft (8): bill 401 opens, and no second bill is made.
+    const later = within(open([`${ADD}?draft=8`]).container);
+    await opened("Kiran", later);
+    fireEvent.click(later.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    expect(await later.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(create.mock.calls.map((c) => c[0].intentKey)).toEqual([DRAFT_KEY_3, DRAFT_KEY_3]);
+    expect(server.bills).toHaveLength(1);
+  }, 30000);
+});
+
+// The scoped review's RW-7: the server refuses a draft whose key a bill is on file under (409 already_billed).
+describe("Save draft under a key a bill is on file under (review RW-7)", () => {
+  const refusal = (bill: { id: number; invoice_number: string; invoice_date: string }) => ({
+    response: { status: 409, data: {
+      error: "already_billed",
+      detail: `Already saved: this is bill ${bill.invoice_number} of ${bill.invoice_date.split("-").reverse().join("-")} for LOCAL BUYER. The draft wasn't kept.`,
+      bill: { ...bill, party: "LOCAL BUYER" },
+    } },
+  });
+
+  it("opens the bill on file in the server's words, as a bill answered already_booked does, and drops this bill's device copy", async () => {
+    open();
+    await fillBill();
+    fireEvent(window, new Event("pagehide"));
+    const key = copy().intentKey;
+    const answer = refusal({ id: 81, invoice_number: "KGH/2026-27/22", invoice_date: todayLocal() });
+    post.mockRejectedValueOnce(answer);
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(await screen.findByText("Landed on /billing/invoice/81")).toBeInTheDocument();
+    expect(postKeys()).toEqual([key]);
+    expect(toast).toHaveBeenLastCalledWith({ title: "Bill KGH/2026-27/22 is on file", description: answer.response.data.detail });
+    expect(localStorage.getItem("gst_invoice_draft")).toBeNull();
+    expect(server.drafts).toEqual({});
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Draft/) }));
+  }, 30000);
+
+  it("says the change made since isn't on the bill, when the form no longer holds what is on file", async () => {
+    open();
+    await fillBill();
+    post.mockRejectedValueOnce(refusal({ id: 81, invoice_number: "KGH/2026-27/21", invoice_date: todayLocal() }));
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(await screen.findByText("Landed on /billing/invoice/81")).toBeInTheDocument();
+    expect(toast).toHaveBeenLastCalledWith({
+      title: "Bill KGH/2026-27/21 is on file", duration: Infinity,
+      description: `Bill KGH/2026-27/21 is on file as first saved: dated ${todayLocal().split("-").reverse().join("-")} for LOCAL BUYER. The change made since isn't on it: open the bill and edit it.`,
+    });
+  }, 30000);
+
+  it("on the notice of a draft another tab billed, Save as a new draft opens that bill", async () => {
+    const inB = await goneInTabB();
+    const answer = refusal({ id: 401, invoice_number: "KGH/2026-27/22", invoice_date: "2026-11-16" });
+    post.mockRejectedValueOnce(answer);
+    fireEvent.click(inB.getByRole("button", { name: "Save as a new draft" }));
+    expect(await inB.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(postKeys()).toEqual([DRAFT_KEY_3]);
+    expect(toast).toHaveBeenLastCalledWith({ title: "Bill KGH/2026-27/22 is on file", description: answer.response.data.detail });
+    expect(server.drafts).toEqual({});
   }, 30000);
 });

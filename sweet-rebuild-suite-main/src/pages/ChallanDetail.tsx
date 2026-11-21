@@ -20,6 +20,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { usePermission } from "@/hooks/usePermission";
 import { useToast } from "@/hooks/use-toast";
 import { formatApiError, refusalWords } from "@/utils/apiError";
+import { maybeBooked } from "@/utils/billIntent";
 import { lineShare } from "@/utils/lineShare";
 import { todayLocal } from "@/utils/localDate";
 import { formatDate } from "@/utils/mockData";
@@ -29,6 +30,7 @@ import { cn, pluralize } from "@/utils/utils";
 import type { DjangoChallan, DjangoChallanLine } from "@/types/api";
 
 const LOCKED = "A challan can be changed until a piece is billed or comes back";
+const PIECES_UNHEARD = "The answer didn't come back, so the pieces may be marked. The challan is read again to show what is on file.";
 const weight = (line: Pick<DjangoChallanLine, "quantity" | "unit">) => `${Number(line.quantity).toFixed(3)} ${line.unit}`;
 
 export default function ChallanDetail() {
@@ -49,6 +51,8 @@ export default function ChallanDetail() {
   const [busy, setBusy] = useState(false);
   // `busy` is state: a second press before the page drew it got past, and sent the pieces back twice (W-16).
   const sending = useRef(false);
+  // Each press's turn: a challan read again after a lost answer is shown only while no press has gone out since.
+  const turns = useRef(0);
   const [deleting, setDeleting] = useState(false);
   const today = todayLocal();
 
@@ -86,19 +90,27 @@ export default function ChallanDetail() {
       return next;
     });
 
+  const show = (after: DjangoChallan) => {
+    setFresh(after);
+    // A piece no longer with the buyer can't stay ticked.
+    setKept((k) => Object.fromEntries(Object.entries(k).filter(([lineId]) =>
+      after.lines.some((l) => String(l.id) === lineId && l.state === "with_buyer"))));
+  };
   const markBack = async (body: { all?: boolean; line_ids?: number[]; returned_on: string | null }, done: string) => {
     if (sending.current) return;
     sending.current = true;
+    const turn = ++turns.current;
     setBusy(true);
     try {
-      const after = await challansApi.returnLines(challan.id, body);
-      setFresh(after);
-      // A piece no longer with the buyer can't stay ticked.
-      setKept((k) => Object.fromEntries(Object.entries(k).filter(([lineId]) =>
-        after.lines.some((l) => String(l.id) === lineId && l.state === "with_buyer"))));
+      show(await challansApi.returnLines(challan.id, body));
       toast({ title: done, description: `Challan ${challan.challan_number}` });
     } catch (e) {
-      toast({ title: "Couldn't mark the pieces", description: refusalWords(e, "Try again."), variant: "destructive" });
+      if (maybeBooked(e)) {
+        // No answer in the time limit, or the server's own failure (review RW-5): the pieces may be marked. The challan
+        // is read again to show what is on file, unless another press has gone out since; marking them again is safe.
+        toast({ title: "The pieces may be marked", description: PIECES_UNHEARD, duration: 12000 });
+        challansApi.get(challan.id).then((now) => { if (turns.current === turn) show(now); }).catch(() => {});
+      } else toast({ title: "Couldn't mark the pieces", description: refusalWords(e, "Try again."), variant: "destructive" });
     } finally {
       sending.current = false;
       setBusy(false);

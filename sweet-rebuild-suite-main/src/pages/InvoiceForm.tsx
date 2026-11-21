@@ -13,8 +13,8 @@ import type { BilledParty, ItemUnit } from "@/utils/mockData";
 import { billedTo } from "@/utils/billedTo";
 import { useInvoices, useBusinesses, useCustomers, useProducts, generateId, mapDjangoInvoice } from "@/hooks/useDataStore";
 import api from "@/utils/api";
-import type { AlreadyBooked, BillDocuments, DjangoBillDraft, DjangoChallan, DjangoInvoice } from "@/types/api";
-import { challansApi, draftsApi } from "@/hooks/useDocuments";
+import type { AlreadyBooked, BillDocuments, BillUnderKey, DjangoBillDraft, DjangoChallan, DjangoInvoice } from "@/types/api";
+import { challansApi, draftsApi, type ChallanBody } from "@/hooks/useDocuments";
 import BillLock from "@/components/documents/BillLock";
 import { billLocked } from "@/components/documents/documentWords";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -93,6 +93,28 @@ const DRAFT_GONE = "This draft is gone: someone made it into a bill or deleted i
 // A Save draft, and a challan's create, whose answer didn't come back (W-9, W-8): sent again with its key, it is kept once.
 const DRAFT_UNHEARD = "The answer didn't come back, so the draft may be saved. Save draft again: it won't be kept twice.";
 const CHALLAN_UNHEARD = "The answer didn't come back, so the challan may be saved. Create challan again: it won't be saved twice.";
+// A challan's edit whose answer didn't come back (review RW-5): it may have gone in, and it is a whole replace.
+const CHALLAN_EDIT_UNHEARD = "The answer didn't come back, so the change may already be saved. Update challan again: it is the same change.";
+// A challan sent again is answered with the challan as first sent (review RW-4, as R1-1 says it of a bill).
+const CHALLAN_NOT_ON_IT = "The change made since isn't on it: edit the challan.";
+
+/**
+ * Whether the challan on file isn't the one this form sends now (review RW-4): the server keeps a challan as first
+ * sent, so a change made after a lost answer isn't on it. Its firm, party, number, date, place and note, and each
+ * piece's name, HSN, unit, weight, rate and GST rate, in order; the money follows from these.
+ */
+function challanDiffers(sent: ChallanBody, onFile: DjangoChallan): boolean {
+  const by = (places: number) => (n: unknown) => Math.round(Number(n) * 10 ** places);
+  const thou = by(3), rate = by(4);
+  const kept = [...(onFile.lines ?? [])].sort((a, b) => a.position - b.position);
+  const lines = sent.lines ?? [];
+  return [[onFile.business, sent.business], [onFile.customer, sent.customer], [onFile.challan_number, sent.challan_number],
+    [onFile.challan_date, sent.challan_date], [onFile.place_of_supply, sent.place_of_supply], [onFile.note, sent.note]]
+    .some(([had, now]) => String(had ?? "") !== String(now ?? ""))
+    || kept.length !== lines.length
+    || lines.some((l, i) => l.product_name !== kept[i].product_name || l.hsn_code !== kept[i].hsn_code || l.unit !== kept[i].unit
+      || thou(l.quantity) !== thou(kept[i].quantity) || thou(l.rate) !== thou(kept[i].rate) || rate(l.gst_tax_rate) !== rate(kept[i].gst_tax_rate));
+}
 
 /** What the challan's page hands a bill for its kept pieces. */
 type FromChallan = { challanId: number; challanNumber: string; lines: { id: number; quantity: string | number }[] };
@@ -1288,14 +1310,22 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         // is answered with the challan on file, which opens. An edit sends none.
         const saved: AlreadyBooked<DjangoChallan> = mode === "edit" && id
           ? await challansApi.update(Number(id), body) : await challansApi.create({ ...body, intent_key: intentKey.current });
-        toast(saved.already_booked ? { title: "Challan already saved", description: saved.detail || saved.challan_number }
+        // The challan on file is the one first sent: a change made since is said, until it is closed (review RW-4).
+        const notOnIt = !!saved.already_booked && challanDiffers(body, saved);
+        toast(saved.already_booked
+          ? notOnIt
+            ? { title: "Challan already saved", description: `${saved.detail || saved.challan_number} ${CHALLAN_NOT_ON_IT}`, duration: Infinity }
+            : { title: "Challan already saved", description: saved.detail || saved.challan_number }
           : { title: mode === "edit" ? "Challan updated" : "Challan saved", description: `${invoiceNumber} · ${selectedCust?.name || "Customer"}` });
         leave(`/billing/challan/${saved.id}`);
       } catch (err) {
         // No answer in the time limit, or the server's own failure: the challan may be on file, and Create challan again
-        // is safe. A refusal keeps its words: a number on file is named in the server's.
-        toast(mode === "create" && maybeBooked(err)
-          ? { title: "Challan may be saved", description: CHALLAN_UNHEARD, duration: 12000 }
+        // is safe; an edit may have gone in, and Update challan again is the same whole change (review RW-5). A refusal
+        // keeps its words: a number on file is named in the server's.
+        toast(maybeBooked(err)
+          ? mode === "edit"
+            ? { title: "Challan may be updated", description: CHALLAN_EDIT_UNHEARD, duration: 12000 }
+            : { title: "Challan may be saved", description: CHALLAN_UNHEARD, duration: 12000 }
           : { title: `Challan not saved ${errorTag(err)}`, description: sourceProblem(err) ?? formatApiError(err, "Could not save the challan."), variant: "destructive", duration: 12000 });
         setDirty(true);
         setIsSaving(false);
@@ -1319,8 +1349,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       }
       // A reload of a duplicated bill copied it again, from the history entry, with a new key and the next number. A key
       // handed there outlived its bill: a reload or Back handed it to the next bill, answered with this one (review R1-8).
+      // A bill from a challan's pieces, or from a draft opened by a link with no state, likewise: a reload filled the form
+      // from the challan or the draft again, under a new key, and never looked its copy up (review RW-2). The plain Add
+      // bill it now opens looks the copy written above up by its key, and Restore brings the challan or the draft back.
       const handed = (location.state as { intentKey?: unknown } | null)?.intentKey !== undefined;
-      if (duplicateFrom || handed) navigate(location.pathname, { replace: true });
+      if (duplicateFrom || handed || fromChallan || draftParam) navigate(location.pathname, { replace: true });
       const newId = generateId("inv-");
       const newInvoice = {
         id: newId,
@@ -1520,9 +1553,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // only, never on a timer. An opened draft is saved over with the version it opened; asNew makes another.
   const showSaveDraft = newBill && mayDraft;
   // One intent, one draft (walkthrough W-9; contract §4): a new draft is sent with the bill's own key, so the bill later
-  // made from it carries that key; Save draft again after a lost answer kept the draft twice. "Save as a new draft" is
-  // another intent, with a key of its own (the opened draft's would be answered with that draft), kept for its own
-  // second send.
+  // made from it carries that key; Save draft again after a lost answer kept the draft twice. "Save as a new draft" beside
+  // an opened draft still on file (someone saved over it) is another intent, with a key of its own (the opened draft's
+  // would be answered with that draft), kept for its own second send. Once the opened draft is gone, billed or deleted,
+  // it is the same sale: it goes under the bill's own key, so the bill made from it is the one already made from the
+  // gone draft, never a second (review RW-3).
   const newDraftKey = useRef("");
   const saveDraft = async (asNew = false) => {
     if (isSaving) return;
@@ -1540,11 +1575,12 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     };
     // The device copy's key, as it stands at the press.
     const copyKey = intentKey.current;
+    const another = asNew && !!serverDraft;
     try {
       if (serverDraft && !asNew) await draftsApi.update(serverDraft.id, { ...body, version: serverDraft.version });
       else {
-        if (asNew && !newDraftKey.current) newDraftKey.current = newIntentKey();
-        const made = await draftsApi.create({ ...body, intent_key: asNew ? newDraftKey.current : copyKey });
+        if (another && !newDraftKey.current) newDraftKey.current = newIntentKey();
+        const made = await draftsApi.create({ ...body, intent_key: another ? newDraftKey.current : copyKey });
         if (made.already_booked) {
           // On file from a send whose answer was lost: this form is saved over it, with its version, so "Draft saved"
           // is true of what is on the form. If that is refused, the form stays on that draft, with its key.
@@ -1558,6 +1594,16 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       toast({ title: "Draft saved: anyone in the shop can open it from Drafts" });
       leave("/billing/invoice/list?tab=drafts");
     } catch (err) {
+      // A bill is on file under this key (review RW-7): its Save's answer was lost, or the draft this form was opened
+      // from was billed in another tab. No draft was kept: the bill opens, as a bill answered already_booked does, and
+      // this bill's device copy goes.
+      const refused = (err as Refusal)?.response?.data;
+      const billed = conflictCode(err) === "already_billed" ? (refused?.bill as BillUnderKey | undefined) : undefined;
+      if (billed?.id) {
+        billIsOnFile(billOnFile({ id: billed.id, invoice_number: billed.invoice_number, invoice_date: billed.invoice_date, party_name: billed.party }),
+          copyKey, typeof refused?.detail === "string" ? refused.detail : undefined);
+        return;
+      }
       setDirty(true);
       setIsSaving(false);
       setSavingDraft(false);

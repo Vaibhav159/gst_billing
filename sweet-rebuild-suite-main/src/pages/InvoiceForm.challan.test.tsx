@@ -188,7 +188,7 @@ describe("editing a delivery challan", () => {
     expect(patch).toHaveBeenCalledWith("delivery-challans/12/", expect.objectContaining({
       challan_number: "DC/2026-27/14", challan_date: "2026-11-18", note: "",
       lines: [expect.objectContaining({ product_name: "Gold Ornaments 22K", quantity: 8, rate: 6000 })],
-    }));
+    }), { timeout: 45000 });
     // A challan's line ids are no bill's: nothing names a stored bill line.
     expect(patch.mock.calls[0][1].lines[0]).not.toHaveProperty("stored_line_id");
     expect(asked("invoices/12/")).toEqual([]);

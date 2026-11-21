@@ -75,17 +75,21 @@ export const challansApi = {
   get: async (id: number | string) => (await api.get<DjangoChallan>(`delivery-challans/${id}/`)).data,
   create: async (body: ChallanBody) =>
     (await api.post<AlreadyBooked<DjangoChallan>>("delivery-challans/", body, { timeout: SAVE_TIME_LIMIT_MS })).data,
+  /** A whole replace, so sent again after a lost answer it is the same change; it waits as a create does (review RW-5). */
   update: async (id: number, body: Partial<ChallanBody>) =>
-    (await api.patch<DjangoChallan>(`delivery-challans/${id}/`, body)).data,
+    (await api.patch<DjangoChallan>(`delivery-challans/${id}/`, body, { timeout: SAVE_TIME_LIMIT_MS })).data,
   remove: async (id: number) => {
     await api.delete(`delivery-challans/${id}/`);
   },
   nextNumber: async (businessId: number | string, date: string) =>
     (await api.get<{ next_number: string }>(`delivery-challans/next_number/${query({ business_id: businessId, date })}`)).data
       .next_number,
-  /** Pieces that came back: `all`, or `line_ids`, on `returned_on`; `returned_on: null` puts them back with the buyer. */
+  /**
+   * Pieces that came back: `all`, or `line_ids`, on `returned_on`; `returned_on: null` puts them back with the buyer.
+   * With a time limit (review RW-5): one never answered held every action on the challan's page until a reload.
+   */
   returnLines: async (id: number, body: { all?: boolean; line_ids?: number[]; returned_on: string | null }) =>
-    (await api.post<DjangoChallan>(`delivery-challans/${id}/return_lines/`, body)).data,
+    (await api.post<DjangoChallan>(`delivery-challans/${id}/return_lines/`, body, { timeout: SAVE_TIME_LIMIT_MS })).data,
   /** A firm's challan number series for a period, for the CA's Table 13 row. */
   summary: async (params: { business: number | string; date_from?: string; date_to?: string }) =>
     (await api.get<ChallanSummary>(`delivery-challans/summary/${query(params)}`)).data,

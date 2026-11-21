@@ -209,6 +209,57 @@ describe.each(kinds)("$kind", ({ entry, ready, source, kept, key }) => {
     expect(localStorage.getItem(DRAFT)).toBeNull();
   }, 30000);
 
+  // The scoped review's RW-2: a reload keeps the history entry, and the entry still held the challan's pieces or
+  // ?draft=. The form filled from them again, under a new key, and the copy written at the send was never looked up.
+  /** A reload in the middle of the save: the page and its request go, and the history entry as it is now opens again. */
+  async function reloadMidSave(answer: "never" | "lost before") {
+    const page = open();
+    await opened();
+    server.answer = answer;
+    await save();
+    const sent = sentKey(0);
+    expect(copy()).toEqual(expect.objectContaining({ intentKey: sent, sentAt: expect.any(String), ...kept }));
+    const entry = page.router.state.location;
+    fireEvent(window, new Event("pagehide"));
+    page.unmount();
+    await endRequests();
+    server.answer = "now";
+    get.mockClear();
+    renderRoutes([{ path: ADD, element: <InvoiceForm mode="create" /> }], [entry]);
+    return { sent, entry };
+  }
+  /** The entry the reload opened: plain Add bill, replaced at the send, as for a duplicate (R1-8). */
+  const plainEntry = expect.objectContaining({ pathname: ADD, search: "", state: null });
+  const lookups = () => get.mock.calls.map((c) => String(c[0])).filter((url) => url.startsWith("invoices/?intent_key="))
+    .map((url) => decodeURIComponent(url.split("=")[1]));
+
+  it("reloaded in the middle of its save, opens a plain new bill that looks its copy up by its key: on file, it says so (W-1)", async () => {
+    const { sent, entry } = await reloadMidSave("never");
+    expect(await screen.findByRole("status")).toHaveTextContent(/^Already saved: bill KGH\/2026-27\/22 of \d\d-\d\d-\d{4} for LOCAL BUYER\.Open$/);
+    expect(lookups()).toEqual([sent]);
+    // Not filled from the challan or the draft again.
+    expect(get.mock.calls.map((c) => String(c[0])).filter((url) => /^(delivery-challans|bill-drafts)\//.test(url))).toEqual([]);
+    expect(screen.queryByText(/Billing 2 pieces from challan|Draft saved by/)).toBeNull();
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Draft not opened" }));
+    expect(localStorage.getItem(DRAFT)).toBeNull();
+    expect(entry).toEqual(plainEntry);
+  }, 30000);
+
+  it("reloaded in the middle of its save, not on file: Restore brings back what it is made from, and Create sends it again under its key", async () => {
+    const { sent, entry } = await reloadMidSave("lost before");
+    expect(await screen.findByText("A bill was being saved when this page closed, and it isn't on file yet. Restore it to save it?")).toBeInTheDocument();
+    expect(lookups()).toEqual([sent]);
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    await ready();
+    await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/22"));
+    await save();
+    expect(sentKey(1)).toBe(sent);
+    expect(create.mock.calls[1][0]).toEqual(expect.objectContaining(source));
+    expect(await screen.findByText(`Landed on ${LIST}`)).toBeInTheDocument();
+    expect(server.booked).toHaveLength(1);
+    expect(entry).toEqual(plainEntry);
+  }, 30000);
+
   it("answered after the person moved on, leaves the next bill where it is and keeps its device copy (W-11)", async () => {
     const page = renderRoutes([
       { path: LIST, element: <><p>The invoice list</p><Link to={ADD}>New Invoice</Link></> },

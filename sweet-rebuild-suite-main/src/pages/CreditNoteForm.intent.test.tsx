@@ -47,6 +47,7 @@ const bill = {
 };
 
 const LOST = "The answer didn't come back, so the note may be saved. Confirm & Save again: it won't be saved twice.";
+const NOT_ON_IT = "If you changed anything since, it isn't on it: check it there.";
 const ON_FILE = "Credit note CN/2026-27/3 of 21-11-2026 already credits these pieces of bill 208. If this is another return of the same pieces, record it anyway.";
 const duplicate = {
   reject: { response: { status: 409, data: { error: "duplicate_credit_note", detail: ON_FILE, existing: { id: 3, note_number: "CN/2026-27/3", note_date: "2026-11-21" } } } },
@@ -124,8 +125,32 @@ describe("the credit-note form, one note per intent (W-3)", () => {
     const { router } = renderForm();
     press(await review(), /Confirm & Save/);
     await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/5"));
-    expect(toast).toHaveBeenCalledWith({ title: "Credit note already saved", description: words });
+    // As first sent: a change made since isn't on it, which is said (review RW-4).
+    expect(toast).toHaveBeenCalledWith({ title: "Credit note already saved", description: `${words} ${NOT_ON_IT}`, duration: 12000 });
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Credit note saved" }));
+  });
+
+  // The scoped review's RW-4: a quantity changed after a lost answer, then Confirm & Save again, opened the note as first
+  // sent, in silence.
+  it("says a change made after a lost answer isn't on the note on file, which opens", async () => {
+    const words = "Already saved: this is credit note CN/2026-27/3 of 21-11-2026 on bill 208 for Sona Ornaments. Nothing was saved twice.";
+    server.answers = [
+      { reject: { response: { status: 502, data: "<html><title>502 Bad Gateway</title></html>" } } },
+      { data: { id: 3, note_number: "CN/2026-27/3", already_booked: true, detail: words } },
+    ];
+    const { router } = renderForm();
+    const sheet = await review();
+    press(sheet, /Confirm & Save/);
+    expect(await within(sheet).findByRole("alert")).toHaveTextContent(LOST);
+    // Half the necklace came back, not all of it: weighed again before Confirm & Save again.
+    fireEvent.click(within(sheet).getAllByRole("button", { name: "Go back" }).at(-1)!);
+    fireEvent.change(screen.getByRole("textbox", { name: "Came back, Gold necklace 22K" }), { target: { value: "9.2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
+    press(await screen.findByRole("dialog", { name: "Review credit note before saving" }), /Confirm & Save/);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/3"));
+    expect(server.posts.map((p) => p.body.lines)).toEqual([[{ source_line_id: 501, quantity: "18.400" }], [{ source_line_id: 501, quantity: "9.200" }]]);
+    expect(keys()[1]).toBe(keys()[0]);
+    expect(toast).toHaveBeenLastCalledWith({ title: "Credit note already saved", description: `${words} ${NOT_ON_IT}`, duration: 12000 });
   });
 
   it("names a note on file for these pieces, and records it again only on Record it anyway, with the same key", async () => {
