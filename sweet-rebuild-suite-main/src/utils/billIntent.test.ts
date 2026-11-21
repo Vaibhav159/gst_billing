@@ -3,7 +3,7 @@
  * lookup by it, and which failed saves may still have booked the bill.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dropDeviceCopy, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending } from "./billIntent";
+import { billOnFile, differsFromFile, dropDeviceCopy, firstSavedWords, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending } from "./billIntent";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/utils/api", () => ({ default: { get } }));
@@ -118,5 +118,42 @@ describe("this tab's creates still on their way", () => {
     const request = whileSending("key-of-bill-83", Promise.reject(new Error("timeout of 45000ms exceeded")));
     await expect(request).rejects.toThrow("timeout");
     await expect(sendEnded("key-of-bill-83")).resolves.toBeUndefined();
+  });
+});
+
+// Review R1-1: a change made after a lost answer was dropped without a word, as the server keeps the bill as first sent.
+describe("the bill on file, set against what the form or its copy holds", () => {
+  const bill = billOnFile({ ...row, invoice_number: "KGH/2026-27/81", total_amount: "61800.00", customer: 5 });
+  const held = { number: "KGH/2026-27/81", date: "2026-09-14", customerId: "5", total: 61800 };
+
+  it("carries the bill's total as the server stores it, and its customer", () => {
+    expect(bill).toEqual(expect.objectContaining({ total: "61800.00", customer: "5" }));
+    expect(billOnFile({ ...row, customer: { id: 6, name: "SHAH" } }).customer).toBe("6");
+  });
+
+  it("agrees when the number, the date, the customer and the total to the paisa are the same", () => {
+    expect(differsFromFile(bill, held)).toBe(false);
+    expect(differsFromFile(bill, { ...held, number: "KGH/2026-27/81 " })).toBe(false);
+    expect(differsFromFile(bill, { ...held, total: 61800.004 })).toBe(false);
+  });
+
+  it("differs by a paisa of the total, or by the number, the date or the customer", () => {
+    expect(differsFromFile(bill, { ...held, total: 61800.01 })).toBe(true);
+    expect(differsFromFile(bill, { ...held, total: 62830 })).toBe(true);
+    expect(differsFromFile(bill, { ...held, number: "KGH/2026-27/82" })).toBe(true);
+    expect(differsFromFile(bill, { ...held, date: "2026-09-15" })).toBe(true);
+    expect(differsFromFile(bill, { ...held, customerId: "6" })).toBe(true);
+  });
+
+  it("compares the number, the date and the customer only, when no total is held (a copy written before totals)", () => {
+    expect(differsFromFile(bill, { ...held, total: undefined })).toBe(false);
+    expect(differsFromFile(bill, { ...held, total: undefined, date: "2026-09-15" })).toBe(true);
+  });
+
+  it("says the bill is on file as first saved, with its total, date and buyer as on file, and the way to it", () => {
+    expect(firstSavedWords(bill)).toBe(
+      "Bill KGH/2026-27/81 is on file as first saved: ₹61,800.00 of 14-09-2026 for Patel Diamonds. The change made since isn't on it: open the bill and edit it.");
+    expect(firstSavedWords({ ...bill, total: undefined })).toBe(
+      "Bill KGH/2026-27/81 is on file as first saved: dated 14-09-2026 for Patel Diamonds. The change made since isn't on it: open the bill and edit it.");
   });
 });

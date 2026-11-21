@@ -13,8 +13,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
 
-type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string };
-type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount?: string; customer?: number };
+type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
 
 const { get, create, server, toast, device } = vi.hoisted(() => {
   const server = {
@@ -24,6 +24,9 @@ const { get, create, server, toast, device } = vi.hoisted(() => {
     answer: "now" as "now" | "timeout" | "502" | "unreached" | "number taken",
     lookups: [] as string[],
     lookupFails: 0,
+    // A slow lookup: held until the test lets it answer.
+    lookupHeld: false,
+    heldLookups: [] as Array<() => void>,
     numberLookups: [] as string[],
   };
   const words = (row: Row) => `bill ${row.invoice_number} of ${row.invoice_date.split("-").reverse().join("-")} for ${row.party_name}`;
@@ -36,8 +39,12 @@ const { get, create, server, toast, device } = vi.hoisted(() => {
         server.lookupFails -= 1;
         return Promise.reject(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
       }
-      const row = server.byKey[q.get("intent_key")!];
-      return Promise.resolve({ data: { count: row ? 1 : 0, results: row ? [row] : [] } });
+      const found = () => {
+        const row = server.byKey[q.get("intent_key")!];
+        return { data: { count: row ? 1 : 0, results: row ? [row] : [] } };
+      };
+      if (server.lookupHeld) return new Promise((resolve) => { server.heldLookups.push(() => resolve(found())); });
+      return Promise.resolve(found());
     }
     if (path === "invoices/" && q.has("invoice_number")) {
       server.numberLookups.push(query);
@@ -65,8 +72,9 @@ const { get, create, server, toast, device } = vi.hoisted(() => {
       }
       const had = sent.intentKey ? server.byKey[sent.intentKey] : undefined;
       if (had) return { ...had, already_booked: true, detail: `Already saved: this is ${words(had)}. Nothing was saved twice.` };
+      // The total as the server stores it, to the paisa.
       const row = { id: 401 + server.booked.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date,
-        party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER" };
+        party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId) };
       server.booked.push(row);
       if (sent.intentKey) server.byKey[sent.intentKey] = row;
       if (how === "timeout") throw Object.assign(new Error("timeout of 45000ms exceeded"), { code: "ECONNABORTED" });
@@ -89,7 +97,7 @@ vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 
 afterEach(() => {
   localStorage.clear();
-  Object.assign(server, { booked: [], byKey: {}, answer: "now", lookups: [], lookupFails: 0, numberLookups: [] });
+  Object.assign(server, { booked: [], byKey: {}, answer: "now", lookups: [], lookupFails: 0, lookupHeld: false, heldLookups: [], numberLookups: [] });
   device.phone = false;
   create.mockClear(); get.mockClear(); toast.mockClear();
 });
@@ -206,6 +214,39 @@ describe("a lost answer (W-8)", () => {
     }));
     expect(failedToast()).toBe(false);
     expect(server.booked).toHaveLength(1);
+  }, 30000);
+});
+
+// Review R1-1: the server keeps the bill as first sent (contract §1.3), and the page said only "Already saved".
+describe("a change made after a lost answer", () => {
+  const FIRST_SAVED = "Bill KGH/2026-27/81 is on file as first saved: ₹61,800.00 of 14-09-2026 for LOCAL BUYER. "
+    + "The change made since isn't on it: open the bill and edit it.";
+  const changeRate = (rate: string) => {
+    fireEvent.click(within(review()).getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: rate } });
+  };
+
+  it("then Confirm again, answered with the bill as first saved: says the change isn't on it, with the bill as on file, until closed", async () => {
+    server.lookupFails = 1;
+    await saveBill("502");
+    await within(review()).findByText(/couldn't be checked just now/);
+    changeRate("6100");
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    expect(within(review()).getAllByText("₹62,830.00").length).toBeGreaterThan(0);
+    fireEvent.click(within(review()).getByRole("button", { name: "Confirm & Save" }));
+    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith({ title: "Bill KGH/2026-27/81 is on file", description: FIRST_SAVED, duration: Infinity });
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
+  it("while a slow lookup runs, which then finds the bill: says the change isn't on it", async () => {
+    server.lookupHeld = true;
+    await saveBill("502");
+    await within(review()).findByText("Checking whether it is on file…");
+    changeRate("6100");
+    await act(async () => { server.heldLookups.splice(0).forEach((answer) => answer()); });
+    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith({ title: "Bill KGH/2026-27/81 is on file", description: FIRST_SAVED, duration: Infinity });
   }, 30000);
 });
 

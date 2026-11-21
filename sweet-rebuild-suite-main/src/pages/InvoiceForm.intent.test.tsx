@@ -10,8 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
 
-type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string };
-type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string; overrideWarnings?: boolean };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount?: string; customer?: number };
+type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string; overrideWarnings?: boolean; total: number; customerId: string };
 
 const { get, create, update, server, toast, device } = vi.hoisted(() => {
   const server = {
@@ -35,7 +35,7 @@ const { get, create, update, server, toast, device } = vi.hoisted(() => {
     const had = sent.intentKey ? server.byKey[sent.intentKey] : undefined;
     if (had) return { ...had, already_booked: true, detail: `Already saved: this is ${words(had)}. Nothing was saved twice.` };
     const row = { id: 401 + server.booked.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date,
-      party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER" };
+      party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId) };
     server.booked.push(row);
     if (sent.intentKey) server.byKey[sent.intentKey] = row;
     server.next += 1;
@@ -398,6 +398,45 @@ describe("W-1: a sent bill that isn't on file", () => {
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Bill restored" }));
     expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
     expect(screen.getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("");
+  }, 30000);
+});
+
+// Review R1-1: a copy changed after a lost answer, found on file on opening: the changes went with the copy, and the
+// notice said only "Already saved".
+describe("W-1: a device copy changed after its save went unanswered", () => {
+  it("found on file on opening, says the change isn't on the bill, with the bill as on file and a way to it", async () => {
+    const page = open();
+    await typeBill();
+    server.answer = "late";
+    server.lookupFails = true;
+    await save();
+    await screen.findByText(/couldn't be checked just now/);
+    // The rate was wrong: corrected, and the page closed before it was saved again.
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
+    fireEvent(window, new Event("pagehide"));
+    expect(copy()).toEqual(expect.objectContaining({ sentAt: expect.any(String), total: 62830 }));
+    await ended(page);
+    server.answer = "now";
+    server.lookupFails = false;
+    open();
+    expect(await screen.findByText("Bill KGH/2026-27/81 is on file as first saved: ₹61,800.00 of 14-09-2026 for LOCAL BUYER. "
+      + "The change made since isn't on it: open the bill and edit it.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/billing/invoice/401");
+    expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+  }, 30000);
+
+  it("written before copies kept their total, compares the number, date and customer only", async () => {
+    const key = "0b6f3c1e-1111-4222-8333-444455556666";
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({
+      form: { businessId: "1", customerId: "5", invoiceNumber: "KGH/2026-27/81", date: "2026-09-14", type: "OUTWARD", paymentMode: "", isIGST: false },
+      items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6100", unit: "gms" }],
+      numberTyped: true, intentKey: key, sentAt: "2026-09-14T10:00:00.000Z" }));
+    server.byKey[key] = { id: 401, invoice_number: "KGH/2026-27/81", invoice_date: "2026-09-14", party_name: "LOCAL BUYER",
+      customer_name: "LOCAL BUYER", total_amount: "61800.00", customer: 5 };
+    open();
+    expect(await screen.findByText("Already saved: bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER.")).toBeInTheDocument();
   }, 30000);
 });
 
