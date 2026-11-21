@@ -247,6 +247,17 @@ describe("Set for all and Apply", () => {
     expect(setForAll(rows, new Set(["0098", "inter-firm", "created"]), "1", "inward")).toEqual([]);
   });
 
+  it("Set for all leaves the type alone until one is picked (R4's S-3, the user's choice)", () => {
+    // A sale read with our GSTIN misread: a press meant for its firm must not make it a purchase from its buyer.
+    const rows = [
+      bill({ id: "1187", ...noFirm }),
+      bill({ id: "firm-picked", matchedBusiness: null, businessOverrideId: "1", typeConfirmed: false }),
+    ];
+    expect(setForAll(rows, new Set(["1187", "firm-picked"]), "1", "")).toEqual([
+      { id: "1187", patch: { businessOverrideId: "1" } },
+    ]);
+  });
+
   it("Apply sets the slab on the lines with no rate, on the rows shown only, and keeps a 0% picked", () => {
     const rows = [
       bill({ id: "1188" }, { line_items: [line({ gst_tax_rate: null }), line(), line({ gst_tax_rate: 0 }), line({ gst_tax_rate: null })] }),
