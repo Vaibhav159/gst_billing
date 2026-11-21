@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, useEffect } from "react";
+import { useId, useMemo, useRef, useState, useEffect } from "react";
 import { isIntraState } from "@/utils/taxRules";
 import { useGstinLookup } from "@/hooks/useGstinLookup";
 import GstinStatus from "@/components/GstinStatus";
@@ -82,6 +82,22 @@ export default function InwardBillAdd() {
   const printedField = useId();
   const printedHelp = useId();
 
+  // The failed-read toast, while it stands, and whether the page does: the toast outlived the page and a later good
+  // read, and its "Read again" then spent a paid read whose answer went nowhere (R2-M2).
+  const failure = useRef<{ dismiss: () => void } | null>(null);
+  const mounted = useRef(true);
+  const clearFailure = () => {
+    failure.current?.dismiss();
+    failure.current = null;
+  };
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearFailure();
+    };
+  }, []);
+
   const firm = useMemo(() => businesses.find((b) => String(b.id) === business), [businesses, business]);
   const firmGstin = firm?.gst_number || "";
   // Same rule as billing/tax_rules.py, so this preview and the saved bill agree.
@@ -151,6 +167,7 @@ export default function InwardBillAdd() {
         if (cap.supplier_hint) setSupplierName(cap.supplier_hint);
         // Named, so a failed read can be tried again from its message (A-29).
         const readCapture = async () => {
+          clearFailure();
           setExtracting(true);
           try {
             const res = await extractInwardCapture(captureId, cap.business ? String(cap.business) : "");
@@ -158,6 +175,8 @@ export default function InwardBillAdd() {
             applyExtract(res, () => void readCapture());
             if (cap.supplier_hint && !res.supplier.name) setSupplierName(cap.supplier_hint);
           } catch (e) {
+            // Left meanwhile: nothing to say it to (G5c's concern 3).
+            if (!alive) return;
             // The form opens for typing all the same; the capture's card says its photo attaches on save.
             setReady(true);
             readFailed(failureOf(e), () => void readCapture());
@@ -211,13 +230,15 @@ export default function InwardBillAdd() {
   // read the same (A-29), and a refused upload or a capture that couldn't be read had words of their own.
   function readFailed({ reason, retry, byHand = true }: ReadFailure, readAgain?: () => void) {
     const why = reason || "The bill couldn't be read.";
-    const again = retry ? readAgain : undefined;
+    // Never for a page that's gone (R2-M2).
+    const again = retry && readAgain ? () => { if (mounted.current) readAgain(); } : undefined;
     // What to do next, unless the reason says it already: "…fill it in by hand. Fill the details in by hand…" (review
     // of P2-G4, S-5); none for a viewer, who can't record the bill either. ponytail: read off the reason's words; a
     // flag beside the reason could say it instead.
     const next = !byHand || /by hand/i.test(why) ? ""
       : again ? " Fill the details in by hand, or read it again." : " Fill the details in by hand.";
-    toast({
+    clearFailure();
+    failure.current = toast({
       title: "Couldn't read this bill",
       description: `${why}${next}`,
       ...(again ? { action: <ToastAction altText="Read again" onClick={again}>Read again</ToastAction> } : {}),
@@ -234,13 +255,16 @@ export default function InwardBillAdd() {
       toast({ title: "Pick a firm first", description: "Choose which firm is buying, then upload.", variant: "destructive" });
       return;
     }
+    // A read under way or done says for itself whether this one failed (R2-M2).
+    clearFailure();
     setExtracting(true);
     try {
       const res = await extractInwardBill(f, business);
+      if (!mounted.current) return;
       applyExtract(res, () => void handleFile(f));
       return;
     } catch (e) {
-      readFailed(failureOf(e), () => void handleFile(f));
+      if (mounted.current) readFailed(failureOf(e), () => void handleFile(f));
       return;
     } finally {
       setExtracting(false);
