@@ -31,6 +31,8 @@ from billing.tax_rules import (
     gstin_problem,
     has_gstin,
     itc_refusal,
+    no_quantity,
+    no_quantity_words,
     normalize_rate,
     place_code,
     place_from_heads,
@@ -61,8 +63,8 @@ def _printed_total(value):
 
 
 def _figures_problem(invoice_data):
-    """Why a card's figures can't be booked, or "": a line's GST rate off the slabs, or a rate, quantity or total
-    that isn't a finite number. 0.07 was booked at 7%, and "abc", "NaN" or "Infinity" was a 500 (full review of PR 2,
+    """Why a card's figures can't be booked, or "": a line's GST rate off the slabs, a rate, quantity or total
+    that isn't a finite number, or a quantity of 0 or less. 0.07 was booked at 7%, and "abc", "NaN" or "Infinity" was a 500 (full review of PR 2,
     R1-M6, concern 6's AI twin; round 4's NaN twin). Asked before anything is written, as Inward Bills asks. The card
     offers only slabs and sends numbers; a rate not given takes the door's own default."""
     def number(raw):
@@ -86,6 +88,11 @@ def _figures_problem(invoice_data):
         for field in ("quantity", "rate"):
             if line.get(field) not in (None, "") and not number(line[field]):
                 return f"Line {n}'s {field} '{line[field]}' isn't a number: type digits and a decimal point only."
+    # A line of 0 was booked as a Rs 0 line, an amount read with no quantity too, and a -1 from a script with negative
+    # tax: W-12's twin, in its words, each line named so its card says which (the walkthrough re-check).
+    if unweighed := [n for n, line in enumerate(invoice_data.get("line_items") or [], start=1)
+                     if no_quantity(Decimal(str(line.get("quantity") or 0)))]:
+        return no_quantity_words(unweighed)
     total = invoice_data.get("total_amount")
     if total not in (None, "") and not number(total):
         return f"The bill's total '{total}' isn't a number: type digits and a decimal point only."

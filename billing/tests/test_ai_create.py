@@ -134,6 +134,26 @@ class AICreateTests(TestCase):
         self.assertFalse(Invoice.objects.exists())
         self.assertFalse(Customer.objects.filter(name="MUMBAI BUYER").exists())
 
+    def test_a_line_of_quantity_nought_or_less_is_refused_before_anything_is_written(self):
+        # W-12's twin on AI create (the walkthrough re-check's WK-5, builder I's concern 3): a 0 was booked as a Rs 0
+        # line, an amount read with no quantity too, and a -1 from a script with negative tax. Each line named, in
+        # W-12's words, so its card says which to put right.
+        line = self._payload()["invoice_data"]["line_items"][0]
+        no_qty = {k: v for k, v in line.items() if k != "quantity"}
+        for lines, said in (([{**line, "quantity": 0}], "Line 1"), ([{**line, "quantity": -1}], "Line 1"),
+                            ([{**line, "quantity": "0.0004"}], "Line 1"),
+                            ([line, {**no_qty, "amount": 500}, {**line, "quantity": "-0.5"}], "Line 2, 3")):
+            with self.subTest(lines=lines):
+                data = {**self._payload()["invoice_data"], "line_items": lines}
+                r = self.client.post(reverse("ai-invoice-create"), self._payload(invoice_data=data), format="json")
+                self.assertEqual((r.status_code, r.data.get("error")),
+                                 (400, f"{said}: the quantity must be more than 0."))
+        self.assertFalse(Invoice.objects.exists())
+        self.assertFalse(Customer.objects.filter(name="MUMBAI BUYER").exists())
+        # The smallest weight a line keeps still books.
+        self.assertEqual(self._post(invoice_data={**self._payload()["invoice_data"], "line_items": [
+            {**line, "quantity": 0.001}]})["line_items_created"], 1)
+
     def _gold_at(self, rate, **read):
         """The rerun's sale (NEW 2): gold 20 g x 6,000 at `rate`, the bill's figures as `read` gives them."""
         return {**self._payload()["invoice_data"], **read, "line_items": [

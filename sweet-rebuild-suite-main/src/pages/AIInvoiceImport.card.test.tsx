@@ -467,6 +467,16 @@ describe("the AI import card (P2-G5a)", () => {
     expect(await screen.findByText(/You do not have permission/)).toBeInTheDocument();
   });
 
+  // W-12's twin (the walkthrough re-check): AI create refuses a line of quantity 0 or less, and the card says which.
+  it("shows the server's refusal of a line with no quantity", async () => {
+    server.post = (url) => url === "ai/invoice/process/" ? Promise.resolve(reading({ line_items: [line({ quantity: 0 })] }))
+      : Promise.reject({ response: { status: 400, data: { error: "Line 1: the quantity must be more than 0." } } });
+    await readOne();
+    fireEvent.click(screen.getByRole("button", { name: /^Create purchase/ }));
+    expect(await screen.findByText(/Line 1: the quantity must be more than 0\./)).toBeInTheDocument();
+    expect(posted().line_items[0].quantity).toBe(0);
+  });
+
   it("talks in plain words: no reader's name, keys or badges (A-36)", async () => {
     await readOne();
     // Its name as board 2's phone has it, and the Invoices page's way in (board 4) will say it.
