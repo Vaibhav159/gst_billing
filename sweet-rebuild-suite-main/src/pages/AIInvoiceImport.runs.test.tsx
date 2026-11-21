@@ -153,3 +153,71 @@ describe("Create the N ready bills takes each bill as it stands at its turn (rev
     expect(await screen.findByText("Created")).toBeInTheDocument();
   });
 });
+
+describe("each bill is read once, whichever reader takes it (review R4-2 = R2-I1)", () => {
+  /** Reads held until answered, each answer in the order it was sent. */
+  let reads: Array<{ name: string; answer: () => void }> = [];
+  beforeEach(() => {
+    reads = [];
+    server.post = (url, body) => {
+      if (url !== "ai/invoice/process/") return Promise.resolve({ data: { invoice_id: 1, invoice_number: "x" } });
+      const name = nameOf(body);
+      return new Promise((resolve) => { reads.push({ name, answer: () => resolve({ data: bill(name.replace(".jpg", "")) }) }); });
+    };
+  });
+  const readsOf = (name: string) => reads.filter((r) => r.name === name).length;
+  const photos = (n: number) => Array.from({ length: n }, (_, i) => photo(`bill-${i + 1}.jpg`, i + 1));
+
+  it("a drop of 10 with 'Process 6 with AI' pressed while 4 are being read gives 10 reads, React scheduling as a browser does", async () => {
+    // No act() round the answers: a store's update renders at once, its effects in the same task, as in a browser.
+    const flag = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const before = flag.IS_REACT_ACT_ENVIRONMENT;
+    flag.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      phone.on = true;
+      const later = () => new Promise((r) => setTimeout(r, 5));
+      const until = async (test: () => boolean) => { for (let i = 0; i < 400 && !test(); i++) await later(); };
+      const view = page();
+      view.drop(...photos(10));
+      await until(() => reads.length === 4);
+      fireEvent.click(screen.getByRole("button", { name: "Process 6 with AI" }));
+      await until(() => reads.length === 8);
+      for (let round = 0; round < 3; round++) {
+        for (let i = 0; i < reads.length; i++) {
+          reads[i].answer();
+          for (let k = 0; k < 4; k++) await later();
+        }
+      }
+      await until(() => screen.queryAllByRole("button", { name: /^Create purchase/ }).length === 10);
+      expect(reads.map((r) => r.name).sort()).toEqual(photos(10).map((f) => f.name).sort());
+    } finally {
+      flag.IS_REACT_ACT_ENVIRONMENT = before;
+    }
+  }, 20_000);
+
+  it("a card put right after its read keeps what was put right: no second answer lands on it", async () => {
+    const view = page();
+    view.drop(...photos(12));
+    await waitFor(() => expect(reads).toHaveLength(4));
+    fireEvent.click(screen.getByRole("button", { name: "Process 8 with AI" }));
+    await waitFor(() => expect(reads).toHaveLength(8));
+    // The page's own first four answered, then the first of the button's.
+    for (const r of reads.slice(0, 4)) r.answer();
+    await waitFor(() => expect(screen.queryAllByText(/^bill-[1-4]$/)).toHaveLength(4));
+    reads.find((r) => r.name === "bill-5.jpg")!.answer();
+    // bill-9's first read answered, its card opened and its number put right.
+    await waitFor(() => expect(readsOf("bill-9.jpg")).toBeGreaterThan(0));
+    reads.find((r) => r.name === "bill-9.jpg")!.answer();
+    await waitFor(() => expect(within(table()).getByText("bill-9", { selector: "td, td *" })).toBeInTheDocument());
+    fireEvent.click(within(row("bill-9")).getByRole("button", { name: "Review" }));
+    fireEvent.change(within(row("bill-9").nextElementSibling as HTMLElement).getByLabelText("Bill number"), { target: { value: "B-9" } });
+    // Everything else answered, as often as it was asked for.
+    for (let round = 0; round < 3; round++) {
+      await act(async () => { for (const r of [...reads]) r.answer(); });
+    }
+    await waitFor(() => expect(within(table()).queryAllByText(/^(bill-\d+|B-9)$/, { selector: "td, td *" })).toHaveLength(12));
+    expect(within(table()).getByText("B-9", { selector: "td, td *" })).toBeInTheDocument();
+    expect(readsOf("bill-9.jpg")).toBe(1);
+    expect(reads).toHaveLength(12);
+  });
+});

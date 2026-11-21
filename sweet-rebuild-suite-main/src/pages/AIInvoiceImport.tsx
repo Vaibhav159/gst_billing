@@ -220,9 +220,14 @@ export default function AIInvoiceImport() {
   const editFile = useCallback((id: string, patch: Partial<FileEntry>) => editFiles([{ id, patch }]), [editFiles]);
 
   // Process a single file end-to-end (call /ai/invoice/process/).
-  // Used both standalone and from the "Process All" batch.
-  const processOne = useCallback(async (entry: FileEntry) => {
-    updateFile(entry.id, { status: "processing", errorMsg: "" });
+  // Used both standalone and from the "Process All" batch. The bill is claimed first, as the store has it: one being
+  // read already, read, or gone isn't read again (review R4-2 = R2-I1).
+  const processOne = useCallback(async (picked: FileEntry) => {
+    const entry = reads.claim(picked.id);
+    if (!entry) return;
+    // The answer lands only on the card it was read for, still being read: never over one read and being put right.
+    const answered = (patch: Partial<FileEntry>) =>
+      setFiles((prev) => prev.map((f) => (f.id === entry.id && f.status === "processing" ? { ...f, ...patch } : f)));
     try {
       const fd = new FormData();
       fd.append("image", entry.file);
@@ -241,7 +246,7 @@ export default function AIInvoiceImport() {
         already_on_file?: { id: number; message: string } | null;
         preview?: string | null;
       }>("ai/invoice/process/", fd, { timeout: 120_000 });
-      updateFile(entry.id, {
+      answered({
         status: "ready",
         // A 0 or off-slab rate the AI read starts unchosen (review of M19).
         extracted: fromAiReading(res.data.data),
@@ -269,9 +274,9 @@ export default function AIInvoiceImport() {
         } : {}),
       });
     } catch (e: unknown) {
-      updateFile(entry.id, { status: "error", errorMsg: readError(e) });
+      answered({ status: "error", errorMsg: readError(e) });
     }
-  }, [updateFile]);
+  }, [reads, setFiles]);
 
   // Auto-process newly-added files. Sliding window: as files complete
   // (status flips off "processing"), this effect re-runs and kicks off
@@ -302,6 +307,7 @@ export default function AIInvoiceImport() {
     // on bulk uploads vs the old serial flow.
     const CONCURRENCY = 4;
     const queue = [...pending];
+    // Each bill claimed at its turn (processOne): one the page's own reader took meanwhile is skipped (review R4-2).
     const worker = async () => {
       while (queue.length > 0) {
         const next = queue.shift();
