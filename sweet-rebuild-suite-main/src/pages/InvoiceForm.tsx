@@ -1426,7 +1426,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           aria-modal="true"
           aria-label="Review invoice before saving"
           className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4"
-          onClick={() => !isSaving && setShowReview(false)}
+          // Not the second click of the double-click on Create that opened it, which lands here (W-20).
+          onClick={(e) => !isSaving && e.detail < 2 && setShowReview(false)}
         >
           <div
             ref={reviewRef}

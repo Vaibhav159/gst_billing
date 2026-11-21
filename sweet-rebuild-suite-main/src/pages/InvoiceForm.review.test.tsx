@@ -96,3 +96,22 @@ describe("the review sheet", () => {
     expect(options).toEqual(["— Not recorded", "Bank", "Cash", "Credit (udhaar)", "Mixed"]);
   });
 });
+
+describe("a double-click on Update or Create Invoice (W-20)", () => {
+  // The first click opened the review and the second, landing on its backdrop, closed it at once.
+  const backdrop = () => screen.getByRole("dialog", { name: "Review invoice before saving" });
+
+  it("opens the review, and it stays open", async () => {
+    await renderEdit();
+    await openReview();
+    fireEvent.click(backdrop(), { detail: 2 });
+    expect(screen.getByRole("dialog", { name: "Review invoice before saving" })).toBeInTheDocument();
+  });
+
+  it("still closes it on a click of its own on the backdrop", async () => {
+    await renderEdit();
+    await openReview();
+    fireEvent.click(backdrop(), { detail: 1 });
+    expect(screen.queryByRole("dialog", { name: "Review invoice before saving" })).toBeNull();
+  });
+});
