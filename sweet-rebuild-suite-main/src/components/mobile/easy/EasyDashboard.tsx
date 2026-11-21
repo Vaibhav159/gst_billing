@@ -169,7 +169,8 @@ export default function EasyDashboard({ selectedFY }: Props) {
                 ? <Loader2 className="w-6 h-6 animate-spin text-primary/70" />
                 : <FileText className="w-10 h-10 opacity-30" />}
               <p className="text-sm font-medium">{isLoading ? "Loading invoices…" : "No invoices yet"}</p>
-              {!isLoading && <p className="text-xs">Create your first invoice above</p>}
+              {/* Not to a viewer, whose Create Invoice card is hidden (D-14; review R-2). */}
+              {!isLoading && canCreate && <p className="text-xs">Create your first invoice above</p>}
             </div>
           )}
           {recentInvoices.map((inv) => (
