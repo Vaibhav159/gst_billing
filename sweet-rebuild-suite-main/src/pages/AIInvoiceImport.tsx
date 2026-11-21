@@ -320,10 +320,8 @@ export default function AIInvoiceImport() {
       Array.from({ length: Math.min(CONCURRENCY, pending.length) }, worker)
     );
     setProcessingAll(false);
-    toast({
-      title: "Processing complete",
-      description: `Review extracted data for each file, then create.`,
-    });
+    // Plain words (A-36's leftovers, review R4's S-1).
+    toast({ title: "Read", description: "Check each bill, then create it." });
   };
 
   // One bill's create request: its own card asks first about a bill for another of our firms (A-12).
@@ -365,7 +363,7 @@ export default function AIInvoiceImport() {
         if (entry.interFirm && res.data.inward_invoice_id) {
           toast({
             title: res.data.inward_duplicate ? "Inter-firm: inward already existed" : "Inter-firm: 2 entries created",
-            description: `${entry.matchedBusiness?.name || "Seller"} outward + ${entry.interFirmBuyer?.name || "buyer"} inward #${res.data.invoice_number}`,
+            description: `A sale for ${entry.matchedBusiness?.name || "the seller"} and a purchase for ${entry.interFirmBuyer?.name || "the buyer"}, #${res.data.invoice_number}`,
           });
         }
         return true;
@@ -643,7 +641,7 @@ export default function AIInvoiceImport() {
               <p className="text-[14px] font-semibold text-foreground">
                 {hasFiles ? "Drop more or click to add" : "Drop invoice images here"}
               </p>
-              <p className="text-[11px] text-muted-foreground">JPEG, PNG, HEIC, WebP, PDF · max 20MB each · multi-select supported</p>
+              <p className="text-[11px] text-muted-foreground">JPEG, PNG, HEIC, WebP, PDF · max 20MB each</p>
             </div>
             <input
               ref={fileInputRef}
@@ -919,9 +917,10 @@ function FileCard({ entry, businesses, customers, products, busy, onRemove, onPr
   const [photoOpen, setPhotoOpen] = useState(false);
   const statusLabel: Record<FileStatus, string> = {
     pending: "Pending",
-    processing: "Extracting…",
+    // The table's words, "Reading…" and "Not read" (A-36's leftovers, review R4's S-1).
+    processing: "Reading…",
     ready: "Review",
-    error: "Failed",
+    error: "Not read",
     created: "Created",
     duplicate: "Already Exists",
   };
@@ -992,7 +991,7 @@ function FileCard({ entry, businesses, customers, products, busy, onRemove, onPr
             {entry.interFirm && (
               <span
                 className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-chart-3/15 text-chart-3 tracking-wider shrink-0"
-                title={`Both parties are your firms — creates OUTWARD for ${entry.matchedBusiness?.name} + INWARD for ${entry.interFirmBuyer?.name}`}
+                title={`Both parties are your firms: creates a sale for ${entry.matchedBusiness?.name} and a purchase for ${entry.interFirmBuyer?.name}`}
               >
                 Inter-firm ×2
               </span>
