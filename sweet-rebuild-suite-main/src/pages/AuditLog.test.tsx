@@ -36,7 +36,8 @@ vi.mock("@/hooks/useAuditLog", () => ({
     return { items: entries, isLoading: false, isLoadingMore: false, hasMore: false, totalCount: 3, loadMore: vi.fn(), undoEntry: vi.fn() };
   },
 }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true }) }));
+// An admin's: the users page's entries are theirs alone (review "wave", W1).
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true, canManageUsers: true }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
 import AuditLog from "./AuditLog";
