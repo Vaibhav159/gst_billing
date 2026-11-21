@@ -22,7 +22,6 @@ from google.genai import types
 
 from billing.api.inward_bills_service import gstin_conflict
 from billing.constants import GST_CODE, GST_TAX_RATE, normalize_payment_mode
-from billing.gstin import check_digit
 from billing.gstin import validate as gstin_validate
 from billing.tax_rules import (
     GST_SLABS,
@@ -381,9 +380,12 @@ def process_customer_csv(
             # Of a GSTIN's shape but failing its check, as AI import's card and
             # the forms check one typed (A-11): one character mistyped was saved
             # unwarned, and every B2B bill to the customer filed under it (full
-            # review of PR 2, R3-I4). Saved as given, a person to check it.
+            # review of PR 2, R3-I4). Saved as given, a person to check it. In
+            # validate's own words: asked for its check digit again, a value of
+            # another shape ("08ABCDE1234F1-Z") was a 500 for the whole file
+            # (re-check RC1-1).
             if gstin and not (check := gstin_validate(gstin))[0]:
-                why = ("fails its check digit, so it may be mistyped" if check_digit(gstin[:14]) != gstin[14]
+                why = ("fails its check digit, so it may be mistyped" if check[1].startswith("Check digit")
                        else f"isn't valid ({check[1].rstrip('.')})")
                 caveats.append(f"Customer '{customer_name}': its GSTIN {gstin} {why}. Saved as given; check it.")
             raw_state = row.get("state_name", "")

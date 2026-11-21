@@ -93,6 +93,16 @@ class CsvPagesTest(CsvImportCase):
         self.assertEqual(r.data["notes"], [("Customer 'Shree Suppliers': its GSTIN 08ABCDE1234F1Z9 fails its check "
                                             "digit, so it may be mistyped. Saved as given; check it.")])
 
+    def test_i4_a_gstin_with_a_stray_character_is_saved_and_noted_not_a_500(self):
+        # 15 characters, two digits first: has_gstin takes it, and validate refuses its format before any check digit.
+        # Asked for its check digit again, "-" was no character check_digit reads, and the whole file was a 500, every
+        # good row with it (re-check RC1-1). Saved as given, and said, as before R3-I4.
+        r = self._upload("customer", b"Name,GST Number\nShree Suppliers,08ABCDE1234F1-Z\nRight One,27AABCK5461H1ZI\n")
+        self.assertEqual((r.status_code, r.data["customers_created"], r.data["errors"]), (201, 2, []), r.data)
+        self.assertEqual(Customer.objects.get(name="Shree Suppliers").gst_number, "08ABCDE1234F1-Z")
+        self.assertEqual(r.data["notes"], [("Customer 'Shree Suppliers': its GSTIN 08ABCDE1234F1-Z isn't valid (That "
+                                            "doesn't match the GSTIN format (e.g. 08AAGPL3375F1ZO)). Saved as given; check it.")])
+
     def test_one_bad_customer_row_costs_only_that_row(self):
         # An address past the column's 255 characters: on Postgres the file rolled back after counting the rest.
         csv = ("Name,Address\nGood One,Shop 1\nBad One," + "A" * 300 + "\nGood Two,Shop 3\n").encode()
