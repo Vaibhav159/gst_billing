@@ -88,10 +88,11 @@ const saveBill = () => fireEvent.click(screen.getByRole("button", { name: /Save 
 
 describe("the purchase's total as the server stores it (review of G8, I5)", () => {
   it("works each head to the paisa as the server does", () => {
-    // Rs 15 at 3% is Rs 0.225 a head: the server books 0.23 each, a float preview said 0.22.
+    // Rs 15 at 3% is Rs 0.45 of tax: CGST its half, 0.225, rounded up, which a float preview made 0.22, and SGST the
+    // rest, as every door splits a line's tax (full review of PR 2, R1-S2).
     aLine("1", "15");
     expect([row("CGST"), row("SGST"), row("Worked out from the lines"), row("Saved as the bill's total")])
-      .toEqual(["₹0.23", "₹0.23", "₹15.46", "₹15.46"]);
+      .toEqual(["₹0.23", "₹0.22", "₹15.45", "₹15.45"]);
   });
 
   it("works a 4-decimal weight as typed, as the server books it (re-review of G8, N1)", () => {
@@ -106,7 +107,7 @@ describe("the purchase's total as the server stores it (review of G8, I5)", () =
     aLine("1", "1000.30");
     expect(printed().value).toBe("");
     expect(screen.queryByText("Round-off, the printed total less the lines")).toBeNull();
-    expect(row("Saved as the bill's total")).toBe("₹1,030.30");
+    expect(row("Saved as the bill's total")).toBe("₹1,030.31");
     saveBill();
     await vi.waitFor(() => expect(created.form).not.toBeNull());
     expect(created.form!.has("bill_total")).toBe(false);
@@ -137,7 +138,7 @@ describe("the total as printed on the bill (board 5, I5)", () => {
   it("a total typed with commas, spaces or ₹ is sent as digits", async () => {
     aLine("1", "1000.30");
     fireEvent.change(printed(), { target: { value: " ₹ 1, 030.00 " } });
-    expect(row("Round-off, the printed total less the lines")).toBe("−₹0.30");
+    expect(row("Round-off, the printed total less the lines")).toBe("−₹0.31");
     expect(row("Saved as the bill's total")).toBe("₹1,030.00");
     saveBill();
     await vi.waitFor(() => expect(created.form).not.toBeNull());
@@ -187,9 +188,9 @@ describe("the total as printed on the bill (board 5, I5)", () => {
     aLine("1", "1000.30");
     fireEvent.change(printed(), { target: { value: "1,040" } });
     // The gap is shown, nothing is claimed as saved: the server refuses it (C-34's ₹1 limit).
-    expect(row("Round-off, the printed total less the lines")).toBe("+₹9.70");
+    expect(row("Round-off, the printed total less the lines")).toBe("+₹9.69");
     expect(row("Saved as the bill's total")).toBe("—");
-    const words = "The bill's total Rs 1040.00 is more than Rs 1 from its lines' Rs 1030.30. Check the lines or the total.";
+    const words = "The bill's total Rs 1040.00 is more than Rs 1 from its lines' Rs 1030.31. Check the lines or the total.";
     save.mockRejectedValueOnce({ response: { status: 400, data: { error: words } } });
     saveBill();
     await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Could not save", description: words })));
