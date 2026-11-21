@@ -52,6 +52,26 @@ const PAYMENT_MODES = paymentModes.map(([value, label]): [string, string] => [va
 const LINE_CELL_PAD: Record<string, string> = {
   "GST%": "!px-2", Qty: "!px-2", Unit: "!px-2", "Rate (₹/unit)": "!px-2", Amount: "!pl-3", Tax: "!px-3",
 };
+// Below 1280 px each line is two rows, as Inward Bill's lines on a tablet (B-06 + D-01, NEW 4; board 1 (a), approved
+// 21 Nov): #, the whole product, GST% and the bin on top; Qty, Unit, Rate, Amount and Tax under them, with their heads.
+// One grid: # 20 px, Qty, Unit 76 px, Rate, Amount, then GST% 56 px and the bin 28 px, which Tax spans; the product
+// takes Qty to Amount. At 1024 px Qty gets about 100 px, Rate 120, Amount 140 (Rs 18,51,85,050.00) and Tax 92. The
+// grid spaces the cells, so they lose their padding, and the heads sit at their boxes' left. From 1280 px it is the
+// table as before.
+const LINE_GRID = "max-xl:grid max-xl:grid-cols-[20px_minmax(0,1fr)_76px_minmax(0,1.2fr)_minmax(0,1.4fr)_56px_28px] max-xl:gap-x-2 max-xl:items-center max-xl:px-5";
+const LINE_PLACE: Record<string, string> = {
+  "#": "max-xl:col-start-1 max-xl:row-start-1",
+  Product: "max-xl:col-start-2 max-xl:col-span-4 max-xl:row-start-1",
+  "GST%": "max-xl:col-start-6 max-xl:row-start-1 max-xl:text-center",
+  Qty: "max-xl:col-start-2 max-xl:row-start-2",
+  Unit: "max-xl:col-start-3 max-xl:row-start-2",
+  "Rate (₹/unit)": "max-xl:col-start-4 max-xl:row-start-2",
+  Amount: "max-xl:col-start-5 max-xl:row-start-2",
+  Tax: "max-xl:col-start-6 max-xl:col-span-2 max-xl:row-start-2",
+  "": "max-xl:col-start-7 max-xl:row-start-1",
+};
+/** A line cell's or its head's classes: its padding from 1280 px, and its place in the grid below. */
+const lineCell = (head: string) => cn(LINE_CELL_PAD[head], LINE_PLACE[head], "max-xl:!p-0");
 
 export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const { id } = useParams<{ id: string }>();
@@ -1031,8 +1051,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 </div>
               ) : (
                 <div className="overflow-visible">
-                  <table className="table-premium" style={{ tableLayout: "fixed", width: "100%" }}>
-                    <colgroup>
+                  <table className="table-premium max-xl:block" style={{ tableLayout: "fixed", width: "100%" }}>
+                    <colgroup className="max-xl:hidden">
                       <col style={{ width: "3%" }} />
                       <col style={{ width: "21%" }} />
                       <col style={{ width: "7%" }} />
@@ -1043,21 +1063,21 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                       <col style={{ width: "10%" }} />
                       <col style={{ width: "6%" }} />
                     </colgroup>
-                    <thead><tr>{["#", "Product", "GST%", "Qty", "Unit", "Rate (₹/unit)", "Amount", "Tax", ""].map((h) => <th key={h} className={LINE_CELL_PAD[h]}>{h}</th>)}</tr></thead>
-                    <tbody>
+                    <thead className="max-xl:block"><tr className={cn(LINE_GRID, "max-xl:gap-y-1.5 max-xl:py-2.5 max-xl:text-left")}>{["#", "Product", "GST%", "Qty", "Unit", "Rate (₹/unit)", "Amount", "Tax", ""].map((h) => <th key={h} className={lineCell(h)}>{h}</th>)}</tr></thead>
+                    <tbody className="max-xl:block">
                       {items.map((item, i) => {
                         const { amount, tax, gstRate } = calcItem(item);
                         return (
-                          <motion.tr key={item._key} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}>
-                            <td className="text-muted-foreground font-mono text-[12px]">{i + 1}</td>
-                            <td><SearchableSelect label={`Product, line ${i + 1}`} value={item.productId} onChange={(val) => handleProductChange(i, val)} options={localProducts.map((p) => ({ value: String(p.id), label: p.name, sublabel: p.hsn }))} placeholder="Search Product" triggerClassName="h-9" /></td>
-                            <td className={LINE_CELL_PAD["GST%"]}><span className="premium-badge bg-success/12 text-success">{gstRate}%</span></td>
-                            <td className={LINE_CELL_PAD.Qty}><input type="text" inputMode="decimal" aria-label={`Quantity, line ${i + 1}`} aria-invalid={!!figureProblem(item.qty)} placeholder="1" value={item.qty} onChange={(e) => typeFigure(i, "qty", e.target.value)} className={cn("premium-input h-9 w-full px-2 text-center tabular-nums", figureProblem(item.qty) && "border-destructive/60")} /></td>
-                            <td className={LINE_CELL_PAD.Unit}><select aria-label={`Unit, line ${i + 1}`} value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-9 w-full text-[12px] px-2">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></td>
-                            <td className={LINE_CELL_PAD["Rate (₹/unit)"]}><input type="text" inputMode="decimal" aria-label={`Rate, line ${i + 1}`} aria-invalid={!!figureProblem(item.rate)} placeholder="0.00" value={item.rate} onChange={(e) => typeFigure(i, "rate", e.target.value)} className={cn("premium-input h-9 w-full px-2 tabular-nums", figureProblem(item.rate) && "border-destructive/60")} /></td>
-                            <td className={cn("font-bold text-foreground whitespace-nowrap", LINE_CELL_PAD.Amount)}>{formatMoney(amount)}</td>
-                            <td className={cn("text-muted-foreground whitespace-nowrap text-[12px]", LINE_CELL_PAD.Tax)}>{formatMoney(tax)}</td>
-                            <td><button type="button" onClick={() => removeItem(i)} disabled={items.length === 1} aria-label={`Remove line ${i + 1}`} className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive disabled:opacity-30"><Trash2 className="w-4 h-4" /></button></td>
+                          <motion.tr key={item._key} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }} className={cn(LINE_GRID, "max-xl:gap-y-2 max-xl:py-3")}>
+                            <td className={cn("text-muted-foreground font-mono text-[12px]", lineCell("#"))}>{i + 1}</td>
+                            <td className={lineCell("Product")}><SearchableSelect label={`Product, line ${i + 1}`} value={item.productId} onChange={(val) => handleProductChange(i, val)} options={localProducts.map((p) => ({ value: String(p.id), label: p.name, sublabel: p.hsn }))} placeholder="Search Product" triggerClassName="h-9" /></td>
+                            <td className={lineCell("GST%")}><span className="premium-badge bg-success/12 text-success">{gstRate}%</span></td>
+                            <td className={lineCell("Qty")}><input type="text" inputMode="decimal" aria-label={`Quantity, line ${i + 1}`} aria-invalid={!!figureProblem(item.qty)} placeholder="1" value={item.qty} onChange={(e) => typeFigure(i, "qty", e.target.value)} className={cn("premium-input h-9 w-full px-2 text-center tabular-nums", figureProblem(item.qty) && "border-destructive/60")} /></td>
+                            <td className={lineCell("Unit")}><select aria-label={`Unit, line ${i + 1}`} value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-9 w-full text-[12px] px-2">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></td>
+                            <td className={lineCell("Rate (₹/unit)")}><input type="text" inputMode="decimal" aria-label={`Rate, line ${i + 1}`} aria-invalid={!!figureProblem(item.rate)} placeholder="0.00" value={item.rate} onChange={(e) => typeFigure(i, "rate", e.target.value)} className={cn("premium-input h-9 w-full px-2 tabular-nums", figureProblem(item.rate) && "border-destructive/60")} /></td>
+                            <td className={cn("font-bold text-foreground whitespace-nowrap", lineCell("Amount"))}>{formatMoney(amount)}</td>
+                            <td className={cn("text-muted-foreground whitespace-nowrap text-[12px]", lineCell("Tax"))}>{formatMoney(tax)}</td>
+                            <td className={lineCell("")}><button type="button" onClick={() => removeItem(i)} disabled={items.length === 1} aria-label={`Remove line ${i + 1}`} className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive disabled:opacity-30"><Trash2 className="w-4 h-4" /></button></td>
                           </motion.tr>
                         );
                       })}
