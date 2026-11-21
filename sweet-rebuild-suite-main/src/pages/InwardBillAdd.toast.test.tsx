@@ -3,11 +3,12 @@
  * again in a minute" (A-29; review of P2-G4, I-2). With the real toasts: it stays until it is used or closed.
  */
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Outlet } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InwardBillAdd from "./InwardBillAdd";
 import { Toaster } from "@/components/ui/toaster";
 import { useToast } from "@/hooks/use-toast";
+import { renderAt, renderRoutes } from "@/test/renderRoutes";
 
 const { extract, extractCapture, getCapture } = vi.hoisted(() => ({ extract: vi.fn(), extractCapture: vi.fn(), getCapture: vi.fn() }));
 
@@ -47,15 +48,10 @@ const good = {
 
 /** Add Inward Bill and the register it goes back to, with the app's real toasts; the firm picked. */
 function opened(at = "/billing/inward-bills/add") {
-  const view = render(
-    <MemoryRouter initialEntries={[at]}>
-      <Routes>
-        <Route path="/billing/inward-bills/add" element={<InwardBillAdd />} />
-        <Route path="/billing/inward-bills" element={<p>The register</p>} />
-      </Routes>
-      <Toaster />
-    </MemoryRouter>,
-  );
+  const view = renderRoutes([{ element: <><Outlet /><Toaster /></>, children: [
+    { path: "/billing/inward-bills/add", element: <InwardBillAdd /> },
+    { path: "/billing/inward-bills", element: <p>The register</p> },
+  ] }], [at]);
   const pick = (name: string) => fireEvent.change(view.container.querySelector('input[type="file"]')!,
     { target: { files: [new File(["jpeg"], name, { type: "image/jpeg" })] } });
   return { ...view, pick };
@@ -112,7 +108,7 @@ describe("a failed read's toast (A-29)", () => {
       line_items: [], total_amount: null, tax_type: "cgst_sgst", reason: "The bill reader is busy. Try again in a minute.",
       warnings: { gstin_mismatch: false, duplicate: false, extraction_failed: true },
     });
-    const { container } = render(<MemoryRouter><InwardBillAdd /><Toaster /></MemoryRouter>);
+    const { container } = renderAt("/billing/inward-bills/add", <><InwardBillAdd /><Toaster /></>);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
     fireEvent.change(container.querySelector('input[type="file"]')!,
