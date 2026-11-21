@@ -175,6 +175,17 @@ describe("many bills in one table (board 3)", () => {
     for (const i of [0, 1, 2, 4]) expect(td[i], `cell ${i}`).toHaveClass("whitespace-nowrap");
   });
 
+  it("cuts a long bill number short with all of it in its title, in board 3's widths (review R4-8)", async () => {
+    // At 1024 px "STRESS-2026-27-0001" and a long trade name made the table 1165 px in a 958 px box: "What to check" cut
+    // mid-word and Review off to the right.
+    await readAll("IMG_LONG.jpg", "IMG_J28.jpg");
+    fireEvent.click(filter(/^All · 2$/));
+    const number = row("88").querySelector("td")!.firstElementChild as HTMLElement;
+    expect(number).toHaveAttribute("title", "88");
+    expect(number).toHaveClass("truncate");
+    expect(screen.getByRole("table")).toHaveClass("table-fixed");
+  });
+
   it("shows no type for a bill whose type isn't picked, nor counts it ready, until one is picked (R9)", async () => {
     await readAll("IMG_1187.jpg", "IMG_J28.jpg");
     expect(cells(row("1187"))[3]).toBe("—");
