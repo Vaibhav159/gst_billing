@@ -7,14 +7,14 @@ import { csvImportSummary } from "./csvImportSummary";
 describe("the CSV import's toast says what the server did", () => {
   it("counts what was created", () => {
     expect(csvImportSummary({ customers_created: 2, errors: [] }, "customers.csv")).toEqual({
-      ok: true, title: "Import done", description: "customers.csv: 2 customers imported.",
+      ok: true, title: "Import Complete!", description: "customers.csv: 2 customers imported.",
     });
   });
 
   it("says what was saved with a caveat, and is still a success (review of P2-G3a, S1)", () => {
     const s = csvImportSummary({ customers_created: 2, errors: [], notes: [
       "ANIL GUPTA is on file already; linked to AARAV JEWELLERS.", "Not read: the columns Opening Balance."] }, "c.csv");
-    expect(s).toEqual({ ok: true, title: "Import done", description: "c.csv: 2 customers imported. "
+    expect(s).toEqual({ ok: true, title: "Import Complete!", description: "c.csv: 2 customers imported. "
       + "ANIL GUPTA is on file already; linked to AARAV JEWELLERS. Not read: the columns Opening Balance." });
   });
 
@@ -31,9 +31,14 @@ describe("the CSV import's toast says what the server did", () => {
     expect(s.description).toContain("and 1 more");
   });
 
+  it("says nothing was imported when every row was on file, in the drop zone's words (re-check RC2-S1)", () => {
+    expect(csvImportSummary({ customers_created: 0, errors: [], notes: ["ANIL: on file."] }, "c.csv"))
+      .toMatchObject({ ok: true, title: "Nothing imported" });
+  });
+
   it("is a partial import when some rows came in and some didn't", () => {
     const s = csvImportSummary({ products_created: 3, errors: ["Row 4: no name"] }, "p.csv");
-    expect(s).toMatchObject({ ok: false, title: "Imported with problems" });
+    expect(s).toMatchObject({ ok: false, title: "Import finished with errors" });
     expect(s.description).toContain("3 products");
   });
 });

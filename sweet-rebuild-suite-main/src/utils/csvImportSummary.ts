@@ -6,7 +6,9 @@
  * line failed and was removed) were never shown to anyone (review of M27).
  * Its notes, what was saved with a caveat (a State left blank, a customer on
  * file linked, columns not read), come after the refusals and fail nothing
- * (review of P2-G3a, S1). Invoice CSVs go through the review page now.
+ * (review of P2-G3a, S1). Invoice CSVs go through the review page now. Its
+ * title is the drop zone's beside it, the Backup wizard's (A-27): "Import done"
+ * stood over "Nothing imported" (re-check RC2-S1).
  */
 type CsvImportResult = {
   customers_created?: number;
@@ -29,6 +31,6 @@ export function csvImportSummary(result: CsvImportResult, fileName: string) {
   const more = said.length > 3 ? ` …and ${said.length - 3} more.` : "";
   const imported = made.length ? `${made.join(", ")} imported.` : "Nothing was imported.";
   const description = `${fileName}: ${imported}${shown ? ` ${shown}` : ""}${more}`;
-  if (!errors.length) return { ok: true, title: "Import done", description };
-  return { ok: false, title: made.length ? "Imported with problems" : "Nothing imported", description };
+  const title = !made.length ? "Nothing imported" : errors.length ? "Import finished with errors" : "Import Complete!";
+  return { ok: !errors.length, title, description };
 }
