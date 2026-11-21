@@ -44,9 +44,10 @@ export interface DjangoInvoice {
   total_igst_tax?: string;
   eway_bill_number?: string;
   transporter_name?: string;
+  transporter_gstin?: string;
   vehicle_number?: string;
   transport_mode?: string;
-  distance_km?: number;
+  distance_km?: number | null;
   created_at?: string;
   updated_at?: string;
 }

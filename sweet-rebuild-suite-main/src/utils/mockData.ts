@@ -180,6 +180,7 @@ export interface Invoice extends TallyInvoiceMeta {
   // E-way bill fields
   eway_bill_number?: string;
   transporter_name?: string;
+  transporter_gstin?: string;
   vehicle_number?: string;
   transport_mode?: string;
   distance_km?: number;

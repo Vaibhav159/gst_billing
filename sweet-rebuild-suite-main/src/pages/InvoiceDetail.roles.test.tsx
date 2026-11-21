@@ -35,9 +35,14 @@ vi.mock("@/utils/api", () => ({ default: { get: vi.fn(async () => ({ data: { ewa
   transporter_name: "RAJ ROADWAYS", transport_mode: "Road", vehicle_type: "Regular", vehicle_number: "RJ14AB1234" } })),
   post: vi.fn() } }));
 
+import api from "@/utils/api";
 import InvoiceDetail from "./InvoiceDetail";
 
-afterEach(() => { who.role = "viewer"; phone.on = false; delete (invoice as { eway_bill_number?: string }).eway_bill_number; });
+afterEach(() => {
+  who.role = "viewer";
+  phone.on = false;
+  for (const key of ["eway_bill_number", "transporter_name", "vehicle_number"]) delete (invoice as Record<string, unknown>)[key];
+});
 
 function open(role: string, onPhone = false) {
   who.role = role;
@@ -89,6 +94,24 @@ describe("a bill's saved e-way bill for a viewer (D-14)", () => {
       expect(screen.getByDisplayValue("RAJ ROADWAYS")).toBeDisabled();
       expect(screen.queryByRole("button", { name: /Save E-way Bill/ })).toBeNull();
       expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+    });
+  }
+});
+
+// The form saves an e-way bill "pending", with its transporter, vehicle and distance and no number yet ("Details
+// saved"). The button showed a viewer only once there was a number, so those details stayed out of a viewer's sight
+// (review R-3).
+describe("a bill's e-way details saved without a number, for a viewer (D-14)", () => {
+  for (const onPhone of [false, true]) {
+    it(`open read-only on ${onPhone ? "a phone" : "a desktop"}, with nothing to save`, async () => {
+      Object.assign(invoice, { transporter_name: "RAJ ROADWAYS", vehicle_number: "RJ14AB1234" });
+      vi.mocked(api.get).mockResolvedValueOnce({ data: { eway_bill_number: "", transporter_name: "RAJ ROADWAYS",
+        transport_mode: "Road", vehicle_type: "Regular", vehicle_number: "RJ14AB1234", distance_km: 240 } });
+      open("viewer", onPhone);
+      fireEvent.click(onPhone ? screen.getByTitle("E-way Bill") : screen.getByRole("button", { name: /E-way Bill/ }));
+      expect(await screen.findByDisplayValue("RJ14AB1234")).toBeDisabled();
+      expect(screen.getByDisplayValue("RAJ ROADWAYS")).toBeDisabled();
+      expect(screen.queryByRole("button", { name: /Save E-way Bill/ })).toBeNull();
     });
   }
 });

@@ -43,10 +43,13 @@ export default function InvoiceDetail() {
   const [linkCopied, setLinkCopied] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   // A viewer edits nothing, makes no bill and saves no e-way bill (a POST): none of those for one (D-14, B-34). A saved
-  // e-way bill shows only in its form, so a viewer opens that read-only once there is one.
+  // e-way bill shows only in its form, so a viewer opens that read-only once there is one: its number, or the details
+  // saved "pending" before it (review R-3).
   const { canDelete, canCreate, canEdit } = usePermission();
   const { item: inv, isLoading, candidates, refetch: refetchInvoice } = useInvoice(slug, bizSlug, fy);
-  const ewayOpens = canEdit || !!inv?.eway_bill_number;
+  const ewaySaved = !!(inv && (inv.eway_bill_number || inv.transporter_name || inv.transporter_gstin
+    || inv.vehicle_number || inv.distance_km));
+  const ewayOpens = canEdit || ewaySaved;
   // Six of the buyer's bills, for the five others listed below: one may be this bill (B-24). It read 50.
   const { items: invoices, remove: removeInvoice } = useInvoices(inv ? { customerId: inv.customerId } : undefined, !!inv, 6);
   const { item: biz } = useBusiness(inv?.businessId);
