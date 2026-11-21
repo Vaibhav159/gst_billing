@@ -121,3 +121,52 @@ describe("the Inward Bills register (C-38)", () => {
     expect(within(line).getByText(/^Total /)).toHaveClass("font-semibold", "text-foreground");
   });
 });
+
+describe("the empty register's words (NEW 7 of the audit rerun)", () => {
+  // A search that found nothing said "No inward bills yet. Click Add Inward Bill to record one."
+  const emptyWords = () => screen.findByText(/^No inward bills/);
+  const search = (q: string) => fireEvent.change(screen.getByPlaceholderText("Search supplier or invoice #…"), { target: { value: q } });
+
+  it("says a search found nothing, not that there are no bills yet", async () => {
+    open();
+    await screen.findByLabelText("Totals of the bills shown");
+    register.data = empty;
+    search("ZAVERI");
+    await waitFor(() => expect(get).toHaveBeenLastCalledWith("inward-bills/", { params: expect.objectContaining({ q: "ZAVERI" }) }));
+    const words = await emptyWords();
+    expect(words).toHaveTextContent(/^No inward bills match your search\.$/);
+    expect(words.closest("td")).toHaveAttribute("colspan", "9");
+  });
+
+  it("says so on a phone too", async () => {
+    phone.on = true;
+    open();
+    await screen.findByLabelText("Totals of the bills shown");
+    register.data = empty;
+    search("ZAVERI");
+    await waitFor(() => expect(get).toHaveBeenLastCalledWith("inward-bills/", { params: expect.objectContaining({ q: "ZAVERI" }) }));
+    expect(await emptyWords()).toHaveTextContent(/^No inward bills match your search\.$/);
+  });
+
+  it("says the dates found nothing when only From or To is set", async () => {
+    open();
+    await screen.findByLabelText("Totals of the bills shown");
+    register.data = empty;
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-01" } });
+    await waitFor(() => expect(get).toHaveBeenLastCalledWith("inward-bills/", { params: expect.objectContaining({ date_from: "2026-11-01" }) }));
+    expect(await emptyWords()).toHaveTextContent(/^No inward bills match these filters\.$/);
+  });
+
+  it("keeps today's words for a register that is really empty", async () => {
+    register.data = empty;
+    open();
+    expect(await emptyWords()).toHaveTextContent(/^No inward bills yet\. Click Add Inward Bill to record one\.$/);
+  });
+
+  it("keeps them on a phone too", async () => {
+    phone.on = true;
+    register.data = empty;
+    open();
+    expect(await emptyWords()).toHaveTextContent(/^No inward bills yet\. Tap Add Inward Bill to record one\.$/);
+  });
+});
