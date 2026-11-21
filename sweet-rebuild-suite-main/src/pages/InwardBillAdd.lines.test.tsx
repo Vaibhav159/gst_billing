@@ -99,6 +99,15 @@ describe("a purchase's lines on a tablet and a laptop (D-08)", () => {
     expect(tracks(line, "lg:")![0]).toBe("minmax(0,1fr)");
   });
 
+  // Below lg a line is two rows 8 px apart; with the next line 8 px under it, one line's numbers read as the next
+  // product's (measured at 768 px, stage B). Lines sit 16 px apart there, 8 px again from lg, where a line is one row.
+  it("keeps lines apart on a tablet, where each line is two rows", () => {
+    open();
+    fireEvent.click(screen.getByRole("button", { name: /Enter details manually/ }));
+    const lines = screen.getByPlaceholderText("Product").parentElement!.parentElement!.parentElement!;
+    expect(lines).toHaveClass("space-y-2", "sm:space-y-4", "lg:space-y-2");
+  });
+
   it("is a wider page, so the product box has room on a laptop", () => {
     const { container } = open();
     const page = container.querySelector("[data-shortcuts]")!;
