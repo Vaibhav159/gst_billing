@@ -925,8 +925,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       // the answer is looked up before it is offered back, and keeps its number.
       sentAt.current = new Date().toISOString();
       writeUserKey(DRAFT_KEY, deviceCopy(form, items, numberTyped.current, key, sentAt.current), draftOwner.current);
-      // A reload of a duplicated bill copied it again, from the history entry, with a new key and the next number.
-      if (duplicateFrom) navigate(location.pathname, { replace: true });
+      // A reload of a duplicated bill copied it again, from the history entry, with a new key and the next number. A key
+      // handed there outlived its bill: a reload or Back handed it to the next bill, answered with this one (review R1-8).
+      const handed = (location.state as { intentKey?: unknown } | null)?.intentKey !== undefined;
+      if (duplicateFrom || handed) navigate(location.pathname, { replace: true });
       const newId = generateId("inv-");
       const newInvoice = {
         id: newId,
