@@ -30,7 +30,8 @@ vi.mock("@/hooks/useDataStore", () => ({
   businessSlug: (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
 }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin, canCreate: perm.create }) }));
+// Edits, as an editor and an admin do (D-14 shows Edit and E-way to them alone): every case here is one of the two.
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin, canCreate: perm.create, canEdit: true }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 
 import InvoiceDetail from "./InvoiceDetail";

@@ -16,7 +16,8 @@ vi.mock("@/hooks/useDataStore", () => ({
   useBusinesses: () => ({ items: [] }),
   useInvoices: () => ({ items: [{ id: "1", invoiceNumber: "1", invoice_date: "2026-05-10", customerId: "5", type: "OUTWARD", total: 1030, items: [] }], totalCount: 1 }),
 }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true }) }));
+// An admin's bar, with Edit and Delete (D-14 shows Edit to an editor and an admin alone).
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true, canEdit: true }) }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => true }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: { outward_total: "1030", inward_total: "0" } })) } }));
 import CustomerDetail from "./CustomerDetail";

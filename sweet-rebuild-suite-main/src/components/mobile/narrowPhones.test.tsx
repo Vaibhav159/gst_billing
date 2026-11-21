@@ -33,7 +33,8 @@ vi.mock("@/hooks/useDataStore", () => ({
   businessSlug: (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
 }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => true }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true }) }));
+// An admin's bars, with Edit and E-way (D-14 shows them to an editor and an admin alone).
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true, canEdit: true }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
 import InvoiceDetail from "@/pages/InvoiceDetail";

@@ -29,8 +29,8 @@ export default function CustomerDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
-  // Admins only: the API refuses DELETE for editors and viewers.
-  const { canDelete } = usePermission();
+  // Admins only: the API refuses DELETE for editors and viewers. A viewer edits nothing and makes no bill (D-14).
+  const { canDelete, canEdit, canCreate } = usePermission();
   const isMobile = useIsMobile();
   const [showDelete, setShowDelete] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -169,7 +169,7 @@ export default function CustomerDetail() {
             <button onClick={handleDownloadAll} disabled={downloading || custInvoices.length === 0} className="premium-btn-ghost text-[13px] h-9">
               {downloading ? <><Loader2 className="w-4 h-4 animate-spin" /> {dlProgress.current}/{dlProgress.total}</> : <><Download className="w-4 h-4" /> Download All PDFs</>}
             </button>
-            <Link to={`/billing/customer/edit/${id}`} className="premium-btn-outline text-[13px] h-9 border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>
+            {canEdit && <Link to={`/billing/customer/edit/${id}`} className="premium-btn-outline text-[13px] h-9 border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>}
             {canDelete && <button onClick={() => setShowDelete(true)} className="premium-btn-outline text-[13px] h-9 border-destructive/30 text-destructive"><Trash2 className="w-4 h-4" /> Delete</button>}
           </div>
         )}
@@ -273,7 +273,7 @@ export default function CustomerDetail() {
           <div className="elevated-card rounded-2xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-border/40">
               <h2 className="text-xs font-display font-semibold text-foreground uppercase tracking-wider">Invoices ({custInvoices.length})</h2>
-              {!isMobile && <Link to="/billing/invoice/add" className="premium-btn-primary text-[12px] h-8 px-3 gap-1"><Plus className="w-3.5 h-3.5" /> New</Link>}
+              {!isMobile && canCreate && <Link to="/billing/invoice/add" className="premium-btn-primary text-[12px] h-8 px-3 gap-1"><Plus className="w-3.5 h-3.5" /> New</Link>}
             </div>
             {isMobile ? (
               <div className="divide-y divide-border/30">
@@ -322,7 +322,7 @@ export default function CustomerDetail() {
               fits at 360-390 px. Below 360 the three named buttons drop their icons, so it fits at 320 too: Delete
               ran 8 px past the screen, where the page now cuts it off. */}
           <div className="flex items-center gap-1 min-[360px]:gap-1.5">
-            <Link to={`/billing/customer/edit/${id}`} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5 max-[359px]:hidden" /> Edit</Link>
+            {canEdit && <Link to={`/billing/customer/edit/${id}`} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5 max-[359px]:hidden" /> Edit</Link>}
             <button onClick={handleDownloadAll} disabled={downloading || custInvoices.length === 0} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-chart-3/30 text-chart-3">
               {downloading ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> {dlProgress.current}/{dlProgress.total}</> : <><Download className="w-3.5 h-3.5 max-[359px]:hidden" /> PDFs</>}
             </button>
