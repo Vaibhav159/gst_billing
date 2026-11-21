@@ -173,3 +173,31 @@ def lock_firms(ids=None):
     if ids is not None:
         firms = firms.filter(pk__in=[i for i in ids if i not in (None, "")])
     return list(firms)
+
+
+def gstin_key(value):
+    """A GSTIN as two are compared: upper-cased, every space out ("08vrhfa 2322d1zi" is 08VRHFA2322D1ZI)."""
+    return "".join(str(value or "").split()).upper()
+
+
+def firm_of_gstin(firms, gstin, name):
+    """The firm on file a file's firm is by its GSTIN (the audit rerun's O-1), as (firm, sharing).
+
+    One firm of that GSTIN is that firm, whatever the file names it: a backup made before a rename names the old name,
+    and the restore made a second firm of it, the firm's whole book booked again under it. Two or more (a book doubled
+    so before this rule, or a branch kept on purpose under one registration) give the one the file names exactly, case
+    and spaces aside, else (None, every firm of the GSTIN): the newest was taken, quietly. (None, []) when no firm has
+    it. GSTINs compared as gstin_key reads them."""
+    key = gstin_key(gstin)
+    sharing = [firm for firm in firms if key and gstin_key(firm.gst_number) == key]
+    if len(sharing) > 1:
+        wanted = " ".join(str(name or "").split()).casefold()
+        named = [firm for firm in sharing if " ".join(firm.name.split()).casefold() == wanted]
+        return (named[0], []) if len(named) == 1 else (None, sharing)
+    return (sharing[0] if sharing else None), []
+
+
+def shared_gstin_words(gstin, sharing):
+    """The start of a refusal for a GSTIN several firms share: "two firms have GSTIN … (A, B)"."""
+    count = "two" if len(sharing) == 2 else str(len(sharing))
+    return f"{count} firms have GSTIN {gstin_key(gstin)} ({', '.join(firm.name for firm in sharing)})"

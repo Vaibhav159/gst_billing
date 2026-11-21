@@ -812,12 +812,14 @@ def our_firm(firms, gstin, name):
     never (A-04). Never by a GSTIN merely like a firm's, and never by name over a
     valid GSTIN that isn't ours: that is the party's own, whatever its name (a
     Surat "KIRAN GEMS" became our KIRAN, and the bill inter-firm; review of
-    P2-G2, I1)."""
+    P2-G2, I1). Of firms sharing the GSTIN, the one the bill names, else none,
+    for the card to pick: the first was taken (the audit rerun's O-1)."""
     if gstin:
-        for firm in firms:
-            if spaceless(firm.gst_number) == gstin:
-                return firm, "gstin"
-        if gstin_valid(gstin)[0]:
+        sharing = [firm for firm in firms if spaceless(firm.gst_number) == gstin]
+        named = [firm for firm in sharing if firm_key(firm.name) == firm_key(name)] if len(sharing) > 1 else sharing
+        if len(named) == 1:
+            return named[0], "gstin"
+        if sharing or gstin_valid(gstin)[0]:
             return None, None
     key = firm_key(name)
     named = [firm for firm in firms if key and firm_key(firm.name) == key]

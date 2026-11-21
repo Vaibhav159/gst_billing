@@ -51,8 +51,9 @@ from decimal import Decimal, InvalidOperation
 
 import pandas as pd
 from django.db import transaction
+from django.utils.text import capfirst
 
-from billing.api.inward_bills_service import find_duplicate, lock_firms
+from billing.api.inward_bills_service import find_duplicate, firm_of_gstin, lock_firms, shared_gstin_words
 from billing.cache import invalidate
 from billing.constants import INVOICE_TYPE_INWARD
 from billing.management.commands._repair import log_repair
@@ -139,6 +140,8 @@ class FilePreview:
     # credit notes that had no matching invoice — flagged for the user
     partial_notes: list[GSTR2ANote] = field(default_factory=list)
     parse_errors: list[str] = field(default_factory=list)
+    # Why no firm was matched, when it can say more than "none has the GSTIN" (O-1).
+    business_problem: str = ""
 
 
 @dataclass
@@ -374,9 +377,15 @@ def preview_file(file_path_or_buffer, filename: str | None = None) -> FilePrevie
     df.columns = headers
     df = df[df.get("Supplier Name").notna()].reset_index(drop=True)
 
-    matched_biz = None
+    # The firm of the recipient's GSTIN, compared upper-cased with the spaces out. Two firms of it (a book doubled by a
+    # restore before O-1's fix, or a branch kept under one registration) can't be told apart by a file that names only
+    # the GSTIN: the first found took its purchases and their credit (the audit rerun's O-1).
+    matched_biz, sharing, problem = None, [], ""
     if recipient_gstin:
-        matched_biz = Business.objects.filter(gst_number=recipient_gstin).first()
+        matched_biz, sharing = firm_of_gstin(Business.objects.order_by("id"), recipient_gstin, "")
+    if sharing:
+        problem = capfirst(f"{shared_gstin_words(recipient_gstin, sharing)}: a GSTR-2A file names only the GSTIN, so it "
+                           "can't say which firm's purchases these are. Nothing was imported.")
 
     rows: list[GSTR2ARow] = []
     for idx, r in df.iterrows():
@@ -418,6 +427,7 @@ def preview_file(file_path_or_buffer, filename: str | None = None) -> FilePrevie
         recipient_gstin=recipient_gstin,
         matched_business_id=matched_biz.id if matched_biz else None,
         matched_business_name=matched_biz.name if matched_biz else "",
+        business_problem=problem,
         parsed_rows=rows,
         parsed_notes=notes,
         cancelled_invoice_keys=cancelled_keys,
@@ -575,7 +585,8 @@ def import_file(
     if preview.matched_business_id is None:
         result.skipped_no_business = len(preview.parsed_rows)
         result.errors.append(
-            f"No Business found for recipient GSTIN '{preview.recipient_gstin}' "
+            preview.business_problem
+            or f"No Business found for recipient GSTIN '{preview.recipient_gstin}' "
             f"(extracted from header: '{preview.recipient_header[:80]}'). "
             "Create the business first and re-run."
         )
