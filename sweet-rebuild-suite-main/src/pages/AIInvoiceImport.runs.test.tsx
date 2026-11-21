@@ -195,6 +195,30 @@ describe("Create the N ready bills takes each bill as it stands at its turn (rev
     expect(sent().filter(([, name]) => name === "J-5.jpg")).toEqual([["J-55", "J-5.jpg"]]);
   });
 
+  it("the run's toast counts the bills left as they stand at its end: one made ready meanwhile isn't left to check (re-check RC2-S2)", async () => {
+    const read = server.post;
+    // NOFIRM-9's firm wasn't found: it isn't ready at the press.
+    server.post = (url, body) => url === "ai/invoice/process/" && nameOf(body).startsWith("NOFIRM")
+      ? Promise.resolve({ data: { ...bill(nameOf(body).replace(".jpg", "")), matched_business: null, detected_type: null } })
+      : read(url, body);
+    const view = page();
+    view.drop(...[1, 2, 3, 4].map((n) => photo(`J-${n}.jpg`, n)), photo("NOFIRM-9.jpg", 9));
+    await waitFor(() => expect(createReady(4)).toBeEnabled(), { timeout: 5000 });
+    hold = true;
+    fireEvent.click(createReady(4));
+    await waitFor(() => expect(creates()).toHaveLength(4));
+    // Given its firm and type on its card while the run goes on.
+    fireEvent.click(within(row("NOFIRM-9")).getByRole("button", { name: "Review" }));
+    const card = row("NOFIRM-9").nextElementSibling as HTMLElement;
+    fireEvent.change(within(card).getByLabelText("Firm"), { target: { value: "1" } });
+    fireEvent.click(within(card).getByRole("button", { name: "Purchase" }));
+    await letGo();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "4 invoices created" })));
+    // "1 bill left for you to check: it says what it needs.", while its row was ready and the footer offered it.
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "4 invoices created", description: "Click an invoice number below to view." }));
+    expect(screen.getByRole("button", { name: "Create the 1 ready bill" })).toBeEnabled();
+  });
+
   it("a card whose Create is under way can't be removed or changed", async () => {
     const view = page();
     view.drop(photo("J-1.jpg"));

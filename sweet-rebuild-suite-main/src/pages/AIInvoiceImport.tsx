@@ -530,11 +530,13 @@ export default function AIInvoiceImport() {
     } finally {
       reads.setCreatingAll(0);
     }
-    // Those left that are still on the page: one removed meanwhile is no bill to check.
-    const still = new Set(reads.snapshot().entries.map((f) => f.id));
-    const toCheck = left.filter((f) => still.has(f.id)).length;
-    const onFile = left.some((f) => still.has(f.id) && f.onFile);
-    const needs = left.some((f) => still.has(f.id) && !f.onFile);
+    // Those left as they stand now: one removed meanwhile is no bill to check, nor one its card made ready meanwhile,
+    // which the toast counted while its row was ready and the footer offered it (re-check RC2-S2).
+    const leftIds = new Set(left.map((f) => f.id));
+    const stillLeft = reads.snapshot().entries.filter((f) => leftIds.has(f.id) && f.status === "ready" && !f.creating && !isReady(f));
+    const toCheck = stillLeft.length;
+    const onFile = stillLeft.some((f) => f.onFile);
+    const needs = stillLeft.some((f) => !f.onFile);
     const why = [needs && `${toCheck === 1 ? "it says" : "each says"} what it needs`,
       onFile && `${toCheck === 1 ? "it's" : "they're"} on file already`].filter(Boolean).join(", or ");
     const check = `${pluralize(toCheck, "bill")} left for you to check: ${why}.`;
