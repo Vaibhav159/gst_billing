@@ -184,7 +184,7 @@ describe("the Excel import's review", () => {
   it("the pencil's boxes show a whole GSTIN, 1234.567 and 21567.89 (D-08)", async () => {
     // They showed "08ABCDE1234F1", "1234." and "…567.89". jsdom lays nothing out, so this checks the widths' classes.
     review(twoLines());
-    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    await screen.findByRole("button", { name: "Import 1 Invoice" });
     const row = rowOf("2026-05-12");
     fireEvent.click(within(row).getByRole("button"));
     expect(within(row).getByLabelText("Line 1 quantity")).toHaveClass("w-[80px]");
