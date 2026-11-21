@@ -464,3 +464,144 @@ describe("a phone save just after midnight IST (review of B-22)", () => {
     }
   });
 });
+
+describe("a purchase's number is the supplier's, typed (NEW 11 of the audit rerun)", () => {
+  // With Type "Inward (Purchase)" the box filled with a "next" number counted from the firm's other purchases, and it
+  // was saved as the supplier's bill number unless typed over.
+  const typeBox = () => screen.getByLabelText("Type");
+  const toPurchase = () => fireEvent.change(typeBox(), { target: { value: "INWARD" } });
+  const toSale = () => fireEvent.change(typeBox(), { target: { value: "OUTWARD" } });
+  const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
+  const askedForPurchase = () => get.mock.calls.some(([url]) => url.startsWith("invoices/next_invoice_number/")
+    && url.includes("type_of_invoice=inward"));
+  const PLACEHOLDER = "The supplier's bill number";
+  const reviewOpen = () => screen.queryByRole("dialog", { name: "Review invoice before saving" }) !== null;
+  const fillLines = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Customer: Search Customer" }));
+    fireEvent.click(screen.getByText("LOCAL BUYER"));
+    fireEvent.click(screen.getByRole("button", { name: "Product, line 1: Search Product" }));
+    fireEvent.click(screen.getByText("Gold Ornaments 22K"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "10" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6000" } });
+  };
+
+  it("leaves the box blank for a purchase, saying whose number goes in it, and asks the server for none", async () => {
+    renderCreate();
+    await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    expect(numberBox()).not.toHaveAttribute("placeholder");
+    toPurchase();
+    await settle();
+    expect(numberBox()).toHaveValue("");
+    expect(numberBox()).toHaveAttribute("placeholder", PLACEHOLDER);
+    // Nor once the date or the firm changes.
+    fireEvent.change(dateBox(), { target: { value: "2026-09-14" } });
+    pickFirm("KIRAN GOLD HOUSE", "SHREE JEWELLERS");
+    await settle();
+    expect(numberBox()).toHaveValue("");
+    expect(askedForPurchase()).toBe(false);
+  });
+
+  it("clears a suggested sales number at the switch to Inward, and suggests again back on Outward", async () => {
+    renderCreate();
+    await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    toPurchase();
+    await waitFor(() => expect(numberBox()).toHaveValue(""));
+    toSale();
+    await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    expect(numberBox()).not.toHaveAttribute("placeholder");
+  });
+
+  it("keeps a number typed before the switch to Inward", async () => {
+    renderCreate();
+    await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    fireEvent.change(numberBox(), { target: { value: "DSM/0418" } });
+    toPurchase();
+    await settle();
+    expect(numberBox()).toHaveValue("DSM/0418");
+  });
+
+  it("drops a sales suggestion still on its way at the switch to Inward", async () => {
+    server.delayMs = { "1": 100 };
+    renderCreate();
+    await waitFor(() => expect(get.mock.calls.some(([url]) => url.startsWith("invoices/next_invoice_number/"))).toBe(true));
+    toPurchase();
+    await act(() => new Promise((r) => setTimeout(r, 150)));
+    expect(numberBox()).toHaveValue("");
+  });
+
+  it("refuses a purchase with the box empty before the review, in plain words", async () => {
+    renderCreate();
+    await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    toPurchase();
+    fillLines();
+    await settle();
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    await settle();
+    expect(reviewOpen()).toBe(false);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Missing bill number", description: "Type the supplier's bill number, as printed on their bill.", variant: "destructive",
+    }));
+    fireEvent.change(numberBox(), { target: { value: "DSM/0418" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls[0][0]).toEqual(expect.objectContaining({ invoiceNumber: "DSM/0418" }));
+  });
+
+  it("still says \"Enter the invoice number.\" for a sale with the box emptied", async () => {
+    renderCreate();
+    await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    fillLines();
+    fireEvent.change(numberBox(), { target: { value: "" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    await settle();
+    expect(reviewOpen()).toBe(false);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Missing invoice number", description: "Enter the invoice number." }));
+  });
+
+  describe("a purchase's draft", () => {
+    const purchaseDraft = (invoiceNumber: string, numberTyped: boolean) => localStorage.setItem(DRAFT_KEY, JSON.stringify({
+      form: { businessId: "1", customerId: "5", invoiceNumber, date: "2026-09-14", type: "INWARD", paymentMode: "", isIGST: false },
+      items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
+      numberTyped, savedAt: "2026-11-20T10:00:00.000Z",
+    }));
+    const restore = async () => fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+
+    it("comes back with the box blank when its number was a suggestion", async () => {
+      purchaseDraft("KGH/2026-27/9", false);
+      renderCreate();
+      await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+      await restore();
+      await settle();
+      expect(typeBox()).toHaveValue("INWARD");
+      expect(numberBox()).toHaveValue("");
+      expect(askedForPurchase()).toBe(false);
+    });
+
+    it("keeps the supplier's number typed in it", async () => {
+      purchaseDraft("DSM/0418", true);
+      renderCreate();
+      await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+      await restore();
+      await settle();
+      expect(numberBox()).toHaveValue("DSM/0418");
+    });
+  });
+
+  it("Save & next bill after a purchase leaves the next purchase's box blank, the cursor in it", async () => {
+    renderCreate();
+    await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
+    toPurchase();
+    fillLines();
+    fireEvent.change(numberBox(), { target: { value: "DSM/0418" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Save & next bill" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(numberBox()).toHaveFocus());
+    await settle();
+    expect(typeBox()).toHaveValue("INWARD");
+    expect(numberBox()).toHaveValue("");
+    expect(numberBox()).toHaveAttribute("placeholder", PLACEHOLDER);
+    expect(askedForPurchase()).toBe(false);
+  });
+});
