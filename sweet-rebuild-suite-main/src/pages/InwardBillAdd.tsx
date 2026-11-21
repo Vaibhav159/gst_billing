@@ -323,6 +323,12 @@ export default function InwardBillAdd() {
       toast({ title: "Check the quantity", description: `Line ${noQuantity.join(", ")}: the quantity must be more than 0.`, variant: "destructive" });
       return;
     }
+    // A negative rate gave negative tax, as the quantity did (W-12's twin); a rate of 0 is a free item, no tax.
+    const belowZero = lines.flatMap((l, i) => (Number(sent(l.rate) || "0") < 0 ? [i + 1] : []));
+    if (belowZero.length) {
+      toast({ title: "Check the rate", description: `Line ${belowZero.join(", ")}: the rate can't be less than 0.`, variant: "destructive" });
+      return;
+    }
     setSaving(true);
     try {
       const fd = new FormData();
