@@ -144,3 +144,26 @@ describe("Add Inward Bill asks before a typed purchase is left (W-6)", () => {
     expect(question()).toBeNull();
   });
 });
+
+describe("a sign-in that ends on Add Inward Bill (review R2-2, W-10)", () => {
+  // The sign-in page says the changes weren't saved when the page holds `[data-unsaved]`. Only a stopped Save said so
+  // here: a lookup's 401 while a purchase was typed went to an empty sign-in page, and the purchase was gone.
+  const marked = () => document.querySelector('[data-shortcuts="off"][data-unsaved]');
+
+  it("marks the page while a purchase is typed on it, and not before", () => {
+    opened();
+    byHand();
+    expect(marked()).toBeNull();
+    type(field("Supplier GSTIN"), "08BBBBB0000B1Z5");
+    expect(marked()).not.toBeNull();
+  });
+
+  it("drops the mark once the typing is cleared", () => {
+    opened();
+    byHand();
+    type(field("Invoice #"), "P-15");
+    expect(marked()).not.toBeNull();
+    type(field("Invoice #"), "");
+    expect(marked()).toBeNull();
+  });
+});
