@@ -178,6 +178,20 @@ describe("the AI import card (P2-G5a)", () => {
     expect(screen.getByRole("group", { name: "Line 1" }).querySelector('[data-field="taxable"]')).toHaveTextContent("₹81.06");
   });
 
+  it("shows a line with no unit in grams, as Create books it, and a product picked later still gives its own (review R4-5)", async () => {
+    // "Mixed Old Gold", no unit printed and not one of the list's goods: the box said "—" and Create booked grams.
+    data.products.items = [GOLD, { id: "8", name: "Cut & Polished Diamonds", hsn: "710239", gstRate: 0.25, defaultUnit: "ct" }];
+    server.post = (url) => Promise.resolve(url === "ai/invoice/process/"
+      ? reading({ line_items: [line({ product_name: "Mixed Old Gold", unit: "" })] }) : {});
+    await readOne();
+    const unit = screen.getByLabelText("Unit") as HTMLSelectElement;
+    expect(unit.value).toBe("gms");
+    expect([...unit.options].map((o) => o.text)).not.toContain("—");
+    // Grams weren't the bill's: a product picked gives its own unit, as on a line with none (M-9).
+    fireEvent.change(screen.getByLabelText("Product · from your list"), { target: { value: "Cut & Polished Diamonds" } });
+    expect(screen.getByLabelText("Unit")).toHaveValue("ct");
+  });
+
   it("says under each line what the product list replaced, or that it's as on the bill (A-16, board 1)", async () => {
     server.post = (url) => Promise.resolve(url === "ai/invoice/process/" ? reading({ line_items: [
       line({ printed_name: "22K Gold Ornaments (916)", hsn_as_read: "7113" }),

@@ -1105,6 +1105,8 @@ const LINE_BOX = "!h-11 sm:!h-[38px] !text-[15px] sm:!text-sm !px-2.5";
 const STATE_OPTIONS = Object.entries(STATE_CODES)
   .map(([code, name]) => ({ value: normalizeStateName(name), label: `${name} (${code})` }))
   .sort((a, b) => a.label.localeCompare(b.label));
+/** The unit Create books a line in when it has none and its name is none of the list's goods (line_items._line_unit). */
+const BOOKED_UNIT = "gms";
 const PAYMENT_OPTIONS = [["", "Not marked"], ["cash", "Cash"], ["bank", "Bank"], ["credit", "Credit"], ["mixed", "Mixed"]];
 const nameKey = (name: string) => name.split(/\s+/).filter(Boolean).join(" ").toLowerCase();
 /** A GSTIN as firms are matched by it: its spaces out, in capitals (ai_import.spaceless). */
@@ -1416,7 +1418,7 @@ function ReviewForm({
                     <span className="flex-1 min-w-0">
                       <span className="block text-[14px] font-semibold truncate">{li.product_name || "No product yet"}</span>
                       <span className="block text-[12px] text-muted-foreground tabular-nums">
-                        {`${li.quantity}${li.unit ? ` ${li.unit}` : ""} × ${RATE.format(Number(li.rate) || 0)} · `}
+                        {`${li.quantity} ${li.unit || BOOKED_UNIT} × ${RATE.format(Number(li.rate) || 0)} · `}
                         {slab ? `${slab}%` : <span className="text-warning">Pick its GST</span>}
                         {` · ${formatMoney(taxable)}`}
                         {off && <span className="text-warning">{` · bill shows ${formatMoney(read)}`}</span>}
@@ -1472,9 +1474,10 @@ function ReviewForm({
                   </label>
                   <label data-field="unit" className="order-3 sm:order-none space-y-1 min-w-0">
                     <span className={LINE_LABEL}>Unit</span>
-                    <select value={li.unit || ""} onChange={(e) => updateLine(i, { unit: e.target.value })}
+                    {/* No unit shown on the bill is grams, as Create books it (line_items._line_unit): the box said "—"
+                        (review R4-5). The line keeps none, so a product picked later still gives its own (M-9). */}
+                    <select value={li.unit || BOOKED_UNIT} onChange={(e) => updateLine(i, { unit: e.target.value })}
                       className={cn("premium-select w-full", LINE_BOX)}>
-                      <option value="">—</option>
                       {unitOptions(li.unit).map((u) => <option key={u} value={u}>{u}</option>)}
                     </select>
                   </label>
