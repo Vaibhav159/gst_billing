@@ -766,7 +766,7 @@ export default function ImportReview() {
                     </td>
                     <td className={cn("px-3 py-2 font-mono text-[10px] whitespace-nowrap", v.status === "bad_gstin" && "text-destructive font-medium")}>
                       {editingIdx === idx
-                        ? <input type="text" value={editForm.gst} onChange={e => setEditForm(p => ({ ...p, gst: e.target.value }))} className="w-full px-1.5 py-1 rounded bg-input border border-border text-[10px] font-mono" />
+                        ? <input type="text" value={editForm.gst} onChange={e => setEditForm(p => ({ ...p, gst: e.target.value }))} className="w-full min-w-[8rem] px-1.5 py-1 rounded bg-input border border-border text-[10px] font-mono" />
                         // The GSTIN the bill will carry: the row's, else its party's on file, muted, as the server copies it
                         // onto the bill (B-27; full review of PR 2, R3-I1).
                         : hasGstin(inv.customerGST) || !hasGstin(v.customerMatch?.gst_number) ? inv.customerGST || "-"
@@ -782,9 +782,9 @@ export default function ImportReview() {
                         <div className="flex flex-col gap-1">
                           {editForm.lines.map((l, li) => (
                             <div key={li} className="flex items-center gap-1" title={inv.items[li]?.productName}>
-                              <input type="number" aria-label={`Line ${li + 1} quantity`} value={l.qty} onChange={e => setEditLine(li, { qty: e.target.value })} className="w-[55px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
+                              <input type="number" aria-label={`Line ${li + 1} quantity`} value={l.qty} onChange={e => setEditLine(li, { qty: e.target.value })} className="w-[80px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
                               <span className="text-[9px] text-muted-foreground">@</span>
-                              <input type="number" aria-label={`Line ${li + 1} rate`} value={l.rate} onChange={e => setEditLine(li, { rate: e.target.value })} className="w-[65px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
+                              <input type="number" aria-label={`Line ${li + 1} rate`} value={l.rate} onChange={e => setEditLine(li, { rate: e.target.value })} className="w-[92px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
                             </div>
                           ))}
                         </div>

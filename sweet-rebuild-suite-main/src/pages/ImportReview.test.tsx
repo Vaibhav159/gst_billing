@@ -181,6 +181,17 @@ describe("the Excel import's review", () => {
     expect([sent.subtotal, sent.total, sent.totalFromSheet]).toEqual([69500, 71585, false]);
   });
 
+  it("the pencil's boxes show a whole GSTIN, 1234.567 and 21567.89 (D-08)", async () => {
+    // They showed "08ABCDE1234F1", "1234." and "…567.89". jsdom lays nothing out, so this checks the widths' classes.
+    review(twoLines());
+    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    const row = rowOf("2026-05-12");
+    fireEvent.click(within(row).getByRole("button"));
+    expect(within(row).getByLabelText("Line 1 quantity")).toHaveClass("w-[80px]");
+    expect(within(row).getByLabelText("Line 1 rate")).toHaveClass("w-[92px]");
+    expect(row.querySelectorAll('input[type="text"]')[1]).toHaveClass("min-w-[8rem]");
+  });
+
   it("a bill of two lines is '2 lines', not their grams added together", async () => {
     review(twoLines(), bill("31", "2026-05-13"));
     await screen.findAllByText("Ready");
