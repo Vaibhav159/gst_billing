@@ -87,8 +87,13 @@ export function whatToCheck(entry: FileEntry, warnings: Array<{ title: string }>
   if (entry.errorMsg) return { words: `Not created: ${entry.errorMsg}`, tint: "red" };
   const ex = entry.extracted!;
   const look = (words: string): Check => ({ words, tint: "amber" });
-  // Found on the bill and un-picked on its card, it isn't that neither GSTIN is ours (review R4-3).
-  if (!billFirm(entry)) return look(entry.matchedBusiness ? "No firm: pick one" : "No firm: neither GSTIN is one of ours");
+  // Found on the bill and un-picked on its card, it isn't that neither GSTIN is ours (review R4-3); nor when two or more
+  // of our firms share it, the bill naming none of them (RR-6).
+  const shared = entry.sharedFirms?.length || 0;
+  if (!billFirm(entry)) {
+    return look(entry.matchedBusiness ? "No firm: pick one"
+      : shared ? `No firm: ${shared === 2 ? "two" : shared} of your firms have its GSTIN` : "No firm: neither GSTIN is one of ours");
+  }
   if (!entry.typeConfirmed) return look("Pick Sale or Purchase");
   if (!ex.invoice_date) return look(ex.invoice_date_as_read ? `No date: read as "${ex.invoice_date_as_read}"` : "No date read");
   const unrated = linesWithoutRate(ex.line_items);

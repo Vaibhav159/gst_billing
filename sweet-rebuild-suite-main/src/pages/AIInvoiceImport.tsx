@@ -278,6 +278,7 @@ export default function AIInvoiceImport() {
         inter_firm?: boolean;
         inter_firm_buyer_business?: { id: number; name: string; gst_number: string } | null;
         firm_match?: { buyer?: "gstin" | "name"; seller?: "gstin" | "name" };
+        shared_firms?: Array<{ id: number; name: string; gst_number: string }>;
         key_index: number | null;
         key_total: number | null;
         already_on_file?: { id: number; message: string } | null;
@@ -302,6 +303,7 @@ export default function AIInvoiceImport() {
             gst_number: res.data.inter_firm_buyer_business.gst_number }
           : null,
         firmMatch: res.data.firm_match || {},
+        sharedFirms: res.data.shared_firms || [],
         expanded: true,
         // Said once read, linked, not after the review and Create (A-33). Still to review and create: bill 58 read as
         // 53 was final as "Already Exists", sale 58 never booked; its own Create says whether it is that bill (review
@@ -1370,6 +1372,14 @@ function ReviewForm({
           {ourGstinRead && !businesses.some((b) => spaceless(b.gst_number) === spaceless(ourGstinRead)) && (
             <p className="text-[11px] text-warning">
               GSTIN {ourGstinRead} on invoice doesn't match any of your businesses — pick manually.
+            </p>
+          )}
+          {/* Our side's GSTIN two or more of our firms share, the bill naming none of them (RR-6). */}
+          {!billFirm(entry) && !!entry.sharedFirms?.length && (
+            <p className="text-[11px] text-warning">
+              {entry.sharedFirms.length === 2 ? "Two" : entry.sharedFirms.length} of your firms have GSTIN{" "}
+              {spaceless(entry.sharedFirms[0].gst_number)} ({entry.sharedFirms.map((f) => f.name).join(", ")}), and the bill
+              names {entry.sharedFirms.length === 2 ? "neither" : "none of them"}: pick its firm.
             </p>
           )}
         </div>

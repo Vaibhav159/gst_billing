@@ -280,3 +280,65 @@ class ProcessViewTest(TestCase):
                          (aarav.id, INVOICE_TYPE_INWARD, False, 1))
         self.assertEqual((r.data["data"]["customer_name"], r.data["data"]["customer_gst_number"]), ("JAIPUR BULLION", JAIPUR))
         self.assertNotIn("_provider", r.data["data"])
+
+
+class SharedGstinReadTest(TestCase):
+    """The scoped re-check's RR-6: a bill whose seller (or buyer) GSTIN two of our firms share (a doubled pair or a
+    branch), naming neither. It got no firm and no type, and the card said neither GSTIN on the bill is one of ours,
+    which is untrue: it is ours, twice. The type that side gives is kept, with the firms that share it, for the card to
+    ask which firm; the other side is the party."""
+
+    def setUp(self):
+        self.pair = [Business.objects.create(name=name, gst_number="08VRHFA2322D1ZI", state_name="RAJASTHAN")
+                     for name in ("KIRAN GOLD HOUSE", "KIRAN GOLD HOUSE PVT LTD")]
+
+    def _read(self, **fields):
+        data = {"customer_name": "", "customer_gst_number": "", **fields}
+        return detect_firm(data), data
+
+    def _firms(self):
+        return [{"id": f.id, "name": f.name, "gst_number": f.gst_number} for f in self.pair]
+
+    def test_a_sale_by_the_shared_gstin_keeps_its_type(self):
+        found, data = self._read(seller_name="KIRAN JEWELLERS", seller_gst_number="08VRHFA 2322D1ZI",
+                                 buyer_name="JAIPUR BULLION", buyer_gst_number=JAIPUR)
+        self.assertEqual((found["matched_business"], found["detected_type"], found["shared_firms"]),
+                         (None, INVOICE_TYPE_OUTWARD, self._firms()))
+        self.assertEqual((data["customer_name"], data["customer_gst_number"]), ("JAIPUR BULLION", JAIPUR))
+
+    def test_a_purchase_by_the_shared_gstin_keeps_its_type(self):
+        found, data = self._read(seller_name="JAIPUR BULLION", seller_gst_number=JAIPUR, buyer_name="KIRAN",
+                                 buyer_gst_number="08VRHFA2322D1ZI")
+        self.assertEqual((found["matched_business"], found["detected_type"], found["shared_firms"]),
+                         (None, INVOICE_TYPE_INWARD, self._firms()))
+        self.assertEqual((data["customer_name"], data["customer_gst_number"]), ("JAIPUR BULLION", JAIPUR))
+
+    def test_the_firm_the_bill_names_is_still_found(self):
+        found, _ = self._read(seller_name="Kiran Gold House Pvt. Ltd.", seller_gst_number="08VRHFA2322D1ZI",
+                              buyer_name="WALK-IN", buyer_gst_number="")
+        self.assertEqual((found["matched_business"]["id"], found["detected_type"], found["shared_firms"]),
+                         (self.pair[1].id, INVOICE_TYPE_OUTWARD, []))
+
+    def test_a_gstin_none_of_ours_shares_nothing(self):
+        found, _ = self._read(seller_name="SURAT GEMS", seller_gst_number="24AAAAA0000A1Z5", buyer_name="WALK-IN",
+                              buyer_gst_number="")
+        self.assertEqual((found["matched_business"], found["detected_type"], found["shared_firms"]), (None, None, []))
+
+    def test_the_read_view_gives_the_firms_that_share_it(self):
+        from unittest import mock
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.urls import reverse
+
+        from billing.tests.test_ai_create import _client_as
+
+        read = {"seller_name": "KIRAN JEWELLERS", "seller_gst_number": "08VRHFA2322D1ZI", "buyer_name": "WALK-IN",
+                "buyer_gst_number": "", "customer_name": "WALK-IN", "customer_gst_number": "", "invoice_number": "K-1",
+                "invoice_date": "2026-09-28", "line_items": []}
+        with mock.patch("billing.api.views.AIInvoiceProcessor.process_invoice_image", return_value=read):
+            r = _client_as("editor").post(reverse("ai-invoice-process"),
+                                          {"image": SimpleUploadedFile("b.jpg", b"jpeg", content_type="image/jpeg")},
+                                          format="multipart")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual((r.data["matched_business"], r.data["detected_type"], r.data["shared_firms"]),
+                         (None, INVOICE_TYPE_OUTWARD, self._firms()))
