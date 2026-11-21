@@ -22,6 +22,7 @@ import { itcCutoff, todayLocal } from "@/utils/localDate";
 import { GST_SLABS, aiRateChoice, percentToRate } from "@/utils/gstRate";
 import { formatMoney, formatRoundOff, isRounding, purchaseLine, round2 } from "@/utils/money";
 import { hasGstin } from "@/utils/gstin";
+import { typedNumber } from "@/utils/invoiceDraft";
 import { cn, pluralize } from "@/utils/utils";
 import {
   extractInwardBill, createInwardBill, extractInwardCapture, getCapture,
@@ -138,7 +139,7 @@ export default function InwardBillAdd() {
   // Rs 5,151.55 for a bill the server stores at Rs 5,151.50 (review of G8, I5).
   const computed = useMemo(() => {
     // As typed: the server books quantity x rate from the text, to every decimal (re-review of G8, N1).
-    const booked = lines.map((l) => purchaseLine(l.quantity, l.rate, percentToRate(lineRate(l)), intra));
+    const booked = lines.map((l) => purchaseLine(worked(l.quantity), worked(l.rate), percentToRate(lineRate(l)), intra));
     const sum = (key: "taxable" | "cgst" | "sgst" | "igst" | "amount") => round2(booked.reduce((s, b) => s + b[key], 0));
     return { taxable: sum("taxable"), cgst: sum("cgst"), sgst: sum("sgst"), igst: sum("igst"), total: sum("amount") };
   }, [lines, intra, registered]);
@@ -306,7 +307,7 @@ export default function InwardBillAdd() {
     }
     // A quantity of -1 was booked with negative tax, cutting the credit, and a 0 as a ₹0 line (walkthrough W-12); the
     // server refuses them in the same words. One that isn't a figure is left to the server's own words.
-    const noQuantity = lines.flatMap((l, i) => (Number(l.quantity || "0") <= 0 ? [i + 1] : []));
+    const noQuantity = lines.flatMap((l, i) => (Number(sent(l.quantity) || "0") <= 0 ? [i + 1] : []));
     if (noQuantity.length) {
       toast({ title: "Check the quantity", description: `Line ${noQuantity.join(", ")}: the quantity must be more than 0.`, variant: "destructive" });
       return;
@@ -331,8 +332,8 @@ export default function InwardBillAdd() {
           lines.map((l) => ({
             product_name: l.product_name,
             hsn_code: l.hsn_code,
-            quantity: l.quantity || "0",
-            rate: l.rate || "0",
+            quantity: sent(l.quantity) || "0",
+            rate: sent(l.rate) || "0",
             gst_tax_rate: percentToRate(lineRate(l)),
             unit: l.unit || "gms",
           })),
@@ -539,7 +540,7 @@ export default function InwardBillAdd() {
                   <div className="flex items-center justify-between sm:contents">
                     <div className="text-sm tabular-nums text-muted-foreground sm:text-right">
                       <span className="sm:hidden text-[11px] mr-1">Line total</span>
-                      {formatCurrency((parseFloat(l.quantity) || 0) * (parseFloat(l.rate) || 0))}
+                      {formatCurrency((parseFloat(worked(l.quantity)) || 0) * (parseFloat(worked(l.rate)) || 0))}
                     </div>
                     <Button variant="ghost" size="icon" onClick={() => setLines((ls) => ls.filter((_, idx) => idx !== i))} disabled={lines.length === 1}>
                       <Trash2 className="h-4 w-4" />
@@ -659,6 +660,20 @@ function failureOf(e: unknown): ReadFailure {
   const said = data && typeof data === "object" ? (data as { error?: unknown; detail?: unknown }) : {};
   const words = said.error || said.detail;
   return { reason: typeof words === "string" ? words : undefined, retry: status < 400 || status >= 500 };
+}
+
+/**
+ * A line's figure as the preview works it, a comma read as the bill form reads it (invoiceDraft's typedNumber): only as
+ * digit grouping. A pasted "1,23,456.50" was read as 1, the preview saying ₹2.06 for the bill (walkthrough W-15); a
+ * comma that groups nothing ("10,5") is no figure, 0.
+ */
+function worked(text: string): string {
+  return text.includes(",") ? String(typedNumber(text)) : text;
+}
+
+/** A line's figure as sent: grouped, its commas taken out, as the printed total's are; else as typed, for the server to name. */
+function sent(text: string): string {
+  return text.includes(",") && typedNumber(text) > 0 ? text.replace(/,/g, "") : text;
 }
 
 /** A figure as the box shows it, "2,16,299.60": the Indian grouping, to the paisa. */

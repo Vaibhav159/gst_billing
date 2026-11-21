@@ -1,8 +1,9 @@
 /**
  * Add Inward Bill's figures as typed (breaker walkthrough): a quantity of -1 was booked with negative tax, cutting the
- * purchase's credit, and a 0 as a ₹0 line, with nothing said (W-12).
+ * purchase's credit, and a 0 as a ₹0 line, with nothing said (W-12). A pasted "1,23,456.50" was read as 1, the preview
+ * saying ₹2.06 until Save refused it, where the bill form reads it rightly (W-15).
  */
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import InwardBillAdd from "./InwardBillAdd";
 import { renderAt } from "@/test/renderRoutes";
@@ -73,5 +74,32 @@ describe("a quantity of 0 or less (W-12)", () => {
     saveBill();
     await vi.waitFor(() => expect(save).toHaveBeenCalled());
     expect(JSON.parse(String(save.mock.calls[0][0].get("lines")))[0]).toMatchObject({ quantity: "0.001", rate: "6000" });
+  });
+});
+
+/** A row's figure, found by its label. */
+const row = (label: string) => within(screen.getByText(label, { selector: "span" }).parentElement!).getAllByText(/₹|—/)[0].textContent;
+
+describe("a figure pasted with its commas (W-15)", () => {
+  it("is read as the bill form reads it: the Indian grouping, and the international", async () => {
+    // ₹1,23,456.50 at 3%: ₹3,703.70 of tax, half up from 3,703.695.
+    typed(["1", "1,23,456.50"], ["1,000", "1.5"]);
+    expect(screen.getAllByText("Line total")[0].parentElement).toHaveTextContent("₹1,23,457");
+    expect([row("Taxable value (2 lines)"), row("CGST"), row("SGST"), row("Worked out from the lines")])
+      .toEqual(["₹1,24,956.50", "₹1,874.35", "₹1,874.35", "₹1,28,705.20"]);
+    expect(row("Saved as the bill's total")).toBe("₹1,28,705.20");
+    // Sent as figures, as the total as printed is: the server refused "1,23,456.50" as no number.
+    saveBill();
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    expect(JSON.parse(String(save.mock.calls[0][0].get("lines"))).map((l: { quantity: string; rate: string }) => [l.quantity, l.rate]))
+      .toEqual([["1", "123456.50"], ["1000", "1.5"]]);
+  });
+
+  it("a comma that groups nothing is no figure, as on the bill form, and goes to the server as typed", async () => {
+    typed(["10,5", "100"]);
+    expect(row("Worked out from the lines")).toBe("₹0.00");
+    saveBill();
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    expect(JSON.parse(String(save.mock.calls[0][0].get("lines")))[0]).toMatchObject({ quantity: "10,5" });
   });
 });
