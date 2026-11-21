@@ -105,20 +105,23 @@ class BackupRestoreTest(BaseAPITestCase):
                 self.assertEqual(data["errors"], [f"Invoice LJ-12: {said}"])
                 self.assertFalse(Invoice.objects.filter(invoice_number="LJ-12").exists())
 
-    def test_e_way_details_the_e_way_form_refuses_are_refused(self):
+    def test_e_way_details_the_e_way_form_refuses_are_left_out(self):
         # Stored, the e-way form showed "Regular" or "Road" for them while sending the stored value, and its own save
-        # then refused a value the user couldn't see (review of G4, M5): the same checks as that save, the row refused.
-        for key, value, said in (
-            ("vehicleType", "Truck", 'Vehicle type "Truck" is not a valid choice.'),
-            ("transportMode", "Sea", 'Transport mode "Sea" is not a valid choice.'),
-            ("transporterGstin", "08AAACS1234", ("Transporter GSTIN 08AAACS1234 isn't a GSTIN (15 characters, starting "
-                                                 "with the 2-digit state code). Correct it, or leave it blank for an "
-                                                 "unregistered party.")),
+        # then refused a value the user couldn't see (review of G4, M5). Bills saved before that save checked them can
+        # hold such values, so the bill is kept, the field left out (the column's default) and said, as a party GSTIN
+        # that isn't one is.
+        for key, value, field, kept, said in (
+            ("vehicleType", "Truck", "vehicle_type", "Regular", 'vehicle type "Truck" left out (the e-way form doesn\'t offer it).'),
+            ("transportMode", "Sea", "transport_mode", "Road", 'transport mode "Sea" left out (the e-way form doesn\'t offer it).'),
+            ("transporterGstin", "08AAACS1234", "transporter_gstin", "",
+             'transporter GSTIN "08AAACS1234" left out (it isn\'t a GSTIN).'),
         ):
             with self.subTest(key=key):
                 data = self._restore({**FX["row"], key: value})
-                self.assertEqual(data["errors"], [f"Invoice LJ-12: {said}"])
-                self.assertFalse(Invoice.objects.filter(invoice_number="LJ-12").exists())
+                self.assertEqual((data["errors"], data["notes"]), ([], [f"Invoice LJ-12 of 10-05-2026: {said}"]))
+                inv = Invoice.objects.get(invoice_number="LJ-12")
+                self.assertEqual((getattr(inv, field), inv.eway_bill_number), (kept, FX["invoice"]["eway_bill_number"]))
+                inv.delete()
 
     def test_a_transporter_gstin_is_stored_as_the_e_way_form_stores_it(self):
         # In capitals, and a placeholder as none.
