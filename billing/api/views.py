@@ -1104,7 +1104,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         # any year, with the other filters; a malformed key finds none, never
         # a 400, so a lookup can't fail a page.
         intent_key = self.request.query_params.get("intent_key")
-        if intent_key is not None:
+        # An empty one is no filter, as an empty key is no key on the create (ruled 21 Nov).
+        if intent_key:
             queryset = queryset.filter(intent_key=intent_key) if INTENT_KEY.fullmatch(intent_key) else queryset.none()
 
         # Filter by business
@@ -1258,6 +1259,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         answers 200 with its bill, whatever else the request carries.
         """
         key = request.data.get("intent_key")
+        # "" is no key, as null and none are (contract §1.2, ruled 21 Nov): a page bug can never block a save.
+        if key == "":
+            key = None
         if key is not None and not (isinstance(key, str) and INTENT_KEY.fullmatch(key)):
             return Response({"error": INTENT_KEY_PROBLEM}, status=status.HTTP_400_BAD_REQUEST)
         if key and (booked := _bill_for_key(key)):

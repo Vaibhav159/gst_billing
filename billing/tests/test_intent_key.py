@@ -152,10 +152,22 @@ class NoKeyTest(IntentTestCase):
         self.assertEqual(Invoice.objects.filter(customer=self.patel).count(), 3)
         self.assertEqual(Invoice.objects.filter(customer=self.patel, intent_key__isnull=False).count(), 0)
 
+    def test_an_empty_key_or_null_is_no_key(self):
+        # Ruled 21 Nov (contract §1.2): a page bug sending "" can never block a save. Each books as without a key, and
+        # two of them are two bills, today's create.
+        for n, key in enumerate(("", None, "", None)):
+            resp = self._post(intent_key=key, number=str(84 + n))
+            self.assertEqual(resp.status_code, 201, (key, resp.data))
+        self.assertEqual(Invoice.objects.filter(customer=self.patel).count(), 4)
+        self.assertFalse(Invoice.objects.filter(customer=self.patel, intent_key__isnull=False).exists())
+        self.assertEqual(Invoice.objects.filter(intent_key="").count(), 0)
+        # A number taken is today's 409, not already_booked.
+        self.assertEqual(self._post(intent_key="", number="84").status_code, 409)
+
 
 class MalformedKeyTest(IntentTestCase):
     def test_a_malformed_key_is_a_400_and_books_nothing(self):
-        for key in ("", "short", "a" * 65, "3f2c8a9e 6b1d", "../../etc/passwd", "key_with_underscore",
+        for key in (" ", "short", "a" * 65, "3f2c8a9e 6b1d", "../../etc/passwd", "key_with_underscore",
                     "कुंजी-12345678", 12345678, ["3f2c8a9e-6b1d"], {"k": KEY}, True):
             resp = self._post(intent_key=key)
             self.assertEqual(resp.status_code, 400, (key, resp.data))
@@ -226,9 +238,17 @@ class KeyLookupTest(IntentTestCase):
 
     def test_a_malformed_key_gives_an_empty_list(self):
         self._post(intent_key=KEY)
-        for key in ("", "short", KEY + " ", "a" * 65, "%"):
+        for key in (" ", "short", KEY + " ", "a" * 65, "%"):
             resp = self._list(intent_key=key)
             self.assertEqual((resp.status_code, resp.data["count"]), (200, 0), key)
+
+    def test_an_empty_key_is_no_filter(self):
+        # As on the create (§1.2, ruled 21 Nov): "?intent_key=" is the list as without it.
+        self._post(intent_key=KEY)
+        self._post(number="82")
+        resp = self._list(intent_key="")
+        self.assertEqual((resp.status_code, resp.data["count"]), (200, Invoice.objects.count()))
+        self.assertEqual(resp.data["count"], self._list().data["count"])
 
     def test_a_viewer_sees_it_and_no_sign_in_is_a_401(self):
         first = self._post(intent_key=KEY)
