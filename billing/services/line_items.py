@@ -35,6 +35,8 @@ from billing.tax_rules import (
     check_line_figures,
     check_line_money,
     check_tax_rate,
+    no_quantity,
+    no_quantity_words,
     normalize_rate,
     normalize_tax_heads,
     split_tax,
@@ -137,7 +139,8 @@ def build_line_items(
     exact_units, lower_units = _default_units(items)
     lines: list = []
     total = ZERO
-    for item in items:
+    unweighed = []
+    for n, item in enumerate(items, start=1):
         qty = _dec(item.get("quantity"), "1" if source == "form" else "0")
         rate = _dec(item.get("rate"))
         raw_rate = item.get("gst_tax_rate")
@@ -178,6 +181,12 @@ def build_line_items(
                 cgst, sgst, igst = normalize_tax_heads(old.cgst, old.sgst, old.igst, interstate)
             else:
                 cgst, sgst, igst = old.cgst, old.sgst, old.igst
+        elif source == "form" and no_quantity(qty):
+            # A new or changed line of -1, from a script or an old tab, was booked with negative tax, cutting the
+            # credit or the output tax, and a 0 as a Rs 0 line, as W-12 found on Add Inward Bill (the walkthrough
+            # re-check's WK-5). Each named, in W-12's words, once the others are read. The page sends 1 for a 0.
+            unweighed.append(n)
+            continue
         elif source == "form":
             # The form asks for at most 3 decimals; anything sent with more
             # would be rounded on save while the amount kept it (B-12). A
@@ -215,4 +224,8 @@ def build_line_items(
                 unit=_line_unit(item, exact_units, lower_units),
             )
         )
+    if unweighed:
+        from rest_framework.exceptions import ValidationError
+
+        raise ValidationError({"line_items": no_quantity_words(unweighed)})
     return lines, total
