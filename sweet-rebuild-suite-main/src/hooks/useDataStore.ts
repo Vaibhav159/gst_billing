@@ -541,7 +541,8 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
           product_name: it.productName || it.product_name || "",
           hsn_code: it.hsn || it.hsn_code || "",
           gst_tax_rate: gstDecimal,
-          quantity: it.qty || it.quantity || 1,
+          // As typed (W-13): a 0 went as 1, and the server refused the line in words about figures nobody typed.
+          quantity: it.qty ?? it.quantity ?? 1,
           rate: it.rate || 0,
           unit: it.unit || "pcs",
           cgst: it.cgst || 0,
@@ -586,7 +587,7 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
             product_name: it.productName || it.product_name || "",
             hsn_code: it.hsn || it.hsn_code || "",
             gst_tax_rate: gstDecimal,
-            quantity: it.qty || it.quantity || 1,
+            quantity: it.qty ?? it.quantity ?? 1,
             rate: it.rate || 0,
             unit: it.unit || "pcs",
             cgst: it.cgst || 0,

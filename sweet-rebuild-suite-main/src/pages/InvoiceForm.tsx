@@ -584,6 +584,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     const problem = figureProblem(it[field]);
     return problem ? [`Line ${i + 1} ${field === "qty" ? "quantity" : "rate"} "${it[field]}": ${problem}`] : [];
   }));
+  // A quantity typed as 0 (W-13): it reached the review as a ₹0.00 line, and the server refused it in words about
+  // figures nobody typed. Said at Create, not while typing: 0.25 ct starts with a 0. A blank one is the 1 it shows.
+  const zeroQuantities = items.flatMap((it, i) => (String(it.qty).trim() !== "" && lineQty(it) === 0 && !figureProblem(it.qty)
+    ? [`Line ${i + 1}${it.productName ? ` (${it.productName})` : ""}: the quantity is 0. Type the weight or count, or remove the line.`] : []));
 
   const handleProductChange = (i: number, productId: string) => {
     const product = localProducts.find((p) => p.id === productId);
@@ -784,6 +788,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     }
     if (items.some((it) => !it.productId)) { toast({ title: "Incomplete items", description: "Select a product for all line items.", variant: "destructive" }); return; }
     if (figureProblems.length) { toast({ title: "Check the figures", description: figureProblems[0], variant: "destructive" }); return; }
+    if (zeroQuantities.length) { toast({ title: "Check the figures", description: zeroQuantities[0], variant: "destructive" }); return; }
     setSaveTrouble(null);
     setShowReview(true);
   };
