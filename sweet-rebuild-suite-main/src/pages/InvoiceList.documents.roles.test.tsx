@@ -83,6 +83,12 @@ describe("the Invoices page's tabs for a viewer (D-14)", () => {
     });
   }
 
+  it("tells a viewer of no credit notes without the way to make one (review of the move, RV-2)", async () => {
+    open("viewer", "/billing/invoice/list?tab=credit-notes");
+    expect(await screen.findByText("No credit notes.")).toBeInTheDocument();
+    expect(screen.queryByText(/Make one from a sale's page/)).toBeNull();
+  });
+
   it("keeps Practice beside the list on a desktop, with no New Invoice", () => {
     open("viewer", "/billing/invoice/list");
     expect(screen.getByRole("link", { name: /Practice/ })).toHaveAttribute("href", "/billing/practice");
@@ -97,6 +103,11 @@ describe.each(["editor", "admin"])("the Invoices page's tabs for an %s (D-14)", 
       open(role, "/billing/invoice/list?tab=challans", onPhone);
       expect((await screen.findAllByText("DC/2026-27/14")).length).toBeGreaterThan(0);
       expect(newChallans()).toBe(1);
+    });
+
+    it(`tells of no credit notes on ${where} with the way to make one`, async () => {
+      open(role, "/billing/invoice/list?tab=credit-notes", onPhone);
+      expect(await screen.findByText("No credit notes. Make one from a sale's page when goods come back.")).toBeInTheDocument();
     });
 
     it(`has the Drafts tab on ${where}, each draft with Open and Delete`, async () => {

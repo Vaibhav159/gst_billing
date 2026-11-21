@@ -108,7 +108,7 @@ const saved = {
 const sona = { party_name: "SONA ORNAMENTS", party_gstin: "24AACFS5512M1Z8", customer_name: "SONA ORNAMENTS" };
 
 /** The server after the bulk import: the firm as id 1, bill 208 restored as id 555 with new line rows (902 is the ring). */
-function server(over: { bills?: unknown[]; notesOnFile?: unknown[]; refuse?: unknown; bulk?: object } = {}) {
+function server(over: { firms?: unknown[]; bills?: unknown[]; notesOnFile?: unknown[]; refuse?: unknown; bulk?: object } = {}) {
   type Body = { invoices?: { invoiceNumber: string; type: string }[] } & Record<string, unknown>;
   const posts: { url: string; body: Body }[] = [];
   const asked: string[] = [];
@@ -117,7 +117,7 @@ function server(over: { bills?: unknown[]; notesOnFile?: unknown[]; refuse?: unk
       asked.push(url);
       const path = url.split("?")[0];
       const q = new URLSearchParams(url.split("?")[1] || "");
-      const rows = path === "businesses/" ? [{ id: 1, name: "LODHA JEWELLERS" }]
+      const rows = path === "businesses/" ? over.firms ?? [{ id: 1, name: "LODHA JEWELLERS" }]
         : path === "credit-notes/" ? over.notesOnFile ?? [{ id: 40, business: 1, note_number: "CN/2026-27/1", note_date: "2026-11-14" }]
         : path === "invoices/" ? ((over.bills ?? [
           { id: 555, business: 1, invoice_number: "208", invoice_date: "2026-11-12", ...sona, line_items: [{ id: 902 }, { id: 901 }] },
@@ -217,6 +217,23 @@ describe("restoring a backup's credit notes and challans (C-30)", () => {
     expect(posts.some((p) => p.url === "credit-notes/")).toBe(false);
     expect(report.creditNotes?.errors).toEqual([
       "Credit note CN/2026-27/2 (bill 208 of 2026-11-12): bill 208 of that date on file is MEHTA JEWELS's, not SONA ORNAMENTS's, so it wasn't restored."]);
+  });
+
+  it("finds a firm renamed since the backup by its GSTIN, as bulk import finds its bills (review of the move, RV-1)", async () => {
+    // Renamed with its GSTIN kept: bulk import finds bill 208 on file; the note on file is counted, the one deleted since
+    // is posted again against that bill. By the name, both were "its firm isn't on file".
+    const { api, posts } = server({ firms: [{ id: 1, name: "LODHA JEWELLERS PVT LTD", gst_number: "08ABCDE1234A1Z5" }] });
+    const report = await restoreBackup({ ...saved, creditNotes: [saved.creditNotes[0], saved.creditNotes[2]] }, api);
+    expect(report.creditNotes).toMatchObject({ created: 1, alreadyOnFile: 1, errors: [] });
+    expect(posts.filter((p) => p.url === "credit-notes/").map((p) => p.body.invoice)).toEqual([555]);
+  });
+
+  it("goes by the firm's name when two firms on file share its GSTIN", async () => {
+    const { api, posts } = server({ firms: [{ id: 3, name: "LODHA JEWELLERS PVT LTD", gst_number: "08ABCDE1234A1Z5" },
+                                            { id: 1, name: "LODHA JEWELLERS", gst_number: "08ABCDE1234A1Z5" }] });
+    const report = await restoreBackup({ ...saved, creditNotes: [saved.creditNotes[0], saved.creditNotes[2]] }, api);
+    expect(report.creditNotes).toMatchObject({ created: 1, alreadyOnFile: 1, errors: [] });
+    expect(posts.filter((p) => p.url === "credit-notes/").map((p) => p.body.invoice)).toEqual([555]);
   });
 
   it("finds its bill by the party as bulk import does: the GSTIN, else the name written another way", async () => {
