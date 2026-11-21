@@ -345,3 +345,61 @@ describe("bulk import's notes on a restore (full review of PR 2, R1-M4)", () => 
         + `Notes: ${note(1)} | ${note(2)} | ${note(3)} …and 22 more.` });
   });
 });
+
+describe("a restore's HSN codes GSTR-1 won't take (PR 1's hand-on to PR 2, C-19)", () => {
+  // GSTR-1's HSN summary takes codes of 4, 6 or 8 digits. A backup's sales come back through bulk import, which books a
+  // line's own code, or for a blank one its product's on file; and its products through the products API, which takes
+  // any code. Both came back without a word. Noted, as the Backup wizard notes a product, and restored as today.
+  function onFileApi(products: { name: string; hsn_code: string }[], bulk: object) {
+    const api = {
+      get: vi.fn(async (url: string) => ({ data: { results: url.startsWith("products/") ? products : [], next: null } })),
+      post: vi.fn(async (url: string) => ({ data: url.includes("bulk-import") ? bulk : { id: 1 } })),
+    };
+    return api as unknown as Parameters<typeof restoreBackup>[1];
+  }
+  const bill = (invoiceNumber: string, type: string, ...items: [string, string][]) => ({
+    invoiceNumber, invoice_date: "2026-09-15", customerName: "New Buyer", businessId: "b1", type, total: 10300,
+    items: items.map(([productName, hsn]) => ({ productName, hsn, gstRate: 3, qty: 1, rate: 10000, cgst: 150, sgst: 150,
+                                                amount: 10300 })),
+  });
+  const serverNote = "Invoice S9 of 15-09-2026: its total 10500.00 is Rs 199.59 from its lines (10300.41). Booked at its lines.";
+
+  it("notes a booked sale's line by the code booked, a blank one its product's, and a product restored", async () => {
+    const api = onFileApi([{ name: "Gold Chain", hsn_code: "711319" }, { name: "Silver Payal", hsn_code: "" }],
+      { created: 4, skipped: 1, errors: [], created_bills: [{ row: 0 }, { row: 1 }, { row: 3 }, { row: 4 }],
+        notes: [serverNote], note_count: 1 });
+    const report = await restoreBackup({
+      businesses: backup.businesses,
+      products: [{ name: "Gold Ornaments", hsn: "71131", gstRate: 3 }, { name: "Diamond", hsn: "7102", gstRate: 0.25 }],
+      invoices: [
+        // 71131 as the line has it; Gold Chain's blank booked as its product's on file, 711319.
+        bill("S1", "OUTWARD", ["Gold Ornaments", "71131"], ["Gold Chain", ""]),
+        // Blank, and its product on file has none either.
+        bill("S2", "OUTWARD", ["Silver Payal", ""]),
+        // Not booked (the server refused it, or had it on file): no note.
+        bill("S3", "OUTWARD", ["Gold Ornaments", "71131"]),
+        // A purchase: a supplier's code blocks no filing.
+        bill("P1", "INWARD", ["Gold Ornaments", "71131"], ["Silver Payal", ""]),
+        // Blank, booked as the product just restored, of 4 digits, its name's case aside.
+        bill("S4", "OUTWARD", ["diamond", ""]),
+      ],
+    }, api);
+    expect(report.invoices.notes).toEqual([
+      serverNote,
+      "Product 'Gold Ornaments': HSN 71131 isn't 4, 6 or 8 digits. Saved as given; check it.",
+      "Invoice S1 of 15-09-2026: GSTR-1 takes HSN codes of 4, 6 or 8 digits: Gold Ornaments has 71131. "
+        + "Correct it in Products, then pick the product again on this bill.",
+      "Invoice S2 of 15-09-2026: GSTR-1 takes HSN codes of 4, 6 or 8 digits: Silver Payal has none. "
+        + "Correct it in Products, then pick the product again on this bill.",
+    ]);
+    expect(report.invoices.noteCount).toBe(4);
+    expect([report.products, report.invoices.created, report.skipped]).toEqual([2, 4, []]);
+  });
+
+  it("notes nothing of codes of 4, 6 or 8 digits", async () => {
+    const api = onFileApi([], { created: 1, skipped: 0, errors: [], created_bills: [{ row: 0 }] });
+    const report = await restoreBackup({ businesses: backup.businesses, products: [{ name: "Silver Coin", hsn: "7106" }],
+      invoices: [bill("S5", "OUTWARD", ["Silver Coin", "7106"], ["Gold Chain", "711319"], ["Diamond Ring", "71131910"])] }, api);
+    expect([report.invoices.notes, report.invoices.noteCount]).toEqual([[], 0]);
+  });
+});
