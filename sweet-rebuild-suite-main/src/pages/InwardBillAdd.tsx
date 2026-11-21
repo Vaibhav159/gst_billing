@@ -461,7 +461,9 @@ export default function InwardBillAdd() {
     // a <form>, so the letter shortcuts are off (review of D-20). As wide as a
     // laptop's line needs: in 896 px its product box cut "Gold Ornaments 22K
     // Hallmarked" at 1280 px (D-08).
-    <div data-shortcuts="off" className={cn("space-y-5 max-w-6xl", isMobile ? "p-4 pb-24" : "p-6 lg:p-8")}>
+    // data-unsaved (review R2-2, W-10): a session that ends here on a read says the purchase typed wasn't saved, as the
+    // other forms do; only a stopped Save said so.
+    <div data-shortcuts="off" data-unsaved={dirty || undefined} className={cn("space-y-5 max-w-6xl", isMobile ? "p-4 pb-24" : "p-6 lg:p-8")}>
       <Breadcrumbs items={[{ label: "Inward Bills", href: "/billing/inward-bills" }, { label: "Add" }]} />
       <div className="flex items-center gap-2">
         <Button variant="ghost" size="icon" onClick={() => navigate("/billing/inward-bills")}>
