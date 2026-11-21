@@ -12,9 +12,10 @@
  *
  * Two tabs on the page (G5b's concern 4): a tab reads on its own only the bills dropped in it; kept bills it finds
  * waiting, which another tab may be reading, are offered as "Process N with AI". A tab opened during a drop of 10 read
- * all 10 again. Before a bill's Create, the tab asks the device whether it still holds the card: created or removed in
- * the other tab, it doesn't, and the bill isn't sent (a bill created in one tab and put right and created in the other
- * was booked twice). An edit never writes back a card the device no longer holds.
+ * all 10 again. Before a bill's Create, the tab claims the card on the device: created or removed in the other tab,
+ * the device no longer holds it, and the bill isn't sent (a bill created in one tab and put right and created in the
+ * other was booked twice); being created there, it isn't sent either (re-check RC2-4). An edit never writes back a
+ * card the device no longer holds, nor clears a claim.
  *
  * ponytail: each tab writes only the cards it changed, with no syncing between tabs: two tabs editing one bill keep
  * the last edit. A photo dropped again in the instant the kept ones load is taken twice.
@@ -31,7 +32,19 @@ export type KeptCard = Omit<FileEntry, "file" | "previewUrl" | "preview" | "crea
   /** Its place in the list: when it was dropped. */
   order: number;
   savedAt: string;
+  /** The tab creating it, and when it began (ms): the device's, not the page's (claimCreate). */
+  claim?: { by: string; at: number };
 };
+
+/** What a tab's claim on a card's Create finds: it's this tab's to create, gone from the device, or another's. */
+export type Claim = "claimed" | "gone" | "elsewhere";
+/** How long a claim holds: a tab closed during its create held the card for ever. A create answers well within it. */
+const CLAIM_MS = 2 * 60 * 1000;
+/** A claim on a card by tab `by` at `at`, given the one the card has: another tab's within CLAIM_MS holds. */
+export function claimOver(card: KeptCard | undefined, by: string, at: number): Claim {
+  if (!card) return "gone";
+  return card.claim && card.claim.by !== by && at - card.claim.at < CLAIM_MS ? "elsewhere" : "claimed";
+}
 /** A card's photo as dropped (a File is stored as it is), and the server's JPEG of a HEIC once read. */
 export type KeptPhoto = { id: string; file: File; preview: string };
 
@@ -40,10 +53,14 @@ export interface ReadsBackend {
   getAll(): Promise<{ cards: KeptCard[]; photos: KeptPhoto[] }>;
   /** A new card and its photo, in one write: both or neither. */
   add(card: KeptCard, photo: KeptPhoto): Promise<void>;
-  /** A card changed: written only while the device still holds it, else nothing is written and it resolves false. */
+  /** A card changed: written only while the device still holds it, its claim kept, else nothing is written and it
+   * resolves false. */
   putCard(card: KeptCard): Promise<boolean>;
-  /** Whether the device holds the card. */
-  hasCard(id: string): Promise<boolean>;
+  /** A card's Create claimed by tab `by` at `at`, in one write: looked for, and marked unless another tab's claim holds
+   * (claimOver). */
+  claimCard(id: string, by: string, at: number): Promise<Claim>;
+  /** Tab `by`'s claim on a card cleared, if it still has it. */
+  releaseCard(id: string, by: string): Promise<void>;
   putPhoto(photo: KeptPhoto): Promise<void>;
   remove(ids: string[]): Promise<void>;
 }
@@ -89,6 +106,7 @@ function heldEntry(card: KeptCard, photo: KeptPhoto): FileEntry {
   delete state.order;
   delete state.savedAt;
   delete state.version;
+  delete state.claim;
   // Each field it lacks, or kept as nothing, given its default.
   const given = Object.fromEntries(Object.entries(state).filter(([, v]) => v !== null && v !== undefined));
   return { ...CARD_DEFAULTS, ...(given as Partial<FileEntry>), id: card.id, file: photo.file,
@@ -113,6 +131,8 @@ export class KeptReads {
   private queued = new Set<string>();
   private chains = new Map<string, Promise<void>>();
   private pending = new Set<Promise<unknown>>();
+  /** This tab, as its claims name it: one store per person per tab (openReads). */
+  private readonly tab = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
   constructor(readonly owner: string | null, private backend: ReadsBackend | null) {
     this.snap = { entries: [], notKept: [], loaded: !(owner && backend), creatingAll: 0 };
@@ -151,15 +171,24 @@ export class KeptReads {
   droppedHere = (id: string) => !this.loadedHere.has(id);
 
   /**
-   * Whether the device still holds a kept card, asked before its Create: created or removed in another tab, it doesn't
-   * (G5b's concern 4). A card never kept, or a device that can't say, is taken as held.
+   * A kept card's Create claimed on the device before it is sent, in one write: created or removed in another tab, the
+   * device no longer holds it, "gone" (G5b's concern 4); being created in another tab, claimed there within the last
+   * 2 minutes, "elsewhere": asked only whether the device held it, a bill put right and created in one tab while the
+   * other's run reached it was booked as both (re-check RC2-4). Else it is this tab's, until endCreate. A card never
+   * kept, or a device that can't say, is taken as held.
    */
-  async stillKept(id: string): Promise<boolean> {
-    if (this.elsewhere.has(id)) return false;
-    if (!this.owner || !this.backend || !this.kept.has(id)) return true;
-    const held = await this.backend.hasCard(id).catch(() => true);
-    if (!held) this.elsewhere.add(id);
-    return held;
+  async claimCreate(id: string): Promise<Claim> {
+    if (this.elsewhere.has(id)) return "gone";
+    if (!this.owner || !this.backend || !this.kept.has(id)) return "claimed";
+    const claim = await this.backend.claimCard(id, this.tab, Date.now()).catch((): Claim => "claimed");
+    if (claim === "gone") this.elsewhere.add(id);
+    return claim;
+  }
+
+  /** A Create answered: a bill created goes from the device with its claim (update); one refused lets go of it. */
+  async endCreate(id: string) {
+    if (!this.owner || !this.backend || !this.kept.has(id)) return;
+    await this.backend.releaseCard(id, this.tab).catch(() => {});
   }
 
   /** The page's change to its bills: held at once, and written for each card it touched. */
@@ -374,16 +403,29 @@ function indexedDbBackend(): ReadsBackend | null {
       tx.objectStore("cards").put(card);
       return none;
     }),
-    // Looked for and written in one transaction: another tab's delete comes before it or after it, never between.
+    // Looked for and written in one transaction: another tab's delete or claim comes before it or after it, never
+    // between.
     putCard: (card) => run(["cards"], "readwrite", (tx) => {
       const store = tx.objectStore("cards");
-      const there = store.count(card.id);
-      there.onsuccess = () => { if (there.result) store.put(card); };
-      return () => there.result > 0;
+      const there = store.get(card.id) as IDBRequest<KeptCard | undefined>;
+      there.onsuccess = () => { if (there.result) store.put({ ...card, claim: there.result.claim }); };
+      return () => !!there.result;
     }),
-    hasCard: (id) => run(["cards"], "readonly", (tx) => {
-      const there = tx.objectStore("cards").count(id);
-      return () => there.result > 0;
+    claimCard: (id, by, at) => run(["cards"], "readwrite", (tx) => {
+      const store = tx.objectStore("cards");
+      const there = store.get(id) as IDBRequest<KeptCard | undefined>;
+      let claim: Claim = "gone";
+      there.onsuccess = () => {
+        claim = claimOver(there.result, by, at);
+        if (claim === "claimed") store.put({ ...there.result!, claim: { by, at } });
+      };
+      return () => claim;
+    }),
+    releaseCard: (id, by) => run(["cards"], "readwrite", (tx) => {
+      const store = tx.objectStore("cards");
+      const there = store.get(id) as IDBRequest<KeptCard | undefined>;
+      there.onsuccess = () => { if (there.result?.claim?.by === by) store.put({ ...there.result, claim: undefined }); };
+      return none;
     }),
     putPhoto: (photo) => run(["photos"], "readwrite", (tx) => { tx.objectStore("photos").put(photo); return none; }),
     remove: (ids) => run(STORES, "readwrite", (tx) => {

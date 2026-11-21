@@ -428,15 +428,23 @@ export default function AIInvoiceImport() {
       return false;
     }
     updateFile(entry.id, { creating: true });
+    let claimed = false;
+    let done: Created = false;
     try {
-      // Created or removed in another tab, the device no longer holds it: put right and created there, it was booked
-      // twice (G5b's concern 4).
-      if (!(await reads.stillKept(entry.id))) {
-        updateFile(entry.id, { errorMsg: "Created or removed in another tab." });
+      // Claimed on the device first. Created or removed in another tab, the device no longer holds it: put right and
+      // created there, it was booked twice (G5b's concern 4). Being created there, it isn't this tab's to send: J-5 put
+      // right and created in one tab while the other's run reached it was booked as J-5 and J-55 (re-check RC2-4).
+      const claim = await reads.claimCreate(entry.id);
+      if (claim !== "claimed") {
+        updateFile(entry.id, { errorMsg: claim === "gone" ? "Created or removed in another tab." : "Being created in another tab." });
         return false;
       }
-      return await sendCreate(entry, ask);
+      claimed = true;
+      done = await sendCreate(entry, ask);
+      return done;
     } finally {
+      // The claim ends with the create's answer: the bill created goes from the device with it; refused, it's let go.
+      if (claimed && !done) await reads.endCreate(entry.id);
       updateFile(entry.id, { creating: false });
     }
   }, [reads, updateFile, sendCreate]);
