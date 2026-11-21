@@ -301,10 +301,11 @@ export default function Profile() {
       </motion.div>
 
       {/* Sticky save bar — disabled when nothing's pending. Label flips so
-          the bar is informative even at rest, mirroring Settings.tsx. */}
+          the bar is informative even at rest, mirroring Settings.tsx, and on
+          a phone it sticks above the tab bar too. */}
       <div className={cn(
-        "sticky bottom-0 z-30 py-3 bg-card/95 backdrop-blur-md border-t border-border/50",
-        isMobile ? "-mx-4 px-4" : "-mx-6 lg:-mx-8 px-6 lg:px-8"
+        "sticky z-30 py-3 bg-card/95 backdrop-blur-md border-t border-border/50",
+        isMobile ? "above-tab-bar -mx-4 px-4" : "bottom-0 -mx-6 lg:-mx-8 px-6 lg:px-8"
       )}>
         <div className={cn("flex items-center gap-3 max-w-4xl mx-auto", isMobile ? "justify-between" : "justify-end")}>
           {!dirty && (

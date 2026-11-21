@@ -21,6 +21,7 @@ import { inwardNumberKey, partyKey } from "@/utils/billedTo";
 import { fyBounds } from "@/utils/localDate";
 import { fyOf } from "@/utils/pdfFileName";
 import { hasGstin, validateGstin } from "@/utils/gstin";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 interface LocationState {
   parsedInvoices: ImportReadyInvoice[];
@@ -231,6 +232,7 @@ const SUGGEST_THRESHOLD = 0.78;
 export default function ImportReview() {
   const location = useLocation();
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
   const state = location.state as LocationState | null;
 
   const { items: businesses } = useBusinesses();
@@ -849,8 +851,8 @@ export default function ImportReview() {
         </div>
       </div>
 
-      {/* Sticky Import Bar */}
-      <div className="sticky bottom-0 z-20 elevated-card rounded-2xl p-4 flex items-center gap-4 border-t border-border/30">
+      {/* Sticky Import Bar: above the tab bar on a phone */}
+      <div className={cn("sticky z-20 elevated-card rounded-2xl p-4 flex items-center gap-4 border-t border-border/30", isMobile ? "above-tab-bar" : "bottom-0")}>
         <Link to="/billing/invoice/import" className="premium-btn-ghost text-[13px] h-10">
           <ArrowLeft className="w-4 h-4" /> Cancel
         </Link>
