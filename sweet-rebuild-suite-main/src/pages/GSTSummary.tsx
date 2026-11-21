@@ -254,8 +254,9 @@ export default function GSTSummary() {
   const { selectedFY } = useOutletContext<OutletCtx>();
   const isMobile = useIsMobile();
   const { toast } = useToast();
-  // Unlocking is a DELETE on the filed period, which the API allows admins only.
-  const { canDelete } = usePermission();
+  // Unlocking is a DELETE on the filed period, which the API allows admins only. Marking a month filed is a POST, an
+  // editor's and an admin's: a viewer's was refused (C-32).
+  const { canDelete, canCreate } = usePermission();
   const { items: businesses, update: updateBusiness } = useBusinesses();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -864,7 +865,7 @@ export default function GSTSummary() {
               </span>
               {canDelete && <button onClick={handleUnlockMonth} disabled={lockBusy} className="premium-btn-ghost h-8 text-[12px] disabled:opacity-50">Unlock…</button>}
             </>
-          ) : (
+          ) : canCreate && (
             <button onClick={handleLockMonth} disabled={lockBusy} className="premium-btn-ghost h-8 text-[12px] disabled:opacity-50" title="After the CA files this month, lock it so no edit can silently diverge from the filed return">
               <Lock className="w-3.5 h-3.5" /> Mark {selectedMonth} {lockY} as filed &amp; lock
             </button>

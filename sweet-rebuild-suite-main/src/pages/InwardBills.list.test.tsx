@@ -32,7 +32,8 @@ const { get, register, phone } = vi.hoisted(() => {
 
 vi.mock("@/utils/api", () => ({ default: { get } }));
 vi.mock("@/hooks/useDataStore", () => ({ useBusinesses: () => ({ items: [] }) }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: false }) }));
+// An editor's register: Capture and Add are for those who record purchases (C-32).
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: false, canCreate: true }) }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 
 const empty = { count: 0, next: null, previous: null, results: [],

@@ -15,7 +15,8 @@ import { formatMoney } from "@/utils/money";
 
 const { get, update, firms, perm, filed, toast } = vi.hoisted(() => ({
   toast: vi.fn(),
-  perm: { admin: true },
+  // admin: deletes (an admin's alone); create: makes records, as an editor and an admin do.
+  perm: { admin: true, create: true },
   filed: { periods: [] as { id: number; year: number; month: number }[], pages: null as null | unknown[] },
   get: vi.fn(),
   update: vi.fn().mockResolvedValue({}),
@@ -40,7 +41,7 @@ vi.mock("@/hooks/useDataStore", () => ({
   },
 }));
 vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin }) }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin, canCreate: perm.create }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
 const { reconFiles, partLoads } = vi.hoisted(() => ({ reconFiles: [] as string[], partLoads: { fail: false } }));
 // A part of the app the page loads when it's needed: a test may make it one that can't load (review I-1).
@@ -122,6 +123,7 @@ afterEach(() => {
   PORTAL.meta.issues = [];
   localStorage.clear();
   perm.admin = true;
+  perm.create = true;
   filed.periods = [];
   filed.pages = null;
   get.mockReset();
@@ -1096,6 +1098,40 @@ describe("last year's credit, from 1 Oct to 30 Nov (asked for on 26 Oct, mockup 
     pickFirm();
     expect(await screen.findByText("/3 checks passing")).toBeInTheDocument();
     expect(screen.queryByText(/credit closes 30 Nov/)).toBeNull();
+  });
+});
+
+// A viewer clicking it got "Lock failed — You do not have permission" (C-32): marking a month filed is a POST, an
+// editor's and an admin's; unlocking it a DELETE, an admin's.
+describe("the month's filed & lock by role (C-32)", () => {
+  const openSeptember = async () => {
+    answer(summary(zero, zero, zero));
+    renderPage();
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    return screen.findByRole("button", { name: /CA bundle/ });
+  };
+
+  it("isn't offered to a viewer; the CA bundle stays", async () => {
+    perm.admin = false;
+    perm.create = false;
+    expect(await openSeptember()).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /as filed & lock/ })).toBeNull();
+  });
+
+  it("is offered to an editor", async () => {
+    perm.admin = false;
+    await openSeptember();
+    expect(screen.getByRole("button", { name: "Mark September 2026 as filed & lock" })).toBeInTheDocument();
+  });
+
+  it("leaves a viewer the filed month's badge, with no Unlock", async () => {
+    perm.admin = false;
+    perm.create = false;
+    filed.periods = [{ id: 1, year: 2026, month: 9 }];
+    await openSeptember();
+    expect(await screen.findByText(/filed & locked/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Unlock…" })).toBeNull();
   });
 });
 
