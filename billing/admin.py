@@ -7,43 +7,85 @@ from django.utils.safestring import mark_safe
 from rest_framework.exceptions import APIException
 from simple_history.admin import SimpleHistoryAdmin
 
+from billing.api.documents import bill_locked
 from billing.api.password_sessions import end_sessions
 from billing.period_lock import assert_period_unlocked
 
 
+def _words(error):
+    detail = error.detail
+    return str(detail["detail"]) if isinstance(detail, dict) and "detail" in detail else str(detail)
+
+
 class PeriodLockAdminMixin:
     """The admin bypassed the filed-period lock entirely — invoice and line
-    edits in filed months, and history reverts, all went straight through."""
+    edits in filed months, and history reverts, all went straight through.
+    It went past the bill lock too (N1): a bill with credit notes, or one
+    that billed challan pieces, changes here only as it does through the API."""
+
+    # What a locked bill may still change, as the header PATCH lets through
+    # (C1, I1). The total and the round-off are the lines': a history Revert
+    # brings its version's back, and Invoice.save puts the stored ones over them.
+    UNLOCKED_FIELDS = frozenset({"payment_mode", "created_at", "updated_at", "total_amount", "round_off"})
 
     def _invoice_of(self, obj):
         return obj if obj.__class__.__name__ == "Invoice" else getattr(obj, "invoice", None)
 
-    def _assert(self, obj, action):
+    def _assert(self, obj, action, changes=None):
+        """The filed month; then, when `changes(stored)` says the write
+        changes an existing bill, the bill lock, under the row lock a credit
+        note's create takes first (I4, N3). Each refuses in its own words."""
         inv = self._invoice_of(obj)
         if inv is None:
             return
         try:
             assert_period_unlocked(inv.business_id, inv.invoice_date, action)
+            if changes is not None and inv.pk:
+                stored = Invoice.objects.select_for_update().filter(pk=inv.pk).first()
+                if stored is not None and changes(stored):
+                    bill_locked(stored)
         except APIException as e:
-            raise PermissionDenied(str(e.detail)) from e
+            raise PermissionDenied(_words(e)) from e
+
+    def _edits_bill(self, obj, form, change):
+        """Whether a save changes its bill: a line added or changed, or any of
+        the bill's own fields but its payment mode, against what is stored (a
+        history Revert's form holds the version, so its form can't say)."""
+        if obj.__class__.__name__ != "Invoice":
+            return lambda stored: not change or form is None or form.has_changed()
+        if not change:
+            return None  # a new bill: nothing is filed against it yet
+        return lambda stored: any(getattr(obj, f.attname) != getattr(stored, f.attname)
+                                  for f in Invoice._meta.concrete_fields if f.name not in self.UNLOCKED_FIELDS)
+
+    @staticmethod
+    def _deletes_lines(obj):
+        # A line's delete changes its bill. A bill's own delete is the API's:
+        # PROTECT keeps one with notes, and a challan bill's pieces go back with the buyer.
+        return None if obj.__class__.__name__ == "Invoice" else (lambda stored: True)
 
     def save_model(self, request, obj, form, change):
-        self._assert(obj, "edit" if change else "create")
-        super().save_model(request, obj, form, change)
+        with transaction.atomic(using=router.db_for_write(self.model)):
+            self._assert(obj, "edit" if change else "create", self._edits_bill(obj, form, change))
+            super().save_model(request, obj, form, change)
 
     def delete_model(self, request, obj):
-        self._assert(obj, "delete")
-        super().delete_model(request, obj)
+        with transaction.atomic(using=router.db_for_write(self.model)):
+            self._assert(obj, "delete", self._deletes_lines(obj))
+            super().delete_model(request, obj)
 
     def delete_queryset(self, request, queryset):
         # "Delete selected": it went past the lock, which only the one-at-a-time delete asked (re-review of G8, N2).
-        for obj in queryset:
-            self._assert(obj, "delete")
-        super().delete_queryset(request, queryset)
+        with transaction.atomic(using=router.db_for_write(self.model)):
+            for obj in queryset:
+                self._assert(obj, "delete", self._deletes_lines(obj))
+            super().delete_queryset(request, queryset)
 
     def save_formset(self, request, form, formset, change):
-        self._assert(form.instance, "edit")
-        super().save_formset(request, form, formset, change)
+        # Its lines inline, any added, changed or deleted: Save sends the formset unchanged too.
+        with transaction.atomic(using=router.db_for_write(self.model)):
+            self._assert(form.instance, "edit", lambda stored: formset.has_changed())
+            super().save_formset(request, form, formset, change)
 
 from billing.models import Business, Customer, Invoice, LineItem
 
@@ -108,24 +150,28 @@ class LineItemAdmin(PeriodLockAdminMixin, admin.ModelAdmin):
     def get_readonly_fields(self, request, obj=None):
         return (*super().get_readonly_fields(request, obj), *(("invoice",) if obj else ()))
 
-    # A sale whose lines' money moves here is rounded again (Invoice.rebill; review of G8, S1).
+    # A sale whose lines' money moves here is rounded again (Invoice.rebill; review of G8, S1),
+    # in the transaction the bill's row lock is held in (N1): "Delete selected" has none of its own.
     def save_model(self, request, obj, form, change):
-        before = obj.invoice.lines_total()
-        super().save_model(request, obj, form, change)
-        obj.invoice.rebill(before)
+        with transaction.atomic(using=router.db_for_write(self.model)):
+            before = obj.invoice.lines_total()
+            super().save_model(request, obj, form, change)
+            obj.invoice.rebill(before)
 
     def delete_model(self, request, obj):
-        before = obj.invoice.lines_total()
-        super().delete_model(request, obj)
-        obj.invoice.rebill(before)
+        with transaction.atomic(using=router.db_for_write(self.model)):
+            before = obj.invoice.lines_total()
+            super().delete_model(request, obj)
+            obj.invoice.rebill(before)
 
     def delete_queryset(self, request, queryset):
         # "Delete selected" too: each bill a line went from (re-review of G8, N2).
-        bills = {line.invoice_id: line.invoice for line in queryset.select_related("invoice")}
-        before = {pk: bill.lines_total() for pk, bill in bills.items()}
-        super().delete_queryset(request, queryset)
-        for pk, bill in bills.items():
-            bill.rebill(before[pk])
+        with transaction.atomic(using=router.db_for_write(self.model)):
+            bills = {line.invoice_id: line.invoice for line in queryset.select_related("invoice")}
+            before = {pk: bill.lines_total() for pk, bill in bills.items()}
+            super().delete_queryset(request, queryset)
+            for pk, bill in bills.items():
+                bill.rebill(before[pk])
 
     list_display = (
         "customer",
