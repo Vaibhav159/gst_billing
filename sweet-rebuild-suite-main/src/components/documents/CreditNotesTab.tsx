@@ -8,6 +8,7 @@ import { Loader2, Search, Undo2 } from "lucide-react";
 import DataError from "@/components/DataError";
 import { useBusinesses } from "@/hooks/useDataStore";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { usePermission } from "@/hooks/usePermission";
 import { creditNotesApi } from "@/hooks/useDocuments";
 import { formatApiError } from "@/utils/apiError";
 import { formatMoney } from "@/utils/money";
@@ -21,6 +22,7 @@ const taxOf = (n: DjangoCreditNote) => (Number(n.cgst) || 0) + (Number(n.sgst) |
 
 export default function CreditNotesTab({ phone }: { phone: boolean }) {
   const { items: businesses } = useBusinesses();
+  const { canCreate } = usePermission();
   const [search, setSearch] = useState("");
   const term = useDebouncedValue(search.trim(), 400);
   const [firm, setFirm] = useState("all");
@@ -50,7 +52,8 @@ export default function CreditNotesTab({ phone }: { phone: boolean }) {
     <div className="flex flex-col items-center gap-3 py-14 text-muted-foreground text-center">
       <Undo2 className="w-9 h-9 opacity-30" />
       {list.error ? <DataError message={formatApiError(list.error, "Could not load the credit notes.")} onRetry={list.reload} />
-        : <p className="text-[13px] font-medium">No credit notes. Make one from a sale's page when goods come back.</p>}
+        // The way to make one for those who can (PR 3's D-14; review of the move, RV-2).
+        : <p className="text-[13px] font-medium">No credit notes.{canCreate && " Make one from a sale's page when goods come back."}</p>}
     </div>
   ));
   const more = list.more && (

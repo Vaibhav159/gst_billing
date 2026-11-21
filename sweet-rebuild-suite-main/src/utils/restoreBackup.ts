@@ -109,10 +109,18 @@ function sameParty(a: Party, b: Party) {
  * on the backup's copy of that bill (a restored bill's lines are new rows, made in that order). A note whose bill or
  * line can't be found is reported, not guessed; one already on file is left alone.
  */
-async function restoreCreditNotes(notes: SavedCreditNote[], data: { businesses?: (Keyed & { name?: string })[]; customers?: unknown[];
+async function restoreCreditNotes(notes: SavedCreditNote[], data: { businesses?: (Keyed & { name?: string; gst_number?: string })[]; customers?: unknown[];
   invoices?: (Keyed & { line_items?: Keyed[] })[] }, api: AxiosInstance) {
   const result = { created: 0, alreadyOnFile: 0, errors: [] as string[] };
-  const firmIds = new Map((await everyRow<{ id: number; name?: string }>(api, "businesses/?page_size=500")).map((b) => [lower(b.name), b.id]));
+  const firmsOnFile = await everyRow<{ id: number; name?: string; gst_number?: string }>(api, "businesses/?page_size=500");
+  const firmIds = new Map(firmsOnFile.map((b) => [lower(b.name), b.id]));
+  // A note's firm by its GSTIN first, as bulk import finds a bill's: a firm renamed since the backup kept its bills on
+  // file and lost its notes (review of the move, RV-1). Two firms with one GSTIN: by the name.
+  const byGstin = new Map<string, number[]>();
+  for (const b of firmsOnFile) {
+    const g = gstinOf(b.gst_number);
+    if (g) byGstin.set(g, [...(byGstin.get(g) || []), b.id]);
+  }
   const onFile = new Set((await everyRow<SavedCreditNote>(api, "credit-notes/?page_size=200"))
     .map((n) => `${n.business}|${n.note_number}|${n.note_date}`));
   const backupFirms = new Map((data.businesses || []).map((b) => [String(b.id), b]));
@@ -126,8 +134,10 @@ async function restoreCreditNotes(notes: SavedCreditNote[], data: { businesses?:
   const sorted = [...notes].sort((a, b) => String(a.note_date).localeCompare(String(b.note_date)) || Number(a.id) - Number(b.id));
   for (const note of sorted) {
     const label = `Credit note ${note.note_number} (bill ${note.invoice_number} of ${note.invoice_date})`;
-    const firmName = backupFirms.get(String(note.business))?.name || note.business_name || "";
-    const firmId = firmIds.get(lower(firmName));
+    const backupFirm = backupFirms.get(String(note.business));
+    const firmName = backupFirm?.name || note.business_name || "";
+    const sameGstin = byGstin.get(gstinOf(backupFirm?.gst_number));
+    const firmId = sameGstin?.length === 1 ? sameGstin[0] : firmIds.get(lower(firmName));
     if (firmId == null) {
       result.errors.push(`${label}: its firm ${firmName || "(unnamed)"} isn't on file, so it wasn't restored.`);
       continue;
