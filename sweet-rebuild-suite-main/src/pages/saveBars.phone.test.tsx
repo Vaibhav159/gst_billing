@@ -69,4 +69,18 @@ describe("the bottom save bars", () => {
       expect(bar).not.toHaveClass("above-tab-bar");
     });
   }
+
+  // In one line, Import Review's bar ran 10-50 px past a 320-360 px screen (Cancel, the count, the import button);
+  // once the page clipped instead of sliding sideways, the import button's end was cut off.
+  it("puts Import Review's count on its own line on a phone, the two buttons under it", async () => {
+    device.phone = true;
+    pages[2][1]();
+    const create = await screen.findByRole("button", { name: /Import \d+ Invoices|Checking/ });
+    const bar = create.closest('[class*="sticky"]') as HTMLElement;
+    expect(bar).toHaveClass("flex-wrap");
+    const count = screen.getByText(/invoices selected/).closest("div") as HTMLElement;
+    expect(count.parentElement).toBe(bar);
+    expect(count).toHaveClass("basis-full", "order-first");
+    expect(create).toHaveClass("flex-1", "justify-center");
+  });
 });

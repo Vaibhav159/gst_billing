@@ -319,13 +319,14 @@ export default function CustomerDetail() {
         <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
           {/* The invoice bar's recipe (D-37; review 2, Minor 4): every button 12 px a side (!px-3: the premium
               buttons' px-4 and px-5 beat a plain px-3, so Delete was 48 px), 4 px gaps below 360 px, 6 from 360. It
-              fits at 360-390 px; at 320 it still runs past. */}
+              fits at 360-390 px. Below 360 the three named buttons drop their icons, so it fits at 320 too: Delete
+              ran 8 px past the screen, where the page now cuts it off. */}
           <div className="flex items-center gap-1 min-[360px]:gap-1.5">
-            <Link to={`/billing/customer/edit/${id}`} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>
+            <Link to={`/billing/customer/edit/${id}`} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5 max-[359px]:hidden" /> Edit</Link>
             <button onClick={handleDownloadAll} disabled={downloading || custInvoices.length === 0} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-chart-3/30 text-chart-3">
-              {downloading ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> {dlProgress.current}/{dlProgress.total}</> : <><Download className="w-3.5 h-3.5" /> PDFs</>}
+              {downloading ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> {dlProgress.current}/{dlProgress.total}</> : <><Download className="w-3.5 h-3.5 max-[359px]:hidden" /> PDFs</>}
             </button>
-            <Link to={`/billing/customer/${id}/statement`} className="premium-btn-primary flex-1 !px-3 text-[12px] h-10"><FileText className="w-3.5 h-3.5" /> Statement</Link>
+            <Link to={`/billing/customer/${id}/statement`} className="premium-btn-primary flex-1 !px-3 text-[12px] h-10"><FileText className="w-3.5 h-3.5 max-[359px]:hidden" /> Statement</Link>
             {canDelete && <button onClick={() => setShowDelete(true)} className="premium-btn-outline h-10 !px-3 text-[12px] border-destructive/30 text-destructive" aria-label="Delete customer"><Trash2 className="w-3.5 h-3.5" /></button>}
           </div>
         </div>
