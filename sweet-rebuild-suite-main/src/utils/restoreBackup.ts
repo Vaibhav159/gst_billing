@@ -15,6 +15,8 @@ import { mapDjangoInvoice } from "@/hooks/useDataStore";
 import type { AxiosInstance } from "axios";
 import { formatApiError } from "./apiError";
 import { percentToRate } from "./gstRate";
+import { hsnProblem } from "./taxRules";
+import { hsnWarning } from "./taxWarnings";
 
 export interface RestoreReport {
   businesses: number;
@@ -24,7 +26,8 @@ export interface RestoreReport {
   // current data, the usual case, was reported as failed (review of P2-G3a, I1).
   invoices: { created: number; skipped: number; errors: string[]; errorCount: number; alreadyOnFile: number;
               // Bills booked with a caveat, no failure: a total far from its lines, booked at its lines; 20 a reply,
-              // and how many there were (full review of PR 2, R1-M4).
+              // and how many there were (full review of PR 2, R1-M4). Then the HSN codes GSTR-1 won't take of the
+              // products restored and the sales booked, every one (PR 1's hand-on to PR 2, C-19).
               notes?: string[]; noteCount?: number };
   // Firms the server wouldn't add, or a prefix it wouldn't take, and why: a restore by someone who may not add a firm
   // stopped at the first (D-16), and so did a firm whose prefix predates the prefix check (review of G8, I3). The
@@ -34,14 +37,15 @@ export interface RestoreReport {
 
 const lower = (v: unknown) => String(v ?? "").trim().toLowerCase();
 
-/** The rows on file at `path`, each name (lower-cased) to its id. */
-async function existingNames(api: AxiosInstance, path: string): Promise<Map<string, unknown>> {
+/** The rows on file at `path`, each name (lower-cased) to its id; each row to `each` too. */
+async function existingNames(api: AxiosInstance, path: string,
+                             each?: (row: { name?: unknown; hsn_code?: unknown }) => void): Promise<Map<string, unknown>> {
   const names = new Map<string, unknown>();
   let url: string | null = `${path}?page_size=500`;
   while (url) {
     const res: { data: any } = await api.get(url);
     const rows = Array.isArray(res.data) ? res.data : res.data?.results || [];
-    for (const r of rows) names.set(lower(r.name), r.id);
+    for (const r of rows) { names.set(lower(r.name), r.id); each?.(r); }
     url = res.data?.next ? String(res.data.next).replace(/^.*\/api\//, "") : null;
   }
   return names;
@@ -134,14 +138,24 @@ export async function restoreBackup(
   }
 
   onProgress?.("products");
-  const haveProd = await existingNames(api, "products/");
+  // An HSN code GSTR-1 won't take, or none on a sale's line, is restored as today and said (C-19): a product's as the
+  // Backup wizard says it, a sale's line's as the bill form does, by the code bulk import books, the line's own, else
+  // its product's on file. ponytail: the product by its name, case aside, the first listed; bulk import tries the exact
+  // name first, so two products named apart only by case may differ.
+  const hsnNotes: string[] = [];
+  const productHsn = new Map<string, string>();
+  const knowHsn = (name: unknown, hsn: unknown) => {
+    if (!productHsn.has(lower(name))) productHsn.set(lower(name), String(hsn ?? "").trim());
+  };
+  const haveProd = await existingNames(api, "products/", (p) => knowHsn(p.name, p.hsn_code));
   for (const pr of data.products || []) {
     if (!pr?.name || haveProd.has(lower(pr.name))) continue;
+    const hsn = pr.hsn || pr.hsn_code || "";
     try {
       await api.post("products/", {
         // The rate as stored: the server reads an old 0.25 or 1 as its slab, as the app does, and refuses a rate off
         // the list (A-28).
-        name: pr.name, hsn_code: pr.hsn || pr.hsn_code || "",
+        name: pr.name, hsn_code: hsn,
         gst_tax_rate: pr.gst_tax_rate != null ? pr.gst_tax_rate : percentToRate(pr.gstRate ?? 0, "percent"),
         description: pr.description || "",
         // The unit a new line starts in (D-05); a backup without one leaves the server's default.
@@ -155,6 +169,8 @@ export async function restoreBackup(
       continue;
     }
     report.products++;
+    knowHsn(pr.name, hsn);
+    if (hsnProblem(hsn)) hsnNotes.push(`Product '${pr.name}': ${hsnProblem(hsn)}. Saved as given; check it.`);
   }
 
   onProgress?.("customers");
@@ -191,7 +207,8 @@ export async function restoreBackup(
   const custById = new Map((data.customers || []).map((c: any) => [String(c.id), c]));
   const rows = (data.invoices || []).map((inv: any) => backupInvoiceToImportRow(inv, bizById, custById));
   for (let i = 0; i < rows.length; i += 100) {
-    const res = await api.post("invoices/bulk-import/", { invoices: rows.slice(i, i + 100) });
+    const chunk = rows.slice(i, i + 100);
+    const res = await api.post("invoices/bulk-import/", { invoices: chunk });
     report.invoices.created += Number(res.data?.created) || 0;
     report.invoices.skipped += Number(res.data?.skipped) || 0;
     report.invoices.errors.push(...(res.data?.errors || []));
@@ -199,7 +216,18 @@ export async function restoreBackup(
     report.invoices.alreadyOnFile += Number(res.data?.already_on_file_count) || 0;
     report.invoices.notes!.push(...(res.data?.notes || []));
     report.invoices.noteCount! += Number(res.data?.note_count ?? res.data?.notes?.length) || 0;
+    // The sales booked, by their row (a server from before created_bills names none).
+    for (const { row } of res.data?.created_bills ?? []) {
+      const bill = chunk[row];
+      if (String(bill?.type || "").toUpperCase() !== "OUTWARD") continue;
+      const warning = hsnWarning(bill.items.map((it: { productName: string; hsn: string }) => ({
+        name: it.productName, hsn: String(it.hsn || "").trim() || productHsn.get(lower(it.productName)) || "" })));
+      const day = String(bill.invoice_date || "").split("-").reverse().join("-");
+      if (warning) hsnNotes.push(`Invoice ${bill.invoiceNumber} of ${day}: ${warning.text}`);
+    }
   }
+  report.invoices.notes!.push(...hsnNotes);
+  report.invoices.noteCount! += hsnNotes.length;
   return report;
 }
 
