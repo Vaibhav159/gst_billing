@@ -10,22 +10,39 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
 
-const { get, create, toast, held } = vi.hoisted(() => {
-  const held = { answers: [] as Array<() => void> };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string };
+
+const { get, create, toast, held, server } = vi.hoisted(() => {
+  // Each create's answer, held until the test gives it: the bill booked (201), or a 502 from the proxy, which booked
+  // nothing.
+  const held = { answers: [] as Array<(how: "201" | "502") => void> };
+  const server = { byKey: {} as Record<string, Row>, lookups: [] as string[] };
   const answer = (url: string) => {
-    const [path] = url.split("?");
+    const [path, query = ""] = url.split("?");
+    const q = new URLSearchParams(query);
     if (path === "invoices/next_invoice_number/") return Promise.resolve({ data: { next_invoice_number: "KGH/2026-27/81" } });
     if (path === "invoices/check_duplicate/") return Promise.resolve({ data: { exists: false, message: "" } });
     if (path === "preferences/") return Promise.resolve({ data: { data: { defaultBusinessId: "1" } } });
-    // The lookup of the first bill's key: not on file yet, its save still on its way.
+    // The lookup of a bill's key: not on file while its save is still on its way.
+    if (path === "invoices/" && q.has("intent_key")) {
+      server.lookups.push(q.get("intent_key")!);
+      const row = server.byKey[q.get("intent_key")!];
+      return Promise.resolve({ data: { count: row ? 1 : 0, results: row ? [row] : [] } });
+    }
     return Promise.resolve({ data: [] });
   };
   return {
     held,
+    server,
     toast: vi.fn(),
     get: vi.fn(answer),
-    create: vi.fn((sent: { invoiceNumber: string }) => new Promise((resolve) => {
-      held.answers.push(() => resolve({ id: 117, invoice_number: sent.invoiceNumber, invoice_date: "2026-09-14" }));
+    create: vi.fn((sent: { invoiceNumber: string; invoice_date: string; intentKey: string }) => new Promise((resolve, reject) => {
+      held.answers.push((how) => {
+        if (how === "502") { reject({ response: { status: 502, data: "<html><title>502 Bad Gateway</title></html>" } }); return; }
+        const row = { id: 117, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER" };
+        server.byKey[sent.intentKey] = row;
+        resolve(row);
+      });
     })),
   };
 });
@@ -41,7 +58,10 @@ vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn() } }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 
-afterEach(() => { localStorage.clear(); create.mockClear(); get.mockClear(); toast.mockClear(); held.answers = []; });
+afterEach(() => {
+  localStorage.clear(); create.mockClear(); get.mockClear(); toast.mockClear(); held.answers = [];
+  Object.assign(server, { byKey: {}, lookups: [] });
+});
 
 const LIST = "/billing/invoice/list";
 const ADD = "/billing/invoice/add";
@@ -70,7 +90,8 @@ async function moveOnMidSave() {
   await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/81"));
   return { page, firstKey };
 }
-const answerFirst = () => act(async () => { held.answers.splice(0).forEach((go) => go()); await new Promise((r) => setTimeout(r, 50)); });
+const answerFirst = (how: "201" | "502" = "201") =>
+  act(async () => { held.answers.splice(0).forEach((go) => go(how)); await new Promise((r) => setTimeout(r, 50)); });
 
 describe("a save answered after the person moved on (W-11)", () => {
   it("leaves the next bill where it is, asks nothing, and keeps the next bill's device copy", async () => {
@@ -97,5 +118,20 @@ describe("a save answered after the person moved on (W-11)", () => {
     expect(localStorage.getItem("gst_invoice_draft")).toBeNull();
     expect(page.router.state.location.pathname).toBe(ADD);
     expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).toBeNull();
+  }, 30000);
+
+  it("ends with no answer in words naming the bill and where to look, not a check no Add bill will make (review R1-3)", async () => {
+    await moveOnMidSave();
+    // The next sale, typed: its copy takes the device's one slot, so no Add bill will find the first bill's.
+    pick("Customer: Search Customer", "LOCAL BUYER");
+    fireEvent.change(numberBox(), { target: { value: "P-82" } });
+    fireEvent(window, new Event("pagehide"));
+    await answerFirst("502");
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "No answer from the server yet",
+      description: "Bill KGH/2026-27/81 may already be saved: look for it in Invoices before typing it again.",
+    }));
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringMatching(/Add bill checks it/) }));
+    expect(numberBox().value).toBe("P-82");
   }, 30000);
 });
