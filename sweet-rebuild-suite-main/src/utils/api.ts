@@ -78,6 +78,26 @@ export function endSession(refresh: string | null) {
  * its own, all but the first were refused, and a refusal that came back first signed the person out.
  */
 let refreshing: Promise<string | null> | null = null;
+// The saves waiting on that refresh: when it ends the session, their work wasn't saved (W-10).
+let savesWaiting = 0;
+
+/** A request that writes: a save, a delete. */
+const writes = (config?: { method?: string }) => !["get", "head", "options"].includes((config?.method || "get").toLowerCase());
+
+/**
+ * The session has ended: to the sign-in page, which goes back to this page after (W-10). It went there with no word,
+ * and back home. A save the end stopped, or a form with changes on it (`data-unsaved`), is work that wasn't saved, and
+ * the sign-in page says so first.
+ */
+function toSignIn(saveStopped: boolean) {
+  if (window.location.pathname === "/login") return;
+  const params = new URLSearchParams();
+  const here = window.location.pathname + (window.location.search || "");
+  if (here !== "/") params.set("next", here);
+  if (saveStopped || document.querySelector("[data-unsaved]")) params.set("unsaved", "1");
+  const query = params.toString();
+  window.location.href = query ? `/login?${query}` : "/login";
+}
 
 /** A new access token for the person signed in here, or null when their session has ended. */
 async function refreshAccess(): Promise<string | null> {
@@ -113,9 +133,7 @@ async function refreshAccess(): Promise<string | null> {
     // Refused, and still this session's tokens: it has ended.
     localStorage.removeItem(ACCESS_KEY);
     localStorage.removeItem(REFRESH_KEY);
-    if (window.location.pathname !== "/login") {
-      window.location.href = "/login";
-    }
+    toSignIn(savesWaiting > 0);
     return null;
   }
   localStorage.setItem(ACCESS_KEY, data.access);
@@ -145,17 +163,17 @@ api.interceptors.response.use(
         return api(originalRequest);
       }
       if (localStorage.getItem(REFRESH_KEY)) {
+        const save = writes(originalRequest);
+        if (save) savesWaiting += 1;
         refreshing ??= refreshAccess().finally(() => { refreshing = null; });
-        const access = await refreshing;
+        const access = await refreshing.finally(() => { if (save) savesWaiting -= 1; });
         if (access) {
           originalRequest.headers["Authorization"] = `Bearer ${access}`;
           return api(originalRequest);
         }
       } else {
         localStorage.removeItem(ACCESS_KEY);
-        if (window.location.pathname !== "/login") {
-           window.location.href = "/login";
-        }
+        toSignIn(writes(originalRequest));
       }
     }
     return Promise.reject(error);

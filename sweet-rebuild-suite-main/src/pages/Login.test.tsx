@@ -93,3 +93,41 @@ describe("the sign-in page's promises (D-33, part 2)", () => {
     expect(screen.queryByText("GDPR")).toBeNull();
   });
 });
+
+describe("the sign-in page after a session ended (W-10)", () => {
+  const BILL_KEPT = "You were signed out, so the bill wasn't saved. Sign in, and it's still here.";
+  const CHANGES_LOST = "You were signed out, so your changes weren't saved. Sign in and make them again.";
+
+  it("says a new bill wasn't saved, and goes back to it after, where its copy on this device is offered", async () => {
+    renderRoutes(routes, ["/login?next=%2Fbilling%2Finvoice%2Fadd&unsaved=1"]);
+    expect(await screen.findByRole("status")).toHaveTextContent(BILL_KEPT);
+    await signIn();
+    expect(await screen.findByText("Landed on /billing/invoice/add")).toBeInTheDocument();
+  });
+
+  it("says other changes weren't saved, with no promise that they're kept", async () => {
+    const { router } = renderRoutes(routes, ["/login?next=%2Fbilling%2Finvoice%2Fedit%2F9&unsaved=1"]);
+    expect(await screen.findByRole("status")).toHaveTextContent(CHANGES_LOST);
+    await signIn();
+    expect(await screen.findByText("Landed on /billing/invoice/edit/9")).toBeInTheDocument();
+    expect(router.state.historyAction).toBe("REPLACE");
+  });
+
+  it("goes back to a page with nothing typed, its filters too, and says nothing", async () => {
+    renderRoutes(routes, ["/login?next=%2Fbilling%2Freports%3Ftab%3Db2b"]);
+    await screen.findByLabelText("Username");
+    expect(screen.queryByRole("status")).toBeNull();
+    await signIn();
+    expect(await screen.findByText("Landed on /billing/reports?tab=b2b")).toBeInTheDocument();
+  });
+
+  it("goes nowhere but this app's own pages", async () => {
+    for (const next of ["//elsewhere.example/x", "/\\elsewhere.example", "https://elsewhere.example/", "/login"]) {
+      auth.user = null;
+      const { unmount } = renderRoutes(routes, [`/login?next=${encodeURIComponent(next)}`]);
+      await signIn();
+      expect(await screen.findByText("Home page")).toBeInTheDocument();
+      unmount();
+    }
+  });
+});
