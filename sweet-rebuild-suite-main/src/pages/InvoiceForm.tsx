@@ -13,7 +13,7 @@ import type { BilledParty, ItemUnit } from "@/utils/mockData";
 import { billedTo } from "@/utils/billedTo";
 import { useInvoices, useBusinesses, useCustomers, useProducts, generateId, mapDjangoInvoice } from "@/hooks/useDataStore";
 import api from "@/utils/api";
-import type { BillDocuments, DjangoBillDraft, DjangoInvoice } from "@/types/api";
+import type { AlreadyBooked, BillDocuments, DjangoBillDraft, DjangoChallan, DjangoInvoice } from "@/types/api";
 import { challansApi, draftsApi } from "@/hooks/useDocuments";
 import BillLock from "@/components/documents/BillLock";
 import { billLocked } from "@/components/documents/documentWords";
@@ -90,6 +90,9 @@ function conflictCode(err: unknown): string {
 
 // A saved draft that is no longer there, in the words of the server's draft_gone (a Save draft over one gets a 404).
 const DRAFT_GONE = "This draft is gone: someone made it into a bill or deleted it. Check the bills first.";
+// A Save draft, and a challan's create, whose answer didn't come back (W-9, W-8): sent again with its key, it is kept once.
+const DRAFT_UNHEARD = "The answer didn't come back, so the draft may be saved. Save draft again: it won't be kept twice.";
+const CHALLAN_UNHEARD = "The answer didn't come back, so the challan may be saved. Create challan again: it won't be saved twice.";
 
 /** What the challan's page hands a bill for its kept pieces. */
 type FromChallan = { challanId: number; challanNumber: string; lines: { id: number; quantity: string | number }[] };
@@ -758,6 +761,9 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     const lost = { party: !!saved.form?.customerId && !d.customer, firm: !!saved.form?.businessId && !d.business };
     const header = saved.form && { ...saved.form, customerId: d.customer ? String(d.customer) : "", businessId: d.business ? String(d.business) : "" };
     applySaved({ ...saved, form: header, serverDraft: { id: d.id, version: d.version, by: d.updated_by_name || d.created_by_name, at: d.updated_at } });
+    // Its bill is created under the draft's own key (contract §4), however the draft was opened: the draft opened in
+    // two tabs makes one bill, the second tab's Create answered with it. A draft saved before keys keeps the bill's.
+    if (isIntentKey(d.intent_key)) intentKey.current = d.intent_key;
     setDraftLost(lost.party || lost.firm ? lost : null);
     setDraftGone(null);
     // The party and firm by the names they were saved under, until the lists load or past the first 1,000.
@@ -793,14 +799,15 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   };
 
   // The opened draft is gone: the form and this device's autosave forget it, so a Create makes the bill on its own and
-  // a restore doesn't bring the dead draft back (I3). The server's words say what to do.
+  // a restore doesn't bring the dead draft back (I3). The server's words say what to do. The autosave only while it is
+  // still this bill's (W-11): a Save draft answered after the person moved on to another draft took that one's.
   const forgetServerDraft = (words: string) => {
     setServerDraft(null);
     setDraftConflict(null);
     setDraftGone(words);
     try {
       const kept = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
-      if (kept?.serverDraft) {
+      if (kept?.serverDraft && kept.intentKey === intentKey.current) {
         delete kept.serverDraft;
         writeUserKey(DRAFT_KEY, JSON.stringify(kept), draftOwner.current);
       }
@@ -1277,11 +1284,19 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         place_of_supply: form.placeOfSupply, note: challanNote.trim(), lines: invoiceItems.map(linePayload),
       };
       try {
-        const saved = mode === "edit" && id ? await challansApi.update(Number(id), body) : await challansApi.create(body);
-        toast({ title: mode === "edit" ? "Challan updated" : "Challan saved", description: `${invoiceNumber} · ${selectedCust?.name || "Customer"}` });
+        // A new challan's every send carries the form's key, made once per opening (W-8; contract §4): a second send
+        // is answered with the challan on file, which opens. An edit sends none.
+        const saved: AlreadyBooked<DjangoChallan> = mode === "edit" && id
+          ? await challansApi.update(Number(id), body) : await challansApi.create({ ...body, intent_key: intentKey.current });
+        toast(saved.already_booked ? { title: "Challan already saved", description: saved.detail || saved.challan_number }
+          : { title: mode === "edit" ? "Challan updated" : "Challan saved", description: `${invoiceNumber} · ${selectedCust?.name || "Customer"}` });
         leave(`/billing/challan/${saved.id}`);
       } catch (err) {
-        toast({ title: `Challan not saved ${errorTag(err)}`, description: sourceProblem(err) ?? formatApiError(err, "Could not save the challan."), variant: "destructive", duration: 12000 });
+        // No answer in the time limit, or the server's own failure: the challan may be on file, and Create challan again
+        // is safe. A refusal keeps its words: a number on file is named in the server's.
+        toast(mode === "create" && maybeBooked(err)
+          ? { title: "Challan may be saved", description: CHALLAN_UNHEARD, duration: 12000 }
+          : { title: `Challan not saved ${errorTag(err)}`, description: sourceProblem(err) ?? formatApiError(err, "Could not save the challan."), variant: "destructive", duration: 12000 });
         setDirty(true);
         setIsSaving(false);
       }
@@ -1504,6 +1519,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // Save draft (new bills, editors and admins): the whole form to the server, for anyone in the shop, by this button
   // only, never on a timer. An opened draft is saved over with the version it opened; asNew makes another.
   const showSaveDraft = newBill && mayDraft;
+  // One intent, one draft (walkthrough W-9; contract §4): a new draft is sent with the bill's own key, so the bill later
+  // made from it carries that key; Save draft again after a lost answer kept the draft twice. "Save as a new draft" is
+  // another intent, with a key of its own (the opened draft's would be answered with that draft), kept for its own
+  // second send.
+  const newDraftKey = useRef("");
   const saveDraft = async (asNew = false) => {
     if (isSaving) return;
     setIsSaving(true);
@@ -1518,11 +1538,23 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       total: total.toFixed(2),
       data: { form, items, numberTyped: numberTyped.current, ...(challanSource ? { fromChallan: challanSource } : {}) },
     };
+    // The device copy's key, as it stands at the press.
+    const copyKey = intentKey.current;
     try {
       if (serverDraft && !asNew) await draftsApi.update(serverDraft.id, { ...body, version: serverDraft.version });
-      else await draftsApi.create(body);
+      else {
+        if (asNew && !newDraftKey.current) newDraftKey.current = newIntentKey();
+        const made = await draftsApi.create({ ...body, intent_key: asNew ? newDraftKey.current : copyKey });
+        if (made.already_booked) {
+          // On file from a send whose answer was lost: this form is saved over it, with its version, so "Draft saved"
+          // is true of what is on the form. If that is refused, the form stays on that draft, with its key.
+          setServerDraft({ id: made.id, version: made.version, by: made.updated_by_name || made.created_by_name, at: made.updated_at });
+          if (isIntentKey(made.intent_key)) intentKey.current = made.intent_key;
+          await draftsApi.update(made.id, { ...body, version: made.version });
+        }
+      }
       // This bill's device copy goes, while it is still this bill's (W-11).
-      dropDeviceCopy(DRAFT_KEY, intentKey.current);
+      dropDeviceCopy(DRAFT_KEY, copyKey);
       toast({ title: "Draft saved: anyone in the shop can open it from Drafts" });
       leave("/billing/invoice/list?tab=drafts");
     } catch (err) {
@@ -1539,7 +1571,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         forgetServerDraft(conflictCode(err) ? formatApiError(err, DRAFT_GONE) : DRAFT_GONE);
         return;
       }
-      toast({ title: `Draft not saved ${errorTag(err)}`, description: sourceProblem(err) ?? formatApiError(err, "Could not save the draft."), variant: "destructive", duration: 12000 });
+      // No answer in the time limit, or the server's own failure (W-9, W-7): the draft may be on file, and its key makes
+      // Save draft again safe. A refusal saved nothing, and keeps its words.
+      toast(maybeBooked(err)
+        ? { title: "Draft may be saved", description: DRAFT_UNHEARD, duration: 12000 }
+        : { title: `Draft not saved ${errorTag(err)}`, description: sourceProblem(err) ?? formatApiError(err, "Could not save the draft."), variant: "destructive", duration: 12000 });
     }
   };
   // A draft another made into a bill or deleted: said as the server says it on Create, not as Django's 404 (re-check).

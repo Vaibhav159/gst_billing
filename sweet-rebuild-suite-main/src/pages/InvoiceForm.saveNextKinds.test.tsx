@@ -27,8 +27,8 @@ const { get, patch, create } = vi.hoisted(() => {
   };
   const draft = {
     id: 3, business: 1, business_name: "KIRAN GOLD HOUSE", customer: 5, label: "LOCAL BUYER", invoice_number: "",
-    invoice_date: "2026-11-16", total: "61800.00", version: 2, created_by_name: "Kiran", updated_by_name: "Kiran",
-    created_at: "2026-11-18T10:10:00Z", updated_at: "2026-11-18T10:10:00Z",
+    invoice_date: "2026-11-16", total: "61800.00", version: 2, intent_key: "0b6f3c1e-3333-4333-8333-333333333333",
+    created_by_name: "Kiran", updated_by_name: "Kiran", created_at: "2026-11-18T10:10:00Z", updated_at: "2026-11-18T10:10:00Z",
     data: {
       form: { businessId: "1", customerId: "5", invoiceNumber: "", date: "2026-11-16", type: "OUTWARD", paymentMode: "cash", isIGST: false, placeOfSupply: "08" },
       items: [{ _key: "k1", productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
@@ -100,6 +100,10 @@ describe("Save & next bill after a bill from a saved draft", () => {
     await saveAndNext(2);
     expect(create.mock.calls[1][0]).toEqual(expect.objectContaining({ customerId: "6", paymentMode: "cash" }));
     expect(create.mock.calls[1][0].draftId).toBeUndefined();
+    // The first bill under the draft's key (contract §4); the next under a key of its own.
+    expect(create.mock.calls[0][0].intentKey).toBe("0b6f3c1e-3333-4333-8333-333333333333");
+    expect(create.mock.calls[1][0].intentKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(create.mock.calls[1][0].intentKey).not.toBe("0b6f3c1e-3333-4333-8333-333333333333");
   });
 
   it("drops a 'changed meanwhile' notice with the bill, so the next bill offers no Reload of a draft that is gone", async () => {
@@ -129,6 +133,9 @@ describe("Save & next bill after a bill from a challan's kept pieces", () => {
     fillNext();
     await saveAndNext(2);
     expect(create.mock.calls[1][0]).toEqual(expect.objectContaining({ customerId: "6", challanLines: [] }));
+    // A key of its own, not the bill just made's.
+    expect(create.mock.calls[1][0].intentKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(create.mock.calls[1][0].intentKey).not.toBe(create.mock.calls[0][0].intentKey);
   });
 
   it("keeps no challan in the device's autosave of the next bill", async () => {

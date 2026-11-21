@@ -130,11 +130,13 @@ describe("a new delivery challan on the bill form", () => {
     expect(screen.queryByRole("button", { name: "Save & next bill" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Confirm & Save/ }));
     expect(await screen.findByText("Landed on /billing/challan/31")).toBeInTheDocument();
+    // With the form's key (W-8) and the bills' time limit (W-7).
     expect(post).toHaveBeenCalledWith("delivery-challans/", {
       business: "1", customer: "5", challan_number: "DC/2026-27/15", challan_date: expect.any(String), place_of_supply: "08",
       note: "AWB 7741 2208", lines: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", gst_tax_rate: 0.03, quantity: 10, rate: 6000, unit: "gms",
         cgst: 900, sgst: 900, igst: 0, amount: 61800 }],
-    });
+      intent_key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    }, { timeout: 45000 });
     expect(create).not.toHaveBeenCalled();
   });
 

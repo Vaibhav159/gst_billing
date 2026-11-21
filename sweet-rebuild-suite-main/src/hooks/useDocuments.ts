@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import api from "@/utils/api";
+import { SAVE_TIME_LIMIT_MS } from "@/utils/billIntent";
 import type {
   AlreadyBooked,
   ChallanSummary,
@@ -45,10 +46,12 @@ export interface LinePayload {
 export const draftsApi = {
   list: async () => (await api.get<DjangoBillDraft[]>("bill-drafts/")).data,
   get: async (id: number | string) => (await api.get<DjangoBillDraft>(`bill-drafts/${id}/`)).data,
-  create: async (body: Partial<DjangoBillDraft>) => (await api.post<AlreadyBooked<DjangoBillDraft>>("bill-drafts/", body)).data,
+  /** With its `intent_key` (W-9): a second send of one draft is answered with the draft on file. */
+  create: async (body: Partial<DjangoBillDraft>) =>
+    (await api.post<AlreadyBooked<DjangoBillDraft>>("bill-drafts/", body, { timeout: SAVE_TIME_LIMIT_MS })).data,
   /** `version` is the one opened: a save over someone else's is a 409 naming them. */
   update: async (id: number, body: Partial<DjangoBillDraft> & { version: number }) =>
-    (await api.patch<DjangoBillDraft>(`bill-drafts/${id}/`, body)).data,
+    (await api.patch<DjangoBillDraft>(`bill-drafts/${id}/`, body, { timeout: SAVE_TIME_LIMIT_MS })).data,
   remove: async (id: number) => {
     await api.delete(`bill-drafts/${id}/`);
   },
@@ -70,7 +73,8 @@ export const challansApi = {
   list: async (params: Params = {}) =>
     (await api.get<PaginatedResponse<DjangoChallan>>(`delivery-challans/${query(params)}`)).data,
   get: async (id: number | string) => (await api.get<DjangoChallan>(`delivery-challans/${id}/`)).data,
-  create: async (body: ChallanBody) => (await api.post<AlreadyBooked<DjangoChallan>>("delivery-challans/", body)).data,
+  create: async (body: ChallanBody) =>
+    (await api.post<AlreadyBooked<DjangoChallan>>("delivery-challans/", body, { timeout: SAVE_TIME_LIMIT_MS })).data,
   update: async (id: number, body: Partial<ChallanBody>) =>
     (await api.patch<DjangoChallan>(`delivery-challans/${id}/`, body)).data,
   remove: async (id: number) => {
@@ -97,9 +101,6 @@ export interface CreditNoteBody {
   /** Recorded anyway, by the person's press, over a note on file crediting the same pieces (409 duplicate_credit_note). */
   override_warnings?: boolean;
 }
-
-/** billIntent.ts's SAVE_TIME_LIMIT_MS on PR 3, until the move brings it: a save never answered showed "Saving…" for good (W-7). */
-const SAVE_TIME_LIMIT_MS = 45_000;
 
 export const creditNotesApi = {
   list: async (params: Params = {}) =>

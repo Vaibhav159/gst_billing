@@ -98,6 +98,7 @@ describe("Save draft on a new bill", () => {
     expect(createButton.compareDocumentPosition(saveDraftButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(saveDraftButton());
     expect(await screen.findByText("Landed on /billing/invoice/list?tab=drafts")).toBeInTheDocument();
+    // With the bill's key (W-9) and the bills' time limit (W-7).
     expect(post).toHaveBeenCalledWith("bill-drafts/", {
       business: 1, customer: 5, label: "LOCAL BUYER", invoice_number: "214", invoice_date: expect.any(String), total: "61800.00",
       data: {
@@ -105,7 +106,8 @@ describe("Save draft on a new bill", () => {
         items: [expect.objectContaining({ productName: "Gold Ornaments 22K", qty: "10", rate: "6000" })],
         numberTyped: true,
       },
-    });
+      intent_key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    }, { timeout: 45000 });
     expect(toast).toHaveBeenCalledWith({ title: "Draft saved: anyone in the shop can open it from Drafts" });
     expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).toBeNull();
     expect(create).not.toHaveBeenCalled();
@@ -193,7 +195,7 @@ describe("a saved draft, opened", () => {
     await screen.findByText(/Draft saved by/);
     fireEvent.click(saveDraftButton());
     await screen.findByText("Landed on /billing/invoice/list?tab=drafts");
-    expect(patch).toHaveBeenCalledWith("bill-drafts/3/", expect.objectContaining({ version: 2, label: "LOCAL BUYER" }));
+    expect(patch).toHaveBeenCalledWith("bill-drafts/3/", expect.objectContaining({ version: 2, label: "LOCAL BUYER" }), { timeout: 45000 });
     expect(post).not.toHaveBeenCalled();
   });
 
@@ -208,7 +210,7 @@ describe("a saved draft, opened", () => {
     expect(screen.queryByText(/Landed on/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Save as a new draft" }));
     expect(await screen.findByText("Landed on /billing/invoice/list?tab=drafts")).toBeInTheDocument();
-    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER" }));
+    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER" }), { timeout: 45000 });
   });
 
   it("when someone saved it meanwhile, reloads theirs if asked, and saves over that version", async () => {
@@ -226,7 +228,7 @@ describe("a saved draft, opened", () => {
     patch.mockResolvedValueOnce({ data: { id: 3 } });
     fireEvent.click(saveDraftButton());
     await screen.findByText("Landed on /billing/invoice/list?tab=drafts");
-    expect(patch.mock.calls.at(-1)).toEqual(["bill-drafts/3/", expect.objectContaining({ version: 3 })]);
+    expect(patch.mock.calls.at(-1)).toEqual(["bill-drafts/3/", expect.objectContaining({ version: 3 }), { timeout: 45000 }]);
     drafts["3"] = { ...(drafts["3"] as object), version: 2, updated_by_name: "Kiran" };
   });
 
@@ -289,7 +291,7 @@ describe("a saved draft, gone meanwhile (I3)", () => {
     const notice = await openAndCreate();
     fireEvent.click(within(notice).getByRole("button", { name: "Save as a new draft" }));
     expect(await screen.findByText("Landed on /billing/invoice/list?tab=drafts")).toBeInTheDocument();
-    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER" }));
+    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER" }), { timeout: 45000 });
     expect(patch).not.toHaveBeenCalled();
   });
 
@@ -320,7 +322,7 @@ describe("a saved draft, gone meanwhile (I3)", () => {
     expect(screen.queryByText(/Landed on/)).toBeNull();
     fireEvent.click(within(notice).getByRole("button", { name: "Save as a new draft" }));
     expect(await screen.findByText("Landed on /billing/invoice/list?tab=drafts")).toBeInTheDocument();
-    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER" }));
+    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER" }), { timeout: 45000 });
     expect(patch).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,0 +1,335 @@
+/**
+ * One intent, one draft, and one bill from it (walkthrough W-9; notes/pr2/walk-fixes/CONTRACT.md §4). Save draft after
+ * a lost answer kept the draft twice (drafts 4 and 5). A new draft is now sent with the bill's own key, the same on every
+ * send of it, and the server answers a second send with the draft on file (`already_booked`), which the form then saves
+ * over. A bill made from a saved draft is created under the draft's key, so the draft opened in two tabs makes one bill.
+ * The server here books a key once, as the contract has it.
+ */
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Link } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderRoutes } from "@/test/renderRoutes";
+import DraftsTab from "@/components/documents/DraftsTab";
+import InvoiceForm from "./InvoiceForm";
+
+type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number };
+type Sent = { intentKey?: string; draftId?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
+type How = "now" | "502" | "never" | "held";
+
+const { get, post, patch, create, toast, server } = vi.hoisted(() => {
+  const server = {
+    drafts: {} as Record<string, Draft>,
+    nextDraft: 8,
+    // How each send's answer comes, in turn: at once; a 502 from the proxy after the server saved; no answer within
+    // the time limit (saved too); or held until the test gives it.
+    answers: [] as How[],
+    held: [] as Array<(instead?: () => unknown) => void>,
+    bills: [] as Row[],
+    billsByKey: {} as Record<string, Row>,
+  };
+  const later = (how: How | undefined, reply: () => unknown) => {
+    // Held: the server's work and its answer when the test gives them, or what it gives instead.
+    if (how === "held") return new Promise((resolve, reject) => server.held.push((instead) => { try { resolve((instead ?? reply)()); } catch (e) { reject(e); } }));
+    let answer: unknown;
+    try { answer = reply(); } catch (e) { return Promise.reject(e); }
+    // The server did its work; only the answer is lost.
+    if (how === "502") return Promise.reject({ response: { status: 502, data: "<html><title>502 Bad Gateway</title></html>" } });
+    if (how === "never") return Promise.reject(Object.assign(new Error("timeout of 45000ms exceeded"), { code: "ECONNABORTED" }));
+    return Promise.resolve(answer);
+  };
+  const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+  const keyOf = (body: Record<string, unknown>) => (typeof body.intent_key === "string" && body.intent_key ? body.intent_key : null);
+  return {
+    server,
+    toast: vi.fn(),
+    get: vi.fn((url: string) => {
+      const [path, query = ""] = url.split("?");
+      const q = new URLSearchParams(query);
+      if (path === "invoices/next_invoice_number/") return Promise.resolve({ data: { next_invoice_number: "KGH/2026-27/22" } });
+      if (path === "invoices/check_duplicate/") return Promise.resolve({ data: { exists: false } });
+      if (path === "invoices/" && q.has("intent_key")) {
+        const row = server.billsByKey[q.get("intent_key")!];
+        return Promise.resolve({ data: { count: row ? 1 : 0, results: row ? [row] : [] } });
+      }
+      if (path === "preferences/") return Promise.resolve({ data: { data: { defaultBusinessId: "1" } } });
+      if (path === "bill-drafts/") return Promise.resolve({ data: Object.values(server.drafts) });
+      const one = path.match(/^bill-drafts\/(\d+)\/$/);
+      if (one && !server.drafts[one[1]]) return Promise.reject({ response: { status: 404, data: { detail: "No BillDraft matches the given query." } } });
+      if (one) return Promise.resolve({ data: clone(server.drafts[one[1]]) });
+      return Promise.resolve({ data: [] });
+    }),
+    // bill-drafts/: a key on file is answered with its draft (contract §1.3); else a new draft, its key the page's.
+    post: vi.fn((_url: string, body: Record<string, unknown>, _config?: { timeout?: number }) => later(server.answers.shift(), () => {
+      const key = keyOf(body);
+      const had = key ? Object.values(server.drafts).find((d) => d.intent_key === key) : undefined;
+      if (had) return { data: { ...clone(had), already_booked: true, detail: `Already saved: this is the draft for ${had.label}. Nothing was saved twice.` } };
+      const draft: Draft = { ...clone(body), id: server.nextDraft++, version: 1, intent_key: key ?? "made-by-the-server-0001",
+        label: String(body.label), created_by_name: "Kiran", updated_by_name: "Kiran", created_at: "2026-11-21T10:00:00Z", updated_at: "2026-11-21T10:00:00Z" };
+      server.drafts[draft.id] = draft;
+      return { data: clone(draft) };
+    })),
+    // A save over a draft: the version it was opened at, or the 409; a draft gone is a 404.
+    patch: vi.fn((url: string, body: Record<string, unknown>, _config?: { timeout?: number }) => later(server.answers.shift(), () => {
+      const draft = server.drafts[url.match(/^bill-drafts\/(\d+)\/$/)![1]];
+      if (!draft) throw { response: { status: 404, data: { detail: "No BillDraft matches the given query." } } };
+      if (String(body.version) !== String(draft.version)) {
+        throw { response: { status: 409, data: { error: "draft_changed", detail: "Raju changed this draft at 3:52 pm, 18 Nov. Reload it, or save yours as a new draft." } } };
+      }
+      Object.assign(draft, clone(body), { version: draft.version + 1 });
+      return { data: clone(draft) };
+    })),
+    // invoices/: a key on file is answered with its bill, whatever else is sent; else the draft it is made from goes
+    // with the bill, or the 409 when it is gone.
+    create: vi.fn(async (sent: Sent): Promise<unknown> => {
+      const had = sent.intentKey ? server.billsByKey[sent.intentKey] : undefined;
+      if (had) {
+        const day = had.invoice_date.split("-").reverse().join("-");
+        return { ...had, already_booked: true, detail: `Already saved: this is bill ${had.invoice_number} of ${day} for ${had.party_name}. Nothing was saved twice.` };
+      }
+      if (sent.draftId && !server.drafts[sent.draftId]) {
+        throw { response: { status: 409, data: { error: "draft_gone", detail: "This draft is gone: someone made it into a bill or deleted it. Check the bills first." } } };
+      }
+      if (sent.draftId) delete server.drafts[sent.draftId];
+      const row = { id: 401 + server.bills.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER",
+        customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId) };
+      server.bills.push(row);
+      if (sent.intentKey) server.billsByKey[sent.intentKey] = row;
+      return row;
+    }),
+  };
+});
+
+vi.mock("@/hooks/useDataStore", () => ({
+  useInvoices: () => ({ create, update: vi.fn() }),
+  useBusinesses: () => ({ items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" }] }),
+  useCustomers: () => ({ items: [{ id: "5", name: "LOCAL BUYER", gst_number: "", state_name: "RAJASTHAN" }] }),
+  useProducts: () => ({ items: [{ id: "7", name: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, defaultUnit: "gms" }] }),
+  generateId: (prefix: string) => `${prefix}1`,
+}));
+vi.mock("@/utils/api", () => ({ default: { get, post, patch, put: vi.fn(), delete: vi.fn() } }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: true }) }));
+
+// Kiran's draft, saved with the key its form made.
+const DRAFT_KEY_3 = "0b6f3c1e-3333-4333-8333-333333333333";
+const draft = (id: number, extra: Partial<Draft> = {}): Draft => ({
+  id, business: 1, business_name: "KIRAN GOLD HOUSE", customer: 5, label: "LOCAL BUYER", invoice_number: "", invoice_date: "2026-11-16",
+  total: "61800.00", version: 2, intent_key: DRAFT_KEY_3, created_by_name: "Kiran", updated_by_name: "Kiran",
+  created_at: "2026-11-18T10:10:00Z", updated_at: "2026-11-18T10:10:00Z",
+  data: {
+    form: { businessId: "1", customerId: "5", invoiceNumber: "", date: "2026-11-16", type: "OUTWARD", paymentMode: "", isIGST: false, placeOfSupply: "08" },
+    items: [{ _key: "k1", productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
+    numberTyped: false,
+  },
+  ...extra,
+});
+
+afterEach(() => {
+  localStorage.clear();
+  Object.assign(server, { drafts: {}, nextDraft: 8, answers: [], held: [], bills: [], billsByKey: {} });
+  get.mockClear(); post.mockClear(); patch.mockClear(); create.mockClear(); toast.mockClear();
+});
+
+const ADD = "/billing/invoice/add";
+const LIST = "/billing/invoice/list";
+const DRAFTS = `${LIST}?tab=drafts`;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const UNHEARD = "The answer didn't come back, so the draft may be saved. Save draft again: it won't be kept twice.";
+const SAVED = "Draft saved: anyone in the shop can open it from Drafts";
+
+// The Drafts tab, and a way to another draft, on a page of their own: the form's saves land on the list.
+const TAB = "/drafts-tab";
+const open = (entries: string[] = [ADD], index?: number) => renderRoutes([
+  { path: ADD, element: <InvoiceForm mode="create" /> },
+  { path: TAB, element: <><p>The drafts</p><Link to={`${ADD}?draft=4`}>Open draft 4</Link><DraftsTab phone={false} /></> },
+], entries, index);
+const numberBox = () => screen.getByLabelText("Invoice Number") as HTMLInputElement;
+const pick = (picker: string, text: string) => { fireEvent.click(screen.getByRole("button", { name: picker })); fireEvent.click(screen.getByText(text)); };
+const rate = () => screen.getByRole("textbox", { name: "Rate, line 1" });
+async function fillBill() {
+  await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/22"));
+  pick("Customer: Search Customer", "LOCAL BUYER");
+  pick("Product, line 1: Search Product", "Gold Ornaments 22K");
+  fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "10" } });
+  fireEvent.change(rate(), { target: { value: "6000" } });
+}
+const copy = () => JSON.parse(localStorage.getItem("gst_invoice_draft") ?? "null");
+/** The opened draft's notice, naming who saved it last (the name is in bold, a node of its own). */
+const opened = (who: string, scope: Pick<typeof screen, "getByText"> = screen) =>
+  waitFor(() => expect(scope.getByText(/Draft saved by/)).toHaveTextContent(`Draft saved by ${who},`));
+/** Save draft, once more: `times` sends have gone, and the press has ended. */
+async function saveDraft(times: number, button = "Save draft") {
+  fireEvent.click(screen.getByRole("button", { name: button }));
+  await waitFor(() => expect(post.mock.calls.length + patch.mock.calls.length).toBe(times));
+  await waitFor(() => expect(screen.queryByRole("button", { name: /Saving draft/ })).toBeNull());
+}
+const postKeys = () => post.mock.calls.map((c) => (c[1] as { intent_key?: string }).intent_key);
+const toldUnheard = () => toast.mock.calls.filter(([t]) => t?.description === UNHEARD).length;
+
+describe("Save draft on a new bill, once per intent (W-9)", () => {
+  it("sends the bill's own key, the same after a 502 and after no answer, and keeps one draft", async () => {
+    open();
+    await fillBill();
+    fireEvent(window, new Event("pagehide"));
+    const billsKey = copy().intentKey;
+    server.answers = ["502", "never"];
+    await saveDraft(1);
+    expect(toast).toHaveBeenLastCalledWith({ title: "Draft may be saved", description: UNHEARD, duration: 12000 });
+    expect(screen.queryByText(/Landed on/)).toBeNull();
+    await saveDraft(2);
+    expect(toldUnheard()).toBe(2);
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Draft not saved/) }));
+    await saveDraft(4);
+    expect(await screen.findByText(`Landed on ${DRAFTS}`)).toBeInTheDocument();
+    expect(postKeys()).toEqual([billsKey, billsKey, billsKey]);
+    expect(billsKey).toMatch(UUID);
+    // The bills' time limit, on every send (W-7).
+    expect(post.mock.calls.map((c) => c[2])).toEqual([{ timeout: 45000 }, { timeout: 45000 }, { timeout: 45000 }]);
+    expect(Object.keys(server.drafts)).toEqual(["8"]);
+    expect(toast).toHaveBeenLastCalledWith({ title: SAVED });
+  }, 30000);
+
+  it("answered already_booked, saves the form as it is now over the draft on file, once, with the version given", async () => {
+    open();
+    await fillBill();
+    server.answers = ["502"];
+    await saveDraft(1);
+    // The rate was wrong: corrected before Save draft again.
+    fireEvent.change(rate(), { target: { value: "6100" } });
+    await saveDraft(3);
+    expect(await screen.findByText(`Landed on ${DRAFTS}`)).toBeInTheDocument();
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(patch).toHaveBeenCalledWith("bill-drafts/8/", expect.objectContaining({
+      version: 1, total: "62830.00", data: expect.objectContaining({ items: [expect.objectContaining({ rate: "6100" })] }),
+    }), { timeout: 45000 });
+    expect(server.drafts["8"]).toEqual(expect.objectContaining({ version: 2, total: "62830.00" }));
+    expect(Object.keys(server.drafts)).toEqual(["8"]);
+    expect(toast).toHaveBeenLastCalledWith({ title: SAVED });
+  }, 30000);
+
+  it("keeps today's words for a refusal, and its key for the next send", async () => {
+    open();
+    await fillBill();
+    post.mockRejectedValueOnce({ response: { status: 400, data: { data: ["This draft is too big to keep. Make the bill, or split it."] } } });
+    await saveDraft(1);
+    expect(toast).toHaveBeenLastCalledWith({ title: "Draft not saved (400)", description: "This draft is too big to keep. Make the bill, or split it.",
+      variant: "destructive", duration: 12000 });
+    await saveDraft(2);
+    expect(await screen.findByText(`Landed on ${DRAFTS}`)).toBeInTheDocument();
+    expect(postKeys()[0]).toMatch(UUID);
+    expect(postKeys()[1]).toBe(postKeys()[0]);
+  }, 30000);
+
+  it("as a new draft, after someone changed the opened one, is another intent: a key of its own, not the draft's, kept for its second send", async () => {
+    server.drafts["3"] = draft(3);
+    open([`${ADD}?draft=3`]);
+    await opened("Kiran");
+    // Raju saves it meanwhile.
+    Object.assign(server.drafts["3"], { version: 3, updated_by_name: "Raju" });
+    await saveDraft(1);
+    expect(await screen.findByText(/Raju changed this draft/)).toBeInTheDocument();
+    server.answers = ["502"];
+    await saveDraft(2, "Save as a new draft");
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description: UNHEARD }));
+    await saveDraft(4, "Save as a new draft");
+    expect(await screen.findByText(`Landed on ${DRAFTS}`)).toBeInTheDocument();
+    const [first, second] = postKeys();
+    expect(first).toMatch(UUID);
+    expect(first).not.toBe(DRAFT_KEY_3);
+    expect(second).toBe(first);
+    // Raju's draft as he saved it, and this one beside it, once.
+    expect(Object.keys(server.drafts)).toEqual(["3", "8"]);
+    expect(server.drafts["3"]).toEqual(expect.objectContaining({ version: 3, intent_key: DRAFT_KEY_3 }));
+  }, 30000);
+
+  // W-11: a Save draft answered after the person moved on forgot the next draft in that bill's device copy.
+  it("answered with the draft gone after the person moved on to another draft, leaves that draft in its device copy", async () => {
+    server.drafts["3"] = draft(3);
+    server.drafts["4"] = draft(4, { intent_key: "0b6f3c1e-4444-4444-8444-444444444444", version: 1, updated_by_name: "Raju" });
+    const page = open([TAB, `${ADD}?draft=3`], 1);
+    await opened("Kiran");
+    server.answers = ["held"];
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    await act(() => page.router.navigate(-1));
+    fireEvent.click(screen.getByRole("link", { name: "Open draft 4" }));
+    await opened("Raju");
+    fireEvent.change(rate(), { target: { value: "6100" } });
+    fireEvent(window, new Event("pagehide"));
+    expect(copy()).toEqual(expect.objectContaining({ serverDraft: expect.objectContaining({ id: 4 }) }));
+    // Draft 3 was billed meanwhile: its save over it is a 404.
+    delete server.drafts["3"];
+    await act(async () => { server.held.splice(0).forEach((answer) => answer(() => { throw { response: { status: 404, data: {} } }; })); });
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    expect(copy()).toEqual(expect.objectContaining({ serverDraft: expect.objectContaining({ id: 4 }), intentKey: "0b6f3c1e-4444-4444-8444-444444444444" }));
+    expect(page.router.state.location.search).toBe("?draft=4");
+  }, 30000);
+});
+
+describe("a bill made from a saved draft carries the draft's key (contract §4)", () => {
+  it("opened from the Drafts tab: the key goes in the history entry, and the bill is created under it", async () => {
+    server.drafts["3"] = draft(3);
+    const page = open([TAB]);
+    fireEvent.click(await screen.findByRole("link", { name: "Open draft: LOCAL BUYER" }));
+    await opened("Kiran");
+    expect(page.router.state.location.state).toEqual({ intentKey: DRAFT_KEY_3 });
+    await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/22"));
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    expect(await screen.findByText(`Landed on ${LIST}`)).toBeInTheDocument();
+    expect(create.mock.calls[0][0]).toEqual(expect.objectContaining({ intentKey: DRAFT_KEY_3, draftId: 3 }));
+  }, 30000);
+
+  it("opened with nothing in the history entry (the Audit log's link, a reload): from the draft it loads", async () => {
+    server.drafts["3"] = draft(3);
+    open([`${ADD}?draft=3`]);
+    await opened("Kiran");
+    await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/22"));
+    fireEvent.change(rate(), { target: { value: "6100" } });
+    fireEvent(window, new Event("pagehide"));
+    // Its device copy carries it too, so a restore of it is the same intent.
+    expect(copy().intentKey).toBe(DRAFT_KEY_3);
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    expect(await screen.findByText(`Landed on ${LIST}`)).toBeInTheDocument();
+    expect(create.mock.calls[0][0]).toEqual(expect.objectContaining({ intentKey: DRAFT_KEY_3, draftId: 3 }));
+  }, 30000);
+
+  it("saved before drafts had keys: the bill keeps its own, and the Drafts tab hands none", async () => {
+    server.drafts["3"] = draft(3, { intent_key: null });
+    const page = open([TAB]);
+    fireEvent.click(await screen.findByRole("link", { name: "Open draft: LOCAL BUYER" }));
+    await opened("Kiran");
+    expect(page.router.state.location.state).toBeNull();
+    await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/22"));
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls[0][0].intentKey).toMatch(UUID);
+  }, 30000);
+
+  it("opened in two tabs, makes one bill: the second tab's Create is answered with it, and opens it", async () => {
+    server.drafts["3"] = draft(3);
+    const tabA = open([`${ADD}?draft=3`]);
+    const tabB = open([`${ADD}?draft=3`]);
+    const inA = within(tabA.container), inB = within(tabB.container);
+    await opened("Kiran", inA);
+    await opened("Kiran", inB);
+    // Both tabs' boxes share an id: B's is found by its number.
+    await waitFor(() => expect(inB.getByDisplayValue("KGH/2026-27/22")).toBeInTheDocument());
+    fireEvent.click(inA.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    expect(await inA.findByText(`Landed on ${LIST}`)).toBeInTheDocument();
+    fireEvent.click(inB.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    expect(await inB.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(create.mock.calls.map((c) => c[0].intentKey)).toEqual([DRAFT_KEY_3, DRAFT_KEY_3]);
+    expect(server.bills).toHaveLength(1);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Bill KGH/2026-27/22 is on file", description: "Already saved: this is bill KGH/2026-27/22 of 16-11-2026 for LOCAL BUYER. Nothing was saved twice.",
+    }));
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Create Failed/) }));
+  }, 30000);
+});
