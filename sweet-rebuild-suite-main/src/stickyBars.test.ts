@@ -59,3 +59,13 @@ describe("a pop-up that locks the page leaves the bars where they are", () => {
     expect(decls(body[0])).toEqual(["overflow-x: clip !important", "overflow-y: visible !important"]);
   });
 });
+
+// The phone's tab bar (MobileBottomNav, EasyBottomNav) is 64 px of tabs inside glass-nav's 1 px border, over the
+// home-indicator inset it pads: 66 px in a browser with no inset. A bottom save bar sticks just above it.
+describe("a phone's save bar sticks above the tab bar", () => {
+  it("is held 66 px and the home-indicator inset up", () => {
+    const bar = rules(".above-tab-bar");
+    expect(bar).toHaveLength(1);
+    expect(decls(bar[0])).toEqual(["bottom: calc(66px + env(safe-area-inset-bottom, 0px))"]);
+  });
+});

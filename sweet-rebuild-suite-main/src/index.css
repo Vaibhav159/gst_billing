@@ -615,6 +615,13 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* A save bar stuck to the bottom of a phone's screen sits just above the
+   tab bar: its 64 px of tabs, its two 1 px borders and the home-indicator
+   inset it pads (.safe-area-bottom). */
+.above-tab-bar {
+  bottom: calc(66px + env(safe-area-inset-bottom, 0px));
+}
+
 /* Safe area for the sticky top navbar (notch / Dynamic Island) */
 .safe-area-top {
   padding-top: env(safe-area-inset-top, 0px);
