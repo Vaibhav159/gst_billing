@@ -51,3 +51,37 @@ export interface GstinLookup {
   address?: string;
   hint?: string;
 }
+
+/** A GSTIN as two are compared: in capitals, every space out. Mirrors inward_bills_service.gstin_key. */
+export function gstinKey(raw: string | null | undefined): string {
+  return (raw || "").split(/\s+/).join("").toUpperCase();
+}
+
+/**
+ * The firm on file a file's firm is by its GSTIN (the audit rerun's O-1), as the server's firm_of_gstin finds it. One
+ * firm of that GSTIN is that firm, whatever the file names it: a backup made before a rename names the old name, and
+ * the restore made a second firm of it, booking the firm's whole book again. Of two or more (a book doubled so before,
+ * or a branch kept under one registration), the one the file names exactly, case and spaces aside; else none, and
+ * `sharing` lists them. No firm of the GSTIN: none, and `sharing` is empty.
+ */
+export function firmOfGstin<F extends { name?: string | null; gst_number?: string | null }>(
+  firms: F[], gstin: string | null | undefined, name: string | null | undefined,
+): { firm: F | null; sharing: F[] } {
+  const key = gstinKey(gstin);
+  const sharing = key ? firms.filter((f) => gstinKey(f.gst_number) === key) : [];
+  if (sharing.length < 2) return { firm: sharing[0] ?? null, sharing: [] };
+  const named = sharing.filter((f) => sameFirmName(f.name, name));
+  return named.length === 1 ? { firm: named[0], sharing: [] } : { firm: null, sharing };
+}
+
+/** Two firm names as one: case and spaces aside. */
+export function sameFirmName(a: string | null | undefined, b: string | null | undefined): boolean {
+  const key = (v: string | null | undefined) => (v || "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+  return key(a) === key(b);
+}
+
+/** "two firms have GSTIN … (A, B)", as the server's shared_gstin_words starts a refusal. */
+export function sharedGstinWords(gstin: string | null | undefined, sharing: Array<{ name?: string | null }>): string {
+  const count = sharing.length === 2 ? "two" : String(sharing.length);
+  return `${count} firms have GSTIN ${gstinKey(gstin)} (${sharing.map((f) => f.name).join(", ")})`;
+}

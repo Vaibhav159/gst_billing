@@ -10,7 +10,7 @@ import { findHeader } from "@/utils/importHeaders";
 import { gstStateName, hsnProblem } from "@/utils/taxRules";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
 import { fileText } from "@/utils/csv";
-import { hasGstin, validateGstin } from "@/utils/gstin";
+import { firmOfGstin, hasGstin, sameFirmName, sharedGstinWords, validateGstin } from "@/utils/gstin";
 
 type ImportStep = "upload" | "preview" | "mapping" | "result";
 type ImportEntity = "customers" | "products" | "businesses";
@@ -182,6 +182,9 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
     const failures: string[] = [];
     const notes: string[] = [];
 
+    // The firms on file and those this file adds, for each firm row's GSTIN (the audit rerun's O-1).
+    const knownFirms: Array<{ name?: string | null; gst_number?: string | null }> = [...firms];
+
     // One row at a time, each create awaited. This used to fire every request
     // without waiting and count `success++` unconditionally, so "42 records
     // imported" appeared before a single response came back — including when
@@ -244,6 +247,19 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
             description: mapped.description || "", createdAt: now,
           });
         } else if (entity === "businesses") {
+          // By its GSTIN first, in capitals with the spaces out (O-1): a firm of it, under another name too, is that firm,
+          // nothing added and its name kept; of two, the one the row names. Posted, a second firm of one GSTIN split the
+          // book, as the restore's firm step did.
+          const { firm: same, sharing } = firmOfGstin(knownFirms, mapped.gst, mapped.name);
+          if (same || sharing.length) {
+            const why = !same ? `${sharedGstinWords(mapped.gst, sharing)}, and this row names neither`
+              : sameFirmName(same.name, mapped.name) ? `${mapped.name} is on file already (same GSTIN)`
+              : `${mapped.name} is your firm ${same.name} (same GSTIN)`;
+            (same ? notes : failures).push(`Row ${idx + 2}: ${why}; nothing added.`);
+            if (!same) errors++;
+            setProgress(idx + 1);
+            continue;
+          }
           await createBusiness({
             name: mapped.name,
             gst_number: mapped.gst || "",
@@ -257,6 +273,7 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
             bank_ifsc_code: mapped.ifsc || "",
             bank_branch_name: mapped.branch || "",
           });
+          knownFirms.push({ name: mapped.name, gst_number: mapped.gst });
         }
         success++;
         notes.push(...rowNotes);

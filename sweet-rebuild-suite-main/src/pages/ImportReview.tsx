@@ -20,7 +20,7 @@ import { importHsnWarning } from "@/utils/taxWarnings";
 import { inwardNumberKey, partyKey } from "@/utils/billedTo";
 import { fyBounds } from "@/utils/localDate";
 import { fyOf } from "@/utils/pdfFileName";
-import { hasGstin, validateGstin } from "@/utils/gstin";
+import { firmOfGstin, hasGstin, sharedGstinWords, validateGstin } from "@/utils/gstin";
 
 interface LocationState {
   parsedInvoices: ImportReadyInvoice[];
@@ -351,7 +351,12 @@ export default function ImportReview() {
       let why: string | undefined;
       if (!businessMatch) {
         status = "missing_business";
-        if (hasGstin(inv.firmGSTIN)) why = `No firm on file has GSTIN ${inv.firmGSTIN}.`;
+        // Two firms of the GSTIN, neither named so, are no firm's, as the server refuses the row (O-1).
+        const { sharing } = firmOfGstin(businesses, inv.firmGSTIN, inv.firmName);
+        const shared = sharedGstinWords(inv.firmGSTIN, sharing);
+        if (sharing.length) why = `${shared[0].toUpperCase()}${shared.slice(1)}, and this sheet names neither: pick its firm `
+          + "before you upload it.";
+        else if (hasGstin(inv.firmGSTIN)) why = `No firm on file has GSTIN ${inv.firmGSTIN}.`;
       }
       // A date it couldn't read went through ticked, and the import was a 500 (A-02).
       else if (!isImportDate(inv.invoice_date)) {

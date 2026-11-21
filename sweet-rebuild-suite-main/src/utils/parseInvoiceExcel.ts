@@ -1,7 +1,7 @@
 import * as XLSX from "xlsx-js-style";
 import { partyKey } from "./billedTo";
 import { fileText } from "./csv";
-import { hasGstin } from "./gstin";
+import { firmOfGstin, gstinKey, hasGstin } from "./gstin";
 import { lineItemPercent } from "./gstRate";
 import { todayLocal } from "./localDate";
 import { halveTax, round2 } from "./money";
@@ -539,12 +539,16 @@ export interface ImportReadyInvoice {
  * shortens it), only when it is one firm's. The first firm whose name held the sheet's was a firm the server then
  * refused or never picked (full review of PR 2, R1-I2). A name holding a firm's and more is no firm's: a branch's sheet,
  * AARAV JEWELLERS MUMBAI, not in the book and with no GSTIN row, was filed under AARAV JEWELLERS (re-check RC1-2).
+ *
+ * A GSTIN two firms share is the one the sheet names exactly, else none, as the server refuses such a row (the audit
+ * rerun's O-1): the first firm of it was ticked, where the server took the newest.
  */
 export function matchFirm<F extends { id: string | number; name: string; gst_number?: string | null }>(
   firms: F[], name: string, gstin: string, picked?: string,
 ): F | null {
   if (picked && picked !== "all") return firms.find(f => String(f.id) === picked) ?? null;
-  if (hasGstin(gstin)) return firms.find(f => f.gst_number?.trim().toLowerCase() === gstin.trim().toLowerCase()) ?? null;
+  // By the GSTIN in capitals with the spaces out; of two firms of it, the one the sheet names, else none (O-1).
+  if (hasGstin(gstinKey(gstin))) return firmOfGstin(firms, gstin, name).firm;
   const key = (name || "").trim().toLowerCase();
   if (!key) return null;
   const exact = firms.find(f => (f.name || "").toLowerCase() === key);
