@@ -73,6 +73,8 @@ export default function InwardBillAdd() {
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState("");
   const [paymentMode, setPaymentMode] = useState("");
+  // Whether Payment holds a mode picked by hand: a read's mode is the read's, replaced by the next (re-check RC2-3).
+  const paymentByHand = useRef(false);
   const [lines, setLines] = useState<FormLine[]>([{ ...emptyLine }]);
 
   const [warnings, setWarnings] = useState<ExtractResult["warnings"]>({
@@ -204,8 +206,10 @@ export default function InwardBillAdd() {
     setInvoiceNumber(res.invoice_number || "");
     setInvoiceDate(normalizeDate(res.invoice_date));
     // How it was paid, as read: a bill with "Cash" circled was saved "Not recorded" here and booked cash through AI
-    // import (R2-I2, A-30's twin). None read, or one the box doesn't offer, leaves the box as it is.
-    if (PAYMENT_MODES.includes(res.payment_mode || "")) setPaymentMode(res.payment_mode!);
+    // import (R2-I2, A-30's twin). As the rest of the form, a read's mode is the bill's: blank when it marks none, or
+    // one the box doesn't offer; a second photo's credit bill kept the first's "Cash" (re-check RC2-3). One picked by
+    // hand stays.
+    if (!paymentByHand.current) setPaymentMode(PAYMENT_MODES.includes(res.payment_mode || "") ? res.payment_mode! : "");
     setLines(
       res.line_items.length
         ? res.line_items.map((li) => ({
@@ -470,7 +474,8 @@ export default function InwardBillAdd() {
                 </div>
                 <div className="mt-3 space-y-1.5">
                   <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Payment</label>
-                  <select value={paymentMode} onChange={(e) => setPaymentMode(e.target.value)} className="premium-select w-full">
+                  <select value={paymentMode} className="premium-select w-full"
+                    onChange={(e) => { setPaymentMode(e.target.value); paymentByHand.current = !!e.target.value; }}>
                     <option value="">— Not recorded</option>
                     <option value="bank">Bank</option>
                     <option value="cash">Cash</option>
