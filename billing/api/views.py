@@ -1284,10 +1284,13 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         # any year, with the other filters; a malformed key finds none, never
         # a 400, so a lookup can't fail a page. So does an empty or blank one:
         # read as no filter, it gave the whole list, whose rows carry no key,
-        # and a page could take another bill for its copy's (WK-4).
+        # and a page could take another bill for its copy's (WK-4). Past
+        # cacheops, as the create's own check is: a lookup that raced the
+        # create kept "not on file" for the cache's 30 minutes (PR 3's review).
         intent_key = self.request.query_params.get("intent_key")
         if intent_key is not None:
-            queryset = queryset.filter(intent_key=intent_key) if INTENT_KEY.fullmatch(intent_key) else queryset.none()
+            queryset = (queryset.nocache().filter(intent_key=intent_key) if INTENT_KEY.fullmatch(intent_key)
+                        else queryset.none())
 
         # Filter by business
         business_id = self.request.query_params.get("business_id")
