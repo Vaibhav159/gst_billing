@@ -41,5 +41,14 @@ describe("the forms' side column on a laptop", () => {
       expect(column).toHaveClass("lg:sticky", "lg:top-24", "lg:self-start");
       expect(column.querySelectorAll('[class*="sticky"]')).toHaveLength(0);
     });
+
+    // Stuck 6 rem down, the column (646-664 px) ran past a 1366 x 768 laptop's window (about 657 px) and a 1280 x 800
+    // one's: the end of Tips showed only at the page's end (review SA-2). It ends as far above the window's bottom as
+    // it starts below the 65 px top bar (31 px, about 2 rem), and scrolls inside when it is taller.
+    it(`ends inside the window, scrolling within when taller: the ${name} form`, () => {
+      renderAt(path, form);
+      const column = screen.getByText("Tips").closest('[class*="lg:col-span-4"]') as HTMLElement;
+      expect(column).toHaveClass("lg:top-24", "lg:max-h-[calc(100vh-8rem)]", "lg:overflow-y-auto");
+    });
   }
 });
