@@ -1,0 +1,61 @@
+"""Add Inward Bill refuses a line of no quantity, or less (breaker walkthrough W-12).
+
+A line of -1 was booked with negative tax, lowering the purchase from Rs 15,244 to Rs 7,622 and its credit with it,
+and a 0 was kept as a Rs 0 line: the purchase no longer matched the supplier's GSTR-1, and nothing was said.
+"""
+
+import json
+from decimal import Decimal
+
+from django.urls import reverse
+
+from billing.constants import INVOICE_TYPE_INWARD
+from billing.models import Customer, Invoice
+from billing.tests.test_base import BaseAPITestCase
+
+
+def line(quantity, rate="10000"):
+    return {"product_name": "Silver", "hsn_code": "711319", "quantity": quantity, "rate": rate, "gst_tax_rate": "0",
+            "unit": "gms"}
+
+
+class InwardQuantityTest(BaseAPITestCase):
+    def _create(self, *lines, number="Q-1"):
+        return self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": "SHREE JEWELS", "invoice_number": number,
+            "invoice_date": "2026-05-05", "lines": json.dumps(list(lines))})
+
+    def _booked(self):
+        return Invoice.objects.filter(type_of_invoice=INVOICE_TYPE_INWARD, invoice_number__startswith="Q-")
+
+    def test_a_negative_quantity_is_refused_naming_its_line(self):
+        resp = self._create(line("-1"))
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data, {"error": "Line 1: the quantity must be more than 0."})
+
+    def test_a_zero_quantity_is_refused(self):
+        # As the page sends a blank one, and spelt other ways.
+        for quantity in ("0", "0.000", "-0", ""):
+            resp = self._create(line(quantity))
+            self.assertEqual(resp.status_code, 400, (quantity, resp.data))
+            self.assertEqual(resp.data, {"error": "Line 1: the quantity must be more than 0."}, quantity)
+
+    def test_each_line_refused_is_named(self):
+        resp = self._create(line("2"), line("0"), line("1.5"), line("-3"))
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data, {"error": "Line 2, 4: the quantity must be more than 0."})
+
+    def test_refused_it_books_nothing_and_adds_no_supplier(self):
+        self._create(line("1"), line("-1"))
+        self.assertFalse(self._booked().exists())
+        self.assertFalse(Customer.objects.filter(name="SHREE JEWELS").exists())
+
+    def test_the_smallest_weight_a_line_keeps_is_booked(self):
+        resp = self._create(line("0.001"))
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(self._booked().get().lineitem_set.get().quantity, Decimal("0.001"))
+
+    def test_a_quantity_that_isnt_a_number_keeps_its_own_words(self):
+        resp = self._create(line("-1,0"))
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn("isn't a number", resp.data["error"])

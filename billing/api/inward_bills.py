@@ -171,6 +171,11 @@ class InwardBillListCreateView(APIView):
                           "(0% if the bill charges no GST)."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # A line of -1 was booked with negative tax, cutting the purchase's credit, and a 0 as a Rs 0 line: neither
+        # matched the supplier's GSTR-1 (walkthrough W-12). Before the supplier is resolved, so nothing is made.
+        if no_quantity := [str(n) for n, (qty, _) in enumerate(figures, start=1) if qty <= 0]:
+            return Response({"error": f"Line {', '.join(no_quantity)}: the quantity must be more than 0."},
+                            status=status.HTTP_400_BAD_REQUEST)
         # The bill's printed total, if sent, read as the lines' figures are: "5,73,800" was a 500 (review of P2-G1, S7).
         raw_total = request.data.get("bill_total")
         try:

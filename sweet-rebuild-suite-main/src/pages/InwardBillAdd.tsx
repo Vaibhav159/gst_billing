@@ -304,6 +304,13 @@ export default function InwardBillAdd() {
       toast({ title: "Pick the GST rate", description: `Line ${unrated.join(", ")} has no GST rate. Choose 0% if the bill charges no GST.`, variant: "destructive" });
       return;
     }
+    // A quantity of -1 was booked with negative tax, cutting the credit, and a 0 as a ₹0 line (walkthrough W-12); the
+    // server refuses them in the same words. One that isn't a figure is left to the server's own words.
+    const noQuantity = lines.flatMap((l, i) => (Number(l.quantity || "0") <= 0 ? [i + 1] : []));
+    if (noQuantity.length) {
+      toast({ title: "Check the quantity", description: `Line ${noQuantity.join(", ")}: the quantity must be more than 0.`, variant: "destructive" });
+      return;
+    }
     setSaving(true);
     try {
       const fd = new FormData();
