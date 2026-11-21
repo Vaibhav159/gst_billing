@@ -325,7 +325,9 @@ describe("two tabs on the page (G5b's concern 4)", () => {
     add(first, card("a", { status: "ready", extracted: READ }), card("b", { status: "ready", extracted: READ }));
     await first.settled();
     const second = await tab();
-    expect([await second.stillKept("a"), await second.stillKept("b")]).toEqual([true, true]);
+    expect([await second.claimCreate("a"), await second.claimCreate("b")]).toEqual(["claimed", "claimed"]);
+    await second.endCreate("a");
+    await second.endCreate("b");
     change(first, "a", { status: "created", createdInvoiceId: 77 });
     first.update((prev) => prev.filter((e) => e.id !== "b"));
     await first.settled();
@@ -333,17 +335,75 @@ describe("two tabs on the page (G5b's concern 4)", () => {
     change(second, "a", { extracted: { ...READ, invoice_number: "J-29" } });
     await second.settled();
     expect(device.cards.has("a")).toBe(false);
-    expect([await second.stillKept("a"), await second.stillKept("b")]).toEqual([false, false]);
+    expect([await second.claimCreate("a"), await second.claimCreate("b")]).toEqual(["gone", "gone"]);
   });
 
   it("a card never kept, or a device that can't say, is taken as held", async () => {
     const nowhere = new KeptReads("7", null);
     nowhere.update(() => [card("a")]);
-    expect(await nowhere.stillKept("a")).toBe(true);
+    expect(await nowhere.claimCreate("a")).toBe("claimed");
     const reads = await tab();
     device.fail.add = true;
     add(reads, card("unkept"));
     await reads.settled();
-    expect(await reads.stillKept("unkept")).toBe(true);
+    expect(await reads.claimCreate("unkept")).toBe("claimed");
+    device.fail.add = false;
+    add(reads, card("kept"));
+    await reads.settled();
+    device.fail.claim = true;
+    expect(await reads.claimCreate("kept")).toBe("claimed");
+  });
+
+  // Asked only whether the device held the card, a tab sent a bill the other was creating: the card goes only once
+  // that create answers, and one paper bill was booked as J-5 and J-55 (re-check RC2-4).
+  describe("a bill's Create claimed on the device (re-check RC2-4)", () => {
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    async function twoTabs() {
+      const first = await tab();
+      add(first, card("a", { status: "ready", extracted: READ }));
+      await first.settled();
+      return [first, await tab()] as const;
+    }
+
+    it("a card one tab is creating is being created in another for the other, until that create answers", async () => {
+      const [first, second] = await twoTabs();
+      expect(await first.claimCreate("a")).toBe("claimed");
+      expect(await second.claimCreate("a")).toBe("elsewhere");
+      // An edit the other tab writes meanwhile doesn't wipe the claim.
+      change(second, "a", { extracted: { ...READ, invoice_number: "J-29" } });
+      await second.settled();
+      expect(device.cards.get("a")!.extracted!.invoice_number).toBe("J-29");
+      expect(await second.claimCreate("a")).toBe("elsewhere");
+      // Refused: the claim is cleared, and the other tab may create it.
+      await first.endCreate("a");
+      expect(await second.claimCreate("a")).toBe("claimed");
+      // Created there: the card goes, and it's gone for the first.
+      change(second, "a", { status: "created", createdInvoiceId: 77 });
+      await second.endCreate("a");
+      await second.settled();
+      expect(await first.claimCreate("a")).toBe("gone");
+    });
+
+    it("a tab's own claim isn't another's, and a claim older than 2 minutes counts as none", async () => {
+      const [first, second] = await twoTabs();
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      expect(await first.claimCreate("a")).toBe("claimed");
+      expect(await first.claimCreate("a")).toBe("claimed");
+      clock.mockReturnValue(now + 119_000);
+      expect(await second.claimCreate("a")).toBe("elsewhere");
+      // A tab closed during its create holds the card no longer than that.
+      clock.mockReturnValue(now + 121_000);
+      expect(await second.claimCreate("a")).toBe("claimed");
+      expect(await first.claimCreate("a")).toBe("elsewhere");
+    });
+
+    it("the claim isn't the page's: a tab that loads the card has none of it", async () => {
+      const [first] = await twoTabs();
+      await first.claimCreate("a");
+      const third = await tab();
+      expect(third.snapshot().entries[0]).not.toHaveProperty("claim");
+    });
   });
 });
