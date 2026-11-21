@@ -461,3 +461,97 @@ describe("a backup's numbers where text was (HSN review, HSN-3)", () => {
     expect([report.invoices.created, report.invoices.notes]).toEqual([101, []]);
   });
 });
+
+describe("a restore after a firm rename (the audit rerun's O-1)", () => {
+  // The firm step went by name: renamed, a firm was posted again under its old name with its GSTIN, and bulk import,
+  // taking the newest firm of a GSTIN, booked its whole book again under it, filed months too, "Restore Complete".
+  const KIRAN = "08VRHFA2322D1ZI";
+  function server(firms: object[], bulk: object = { created: 0, skipped: 2, errors: [], already_on_file_count: 2 }) {
+    // A post's body as the restore sends it: a firm's or customer's fields, or bulk import's rows.
+    type Body = { name?: string; businesses?: unknown; invoices: Array<Record<string, unknown>> };
+    const posts: { url: string; body: Body }[] = [];
+    const api = {
+      get: vi.fn(async (url: string) => ({ data: { next: null, results: url.startsWith("businesses/") ? firms : [] } })),
+      post: vi.fn(async (url: string, body: Body) => {
+        posts.push({ url, body });
+        return { data: url.includes("bulk-import") ? bulk : { id: 50 + posts.length } };
+      }),
+    };
+    return { api: api as unknown as Parameters<typeof restoreBackup>[1], posts, firmPosts: () => posts.filter((p) => p.url === "businesses/").map((p) => p.body.name) };
+  }
+  // A backup made before the rename: the firm, a customer of it, and two of its bills as the API lists them.
+  const before = (id: number, name: string, gst_number: string) => ({
+    businesses: [{ id, name, gst_number, state_name: "RAJASTHAN" }],
+    customers: [{ id: 3, name: "WALK-IN", businesses: [id] }],
+    invoices: ["1", "2"].map((n) => ({ id: Number(n), invoice_number: `K-${n}`, invoice_date: "2026-05-10", customer: 3,
+      customer_name: "WALK-IN", business: id, business_name: name, type_of_invoice: "outward", total_amount: "10300.000",
+      line_items: [] })),
+  });
+
+  it.each([
+    ["the admin's", 6, "KIRAN GOLD HOUSE (SANDBOX)", "KIRAN GOLD HOUSE PVT LTD (SANDBOX)", KIRAN],
+    ["the owner's", 5, "MEERA ORNAMENTS (SANDBOX)", "MEERA ORNAMENTS PVT LTD (SANDBOX)", "08WWUFP9975S1ZN"],
+  ])("finds %s renamed firm by its GSTIN: no second firm, its bills on file, and says so", async (_who, id, old, now, gstin) => {
+    const { api, posts, firmPosts } = server([{ id, name: now, gst_number: gstin }, { id: 4, name: "AARAV JEWELLERS (SANDBOX)",
+                                                                                 gst_number: "08DLTFT2681H1ZV" }]);
+    const report = await restoreBackup(before(id, old, gstin), api);
+    expect(firmPosts()).toEqual([]);
+    expect(report.businesses).toBe(0);
+    // Its customer linked to it, and its bills sent under the firm found, as bulk import finds them on file.
+    expect(posts.find((p) => p.url === "customers/")!.body.businesses).toEqual([id]);
+    const rows = posts.find((p) => p.url === "invoices/bulk-import/")!.body.invoices;
+    expect(rows.map((r) => [r.invoiceNumber, r.firmName, r.firmGSTIN])).toEqual([["K-1", now, gstin], ["K-2", now, gstin]]);
+    expect(restoreSummary(report)).toEqual({ failed: 0, title: "Restore Complete",
+      description: "Created 0 businesses, 0 products, 1 customers · 0 invoices imported, 2 already on file · Notes: "
+        + `The backup's ${old} is your firm ${now} (same GSTIN).` });
+  });
+
+  it("compares GSTINs in capitals with the spaces out, and says nothing of a firm found under its own name", async () => {
+    const { api, firmPosts } = server([{ id: 6, name: "Kiran Gold House", gst_number: " 08vrhfa2322d1zi" }]);
+    const report = await restoreBackup(before(6, "KIRAN GOLD HOUSE", "08VRHFA 2322D1ZI"), api);
+    expect([firmPosts(), report.invoices.notes]).toEqual([[], []]);
+  });
+
+  it("still finds a firm with no GSTIN by its name, and makes a firm whose GSTIN no firm has", async () => {
+    const { api, posts, firmPosts } = server([{ id: 6, name: "KIRAN GOLD HOUSE", gst_number: KIRAN }]);
+    const backup = before(1, "SHREE GOLD", "");
+    backup.businesses.push({ id: 2, name: "MUMBAI GEMS", gst_number: "27AAACM1234A1Z5", state_name: "MAHARASHTRA" });
+    const report = await restoreBackup({ ...backup, businesses: [...backup.businesses, { id: 6, name: "kiran gold house",
+                                                                                           gst_number: "", state_name: "" }] }, api);
+    expect(firmPosts()).toEqual(["SHREE GOLD", "MUMBAI GEMS"]);
+    expect([report.businesses, report.invoices.notes]).toEqual([2, []]);
+    expect(posts.find((p) => p.url === "invoices/bulk-import/")!.body.invoices[0].firmName).toBe("SHREE GOLD");
+  });
+
+  describe("two firms on file of the backup firm's GSTIN", () => {
+    const pair = [{ id: 6, name: "KIRAN GOLD HOUSE PVT LTD", gst_number: KIRAN }, { id: 10, name: "KIRAN GOLD HOUSE", gst_number: KIRAN }];
+
+    it("is the one of its exact name, case and spaces aside", async () => {
+      const { api, posts, firmPosts } = server(pair);
+      const report = await restoreBackup(before(6, "Kiran Gold  House Pvt Ltd", KIRAN), api);
+      expect(firmPosts()).toEqual([]);
+      expect(posts.find((p) => p.url === "customers/")!.body.businesses).toEqual([6]);
+      expect(posts.find((p) => p.url === "invoices/bulk-import/")!.body.invoices[0].firmName).toBe("KIRAN GOLD HOUSE PVT LTD");
+      expect(report.skipped).toEqual([]);
+    });
+
+    it("naming neither, makes no third firm and says why; its bills go as the backup names them, for the server to refuse", async () => {
+      const { api, posts, firmPosts } = server(pair, { created: 0, skipped: 2, errors: ["Invoice K-1: two firms …"], error_count: 2 });
+      const report = await restoreBackup(before(6, "KIRAN JEWELLERS", KIRAN), api);
+      expect(firmPosts()).toEqual([]);
+      expect(report.skipped).toEqual([`KIRAN JEWELLERS: two firms have GSTIN ${KIRAN} (KIRAN GOLD HOUSE PVT LTD, KIRAN GOLD `
+        + "HOUSE), and neither is the backup's name, so neither was taken for it."]);
+      expect(posts.find((p) => p.url === "customers/")!.body.businesses).toBeUndefined();
+      expect(posts.find((p) => p.url === "invoices/bulk-import/")!.body.invoices[0].firmName).toBe("KIRAN JEWELLERS");
+      expect(restoreSummary(report).title).toBe("Restore finished with errors");
+    });
+  });
+
+  it("restores a backup's two firms of one GSTIN as two, onto a book with neither", async () => {
+    const { api, firmPosts } = server([]);
+    const backup = before(1, "KIRAN GOLD HOUSE", KIRAN);
+    backup.businesses.push({ id: 2, name: "KIRAN GOLD HOUSE BRANCH", gst_number: KIRAN, state_name: "RAJASTHAN" });
+    await restoreBackup(backup, api);
+    expect(firmPosts()).toEqual(["KIRAN GOLD HOUSE", "KIRAN GOLD HOUSE BRANCH"]);
+  });
+});
