@@ -24,8 +24,8 @@ export default function BusinessDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
-  // Admins only: the API refuses DELETE for editors and viewers.
-  const { canDelete } = usePermission();
+  // Admins only: the API refuses DELETE for editors and viewers. A viewer edits nothing (D-14); an editor edits a firm, its admin fields locked (D-16).
+  const { canDelete, canEdit } = usePermission();
   const isMobile = useIsMobile();
   const { selectedFY } = useOutletContext<{ selectedFY: string }>();
   // Its own record counts its customers, and Delete asks the server itself: every firm, and up to 1,000 customers with
@@ -134,7 +134,7 @@ export default function BusinessDetail() {
         {!isMobile && (
           <div className="flex items-center gap-2.5">
             <button onClick={() => navigate(-1)} className="premium-btn-ghost text-[13px] h-9"><ArrowLeft className="w-4 h-4" /> Back</button>
-            <Link to={`/billing/business/edit/${id}`} className="premium-btn-outline text-[13px] h-9 border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>
+            {canEdit && <Link to={`/billing/business/edit/${id}`} className="premium-btn-outline text-[13px] h-9 border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>}
             {canDelete && <button onClick={() => setDeleteOpen(true)} className="premium-btn-outline text-[13px] h-9 border-destructive/30 text-destructive"><Trash2 className="w-4 h-4" /> Delete</button>}
           </div>
         )}
@@ -275,10 +275,11 @@ export default function BusinessDetail() {
         </div>
       </div>
 
-      {isMobile && (
+      {/* Edit and Delete, neither of them a viewer's: no empty bar for one (D-14). */}
+      {isMobile && (canEdit || canDelete) && (
         <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
           <div className="flex items-center gap-2">
-            <Link to={`/billing/business/edit/${id}`} className="premium-btn-outline flex-1 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>
+            {canEdit && <Link to={`/billing/business/edit/${id}`} className="premium-btn-outline flex-1 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>}
             {canDelete && <button onClick={() => setDeleteOpen(true)} className="premium-btn-outline flex-1 text-[12px] h-10 border-destructive/30 text-destructive"><Trash2 className="w-3.5 h-3.5" /> Delete</button>}
           </div>
         </div>
