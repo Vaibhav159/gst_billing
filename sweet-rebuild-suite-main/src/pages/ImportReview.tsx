@@ -9,7 +9,7 @@ import { useBusinesses, useCustomers, fetchAllInvoices } from "@/hooks/useDataSt
 import type { Business, Customer, Invoice } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { motion } from "framer-motion";
-import { cn } from "@/utils/utils";
+import { cn, pluralize } from "@/utils/utils";
 import { toast } from "@/hooks/use-toast";
 import { isCalendarDate, isImportDate, matchFirm, sharedFirmProblem, type ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
 import { formatApiError, errorTag } from "@/utils/apiError";
@@ -533,6 +533,15 @@ export default function ImportReview() {
           type: allFailed ? "error" : "warning",
           title: `Import: ${result.created} ok · ${failed} failed`,
           message: `Open Audit Log for the full error list. Already on file: ${onFile}.`,
+        });
+      } else if (allFailed) {
+        // Every bill on file already: the page says "Nothing imported", and the toast and the bell said "Import Complete
+        // — 0 imported, 1 already on file" (rerun NEW 5).
+        toast({ title: "Nothing imported", description: onFile ? `${onFile} already on file.` : undefined });
+        pushNotification({
+          type: "info",
+          title: "Nothing imported",
+          message: onFile ? `${pluralize(onFile, "invoice")} already on file.` : "",
         });
       } else {
         toast({ title: "Import Complete", description: `${result.created} imported${onFile ? `, ${onFile} already on file` : ""}.` });

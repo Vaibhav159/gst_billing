@@ -195,6 +195,23 @@ describe("the Excel import's review", () => {
       title: "Import Complete", description: "1 imported, 1 already on file." })));
   });
 
+  it("an import that booked nothing says 'Nothing imported', as its page does, in the toast and the bell (rerun NEW 5)", async () => {
+    // The only bill booked elsewhere before Import was pressed: "Import Complete — 0 imported, 1 already on file".
+    const bell: Array<{ type: string; title: string; message: string }> = [];
+    const heard = (e: Event) => bell.push((e as CustomEvent).detail);
+    window.addEventListener("app-notification", heard);
+    toast.mockClear();
+    apiPost.mockResolvedValueOnce({ data: { created: 0, skipped: 1, errors: [], error_count: 0, already_on_file_count: 1,
+      already_on_file: ["Invoice 9 of 2026-05-09: skipped, already on file for AARAV JEWELLERS."], created_bills: [] } });
+    review(bill("9", "2026-05-09"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Import 1 Invoice/ }));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Nothing imported", description: "1 already on file." })));
+    window.removeEventListener("app-notification", heard);
+    expect(bell).toEqual([expect.objectContaining({ title: "Nothing imported", message: "1 invoice already on file." })]);
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Import Complete" }));
+  });
+
   it("counts every refusal, past the 20 messages the server sends", async () => {
     apiPost.mockResolvedValueOnce({ data: { created: 0, skipped: 25, errors: ["Invoice 11: bad"], error_count: 25,
       already_on_file: [], already_on_file_count: 0, created_bills: [] } });
