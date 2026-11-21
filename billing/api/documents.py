@@ -518,6 +518,19 @@ class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
         return Response({"count": len(numbers), "series": document_series(numbers, elsewhere)})
 
 
+def challan_misfit(invoice, challan):
+    """Why a bill can't bill a piece of this challan, or "": the same firm
+    and party, a sale, dated on or after the challan. A new bill and a
+    restored one both ask (N4)."""
+    if (challan.business_id, challan.customer_id) != (invoice.business_id, invoice.customer_id):
+        return f"Challan {challan.challan_number} is {challan.party_name}'s, from its own firm: the bill must be the same."
+    if invoice.type_of_invoice != INVOICE_TYPE_OUTWARD:
+        return "Pieces on a challan are billed by a sale."
+    if invoice.invoice_date < challan.challan_date:
+        return f"The bill can't be dated before challan {challan.challan_number} ({challan.challan_date:%d %b %Y})."
+    return ""
+
+
 def bill_challan_lines(invoice, wanted):
     """Mark the pieces a bill was made for as billed, in the bill's
     transaction. Part of a piece kept splits it: the kept part is billed, the
@@ -536,14 +549,8 @@ def bill_challan_lines(invoice, wanted):
             raise Conflict({"error": "challan_piece_taken",
                             "detail": f'"{line.product_name}" on challan {challan.challan_number} is already billed '
                                       "or came back. Reload the challan."})
-        if (challan.business_id, challan.customer_id) != (invoice.business_id, invoice.customer_id):
-            raise ValidationError({"challan_lines": f"Challan {challan.challan_number} is {challan.party_name}'s, "
-                                                    "from its own firm: the bill must be the same."})
-        if invoice.type_of_invoice != INVOICE_TYPE_OUTWARD:
-            raise ValidationError({"challan_lines": "Pieces on a challan are billed by a sale."})
-        if invoice.invoice_date < challan.challan_date:
-            raise ValidationError({"challan_lines": f"The bill can't be dated before challan {challan.challan_number} "
-                                                    f"({challan.challan_date:%d %b %Y})."})
+        if problem := challan_misfit(invoice, challan):
+            raise ValidationError({"challan_lines": problem})
         # None sent bills the whole piece; a 0 is refused, not taken as all of it (R2-F7).
         sent = want.get("quantity")
         kept = line.quantity if sent in (None, "") else _decimal(sent, "challan_lines")
@@ -568,16 +575,22 @@ def relink_challan_lines(invoice, pieces):
     """A deleted bill, restored, takes back the challan pieces it billed
     (its delete snapshot's `challan_lines`), in the restore's transaction.
     One billed, marked back or gone since stops the restore: a piece would
-    be on two bills, or billed though it came back (I2)."""
+    be on two bills, or billed though it came back (I2). So does a challan
+    moved to another party or redated after the bill since: a new bill
+    couldn't bill it either (N4)."""
     ids = [piece["id"] for piece in pieces]
-    found = {line.id: line for line in DeliveryChallanLine.objects.select_for_update().filter(id__in=ids)}
+    found = {line.id: line for line in
+             DeliveryChallanLine.objects.select_for_update().select_related("challan").filter(id__in=ids)}
+    stored = Invoice.objects.nocache().get(pk=invoice.pk)  # as saved: the restore built it from its snapshot's text
     for piece in pieces:
         line = found.get(piece["id"])
-        if line is None or line.state != "with_buyer":
+        problem = line and line.state == "with_buyer" and challan_misfit(stored, line.challan)
+        if line is None or line.state != "with_buyer" or problem:
             since = ("is no longer on the challan" if line is None else "was billed again since" if line.invoice_id
-                     else "came back since")
+                     else "came back since" if line.returned_on else "doesn't fit the bill since")
+            why = f" ({problem.rstrip('.')})" if problem else ""
             raise Conflict({"error": "challan_piece_taken",
-                            "detail": f'"{piece["product_name"]}" on challan {piece["challan"]} {since}, so bill '
+                            "detail": f'"{piece["product_name"]}" on challan {piece["challan"]} {since}{why}, so bill '
                                       f"{invoice.invoice_number} can't come back as it was. Make a new bill for what "
                                       "the buyer kept."})
     DeliveryChallanLine.objects.filter(id__in=ids).update(invoice=invoice, updated_at=timezone.now())
@@ -686,18 +699,7 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
         if invoice is None:
             raise ValidationError({"invoice": "Pick the sale the goods came back from."})
         note_date = _day(data.get("note_date"), "note_date")
-        if note_date < invoice.invoice_date:
-            raise ValidationError({"note_date": f"A credit note can't be dated before its bill "
-                                                f"({invoice.invoice_date:%d %b %Y})."})
-        deadline = credit_deadline(invoice.invoice_date)
-        if note_date > deadline:
-            raise ValidationError({"note_date": f"GST on a sale of {invoice.invoice_date:%d %b %Y} can't be reduced "
-                                                f"after {deadline:%d %b %Y} (CGST Act s.34(2)). Ask your CA about "
-                                                "a credit note outside GST."})
-        if note_date > _today():
-            # A year typed wrong filed it in another year's GSTR-1 (R2-F10).
-            raise ValidationError({"note_date": f"A credit note can't be dated after today ({_today():%d %b %Y})."})
-        assert_period_unlocked(invoice.business_id, note_date, "credit note")
+        self._bill_takes(invoice, note_date)
         typed = str(data.get("note_number") or "").strip()
         if len(typed) > 16:
             raise ValidationError({"note_number": "A credit note's number is at most 16 characters (Rule 53(1A))."})
@@ -711,7 +713,11 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 # The bill first, then what its earlier notes took: two notes
                 # at once both read none before them (I4).
                 invoice = (Invoice.objects.select_for_update(of=("self",)).select_related("business", "customer")
-                           .get(pk=invoice.pk))
+                           .filter(pk=invoice.pk).first())
+                # Asked again of the bill as locked: a header edit or an undo
+                # that committed since the first asking made it a purchase,
+                # redated it or moved its firm (N3).
+                self._bill_takes(invoice, note_date)
                 rows = self._rows(invoice, wanted)
                 round_off, total = note_total(row.amount for row in rows)
                 earlier = CreditNote.objects.filter(invoice=invoice).aggregate(t=Sum("total_amount"), n=Count("id"))
@@ -737,6 +743,25 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
                                       "in the same financial year."}) from None
         self._log("created", note, request.user, snapshot=self._full_snapshot(note))
         return Response(CreditNoteSerializer(self.get_queryset().get(pk=note.pk)).data, status=201)
+
+    @staticmethod
+    def _bill_takes(invoice, note_date):
+        """Refuse a note its bill can't take: a sale's, dated on or after
+        it, within s.34(2), not after today, in an open month of its firm."""
+        if invoice is None or invoice.type_of_invoice != INVOICE_TYPE_OUTWARD:
+            raise ValidationError({"invoice": "Pick the sale the goods came back from."})
+        if note_date < invoice.invoice_date:
+            raise ValidationError({"note_date": f"A credit note can't be dated before its bill "
+                                                f"({invoice.invoice_date:%d %b %Y})."})
+        deadline = credit_deadline(invoice.invoice_date)
+        if note_date > deadline:
+            raise ValidationError({"note_date": f"GST on a sale of {invoice.invoice_date:%d %b %Y} can't be reduced "
+                                                f"after {deadline:%d %b %Y} (CGST Act s.34(2)). Ask your CA about "
+                                                "a credit note outside GST."})
+        if note_date > _today():
+            # A year typed wrong filed it in another year's GSTR-1 (R2-F10).
+            raise ValidationError({"note_date": f"A credit note can't be dated after today ({_today():%d %b %Y})."})
+        assert_period_unlocked(invoice.business_id, note_date, "credit note")
 
     @staticmethod
     def _wanted(items):

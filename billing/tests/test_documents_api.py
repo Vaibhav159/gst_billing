@@ -2,6 +2,7 @@
 
 import contextlib
 import threading
+import time
 from datetime import date
 from decimal import Decimal
 from unittest import mock, skipUnless
@@ -9,8 +10,10 @@ from unittest import mock, skipUnless
 from django.contrib.auth.models import Group, User
 from django.db import connection
 from django.test import TestCase, TransactionTestCase
+from django.urls import reverse
 from rest_framework.test import APIClient
 
+from billing.api import views as api_views
 from billing.api.documents import BillDraftViewSet, CreditNoteViewSet, DeliveryChallanViewSet
 from billing.models import (
     AuditLog,
@@ -539,6 +542,152 @@ class BillLockTests(DocumentsTestCase):
         assert (str(bill.invoice_date), bill.payment_mode) == ("2026-11-18", "")
 
 
+def admin_form(page):
+    """A Django admin change form's fields as the browser posts them, its inlines' too."""
+    data = {}
+    forms = [page.context["adminform"].form]
+    for inline in page.context.get("inline_admin_formsets", []):
+        management = inline.formset.management_form
+        data.update({management.add_prefix(name): management[name].value() for name in management.fields})
+        forms += inline.formset.forms
+    for form in forms:
+        for name in form.fields:
+            value = form[name].value()
+            if value is not None and value is not False:
+                data[form.add_prefix(name)] = value
+    return data
+
+
+class AdminBillLockTests(DocumentsTestCase):
+    """The Django admin keeps the bill lock as the API does (N1): it edited a
+    credited bill's lines and type, and a challan bill's lines."""
+
+    def setUp(self):
+        super().setUp()
+        from django.test import Client
+
+        self.client.force_authenticate(self.admin)
+        made = self.bill(number="304", customer=self.other, lines=[piece("Gold necklace 22K", "18.400", local=False),
+                                                                    piece("Gold ring 22K", "5.200", local=False)])
+        assert made.status_code == 201, made.data
+        self.sale = made.data
+        self.ring = self.sale["line_items"][1]
+        self.web = Client()
+        self.web.force_login(User.objects.create_superuser("root", "root@example.invalid", "x"))
+
+    credit = BillLockTests.credit
+
+    def lines(self, bill_id=None):
+        return list(LineItem.objects.filter(invoice_id=bill_id or self.sale["id"]).order_by("id")
+                    .values_list("product_name", "quantity"))
+
+    def post(self, url, **change):
+        return self.web.post(url, {**admin_form(self.web.get(url)), **change})
+
+    def test_the_line_pages_add_change_and_delete_nothing_on_a_credited_bill(self):
+        self.credit()
+        before = self.lines()
+        line_url = f"/admin/billing/lineitem/{self.ring['id']}/change/"
+        assert self.post(line_url, quantity="1.000").status_code == 403
+        assert self.web.post(f"/admin/billing/lineitem/{self.ring['id']}/delete/", {"post": "yes"}).status_code == 403
+        assert self.web.post("/admin/billing/lineitem/", {"action": "delete_selected", "post": "yes",
+                                                          "_selected_action": [self.ring["id"]]}).status_code == 403
+        added = self.web.post("/admin/billing/lineitem/add/", {
+            **admin_form(self.web.get(line_url)), "invoice": self.sale["id"], "product_name": "Silver anklets"})
+        assert added.status_code == 403
+        assert self.lines() == before
+        # A line of a bill with nothing filed against it changes as before.
+        other = self.bill(number="305").data["line_items"][0]["id"]
+        assert self.post(f"/admin/billing/lineitem/{other}/change/", product_name="Gold chain 22K (re-cut)") \
+            .status_code == 302
+
+    def test_the_bills_page_changes_neither_its_fields_nor_its_lines(self):
+        self.credit()
+        url = f"/admin/billing/invoice/{self.sale['id']}/change/"
+        prefix = "lineitem_set-1"
+        for change in ({"type_of_invoice": "inward"}, {"customer": self.buyer.id}, {"invoice_date": "2026-11-18"},
+                       {"invoice_number": "305"}, {f"{prefix}-quantity": "1.000"}, {f"{prefix}-DELETE": "on"},
+                       {"lineitem_set-2-product_name": "Silver anklets", "lineitem_set-2-quantity": "48",
+                        "lineitem_set-2-rate": "90", "lineitem_set-2-hsn_code": "711311",
+                        "lineitem_set-2-gst_tax_rate": "0.03", "lineitem_set-2-amount": "4449.60",
+                        "lineitem_set-2-workspace_id": "1", "lineitem_set-2-invoice": self.sale["id"]}):
+            with self.subTest(change=change):
+                assert self.post(url, **change).status_code == 403
+        bill = Invoice.objects.get(pk=self.sale["id"])
+        assert (bill.type_of_invoice, bill.customer_id, str(bill.invoice_date), bill.invoice_number) == (
+            "outward", self.other.id, "2026-11-19", "304")
+        assert self.lines() == [("Gold necklace 22K", Decimal("18.400")), ("Gold ring 22K", Decimal("5.200"))]
+        # Save with nothing changed goes through, as a PATCH of what is there does.
+        assert self.post(url).status_code == 302
+
+    def test_a_history_revert_changes_its_payment_mode_only(self):
+        assert self.client.patch(f"/api/invoices/{self.sale['id']}/", {"payment_mode": "cash"},
+                                 format="json").status_code == 200
+        self.credit()
+        made = Invoice.objects.get(pk=self.sale["id"]).history.order_by("history_date").first()
+        url = reverse("admin:billing_invoice_simple_history", args=[self.sale["id"], made.history_id])
+        total = Invoice.objects.get(pk=self.sale["id"]).total_amount
+        assert self.post(url, invoice_date="2026-11-18").status_code == 403
+        assert str(Invoice.objects.get(pk=self.sale["id"]).invoice_date) == "2026-11-19"
+        # Back to its creation's payment mode, the rest as it is: what the PATCH lets through.
+        assert self.post(url).status_code == 302
+        bill = Invoice.objects.get(pk=self.sale["id"])
+        assert (bill.payment_mode, str(bill.invoice_date), bill.total_amount) == ("", "2026-11-19", total)
+
+    def test_a_challan_bills_line_is_refused_in_the_locks_words(self):
+        from django.contrib import admin
+        from django.core.exceptions import PermissionDenied
+        from django.test import RequestFactory
+
+        from billing.admin import LineItemAdmin
+
+        challan = self.challan()
+        made = self.bill(number="212", challan_lines=[{"id": challan["lines"][0]["id"]}]).data
+        line = LineItem.objects.get(invoice_id=made["id"])
+        assert self.post(f"/admin/billing/lineitem/{line.id}/change/", product_name="Silver anklets").status_code == 403
+        assert LineItem.objects.get(pk=line.id).product_name == "Gold chain 22K"
+        request = RequestFactory().post("/admin/")
+        request.user = User.objects.get(username="root")
+        line.product_name = "Silver anklets"
+        with self.assertRaises(PermissionDenied) as refused:
+            LineItemAdmin(LineItem, admin.site).save_model(request, line, form=None, change=True)
+        assert str(refused.exception) == ("Bill 212 can't be changed: it billed pieces of challan(s) DC/2026-27/1. "
+                                          "Delete the bill (its pieces go back with the buyer) and bill them again "
+                                          "from the challan.")
+
+
+class NoteChecksUnderTheLockTests(DocumentsTestCase):
+    """A credit note asks its bill's type and dates again under the bill's
+    row lock (N3): a header edit that landed between its first asking and its
+    lock made a note against a purchase, or one dated before its bill."""
+
+    def interleaved(self, change):
+        sale = self.bill(number="401", customer=self.other, lines=[piece("Gold ring 22K", "5.200", local=False)]).data
+        real, edits = CreditNoteViewSet._wanted, []
+
+        def edit_then_go_on(items):
+            # Run after the note's first checks and before its lock: where a header edit committed meanwhile lands.
+            edits.append(self.as_(self.admin).patch(f"/api/invoices/{sale['id']}/", change, format="json"))
+            return real(items)
+
+        with mock.patch.object(CreditNoteViewSet, "_wanted", staticmethod(edit_then_go_on)):
+            made = self.client.post("/api/credit-notes/", {
+                "invoice": sale["id"], "note_date": "2026-11-20",
+                "lines": [{"source_line_id": sale["line_items"][0]["id"], "quantity": "5.200"}]}, format="json")
+        assert edits[0].status_code == 200, edits[0].data
+        assert not CreditNote.objects.exists()
+        return made
+
+    def test_a_bill_made_a_purchase_meanwhile_takes_no_note(self):
+        made = self.interleaved({"type_of_invoice": "inward"})
+        assert made.status_code == 400 and made.data["invoice"] == "Pick the sale the goods came back from."
+
+    def test_a_bill_redated_after_the_note_meanwhile_takes_none(self):
+        made = self.interleaved({"invoice_date": "2026-11-25"})
+        assert made.status_code == 400
+        assert made.data["note_date"] == "A credit note can't be dated before its bill (25 Nov 2026)."
+
+
 class RestoreTests(DocumentsTestCase):
     """A deleted bill's restore takes its challan pieces back, or is refused (I2)."""
 
@@ -572,6 +721,26 @@ class RestoreTests(DocumentsTestCase):
         refused = self.admin_client.post(f"/api/audit-logs/{self.entry.id}/undo/")
         assert refused.status_code == 409 and "came back since" in refused.data["detail"]
         assert not Invoice.objects.exists()
+
+    def test_a_challan_moved_or_redated_since_stops_the_restore(self):
+        # A new bill couldn't bill its pieces, and a restored one re-linked them (N4).
+        url = f"/api/delivery-challans/{self.made['id']}/"
+        moved = "Challan DC/2026-27/1 is Sona Ornaments's, from its own firm: the bill must be the same"
+        redated = "The bill can't be dated before challan DC/2026-27/1 (25 Nov 2026)"
+        for change, why in (({"customer": self.other.id}, moved), ({"challan_date": "2026-11-25"}, redated)):
+            with self.subTest(change=change):
+                assert self.client.patch(url, change, format="json").status_code == 200
+                refused = self.admin_client.post(f"/api/audit-logs/{self.entry.id}/undo/")
+                assert refused.status_code == 409, refused.data
+                assert refused.data["error"] == "challan_piece_taken"
+                assert refused.data["detail"] == (f'"Gold chain 22K" on challan DC/2026-27/1 doesn\'t fit the bill '
+                                                  f"since ({why}), so bill 212 can't come back as it was. Make a new "
+                                                  "bill for what the buyer kept.")
+                assert not Invoice.objects.exists()
+                assert DeliveryChallanLine.objects.get(pk=self.chain).state == "with_buyer"
+                assert self.client.patch(url, {"customer": self.buyer.id, "challan_date": "2026-11-18"},
+                                         format="json").status_code == 200
+        assert self.admin_client.post(f"/api/audit-logs/{self.entry.id}/undo/").status_code == 200
 
 
 class BadInputTests(DocumentsTestCase):
@@ -675,3 +844,91 @@ class NoteRaceTests(DocumentsSetup, TransactionTestCase):
                 t.join(30)
         assert sorted(results) == [201, 400]
         assert sum(line.quantity for note in CreditNote.objects.all() for line in note.lines.all()) == Decimal("5.200")
+
+
+@skipUnless(connection.vendor == "postgresql", "SQLite has no row locks")
+class NoteAndEditRaceTests(DocumentsSetup, TransactionTestCase):
+    """A note and an edit of its bill can't pass each other (N3). The edit
+    holds the bill's row lock from its bill-lock check to its commit: the
+    header PATCH did, the line-items API and the Audit log's undo now do too.
+    The note asks its bill again once it has that lock."""
+
+    def setUp(self):
+        super().setUp()
+        made = self.bill(number="401", customer=self.other, client=self.as_(self.admin),
+                         lines=[piece("Gold necklace 22K", "18.400", local=False),
+                                piece("Gold ring 22K", "5.200", local=False)])
+        assert made.status_code == 201, made.data
+        self.sale = made.data
+        self.ring = self.sale["line_items"][1]["id"]
+
+    def race(self, edit, note_date="2026-11-20"):
+        """`edit` passes the bill lock and waits there till the note has made
+        its first checks and gone for the bill's lock; then the note runs."""
+        real_locked, real_wanted = api_views.bill_locked, CreditNoteViewSet._wanted
+        holding, at_lock, calls, out = threading.Event(), threading.Event(), [], {}
+
+        def held(invoice):
+            real_locked(invoice)
+            calls.append(invoice.pk)
+            if len(calls) == 1:
+                holding.set()
+                at_lock.wait(10)
+                time.sleep(0.5)  # the note waits on the bill's row now, or (with no lock) is already through
+
+        def wanted(items):
+            at_lock.set()
+            return real_wanted(items)
+
+        def note():
+            holding.wait(10)
+            return self.as_(self.editor).post("/api/credit-notes/", {
+                "invoice": self.sale["id"], "note_date": note_date,
+                "lines": [{"source_line_id": self.ring, "quantity": "5.200"}]}, format="json")
+
+        def run(name, call):
+            try:
+                out[name] = call()
+            finally:
+                connection.close()
+
+        with mock.patch.object(api_views, "bill_locked", held), \
+                mock.patch.object(CreditNoteViewSet, "_wanted", staticmethod(wanted)):
+            threads = [threading.Thread(target=run, args=("edit", edit)), threading.Thread(target=run, args=("note", note))]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(30)
+        return out["edit"], out["note"]
+
+    def admin_call(self, method, path, body=None):
+        return lambda: getattr(self.as_(self.admin), method)(path, body, format="json")
+
+    def test_a_header_edit_first_leaves_the_note_its_bill_as_edited(self):
+        for change, field, words in (({"type_of_invoice": "inward"}, "invoice", "Pick the sale the goods came back from."),
+                                     ({"invoice_date": "2026-11-25"}, "note_date",
+                                      "A credit note can't be dated before its bill (25 Nov 2026).")):
+            with self.subTest(change=change):
+                edit, note = self.race(self.admin_call("patch", f"/api/invoices/{self.sale['id']}/", change))
+                assert edit.status_code == 200, edit.data
+                assert (note.status_code, note.data.get(field)) == (400, words), note.data
+                assert not CreditNote.objects.exists()
+                Invoice.objects.filter(pk=self.sale["id"]).update(type_of_invoice="outward", invoice_date="2026-11-19")
+
+    def test_a_line_deleted_through_the_line_items_api_first_is_credited_by_no_note(self):
+        edit, note = self.race(self.admin_call("delete", f"/api/line-items/{self.ring}/"))
+        assert edit.status_code == 204
+        assert (note.status_code, note.data.get("lines")) == (400, "The bill changed since the form opened. Reload it.")
+        assert not CreditNote.objects.exists()
+
+    def test_an_undo_of_its_edit_first_leaves_the_note_its_bill_as_undone(self):
+        admin = self.as_(self.admin)
+        assert admin.patch(f"/api/invoices/{self.sale['id']}/", {"invoice_date": "2026-11-18"},
+                           format="json").status_code == 200
+        entry = AuditLog.objects.get(entity="invoice", entity_id=self.sale["id"], action="updated")
+        edit, note = self.race(self.admin_call("post", f"/api/audit-logs/{entry.id}/undo/"), note_date="2026-11-18")
+        assert edit.status_code == 200, edit.data
+        assert str(Invoice.objects.get(pk=self.sale["id"]).invoice_date) == "2026-11-19"
+        assert note.status_code == 400
+        assert note.data["note_date"] == "A credit note can't be dated before its bill (19 Nov 2026)."
+        assert not CreditNote.objects.exists()

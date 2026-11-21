@@ -2460,6 +2460,16 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         return Response({"next_invoice_number": next_invoice_number_str})
 
 
+def _locked_bills(*bills):
+    """Lock the bills' rows, in id order, then refuse any something is filed
+    against. Call it in a transaction that holds through the write: a credit
+    note's create takes the same lock first, so a note and a line write
+    can't pass each other (I4, N3)."""
+    list(Invoice.objects.select_for_update().filter(pk__in={bill.pk for bill in bills}).order_by("pk"))
+    for bill in bills:
+        bill_locked(bill)
+
+
 @method_decorator(csrf_exempt, name="dispatch")
 class LineItemViewSet(viewsets.ModelViewSet):
     queryset = LineItem.objects.all().select_related("invoice")
@@ -2493,62 +2503,68 @@ class LineItemViewSet(viewsets.ModelViewSet):
 
     # A line added, changed or removed here rounds a sale again when its
     # lines' money moves (Invoice.rebill; review of G8, S1).
-    # None of them on a bill something is filed against (C1, I1).
+    # None of them on a bill something is filed against (C1, I1), asked
+    # under the bill's row lock (N3).
     def perform_create(self, serializer):
         invoice = serializer.validated_data["invoice"]
-        bill_locked(invoice)
-        before = invoice.lines_total()
-        serializer.save(customer=invoice.customer, **self._built(invoice, serializer.validated_data))
-        invoice.rebill(before)
+        with transaction.atomic():
+            _locked_bills(invoice)
+            before = invoice.lines_total()
+            serializer.save(customer=invoice.customer, **self._built(invoice, serializer.validated_data))
+            invoice.rebill(before)
 
     def perform_update(self, serializer):
         inv = serializer.instance.invoice
         assert_period_unlocked(inv.business_id, inv.invoice_date, "edit")
-        bill_locked(inv)
-        bill_locked(serializer.validated_data.get("invoice", inv))
-        before = inv.lines_total()
-        serializer.save(customer=inv.customer, **self._built(inv, serializer.validated_data, serializer.instance))
-        inv.rebill(before)
+        with transaction.atomic():
+            _locked_bills(inv, serializer.validated_data.get("invoice", inv))
+            before = inv.lines_total()
+            serializer.save(customer=inv.customer, **self._built(inv, serializer.validated_data, serializer.instance))
+            inv.rebill(before)
 
     def perform_destroy(self, instance):
         inv = instance.invoice
         assert_period_unlocked(inv.business_id, inv.invoice_date, "edit")
-        bill_locked(inv)
-        before = inv.lines_total()
-        super().perform_destroy(instance)
-        inv.rebill(before)
+        with transaction.atomic():
+            _locked_bills(inv)
+            before = inv.lines_total()
+            super().perform_destroy(instance)
+            inv.rebill(before)
 
     def create(self, request, *args, **kwargs):
         # Get invoice_id from URL path if available
         invoice_id = self.kwargs.get("invoice_id")
         if invoice_id:
-            _inv = Invoice.objects.filter(id=invoice_id).only("business_id", "invoice_date").first()
-            if _inv:
-                assert_period_unlocked(_inv.business_id, _inv.invoice_date, "edit")
-                bill_locked(_inv)  # before the try: its 409 isn't a 400
-            try:
-                before = _inv.lines_total() if _inv else Decimal("0")
-                # Use the LineItem.create_line_item_for_invoice method directly
-                # This method handles all the calculations and validations
-                line_item = LineItem.create_line_item_for_invoice(
-                    product_name=request.data.get("product_name"),
-                    quantity=request.data.get("quantity"),
-                    rate=request.data.get("rate"),
-                    invoice_id=invoice_id,
-                )
-                Invoice.objects.get(id=invoice_id).rebill(before)
+            with transaction.atomic():
+                _inv = Invoice.objects.filter(id=invoice_id).only("business_id", "invoice_date").first()
+                if _inv:
+                    assert_period_unlocked(_inv.business_id, _inv.invoice_date, "edit")
+                    _locked_bills(_inv)  # before the try: its 409 isn't a 400
+                try:
+                    # Its own savepoint: a failure caught below leaves nothing written.
+                    with transaction.atomic():
+                        before = _inv.lines_total() if _inv else Decimal("0")
+                        # Use the LineItem.create_line_item_for_invoice method directly
+                        # This method handles all the calculations and validations
+                        line_item = LineItem.create_line_item_for_invoice(
+                            product_name=request.data.get("product_name"),
+                            quantity=request.data.get("quantity"),
+                            rate=request.data.get("rate"),
+                            invoice_id=invoice_id,
+                        )
+                        Invoice.objects.get(id=invoice_id).rebill(before)
 
-                # Return the serialized line item
-                serializer = self.get_serializer(line_item)
-                return Response(serializer.data, status=status.HTTP_201_CREATED)
+                    # Return the serialized line item
+                    serializer = self.get_serializer(line_item)
+                    return Response(serializer.data, status=status.HTTP_201_CREATED)
 
-            except Invoice.DoesNotExist:
-                return Response(
-                    {"error": f"Invoice with ID {invoice_id} does not exist"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            except Exception as e:
-                return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+                except Invoice.DoesNotExist:
+                    return Response(
+                        {"error": f"Invoice with ID {invoice_id} does not exist"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                except Exception as e:
+                    return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
         # Plain POST /line-items/ with the invoice in the body: the guard above
         # only ran for URL-kwarg creates, and the post-save signal then rewrote
@@ -2579,17 +2595,18 @@ class LineItemViewSet(viewsets.ModelViewSet):
         if target is None:
             return Response({"error": f"Invoice with ID {invoice_id} does not exist"}, status=status.HTTP_404_NOT_FOUND)
         assert_period_unlocked(target.business_id, target.invoice_date, "edit")
-        bill_locked(target)
-        before = target.lines_total()
+        with transaction.atomic():
+            _locked_bills(target)
+            before = target.lines_total()
 
-        line_item = LineItem.create_line_item_for_invoice(
-            invoice_id=invoice_id,
-            product_name=product_name,
-            rate=rate,
-            quantity=qty,
-        )
-        # Wrote the bare line sum over a rounded sale's total (review of G8, M2).
-        target.rebill(before)
+            line_item = LineItem.create_line_item_for_invoice(
+                invoice_id=invoice_id,
+                product_name=product_name,
+                rate=rate,
+                quantity=qty,
+            )
+            # Wrote the bare line sum over a rounded sale's total (review of G8, M2).
+            target.rebill(before)
 
         return Response(LineItemSerializer(line_item).data)
 
@@ -3104,7 +3121,9 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                 elif entry.action == "updated" and entry.snapshot:
                     # Revert to the snapshot state
                     try:
-                        obj = model.objects.get(pk=entry.entity_id)
+                        # A bill under its row lock, which a credit note's create takes first (N3).
+                        obj = (model.objects.select_for_update() if model is Invoice else model.objects).get(
+                            pk=entry.entity_id)
                     except model.DoesNotExist:
                         return Response({"error": "Record no longer exists"}, status=404)
 
@@ -3158,7 +3177,8 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                 elif entry.action == "created":
                     # Delete the created object
                     try:
-                        obj = model.objects.get(pk=entry.entity_id)
+                        obj = (model.objects.select_for_update() if model is Invoice else model.objects).get(
+                            pk=entry.entity_id)
                         if model is Invoice:
                             assert_period_unlocked(obj.business_id, obj.invoice_date, "delete")
                             # Its notes' PROTECT said "It's still on a bill" (R1-F14): the lock's words.
