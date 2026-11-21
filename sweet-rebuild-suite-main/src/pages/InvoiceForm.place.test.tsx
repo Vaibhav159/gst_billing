@@ -8,6 +8,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderAt } from "@/test/renderRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
+import api from "@/utils/api";
 
 const { create, update, stored, data, legacy } = vi.hoisted(() => {
   const firms = [
@@ -437,6 +438,46 @@ describe("a buyer whose State the app can't read (the audit rerun's NEW 10)", ()
       expect(await screen.findByRole("radio", { name: "Sent to the buyer · Odisha (21)" })).not.toBeChecked();
       expect(counter()).toBeChecked();
       expect(screen.queryByText(UNREAD)).toBeNull();
+    } finally {
+      shown.mockRestore();
+    }
+  });
+
+  // The customer's page in a second window, or in a split view, never hides the bill's tab (review R1-7).
+  it("reads the State again when the person comes back from another window", async () => {
+    const odisa = { id: "11", name: "ODISA WALK-IN", gst_number: "", state_name: "Odisa" };
+    data.customers = [...data.customers, odisa];
+    await renderNew(sale("11"));
+    data.fresh = { ...odisa, state_name: "Odisha" };
+    fireEvent(window, new Event("blur"));
+    fireEvent(window, new Event("focus"));
+    expect(await screen.findByRole("radio", { name: "Sent to the buyer · Odisha (21)" })).not.toBeChecked();
+    expect(screen.queryByText(UNREAD)).toBeNull();
+  });
+
+  it("reads the customer once per return, from another tab or another window", async () => {
+    data.customers = [...data.customers, { id: "11", name: "ODISA WALK-IN", gst_number: "", state_name: "Odisa" }];
+    await renderNew(sale("11"));
+    const reads = () => vi.mocked(api.get).mock.calls.filter(([url]) => String(url).startsWith("customers/11/")).length;
+    const before = reads();
+    const shown = vi.spyOn(document, "visibilityState", "get");
+    const tab = (state: "hidden" | "visible") => {
+      shown.mockReturnValue(state);
+      fireEvent(document, new Event("visibilitychange"));
+    };
+    try {
+      // Another tab: the window's blur and the tab hidden, then shown again and the window's focus.
+      fireEvent(window, new Event("blur"));
+      tab("hidden");
+      tab("visible");
+      fireEvent(window, new Event("focus"));
+      await waitFor(() => expect(reads()).toBe(before + 1));
+      // Another window: blur, then focus.
+      fireEvent(window, new Event("blur"));
+      fireEvent(window, new Event("focus"));
+      await waitFor(() => expect(reads()).toBe(before + 2));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(reads()).toBe(before + 2);
     } finally {
       shown.mockRestore();
     }

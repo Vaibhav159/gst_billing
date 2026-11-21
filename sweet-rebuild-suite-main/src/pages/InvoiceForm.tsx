@@ -700,21 +700,33 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const placeChoice = isSale && partiesKnown && !!firmCode && !!sentCode && sentCode !== firmCode;
   // A buyer's State on file that the app can't read, an old name aside (the audit rerun's NEW 10): the bill is taxed in
   // the shop's State and "Sent to the buyer" isn't offered, so a new bill says why and where to correct it, and reads
-  // the customer again when the person comes back to the tab. A blank State is a walk-in served here, and says nothing.
+  // the customer again when the person comes back to it. A blank State is a walk-in served here, and says nothing.
   // An edit bills the party as the bill has them (B-27), which a correction of the customer doesn't change.
   const unreadState = mode === "create" && isSale && partiesKnown && !!firmCode && !!selectedCustomer && !buyerCode
     ? (selectedCustomer.state_name || "").trim() : "";
   const unreadId = unreadState && selectedCustomer ? String(selectedCustomer.id) : "";
+  // Coming back is the tab shown again, or the window's focus: the customer's page in a second window, or a split
+  // view's other side, never hides this tab (review R1-7). Back from another tab fires both, and reads once.
   useEffect(() => {
     if (!unreadId) return;
-    const onShow = () => {
-      if (document.visibilityState !== "visible") return;
+    let read = false;
+    const away = () => { read = false; };
+    const back = () => {
+      if (read) return;
+      read = true;
       api.get(`customers/${unreadId}/`)
         .then((res) => { if (res.data && String(res.data.id) === unreadId) setFreshCustomer(res.data); })
         .catch((err) => logger.error("Customer read failed", err));
     };
-    document.addEventListener("visibilitychange", onShow);
-    return () => document.removeEventListener("visibilitychange", onShow);
+    const onShown = () => (document.visibilityState === "visible" ? back() : away());
+    document.addEventListener("visibilitychange", onShown);
+    window.addEventListener("focus", back);
+    window.addEventListener("blur", away);
+    return () => {
+      document.removeEventListener("visibilitychange", onShown);
+      window.removeEventListener("focus", back);
+      window.removeEventListener("blur", away);
+    };
   }, [unreadId]);
   const gstBadge = (
     <span className={cn("premium-badge text-[10px]", form.isIGST ? "bg-warning/12 text-warning" : "bg-success/12 text-success")}>
