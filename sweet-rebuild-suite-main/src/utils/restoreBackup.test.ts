@@ -563,6 +563,15 @@ describe("a restore after a firm rename (the audit rerun's O-1)", () => {
     expect(posts.find((p) => p.url === "invoices/bulk-import/")!.body.invoices[0].firmName).toBe("Kiran Gold House");
   });
 
+  it("takes no firm by a placeholder for a GSTIN (RR-5)", async () => {
+    // SHREE GOLD holds "NA" from before H12: the backup's MAHESH JEWELLERS (NA) was taken as it, its bills sent under
+    // SHREE GOLD's name, with a note that it was the same GSTIN.
+    const { api, posts, firmPosts } = server([{ id: 1, name: "SHREE GOLD", gst_number: "NA" }]);
+    const report = await restoreBackup(before(2, "MAHESH JEWELLERS", "NA"), api);
+    expect([firmPosts(), report.invoices.notes]).toEqual([["MAHESH JEWELLERS"], []]);
+    expect(posts.find((p) => p.url === "invoices/bulk-import/")!.body.invoices[0].firmName).toBe("MAHESH JEWELLERS");
+  });
+
   it("restores a backup's two firms of one GSTIN as two, onto a book with neither", async () => {
     const { api, firmPosts } = server([]);
     const backup = before(1, "KIRAN GOLD HOUSE", KIRAN);
