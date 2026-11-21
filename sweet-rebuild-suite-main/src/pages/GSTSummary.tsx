@@ -212,13 +212,18 @@ function usePortalCheck(enabled: boolean, bizFilter: string, year: number, month
   return { check, failed, take };
 }
 
-/** Fetch dashboard stats for the monthly tax-trend chart */
+/**
+ * Fetch dashboard stats for the monthly tax-trend chart. Only the latest ask's answer counts, as useGSTSummary's: all
+ * firms' trend, landing after a firm's, showed under that firm (the scoped review's R2, NEW 3's shape).
+ */
 function useGSTStats(selectedFY: string, bizFilter: string) {
   const [data, setData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const turn = useRef(0);
 
   const fetchStats = useCallback(async () => {
     if (!localStorage.getItem("gst_access_token")) return;
+    const mine = ++turn.current;
     setIsLoading(true);
     try {
       const [startYearStr] = selectedFY.split("-");
@@ -228,11 +233,11 @@ function useGSTStats(selectedFY: string, bizFilter: string) {
       params.set("end_date", `${startYear + 1}-03-31`);
       if (bizFilter !== "all") params.set("business_id", bizFilter);
       const res = await api.get<any>(`invoices/stats/?${params.toString()}`);
-      setData(res.data);
+      if (turn.current === mine) setData(res.data);
     } catch (e) {
-      logger.error("Failed to fetch stats", e);
+      if (turn.current === mine) logger.error("Failed to fetch stats", e);
     } finally {
-      setIsLoading(false);
+      if (turn.current === mine) setIsLoading(false);
     }
   }, [selectedFY, bizFilter]);
 
@@ -244,6 +249,9 @@ function useGSTStats(selectedFY: string, bizFilter: string) {
  * Lazy-fetch the gstr_export endpoint. Only triggers when `enabled` flips to
  * true — saves a ~1.6s round-trip on initial load when the user is just
  * looking at the Summary tab. Cached per (bizFilter, startDate, endDate).
+ * Only the latest ask's answer counts, and the cache holds the key of the one
+ * shown: a firm then a month picked quickly left the year's 3B figures under
+ * October's pill, for good (the scoped review's R2, NEW 3's shape).
  */
 function useGSTRExport(enabled: boolean, bizFilter: string, startDate: string, endDate: string, version = 0) {
   const [data, setData] = useState<any>(null);
@@ -251,20 +259,27 @@ function useGSTRExport(enabled: boolean, bizFilter: string, startDate: string, e
   // `version` asks again: the starting credit changes 6.1's tax (review of C-06).
   const cacheKey = `${bizFilter}|${startDate}|${endDate}|${version}`;
   const lastKey = useRef<string>("");
+  const turn = useRef(0);
 
   useEffect(() => {
     if (!enabled) return;
-    if (lastKey.current === cacheKey && data) return;
+    if (lastKey.current === cacheKey && data) {
+      // Back on the figures shown: an ask for another period still out is no longer the latest.
+      turn.current += 1;
+      setIsLoading(false);
+      return;
+    }
     if (!localStorage.getItem("gst_access_token")) return;
+    const mine = ++turn.current;
     setIsLoading(true);
     const params = new URLSearchParams();
     params.set("start_date", startDate);
     params.set("end_date", endDate);
     if (bizFilter !== "all") params.set("business_id", bizFilter);
     api.get<any>(`invoices/gstr_export/?${params.toString()}`)
-      .then((res) => { setData(res.data); lastKey.current = cacheKey; })
-      .catch((e) => logger.error("Failed to fetch GSTR export", e))
-      .finally(() => setIsLoading(false));
+      .then((res) => { if (turn.current === mine) { setData(res.data); lastKey.current = cacheKey; } })
+      .catch((e) => { if (turn.current === mine) logger.error("Failed to fetch GSTR export", e); })
+      .finally(() => { if (turn.current === mine) setIsLoading(false); });
   }, [enabled, cacheKey]);
 
   return { data, isLoading };
