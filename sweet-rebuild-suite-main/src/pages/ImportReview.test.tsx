@@ -535,6 +535,28 @@ describe("a sale's HSN code GSTR-1 won't take (PR 1's hand-on to PR 2, C-19)", (
       .toEqual(["H1", "H2", "H3"]);
   });
 
+  it("gives a duplicate's row none: struck through, it isn't imported (HSN review, HSN-5)", async () => {
+    // ANIL GUPTA's bill 1 of 2025-04-01 is on file.
+    review({ ...withHsn("1", "OUTWARD", "71131"), invoice_date: "2025-04-01", customerName: "ANIL GUPTA" },
+           withHsn("H5", "OUTWARD", "71131"));
+    // Its row by its status: the ledger's count cell says "1" too.
+    const duplicate = (await screen.findByText("Duplicate")).closest("tr")!;
+    expect(within(duplicate).getByText("2025-04-01")).toBeInTheDocument();
+    expect(within(duplicate).queryByText("Check HSN")).toBeNull();
+    // A row held to fix keeps it: its file goes again anyway.
+    expect(within(rowOf("H5")).getByText("Check HSN")).toBeInTheDocument();
+  });
+
+  it("leaves a warned row's tick for the person to take off (the review's probe D2, HSN-6)", async () => {
+    review(withHsn("H6", "OUTWARD", "71131"));
+    await screen.findByRole("button", { name: "Import 1 Invoices" });
+    const box = within(rowOf("H6")).getByRole("checkbox");
+    expect(box).toBeEnabled();
+    fireEvent.click(box);
+    expect(box).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Import 0 Invoices" })).toBeDisabled();
+  });
+
   it("gives a purchase none: a supplier's code blocks no filing of the firm's", async () => {
     review(withHsn("H4", "INWARD", "71131", ""));
     expect(await within(rowOf("H4")).findByText("Ready")).toBeInTheDocument();
