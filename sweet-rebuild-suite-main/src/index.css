@@ -379,8 +379,13 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  /* Nothing wider than the screen slides the page sideways. `clip` cuts it
+     off as `hidden` did, but makes no scroll container, so the top bar, the
+     phone header and the forms' side column can stick while the page
+     scrolls. Browsers without `clip` keep `hidden`, and nothing sticks. */
   html, body {
     overflow-x: hidden;
+    overflow-x: clip;
   }
 
   h1, h2, h3, h4, h5, h6 {
