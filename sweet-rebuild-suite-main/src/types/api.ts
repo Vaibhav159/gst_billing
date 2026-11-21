@@ -369,10 +369,25 @@ export interface DjangoBillDraft {
   total: string;
   /** Sent back with a save; a save over someone else's is a 409. */
   version: number;
+  /** Its key (one intent, one record): sent with its create, or made by the server; a save never changes it. The bill made from it carries it. */
+  intent_key: string | null;
   created_by_name: string;
   updated_by_name: string;
   created_at: string;
   updated_at: string;
+}
+
+/**
+ * A create's answer (draft, challan or credit note) when its `intent_key` is already on file: a 200 with the record on
+ * file and the server's words, nothing made twice (notes/pr2/walk-fixes/CONTRACT.md §1.3, §4).
+ */
+export type AlreadyBooked<T> = T & { already_booked?: boolean; detail?: string };
+
+/** The note a 409 `duplicate_credit_note` names: on file, crediting the same pieces of the bill. */
+export interface CreditNoteOnFile {
+  id: number;
+  note_number: string;
+  note_date: string;
 }
 
 /** One number series of a period, as GSTR-1's Table 13 lists it. */
