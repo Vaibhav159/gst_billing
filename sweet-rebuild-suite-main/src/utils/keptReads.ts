@@ -10,9 +10,14 @@
  * opened; nothing is written once someone else is signed in here, or no one is; a card someone else left is deleted
  * at the next load, never shown; logout and another person's login delete the database (clearUserStorage).
  *
+ * Two tabs on the page (G5b's concern 4): a tab reads on its own only the bills dropped in it; kept bills it finds
+ * waiting, which another tab may be reading, are offered as "Process N with AI". A tab opened during a drop of 10 read
+ * all 10 again. Before a bill's Create, the tab asks the device whether it still holds the card: created or removed in
+ * the other tab, it doesn't, and the bill isn't sent (a bill created in one tab and put right and created in the other
+ * was booked twice). An edit never writes back a card the device no longer holds.
+ *
  * ponytail: each tab writes only the cards it changed, with no syncing between tabs: two tabs editing one bill keep
- * the last edit, and a bill created in one and created again from the other is answered "already on file" by the
- * server (A-33; A-14's lock). A photo dropped again in the instant the kept ones load is taken twice.
+ * the last edit. A photo dropped again in the instant the kept ones load is taken twice.
  */
 import type { FileEntry } from "./aiImportEntry";
 import { signedInHere, USER_DATABASES } from "./userStorage";
@@ -33,7 +38,10 @@ export interface ReadsBackend {
   getAll(): Promise<{ cards: KeptCard[]; photos: KeptPhoto[] }>;
   /** A new card and its photo, in one write: both or neither. */
   add(card: KeptCard, photo: KeptPhoto): Promise<void>;
-  putCard(card: KeptCard): Promise<void>;
+  /** A card changed: written only while the device still holds it, else nothing is written and it resolves false. */
+  putCard(card: KeptCard): Promise<boolean>;
+  /** Whether the device holds the card. */
+  hasCard(id: string): Promise<boolean>;
   putPhoto(photo: KeptPhoto): Promise<void>;
   remove(ids: string[]): Promise<void>;
 }
@@ -81,6 +89,10 @@ export class KeptReads {
   private failed = new Set<string>();
   /** Created, or found on file by their Create: nothing left to keep; gone from memory as the page closes. */
   private done = new Set<string>();
+  /** Loaded from the device: dropped in another tab, or before a reload. */
+  private loadedHere = new Set<string>();
+  /** Gone from the device though still on the page: created or removed in another tab. */
+  private elsewhere = new Set<string>();
   private queued = new Set<string>();
   private chains = new Map<string, Promise<void>>();
   private pending = new Set<Promise<unknown>>();
@@ -117,6 +129,21 @@ export class KeptReads {
     this.update((prev) => prev.map((e) => (e.id === id ? mine : e)));
     return mine;
   };
+
+  /** Whether the bill was dropped in this tab, which reads it on its own; one loaded from the device waits to be asked. */
+  droppedHere = (id: string) => !this.loadedHere.has(id);
+
+  /**
+   * Whether the device still holds a kept card, asked before its Create: created or removed in another tab, it doesn't
+   * (G5b's concern 4). A card never kept, or a device that can't say, is taken as held.
+   */
+  async stillKept(id: string): Promise<boolean> {
+    if (this.elsewhere.has(id)) return false;
+    if (!this.owner || !this.backend || !this.kept.has(id)) return true;
+    const held = await this.backend.hasCard(id).catch(() => true);
+    if (!held) this.elsewhere.add(id);
+    return held;
+  }
 
   /** The page's change to its bills: held at once, and written for each card it touched. */
   update = (change: (prev: FileEntry[]) => FileEntry[]) => {
@@ -234,7 +261,13 @@ export class KeptReads {
         // A card with no photo couldn't be created after a reload: its photo and card go together or not at all.
         await backend.add({ ...state, savedAt }, { id, file: entry.file, preview: entry.preview });
       } else {
-        if (last.state !== text) await backend.putCard({ ...state, savedAt });
+        if (last.state !== text && !(await backend.putCard({ ...state, savedAt }))) {
+          // Created or removed in another tab: not written back, nor tried again.
+          this.elsewhere.add(id);
+          this.kept.delete(id);
+          this.failed.delete(id);
+          return;
+        }
         if (last.preview !== entry.preview) await backend.putPhoto({ id, file: entry.file, preview: entry.preview });
       }
       this.kept.set(id, { state: text, preview: entry.preview });
@@ -258,6 +291,7 @@ export class KeptReads {
       if (stale.length && signedInHere() === owner) await backend.remove(stale).catch(() => {});
       mine = own.map((c) => {
         const e = heldEntry(c, photoOf.get(c.id)!);
+        this.loadedHere.add(c.id);
         this.order.set(c.id, c.order);
         this.kept.set(c.id, { state: JSON.stringify(keptState(e, owner, c.order)), preview: e.preview });
         return e;
@@ -323,7 +357,17 @@ function indexedDbBackend(): ReadsBackend | null {
       tx.objectStore("cards").put(card);
       return none;
     }),
-    putCard: (card) => run(["cards"], "readwrite", (tx) => { tx.objectStore("cards").put(card); return none; }),
+    // Looked for and written in one transaction: another tab's delete comes before it or after it, never between.
+    putCard: (card) => run(["cards"], "readwrite", (tx) => {
+      const store = tx.objectStore("cards");
+      const there = store.count(card.id);
+      there.onsuccess = () => { if (there.result) store.put(card); };
+      return () => there.result > 0;
+    }),
+    hasCard: (id) => run(["cards"], "readonly", (tx) => {
+      const there = tx.objectStore("cards").count(id);
+      return () => there.result > 0;
+    }),
     putPhoto: (photo) => run(["photos"], "readwrite", (tx) => { tx.objectStore("photos").put(photo); return none; }),
     remove: (ids) => run(STORES, "readwrite", (tx) => {
       for (const id of ids) for (const store of STORES) tx.objectStore(store).delete(id);

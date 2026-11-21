@@ -204,6 +204,39 @@ describe("the AI import page keeps its bills (A-19)", () => {
     expect(reads()).toBe(2);
   });
 
+  it("a bill kept waiting to be read isn't read again on its own after a reload: 'Process 1 with AI' offers it (G5b's concern 4)", async () => {
+    // Another tab may be reading it: a tab opened during a drop of 10 read all 10 again.
+    server.post = (url) => url === "ai/invoice/process/" ? new Promise(() => {}) : Promise.resolve({ data: { invoice_id: 77 } });
+    const first = page();
+    first.drop(photo("waiting.jpg"));
+    await waitFor(() => expect(reads()).toBe(1));
+    await written();
+    first.unmount();
+    reload();
+    server.post = (url) => Promise.resolve(url === "ai/invoice/process/" ? reading() : { data: { invoice_id: 77, invoice_number: "J-28" } });
+    const second = page();
+    fireEvent.click(await screen.findByRole("button", { name: "Process 1 with AI" }));
+    expect(await createButton()).toBeInTheDocument();
+    expect(reads()).toBe(2);
+    // A photo dropped in this tab is read on its own.
+    second.drop(photo("new.jpg"));
+    await waitFor(() => expect(reads()).toBe(3));
+  });
+
+  it("a bill created or removed in another tab isn't created here: the device no longer holds it (G5b's concern 4)", async () => {
+    const first = page();
+    first.drop(photo());
+    await createButton();
+    await written();
+    // The other tab created it: gone from the device.
+    device.cards.clear();
+    device.photos.clear();
+    fireEvent.change(screen.getByLabelText("Bill number"), { target: { value: "J-29" } });
+    fireEvent.click(await createButton());
+    expect(await screen.findByText("Created or removed in another tab.")).toBeInTheDocument();
+    expect(server.posts.filter((p) => p.url === "ai/invoice/create/")).toHaveLength(0);
+  });
+
   it("dropping a kept photo again says it's already in the list", async () => {
     const first = page();
     first.drop(photo());

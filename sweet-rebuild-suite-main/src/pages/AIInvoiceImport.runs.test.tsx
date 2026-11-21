@@ -195,6 +195,25 @@ describe("the table's rules no test held (review R4-9)", () => {
   });
 });
 
+describe("two tabs: a bill created or removed in the other isn't created here (G5b's concern 4)", () => {
+  it("Create All asks the device at each bill's turn, and leaves one it no longer holds, saying why", async () => {
+    localStorage.setItem("gst_last_user", "7");
+    const device = memoryReads();
+    resetKeptReads(device);
+    const view = page();
+    view.drop(photo("J-1.jpg", 1), photo("J-2.jpg", 2));
+    await waitFor(() => expect(createReady(2)).toBeEnabled(), { timeout: 5000 });
+    await waitFor(() => expect(device.cards.size).toBe(2));
+    // J-2 created in the other tab: gone from the device.
+    const j2 = [...device.cards.values()].find((c) => c.extracted?.invoice_number === "J-2")!.id;
+    device.cards.delete(j2);
+    device.photos.delete(j2);
+    fireEvent.click(createReady(2));
+    await waitFor(() => expect(within(row("J-2")).getByText("Not created: Created or removed in another tab.")).toBeInTheDocument());
+    expect(sent()).toEqual([["J-1", "J-1.jpg"]]);
+  });
+});
+
 describe("a bill's one firm is its card's (review R4-3)", () => {
   it("a firm un-picked on the card leaves the bill out of Ready and Create All, its row saying so", async () => {
     const view = page();
