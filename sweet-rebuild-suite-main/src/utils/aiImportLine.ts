@@ -135,6 +135,40 @@ export function lineNote(li: { product_name: string; printed_name?: string; hsn_
   return printed ? "As on the bill" : "";
 }
 
+/** What a product picked from the list can fill on a line: its unit, GST rate and HSN. */
+export type PickFields = { unit: string; gst_tax_rate: number | null; hsn_code: string };
+
+/**
+ * A line given a product from the list (A-16): its name, and its unit, GST rate and HSN only where the bill showed none,
+ * the HSN also over the bill's in short (7113 of 711319), as the server's match_products takes them. What the bill
+ * showed is kept apart from what a pick filled (`picked`), so a later pick replaces only what a pick filled: a second
+ * pick kept the first's rate and unit, and gold went in at 0.25% in carats; and it always took the list's HSN, the
+ * bill's own different one replaced (review of P2-G5a, M-9, triaged by R4). A field put right by hand since is kept.
+ */
+export function withProduct<L extends { product_name: string; unit?: string; gst_tax_rate: number | null; hsn_code: string;
+  picked?: { before: PickFields; filled: PickFields } }>(
+  li: L, product: { name: string; hsn?: string | null; gstRate?: number | null; defaultUnit?: string | null },
+): L {
+  const now: PickFields = { unit: li.unit || "", gst_tax_rate: li.gst_tax_rate ?? null, hsn_code: li.hsn_code || "" };
+  // A field still as the last pick filled it goes back to what the line held before that pick.
+  const before = (Object.keys(now) as Array<keyof PickFields>).reduce((was, key) => ({
+    ...was, [key]: li.picked && now[key] === li.picked.filled[key] ? li.picked.before[key] : now[key],
+  }), now);
+  const hsn = (product.hsn || "").trim();
+  const filled: PickFields = {
+    unit: before.unit || product.defaultUnit || "",
+    gst_tax_rate: before.gst_tax_rate ?? (product.gstRate !== null && product.gstRate !== undefined ? percentToRate(product.gstRate) : null),
+    hsn_code: hsn && hsn.startsWith(before.hsn_code.trim()) ? hsn : before.hsn_code,
+  };
+  return { ...li, product_name: product.name, ...filled, picked: { before, filled } };
+}
+
+/** A line as Create sends it: without what the card keeps of its picks. */
+export function sentLine<L extends { picked?: unknown }>(li: L): Omit<L, "picked"> {
+  const { picked: _picked, ...line } = li;
+  return line;
+}
+
 /**
  * The bill's total as the server stores it (review of P2-G1, S2), with its round-off: a purchase keeps the total it
  * prints when that is within ₹1 of its lines, the difference its round-off (A-40; ai_import's _printed_total); a sale
