@@ -51,6 +51,7 @@ from decimal import Decimal, InvalidOperation
 
 import pandas as pd
 from django.db import transaction
+from django.utils import timezone
 from django.utils.text import capfirst
 
 from billing.api.inward_bills_service import find_duplicate, firm_of_gstin, lock_firms, shared_gstin_words
@@ -739,8 +740,9 @@ def import_file(
                         # The bill's own supplier: the record matched by the file's
                         # GSTIN may be another (review of P2-G1, M7).
                         LineItem.objects.bulk_create([_lot(existing, existing.customer, r) for r in left_out])
+                        # Its updated_at moves: the version a bill form that has it open sent (W-5).
                         Invoice.objects.filter(pk=existing.pk).update(
-                            round_off=value - sum(_amount(r) for r in rows))
+                            round_off=value - sum(_amount(r) for r in rows), updated_at=timezone.now())
                         repaired.append(existing.pk)
                         result.created_line_items += len(left_out)
                     continue

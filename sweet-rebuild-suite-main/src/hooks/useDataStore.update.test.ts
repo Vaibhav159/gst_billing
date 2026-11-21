@@ -63,3 +63,19 @@ describe("useInvoices() and a sale's place of supply (B-05)", () => {
     expect(post.mock.calls[0][1].invoice).toHaveProperty("place_of_supply", "32");
   });
 });
+
+describe("useInvoices().update and the version the form opened (W-5)", () => {
+  it("sends the version with the lines, so a bill changed since is refused, not overwritten", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { items: [line] as never }, "2026-11-21T10:15:02.123456+05:30"));
+    expect(post.mock.calls[0][1]).toHaveProperty("version", "2026-11-21T10:15:02.123456+05:30");
+  });
+
+  it("sends none when it has none, as before", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { items: [line] as never }));
+    expect(post.mock.calls[0][1]).not.toHaveProperty("version");
+  });
+});

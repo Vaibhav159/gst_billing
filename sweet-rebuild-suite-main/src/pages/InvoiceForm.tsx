@@ -230,6 +230,11 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
 
   // The saved bill's own copy of its party (B-27), with the customer it was made out to.
   const [billParty, setBillParty] = useState<{ customerId: string; party: BilledParty } | null>(null);
+  // The version of the bill this form opened, its updated_at, sent with the save (W-5): another tab's or device's save
+  // since is refused, where the second save took the bill whole. The server's words then stay here until Reload.
+  const openedVersion = useRef("");
+  const [changedSince, setChangedSince] = useState<string | null>(null);
+  const [loadTurn, setLoadTurn] = useState(0);
 
   // Fetch invoice by ID directly from API when editing
   useEffect(() => {
@@ -238,6 +243,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     api.get<any>(`invoices/${id}/`)
       .then((res) => {
         const inv = res.data;
+        openedVersion.current = inv.updated_at || "";
         openedType.current = (inv.type_of_invoice || "OUTWARD").toUpperCase();
         setForm({
           businessId: String(inv.business || ""),
@@ -280,7 +286,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         toast({ title: "Error", description: "Could not load invoice data.", variant: "destructive" });
       })
       .finally(() => setIsLoadingInvoice(false));
-  }, [id, mode]);
+  }, [id, mode, loadTurn]);
+  // Reload: the bill as it is now, in place of what was typed, with its version.
+  const reloadBill = () => { setChangedSince(null); setShowReview(false); setDirty(false); setLoadTurn((n) => n + 1); };
 
   // The number box holds the server's suggestion or a number typed from the
   // paper book (B-01). The suggestion follows the firm, type and date; a typed
@@ -995,16 +1003,26 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           totalTax,
           total,
           updatedAt: new Date().toISOString(),
-        });
+        }, openedVersion.current);
         toast({ title: "Invoice Updated", description: `${invoiceNumber} — ${formatMoney(total)}` });
         leave(backTo(true));
       } catch (err: any) {
-        toast({ title: `Update Failed ${errorTag(err)}`, description: formatApiError(err, "Update failed."), variant: "destructive", duration: 12000 });
+        // Saved since this form opened it (W-5): the server's words stay on the form and the review, with Reload.
+        if (err?.response?.status === 409 && err.response.data?.error === "bill_changed") setChangedSince(formatApiError(err));
+        else toast({ title: `Update Failed ${errorTag(err)}`, description: formatApiError(err, "Update failed."), variant: "destructive", duration: 12000 });
         setDirty(true);
         setIsSaving(false);
       }
     }
   };
+
+  const changedNote = changedSince && (
+    <div role="alert" aria-label="Bill changed since you opened it" className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2.5 text-[12px] text-warning">
+      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+      <span className="flex-1">{changedSince}</span>
+      <button type="button" onClick={reloadBill} className="premium-btn-outline shrink-0 h-9 px-3 text-[12px]">Reload</button>
+    </div>
+  );
 
   if (mode === "create" && businesses.length === 0) {
     // Not while the firms load (B-36): on a slow line "Create a Business First" showed until they came.
@@ -1032,6 +1050,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
 
       {seenOnFile && <BillOnFileNotice words={onFileWords(seenOnFile)} to={`/billing/invoice/${seenOnFile.id}`} onDismiss={() => setSeenOnFile(null)} />}
       {draftOffer && <DraftRestoreBanner message={DRAFT_OFFER_WORDS[draftOffer]} onRestore={restoreDraft} onDiscard={discardDraft} />}
+      {changedNote}
 
       <div className="flex items-center gap-3">
         <div className={cn("rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center", isMobile ? "w-10 h-10" : "w-12 h-12")}>
@@ -1453,6 +1472,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
             </div>
 
             {taxNotes.length > 0 && <div className="px-5 pt-4"><TaxWarningList warnings={taxNotes} /></div>}
+            {changedNote && <div className="px-5 pt-4">{changedNote}</div>}
 
             {/* The number box's amber line, before Confirm (W-2): a purchase's third copy was booked with it ignored. */}
             {warnings.invoiceNumber && !saveTrouble && (

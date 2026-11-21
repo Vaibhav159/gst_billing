@@ -25,6 +25,7 @@ from django.db.models import (
 from django.db.models.functions import Cast, Coalesce, Concat, ExtractMonth, ExtractYear, Length, Trim
 from django.http import HttpResponse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from num2words import num2words
@@ -1163,6 +1164,35 @@ def _keeps_padded_twin(invoice, number, stored_place):
     ).exclude(pk=invoice.pk).exists()
 
 
+def _changed_since(invoice, sent):
+    """The 409's body when the bill was changed since the form opened it at version `sent`, else None (W-5).
+
+    The version is the bill's updated_at as the API serves it, which each change of the bill moves: its save(), and
+    the line API's rebill. Who changed it is the bill's last audit entry since; a change none records gives the time
+    alone. A request with no version goes on as before: the other callers, and a tab opened before this, send none.
+    """
+    if sent in (None, ""):
+        return None
+    try:
+        opened = parse_datetime(str(sent))
+    except ValueError:
+        opened = None
+    if opened is not None and opened == invoice.updated_at:
+        return None
+    since = AuditLog.objects.filter(entity="invoice", entity_id=invoice.pk)
+    if opened is not None:
+        since = since.filter(timestamp__gte=opened)
+    entry = since.select_related("user").order_by("-timestamp").first()
+    who = entry.user.get_full_name() or entry.user.username if entry and entry.user else ""
+    at = timezone.localtime(invoice.updated_at)
+    when = f"{at.hour % 12 or 12}:{at:%M} {'am' if at.hour < 12 else 'pm'}, {at.day} {at:%b}"
+    return {
+        "error": "bill_changed",
+        "detail": f"This bill was changed since you opened it ({f'by {who} ' if who else ''}at {when}). "
+                  "Reload it to see the change; your edits are still on this form.",
+    }
+
+
 class InvoiceOrdering(filters.OrderingFilter):
     """The list's sort, on every bill rather than the page loaded (B-14).
 
@@ -1628,6 +1658,12 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # Two concurrent replaces persisted BOTH line sets under one total;
             # the row lock serialises them.
             invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
+            # Saved since the form opened it, in another tab or on another device: the second save took the bill
+            # whole, and the first change was lost while both said "Updated" (W-5). Under the lock, so two at once
+            # can't both pass; nothing is written yet.
+            changed = _changed_since(invoice, request.data.get("version"))
+            if changed:
+                return Response(changed, status=status.HTTP_409_CONFLICT)
             stored_place = _number_place(invoice)
             stored_customer, stored_business = invoice.customer_id, invoice.business_id
             # 1. Patch invoice-level fields if provided (in-memory only)
