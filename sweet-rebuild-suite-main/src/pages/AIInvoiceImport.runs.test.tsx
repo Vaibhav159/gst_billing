@@ -1,0 +1,155 @@
+/**
+ * The AI import page's runs over many bills: "Create the N ready bills" sends each bill as it stands at its turn
+ * (review R4-1), and a bill is read once whichever of the page's readers gets to it first (review R4-2 = R2-I1). The
+ * reader and the create are mocked; either can be held, as a slow server holds it.
+ */
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import AIInvoiceImport from "./AIInvoiceImport";
+import { resetKeptReads } from "@/utils/keptReads";
+import { memoryReads } from "@/test/memoryReads";
+
+const KIRAN = { id: 1, name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" };
+
+const { data, server, toast, phone } = vi.hoisted(() => ({
+  toast: vi.fn(),
+  phone: { on: false },
+  data: {
+    businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }] },
+    customers: { items: [], refetch: () => {}, error: null },
+    products: { items: [] as Array<Record<string, unknown>> },
+  },
+  server: {
+    post: (() => Promise.resolve({})) as (url: string, body?: unknown) => Promise<unknown>,
+    posts: [] as Array<{ url: string; body?: unknown }>,
+  },
+}));
+vi.mock("@/hooks/useDataStore", () => ({
+  useBusinesses: () => data.businesses, useCustomers: () => data.customers, useProducts: () => data.products,
+}));
+vi.mock("@/utils/api", () => ({ default: { post: (url: string, body?: unknown) => { server.posts.push({ url, body }); return server.post(url, body); } } }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
+
+/** A ready purchase by KIRAN GOLD HOUSE from JAIPUR BULLION, numbered `number`, as the reader answers it. */
+function bill(number: string) {
+  return {
+    data: {
+      buyer_gst_number: KIRAN.gst_number, buyer_name: KIRAN.name, seller_gst_number: "08BBBBB0000B1ZT", seller_name: "JAIPUR BULLION",
+      invoice_number: number, invoice_date: "2026-09-11", invoice_date_as_read: "", customer_name: "JAIPUR BULLION",
+      customer_address: "", customer_gst_number: "08BBBBB0000B1ZT", customer_pan_number: "", customer_mobile_number: "",
+      line_items: [{ product_name: "Gold Ornaments 22K", quantity: 1, rate: 100000, hsn_code: "711319", gst_tax_rate: 0.03, amount: 0, unit: "gms" }],
+      total_amount: 103000, cgst_total: 1500, sgst_total: 1500, igst_total: 0,
+    },
+    matched_business: KIRAN, detected_type: "inward", key_index: null, key_total: null, already_on_file: null,
+  };
+}
+const nameOf = (body: unknown) => ((body as FormData).get("image") as File).name;
+/** Creates held until let go, as a slow server holds them. */
+let held: Array<() => void> = [];
+let hold = false;
+const letGo = () => act(async () => { held.splice(0).forEach((go) => go()); });
+
+beforeEach(() => {
+  toast.mockClear();
+  phone.on = false;
+  server.posts = [];
+  held = [];
+  hold = false;
+  server.post = (url, body) => {
+    const fd = body as FormData;
+    if (url === "ai/invoice/process/") return Promise.resolve({ data: bill(nameOf(body).replace(".jpg", "")) });
+    const answer = { data: { invoice_id: 700 + server.posts.length, invoice_number: JSON.parse(String(fd.get("invoice_data"))).invoice_number } };
+    return hold ? new Promise((resolve) => { held.push(() => resolve(answer)); }) : Promise.resolve(answer);
+  };
+  resetKeptReads();
+  URL.createObjectURL = vi.fn(() => "blob:scan");
+  URL.revokeObjectURL = vi.fn();
+  window.scrollTo = vi.fn() as unknown as typeof window.scrollTo;
+});
+afterEach(() => { localStorage.clear(); resetKeptReads(); });
+
+const photo = (name: string, at = 1) => new File([`jpeg ${name}`], name, { type: "image/jpeg", lastModified: at });
+function page() {
+  const view = render(<MemoryRouter><AIInvoiceImport /></MemoryRouter>);
+  const input = view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  return { ...view, drop: (...files: File[]) => fireEvent.change(input, { target: { files } }) };
+}
+const creates = () => server.posts.filter((p) => p.url === "ai/invoice/create/");
+/** What each create sent: the bill's number and its photo's name. */
+const sent = () => creates().map((p) => [JSON.parse(String((p.body as FormData).get("invoice_data"))).invoice_number,
+  ((p.body as FormData).get("source_file") as File).name]);
+const table = () => screen.getByRole("table");
+const row = (text: string) => within(table()).getByText(text, { selector: "td, td *" }).closest("tr")!;
+const createReady = (n: number) => screen.getByRole("button", { name: `Create the ${n} ready bills` });
+
+/** Five ready bills, J-1 to J-5, "Create the 5 ready bills" pressed with the creates held: four sent, J-5 waiting. */
+async function aRunWithJ5Waiting() {
+  const view = page();
+  view.drop(...[1, 2, 3, 4, 5].map((n) => photo(`J-${n}.jpg`, n)));
+  await waitFor(() => expect(createReady(5)).toBeEnabled(), { timeout: 5000 });
+  hold = true;
+  fireEvent.click(createReady(5));
+  await waitFor(() => expect(creates()).toHaveLength(4));
+  return view;
+}
+
+describe("Create the N ready bills takes each bill as it stands at its turn (review R4-1)", () => {
+  it("skips a bill removed while it waits, and doesn't count it", async () => {
+    await aRunWithJ5Waiting();
+    fireEvent.click(within(row("J-5")).getByRole("button", { name: "Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove this bill" }));
+    await letGo();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "4 invoices created" })));
+    expect(sent().map(([number]) => number)).toEqual(["J-1", "J-2", "J-3", "J-4"]);
+  });
+
+  it("sends a bill put right while it waits as put right", async () => {
+    await aRunWithJ5Waiting();
+    fireEvent.click(within(row("J-5")).getByRole("button", { name: "Review" }));
+    fireEvent.change(await screen.findByLabelText("Bill number"), { target: { value: "J-55" } });
+    await letGo();
+    await waitFor(() => expect(creates()).toHaveLength(5));
+    expect(sent()[4]).toEqual(["J-55", "J-5.jpg"]);
+    await letGo();
+    await waitFor(() => expect(within(row("J-55")).getByText("Created")).toBeInTheDocument());
+  });
+
+  it("holds the Creates of the page opened again during a run, so a bill put right there is booked once", async () => {
+    // Asha signed in, her bills held while the app is open (A-19).
+    localStorage.setItem("gst_last_user", "7");
+    resetKeptReads(memoryReads());
+    const first = await aRunWithJ5Waiting();
+    // Off to Customers and back: the run goes on from the page left behind.
+    first.unmount();
+    page();
+    fireEvent.click(within(row("J-5")).getByRole("button", { name: "Review" }));
+    const card = row("J-5").nextElementSibling as HTMLElement;
+    // Bill 5 was misread: 55. Its own Create waits for the run, as on the page that began it (A-14).
+    fireEvent.change(within(card).getByLabelText("Bill number"), { target: { value: "J-55" } });
+    expect(within(card).getByRole("button", { name: /^Create purchase/ })).toBeDisabled();
+    expect(createReady(5)).toBeDisabled();
+    await letGo();
+    await waitFor(() => expect(creates()).toHaveLength(5));
+    await letGo();
+    await waitFor(() => expect(within(row("J-55")).getByText("Created")).toBeInTheDocument());
+    // One photo, one bill: J-55, sent once at its turn.
+    expect(sent().filter(([, name]) => name === "J-5.jpg")).toEqual([["J-55", "J-5.jpg"]]);
+  });
+
+  it("a card whose Create is under way can't be removed or changed", async () => {
+    const view = page();
+    view.drop(photo("J-1.jpg"));
+    const create = await screen.findByRole("button", { name: /^Create purchase/ });
+    hold = true;
+    fireEvent.click(create);
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    // Removed then, it was booked with nothing left on the page to say so.
+    expect(screen.queryByRole("button", { name: "Remove this bill" })).toBeNull();
+    expect(screen.getByLabelText("Bill number")).toBeDisabled();
+    expect(screen.getByLabelText("Firm")).toBeDisabled();
+    await letGo();
+    expect(await screen.findByText("Created")).toBeInTheDocument();
+  });
+});

@@ -38,8 +38,12 @@ export interface ReadsBackend {
   remove(ids: string[]): Promise<void>;
 }
 
-/** The page's bills, which of them aren't kept on the device, and whether the kept ones are in yet. */
-export type ReadsSnapshot = { entries: FileEntry[]; notKept: string[]; loaded: boolean };
+/**
+ * The page's bills, which of them aren't kept on the device, whether the kept ones are in yet, and how many bills a
+ * "Create the N ready bills" under way began with (0: none). The run's state is here, not the page's: a page left during
+ * a run and opened again held no Create, and a bill corrected and created there was booked twice (review R4-1).
+ */
+export type ReadsSnapshot = { entries: FileEntry[]; notKept: string[]; loaded: boolean; creatingAll: number };
 
 const STORES = ["cards", "photos"];
 let seq = 0;
@@ -82,7 +86,7 @@ export class KeptReads {
   private pending = new Set<Promise<unknown>>();
 
   constructor(readonly owner: string | null, private backend: ReadsBackend | null) {
-    this.snap = { entries: [], notKept: [], loaded: !(owner && backend) };
+    this.snap = { entries: [], notKept: [], loaded: !(owner && backend), creatingAll: 0 };
     if (owner && backend) this.track(this.load(owner, backend));
   }
 
@@ -92,6 +96,13 @@ export class KeptReads {
   };
 
   snapshot = () => this.snap;
+
+  /** A run of "Create the N ready bills" begun with `n` bills, or ended (0). */
+  setCreatingAll = (n: number) => {
+    if (n === this.snap.creatingAll) return;
+    this.snap = { ...this.snap, creatingAll: n };
+    this.emit();
+  };
 
   /** The page's change to its bills: held at once, and written for each card it touched. */
   update = (change: (prev: FileEntry[]) => FileEntry[]) => {
@@ -134,7 +145,7 @@ export class KeptReads {
   discard() {
     for (const e of this.snap.entries) if (e.previewUrl) URL.revokeObjectURL(e.previewUrl);
     this.kept.clear();
-    this.snap = { entries: [], notKept: [], loaded: true };
+    this.snap = { entries: [], notKept: [], loaded: true, creatingAll: 0 };
   }
 
   /** Every write and the load done (for tests). */

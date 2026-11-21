@@ -41,6 +41,8 @@ type Props = {
   customers: Customer[];
   /** The ready bills are being created: Set for all, Apply and the footer wait, as every card's Create does (A-14). */
   creating: boolean;
+  /** How many ready bills the run under way began with, for the footer's words while it runs. */
+  startedWith: number;
   /** Every bill on the page is kept on this device. */
   allKept: boolean;
   /** A bill's card (board 1), opened under its row by Review. */
@@ -57,13 +59,12 @@ type Props = {
  * shown, and the ready ones created together. 24 bills read in 32 s ran to about 21 screens of cards, and Create All
  * said "Created 7, 17 failed — Review the failed entries above", each reason inside its card.
  */
-export default function AIBatchTable({ entries, businesses, customers, creating, allKept, card, onEdit, onOpen, onRetry, onCreateReady }: Props) {
+export default function AIBatchTable({ entries, businesses, customers, creating, startedWith, allKept, card, onEdit, onOpen, onRetry, onCreateReady }: Props) {
   const [picked, setPicked] = useState<Filter | null>(null);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [firmPicked, setFirmPicked] = useState("");
   const [type, setType] = useState<"inward" | "outward">("inward");
   const [slab, setSlab] = useState("3");
-  const [startedWith, setStartedWith] = useState(0);
 
   const rows = useMemo(() => entries.map((e) => {
     const state = rowState(e);
@@ -100,7 +101,6 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
     onOpen(e);
   };
   const createReady = async () => {
-    setStartedWith(n.ready);
     // Refused by the server: those rows say why (A-17), so they're what's shown.
     if (await onCreateReady()) setPicked("check");
   };
