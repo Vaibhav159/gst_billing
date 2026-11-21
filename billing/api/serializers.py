@@ -206,7 +206,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Invoice
-        fields = "__all__"
+        # The intent key is the server's, never sent back or edited (walkthrough W-1).
+        exclude = ("intent_key",)
         # The total is derived from the lines; a PATCH used to persist any
         # figure at all, breaking the invariant every export and GSTR table
         # depends on.

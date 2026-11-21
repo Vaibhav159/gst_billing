@@ -394,6 +394,19 @@ class Invoice(AbstractBaseModel):
         help_text="JPEG preview of source_file for in-browser display.",
     )
 
+    # One intent, one bill (breaker walkthrough W-1, W-8): the key the bill form made when this bill began to be typed.
+    # A create sent again with it (a lost answer, a restored device copy, a second tab) finds this bill instead of
+    # booking another. Unique where set, which decides two at once; bills from before it, and from other doors, have
+    # none. Nullable with no default, so the image before it still saves a bill (the rollback rule of 0047).
+    intent_key = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        unique=True,
+        editable=False,
+        help_text="The bill form's key for the intent this bill was saved from; blank on bills from other doors.",
+    )
+
     history = HistoricalRecords()
 
     class Meta:

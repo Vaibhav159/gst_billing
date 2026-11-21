@@ -93,6 +93,16 @@ from .serializers import (
 logger = logging.getLogger(__name__)
 
 
+# The bill form's key for one intent (walkthrough W-1): a UUID from the page, or anything of this shape.
+INTENT_KEY = re.compile(r"[A-Za-z0-9-]{8,64}")
+INTENT_KEY_PROBLEM = "intent_key: send the key the page made for this bill (letters, digits and dashes, 8 to 64)."
+
+
+def _bill_for_key(key):
+    """The bill booked under an intent key, or None. Past cacheops: a bill booked a moment ago is the answer."""
+    return Invoice.objects.nocache().select_related("customer", "business").filter(intent_key=key).first()
+
+
 def _bill_words(bill):
     """A bill as the shop names it: "bill 81 of 14-09-2026 for Patel Diamonds", the party as on the bill."""
     return f"bill {bill.invoice_number} of {bill.invoice_date:%d-%m-%Y} for {bill.party_name or bill.customer.name}"
@@ -1090,6 +1100,13 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         if invoice_number:
             queryset = queryset.filter(invoice_number=invoice_number)
 
+        # One intent's bill (W-1): has a device copy's save become a bill? In
+        # any year, with the other filters; a malformed key finds none, never
+        # a 400, so a lookup can't fail a page.
+        intent_key = self.request.query_params.get("intent_key")
+        if intent_key is not None:
+            queryset = queryset.filter(intent_key=intent_key) if INTENT_KEY.fullmatch(intent_key) else queryset.none()
+
         # Filter by business
         business_id = self.request.query_params.get("business_id")
         if business_id:
@@ -1235,7 +1252,16 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         update total_amount. Saves the previous "POST /invoices/ then POST
         /invoices/{id}/update_line_items/" pair (was 2 round-trips, ~1s; now
         one ~500ms call).
+
+        `intent_key`, the key the bill form made for this bill, ties every
+        send of one intent to one bill (walkthrough W-1, W-8): a key on file
+        answers 200 with its bill, whatever else the request carries.
         """
+        key = request.data.get("intent_key")
+        if key is not None and not (isinstance(key, str) and INTENT_KEY.fullmatch(key)):
+            return Response({"error": INTENT_KEY_PROBLEM}, status=status.HTTP_400_BAD_REQUEST)
+        if key and (booked := _bill_for_key(key)):
+            return self._already_booked(booked)
         line_items_data = request.data.get("line_items") or []
 
         # Strip line_items from the payload that goes into InvoiceSerializer —
@@ -1261,6 +1287,10 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 # Inward Bill.
                 if bill.get("type_of_invoice") == INVOICE_TYPE_INWARD:
                     lock_firms([bill["business"].pk])
+                    # The same intent sent at once waited on the lock while the first booked it: that bill, not a
+                    # duplicate.
+                    if key and (booked := _bill_for_key(key)):
+                        return self._already_booked(booked)
                     on_file = find_duplicate(bill["business"], bill["invoice_number"], bill["customer"],
                                              bill["invoice_date"])
                     if on_file and str(request.data.get("override_warnings", "")).lower() not in ("true", "1"):
@@ -1272,6 +1302,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                                           "invoice_date": str(on_file.invoice_date)}},
                             status=status.HTTP_409_CONFLICT,
                         )
+                if key:
+                    # In the INSERT: its unique rule decides two at once, and cacheops clears the reads it matches.
+                    bill["intent_key"] = key
                 self.perform_create(serializer)  # saves invoice + writes audit log
                 invoice = serializer.instance
 
@@ -1285,6 +1318,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                                                                  round_off=invoice.round_off)
 
         except IntegrityError:
+            # Two sends of one intent at once: the other booked it, and its key stopped this one (W-1).
+            if key and (booked := _bill_for_key(key)):
+                return self._already_booked(booked)
             # The DB-level guard (uniq_outward_number_per_business_fy) caught a
             # duplicate the read-then-write suggestion raced past. Same shape
             # as the pre-save duplicate check so the frontend shows its normal
@@ -1312,6 +1348,11 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         out = self.get_serializer(invoice)
         headers = self.get_success_headers(out.data)
         return Response(out.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def _already_booked(self, bill):
+        """The bill on file for a key sent again, as GET invoices/<id>/ gives it: nothing is booked twice."""
+        return Response({**self.get_serializer(bill).data, "already_booked": True,
+                         "detail": f"Already saved: this is {_bill_words(bill)}. Nothing was saved twice."})
 
     def perform_update(self, serializer):
         inst = serializer.instance
