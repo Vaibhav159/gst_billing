@@ -6,6 +6,8 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import {
   Upload, Loader2, AlertTriangle, Trash2, Plus, ArrowLeft, Save, FileCheck, PenLine } from "lucide-react";
 import Breadcrumbs from "@/components/Breadcrumbs";
+import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -88,6 +90,14 @@ export default function InwardBillAdd() {
   const [asRead, setAsRead] = useState(false);
   const printedField = useId();
   const printedHelp = useId();
+
+  // A purchase typed or read onto the form, the firm and a capture's own hint aside: the tab bar, Back, Cancel or a
+  // refresh dropped it without a word (walkthrough W-6). Any way off asks first, as every other form does (B-03), and
+  // nothing is kept on the device: a device copy outliving its save is W-1's double booking. Saved, leave().
+  const dirty = !!(supplierGstin || supplierAddress || invoiceNumber || invoiceDate || paymentMode || printedTyped)
+    || supplierName !== (capture?.supplier_hint || "")
+    || lines.some((l) => (Object.keys(emptyLine) as (keyof FormLine)[]).some((k) => l[k] !== emptyLine[k]));
+  const { blocker, leave } = useUnsavedChanges(dirty);
 
   // The failed-read toast, while it stands, and whether the page does: the toast outlived the page and a later good
   // read, and its "Read again" then spent a paid read whose answer went nowhere (R2-M2).
@@ -344,7 +354,7 @@ export default function InwardBillAdd() {
       if (captureId) fd.append("capture_id", captureId);
       const bill = await createInwardBill(fd);
       toast({ title: "Inward bill saved", description: `#${bill.invoice_number} recorded.` });
-      navigate(`/billing/inward-bills/${bill.id}`);
+      leave(`/billing/inward-bills/${bill.id}`);
     } catch (e: any) {
       if (e?.response?.status === 409) {
         setWarnings((w) => ({ ...w, duplicate: true }));
@@ -612,6 +622,7 @@ export default function InwardBillAdd() {
           </div>
         </>
       )}
+      <UnsavedChangesDialog blocker={blocker} />
     </div>
   );
 }

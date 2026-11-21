@@ -3,9 +3,9 @@
  * "Couldn't auto-read this file" (A-29); and every line read was put in grams (A-15).
  */
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import InwardBillAdd from "./InwardBillAdd";
+import { renderAt } from "@/test/renderRoutes";
 
 const { created, extract, extractCapture, getCapture, toast } = vi.hoisted(() => ({
   created: { form: null as FormData | null },
@@ -39,7 +39,7 @@ const read = (over: object = {}) => ({
 });
 
 function upload() {
-  const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+  const { container } = renderAt("/billing/inward-bills/add", <InwardBillAdd />);
   fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
   fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
   fireEvent.change(container.querySelector('input[type="file"]')!,
@@ -166,7 +166,7 @@ describe("reading a supplier's bill on Inward Bills", () => {
     // A 500's page, no words of the server's: the server's own fallback.
     extractCapture.mockRejectedValueOnce({ response: { status: 500, data: "<!DOCTYPE html><title>Server Error</title>" } })
       .mockResolvedValueOnce(read());
-    render(<MemoryRouter initialEntries={["/billing/inward-bills/add?capture=5"]}><InwardBillAdd /></MemoryRouter>);
+    renderAt("/billing/inward-bills/add", <InwardBillAdd />, "/billing/inward-bills/add?capture=5");
     await readAgainFrom("The bill couldn't be read. Fill the details in by hand, or read it again.");
     // The form is open for typing all the same, its photo still to be attached.
     expect(screen.getByText("Supplier name")).toBeInTheDocument();
@@ -180,7 +180,7 @@ describe("reading a supplier's bill on Inward Bills", () => {
     // is (A-35), the same photo picked again after "busy" is read again.
     extract.mockResolvedValue(read({ warnings: { gstin_mismatch: false, duplicate: false, extraction_failed: true },
                                      reason: "The bill reader is busy. Try again in a minute.", line_items: [] }));
-    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    const { container } = renderAt("/billing/inward-bills/add", <InwardBillAdd />);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
     const box = container.querySelector('input[type="file"]') as HTMLInputElement;
@@ -220,7 +220,7 @@ describe("a capture's read and the file box (review of P2-G4, M-8: W20, W23)", (
     vi.mocked(hooks.extractInwardCapture)
       .mockResolvedValueOnce(failed as Awaited<ReturnType<typeof hooks.extractInwardCapture>>)
       .mockResolvedValueOnce(read() as Awaited<ReturnType<typeof hooks.extractInwardCapture>>);
-    render(<MemoryRouter initialEntries={["/billing/inward-bills/add?capture=5"]}><InwardBillAdd /></MemoryRouter>);
+    renderAt("/billing/inward-bills/add", <InwardBillAdd />, "/billing/inward-bills/add?capture=5");
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Couldn't read this bill" })));
     const { action } = toast.mock.calls.find(([t]) => t.title === "Couldn't read this bill")![0];
     render(action);
@@ -231,7 +231,7 @@ describe("a capture's read and the file box (review of P2-G4, M-8: W20, W23)", (
 
   it("reads a photo once when it is picked again while it is being read: the box is off meanwhile (R2-M3)", async () => {
     extract.mockImplementation(() => new Promise(() => {}));
-    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    const { container } = renderAt("/billing/inward-bills/add", <InwardBillAdd />);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
     const box = container.querySelector('input[type="file"]') as HTMLInputElement;
@@ -241,7 +241,7 @@ describe("a capture's read and the file box (review of P2-G4, M-8: W20, W23)", (
   });
 
   it("refuses a file over 20 MB before uploading it, in the words it gives the server's front's 413 (R2-S5)", async () => {
-    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    const { container } = renderAt("/billing/inward-bills/add", <InwardBillAdd />);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
     const big = new File(["pdf"], "scan.pdf", { type: "application/pdf" });
@@ -279,7 +279,7 @@ describe("a capture's read and the file box (review of P2-G4, M-8: W20, W23)", (
     const payment = () => screen.getByRole("option", { name: "— Not recorded" }).closest("select") as HTMLSelectElement;
     extract.mockResolvedValueOnce(read({ payment_mode: "" })).mockResolvedValueOnce(read({ payment_mode: "upi" }))
       .mockResolvedValueOnce(read()).mockResolvedValueOnce(read({ payment_mode: "cash" }));
-    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    const { container } = renderAt("/billing/inward-bills/add", <InwardBillAdd />);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
     fireEvent.click(screen.getByRole("button", { name: /Enter details manually/ }));
@@ -298,7 +298,7 @@ describe("a capture's read and the file box (review of P2-G4, M-8: W20, W23)", (
     // marking no mode: everything else was B-7's, Payment still the first bill's "Cash", and B-7 saved as a cash
     // purchase.
     const payment = () => screen.getByRole("option", { name: "— Not recorded" }).closest("select") as HTMLSelectElement;
-    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    const { container } = renderAt("/billing/inward-bills/add", <InwardBillAdd />);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
     const pick = (name: string) => fireEvent.change(container.querySelector('input[type="file"]')!,
@@ -323,7 +323,7 @@ describe("a capture's read and the file box (review of P2-G4, M-8: W20, W23)", (
   it("a failed read after a read's mode leaves Payment blank, as it leaves the rest of the form (re-check RC2-3)", async () => {
     const payment = () => screen.getByRole("option", { name: "— Not recorded" }).closest("select") as HTMLSelectElement;
     extract.mockResolvedValueOnce(read({ payment_mode: "bank" }));
-    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    const { container } = renderAt("/billing/inward-bills/add", <InwardBillAdd />);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
     const input = container.querySelector('input[type="file"]')!;
@@ -340,7 +340,7 @@ describe("a capture's read and the file box (review of P2-G4, M-8: W20, W23)", (
   });
 
   it("offers WebP photos in its file box, as the server reads them (A-33)", () => {
-    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    const { container } = renderAt("/billing/inward-bills/add", <InwardBillAdd />);
     expect(container.querySelector('input[type="file"]')!.getAttribute("accept")).toContain("image/webp");
   });
 });

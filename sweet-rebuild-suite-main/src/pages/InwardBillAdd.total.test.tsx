@@ -3,10 +3,10 @@
  * as the supplier's printed total, and the difference was stored as a round-off. The total as printed on the bill is
  * its own box now (board 5): read from the bill or typed, its rounding the bill's round-off; blank, the lines' total.
  */
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import InwardBillAdd from "./InwardBillAdd";
+import { renderAt } from "@/test/renderRoutes";
 
 const { created, extract, save, toast } = vi.hoisted(() => {
   const created = { form: null as FormData | null };
@@ -43,7 +43,7 @@ function field(label: string) {
 }
 
 function aLine(qty: string, rate: string) {
-  render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+  renderAt("/billing/inward-bills/add", <InwardBillAdd />);
   fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
   fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
   fireEvent.click(screen.getByRole("button", { name: /Enter details manually/ }));
@@ -69,7 +69,7 @@ const boardBill = (total_amount: number | null) => ({
 
 async function aRead(total: number | null) {
   extract.mockResolvedValueOnce(boardBill(total));
-  const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+  const { container } = renderAt("/billing/inward-bills/add", <InwardBillAdd />);
   fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
   fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
   fireEvent.change(container.querySelector('input[type="file"]')!,

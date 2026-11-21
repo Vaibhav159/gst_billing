@@ -2,10 +2,10 @@
  * A purchase dated past the Sec 16(4) cutoff says so on the form, without stopping it (C-35): a bill of 15 March 2025
  * took ₹300 of credit in silence, and only the Aging tab later called it forfeit.
  */
-import { fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InwardBillAdd from "./InwardBillAdd";
+import { renderAt } from "@/test/renderRoutes";
 
 vi.mock("@/hooks/useDataStore", () => ({
   useBusinesses: () => ({ items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" }] }),
@@ -19,7 +19,7 @@ beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new 
 afterEach(() => vi.useRealTimers());
 
 function manually() {
-  const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+  const { container } = renderAt("/billing/inward-bills/add", <InwardBillAdd />);
   fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
   fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
   fireEvent.click(screen.getByRole("button", { name: /Enter details manually/ }));
