@@ -40,12 +40,14 @@ function bill(number: string) {
       invoice_number: number, invoice_date: "2026-09-11", invoice_date_as_read: "", customer_name: "JAIPUR BULLION",
       customer_address: "", customer_gst_number: "08BBBBB0000B1ZT", customer_pan_number: "", customer_mobile_number: "",
       line_items: [{ product_name: "Gold Ornaments 22K", quantity: 1, rate: 100000, hsn_code: "711319", gst_tax_rate: 0.03, amount: 0, unit: "gms" }],
-      total_amount: 103000, cgst_total: 1500, sgst_total: 1500, igst_total: 0,
+      total_amount: 103000, cgst_total: 1500, sgst_total: 1500, igst_total: 0, ...billOver,
     },
     matched_business: KIRAN, detected_type: "inward", key_index: null, key_total: null, already_on_file: null,
   };
 }
 const nameOf = (body: unknown) => ((body as FormData).get("image") as File).name;
+/** What the reader gives besides, for every bill. */
+let billOver: Record<string, unknown> = {};
 /** Creates held until let go, as a slow server holds them. */
 let held: Array<() => void> = [];
 let hold = false;
@@ -57,6 +59,7 @@ beforeEach(() => {
   server.posts = [];
   held = [];
   hold = false;
+  billOver = {};
   server.post = (url, body) => {
     const fd = body as FormData;
     if (url === "ai/invoice/process/") return Promise.resolve({ data: bill(nameOf(body).replace(".jpg", "")) });
@@ -105,15 +108,66 @@ describe("Create the N ready bills takes each bill as it stands at its turn (rev
     expect(sent().map(([number]) => number)).toEqual(["J-1", "J-2", "J-3", "J-4"]);
   });
 
-  it("sends a bill put right while it waits as put right", async () => {
+  // Sent as it stood at its turn, a bill being put right went as far as it was typed: J-5 retyped J-55 booked as "J",
+  // 10 g retyped 12.5 g booked at 1 g, and its card then held (re-check RC2-1). A bill changed since the press is its
+  // card's: neither booked as read nor half-typed, and still the person's to put right.
+  const CHANGED = "Not created: Changed during the run: check it, then create it from its card.";
+
+  it("leaves a bill put right while it waits to its card, unsent", async () => {
     await aRunWithJ5Waiting();
     fireEvent.click(within(row("J-5")).getByRole("button", { name: "Review" }));
     fireEvent.change(await screen.findByLabelText("Bill number"), { target: { value: "J-55" } });
     await letGo();
-    await waitFor(() => expect(creates()).toHaveLength(5));
-    expect(sent()[4]).toEqual(["J-55", "J-5.jpg"]);
-    await letGo();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "4 invoices created" })));
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: "4 invoices created", description: "1 bill left for you to check: it says what it needs." }));
+    expect(sent().map(([number]) => number)).toEqual(["J-1", "J-2", "J-3", "J-4"]);
+    expect(within(row("J-55")).getByText(CHANGED)).toBeInTheDocument();
+    // Its own Create sends it, once, as put right.
+    hold = false;
+    fireEvent.click(within(row("J-55").nextElementSibling as HTMLElement).getByRole("button", { name: /^Create purchase/ }));
     await waitFor(() => expect(within(row("J-55")).getByText("Created")).toBeInTheDocument());
+    expect(sent().filter(([, name]) => name === "J-5.jpg")).toEqual([["J-55", "J-5.jpg"]]);
+  });
+
+  it("a number being retyped when its bill's turn comes isn't sent half-typed, and its box stays live", async () => {
+    await aRunWithJ5Waiting();
+    fireEvent.click(within(row("J-5")).getByRole("button", { name: "Review" }));
+    const number = within(row("J-5").nextElementSibling as HTMLElement).getByLabelText("Bill number");
+    // J-5 to J-55, the box's text selected: the first key leaves "J", and a create answers before the next.
+    fireEvent.change(number, { target: { value: "J" } });
+    await letGo();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "4 invoices created" })));
+    expect(sent().map(([n]) => n)).toEqual(["J-1", "J-2", "J-3", "J-4"]);
+    expect(within(row("J")).getByText(CHANGED)).toBeInTheDocument();
+    expect(number).toBeEnabled();
+    fireEvent.change(number, { target: { value: "J-55" } });
+    expect(within(row("J-55").nextElementSibling as HTMLElement).getByLabelText("Bill number")).toHaveValue("J-55");
+  });
+
+  it("a weight being retyped when its turn comes isn't booked as far as it was typed: 10 g retyped 12.5 g isn't sent at 1 g", async () => {
+    // A handwritten bill, no total or tax read: a weight changed leaves it ready.
+    billOver = { line_items: [{ product_name: "Gold Ornaments 22K", quantity: 10, rate: 6000, hsn_code: "711319", gst_tax_rate: 0.03, amount: 0, unit: "gms" }],
+      total_amount: 0, cgst_total: 0, sgst_total: 0 };
+    await aRunWithJ5Waiting();
+    fireEvent.click(within(row("J-5")).getByRole("button", { name: "Review" }));
+    const qty = within(row("J-5").nextElementSibling as HTMLElement).getByLabelText("Qty");
+    fireEvent.change(qty, { target: { value: "1" } });
+    await letGo();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "4 invoices created" })));
+    expect(creates()).toHaveLength(4);
+    expect(within(row("J-5")).getByText(CHANGED)).toBeInTheDocument();
+    expect(qty).toBeEnabled();
+  });
+
+  it("sends a waiting bill whose card was only opened, or its photo looked at", async () => {
+    await aRunWithJ5Waiting();
+    fireEvent.click(within(row("J-5")).getByRole("button", { name: "Review" }));
+    await letGo();
+    await waitFor(() => expect(creates()).toHaveLength(5));
+    expect(sent()[4]).toEqual(["J-5", "J-5.jpg"]);
+    await letGo();
+    await waitFor(() => expect(within(row("J-5")).getByText("Created")).toBeInTheDocument());
   });
 
   it("holds the Creates of the page opened again during a run, so a bill put right there is booked once", async () => {
@@ -131,10 +185,13 @@ describe("Create the N ready bills takes each bill as it stands at its turn (rev
     expect(within(card).getByRole("button", { name: /^Create purchase/ })).toBeDisabled();
     expect(createReady(5)).toBeDisabled();
     await letGo();
-    await waitFor(() => expect(creates()).toHaveLength(5));
-    await letGo();
+    // Changed during the run, it's left to its card (RC2-1), whose Create is live once the run ends.
+    await waitFor(() => expect(within(row("J-55")).getByText(CHANGED)).toBeInTheDocument());
+    expect(creates()).toHaveLength(4);
+    hold = false;
+    fireEvent.click(within(row("J-55").nextElementSibling as HTMLElement).getByRole("button", { name: /^Create purchase/ }));
     await waitFor(() => expect(within(row("J-55")).getByText("Created")).toBeInTheDocument());
-    // One photo, one bill: J-55, sent once at its turn.
+    // One photo, one bill: J-55, sent once.
     expect(sent().filter(([, name]) => name === "J-5.jpg")).toEqual([["J-55", "J-5.jpg"]]);
   });
 
