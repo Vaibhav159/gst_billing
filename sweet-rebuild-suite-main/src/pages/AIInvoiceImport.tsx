@@ -58,6 +58,9 @@ function readError(e: unknown): string {
   return "The bill couldn't be read. Try again, or fill it in by hand.";
 }
 
+/** What a bill's Create wrote: the bill, the one on file already, or nothing. */
+type Created = "created" | "onFile" | false;
+
 function isAcceptableFile(f: File): boolean {
   if (ACCEPTED_MIME.has(f.type)) return true;
   // Safari often sends no MIME for HEIC — fall back to extension.
@@ -324,8 +327,9 @@ export default function AIInvoiceImport() {
     toast({ title: "Read", description: "Check each bill, then create it." });
   };
 
-  // One bill's create request: its own card asks first about a bill for another of our firms (A-12).
-  const sendCreate = useCallback(async (entry: FileEntry, ask: boolean): Promise<boolean> => {
+  // One bill's create request: its own card asks first about a bill for another of our firms (A-12). Resolves to what it
+  // wrote: created, found on file ("onFile"), or nothing (false).
+  const sendCreate = useCallback(async (entry: FileEntry, ask: boolean): Promise<Created> => {
     const bizId = billFirm(entry);
     for (let confirmFirm = false; ; confirmFirm = true) {
       try {
@@ -361,12 +365,16 @@ export default function AIInvoiceImport() {
           errorMsg: "",
         });
         if (entry.interFirm && res.data.inward_invoice_id) {
+          // What was written of the two: "2 entries created" when the sale was on file and only its purchase was
+          // written (review R4's S-2).
+          const sale = res.data.duplicate ? "the sale was on file already" : "the sale created";
+          const purchase = res.data.inward_duplicate ? "its purchase on file already" : "its purchase created";
           toast({
-            title: res.data.inward_duplicate ? "Inter-firm: inward already existed" : "Inter-firm: 2 entries created",
+            title: !res.data.duplicate && !res.data.inward_duplicate ? "Inter-firm: 2 entries created" : `Inter-firm: ${sale}; ${purchase}`,
             description: `A sale for ${entry.matchedBusiness?.name || "the seller"} and a purchase for ${entry.interFirmBuyer?.name || "the buyer"}, #${res.data.invoice_number}`,
           });
         }
-        return true;
+        return res.data.duplicate ? "onFile" : "created";
       } catch (e: unknown) {
         const err = e as { response?: { data?: { firm_mismatch?: boolean } } };
         // The server's own words: a filed month, a number used, a viewer's refusal all read "Create failed." (A-17).
@@ -381,7 +389,7 @@ export default function AIInvoiceImport() {
   // Create one invoice from a ready file. Its own card asks first about a bill for another of our firms, as Add Inward
   // Bill does, and Create All leaves such a bill to its card (A-12). The bill as it stands now, not as a render or a
   // run's start had it: one removed meanwhile is gone, one put right is sent as put right (review R4-1).
-  const createOne = useCallback(async (picked: FileEntry, ask = false): Promise<boolean> => {
+  const createOne = useCallback(async (picked: FileEntry, ask = false): Promise<Created> => {
     const entry = reads.snapshot().entries.find((f) => f.id === picked.id);
     if (!entry || entry.status !== "ready" || entry.creating || !entry.extracted) return false;
     const bizId = billFirm(entry);
@@ -465,7 +473,8 @@ export default function AIInvoiceImport() {
     // path (which can collide on the unique-name constraint if two
     // parallel calls both try to create the same new supplier).
     const CONCURRENCY = 4;
-    let successCount = 0;
+    let createdCount = 0;
+    let onFileCount = 0;
     let failCount = 0;
     // Each bill as it stands at its turn, from the store: a bill removed while it waited was booked all the same and
     // counted created, and one put right was booked as read (review R4-1). Gone, it's skipped and not counted; changed
@@ -480,8 +489,8 @@ export default function AIInvoiceImport() {
           if (now.status === "ready" && !now.creating) left.push(now);
           continue;
         }
-        const ok = await createOne(now);
-        if (ok) successCount++; else failCount++;
+        const done = await createOne(now);
+        if (done === "created") createdCount++; else if (done === "onFile") onFileCount++; else failCount++;
       }
     };
     try {
@@ -499,17 +508,19 @@ export default function AIInvoiceImport() {
     const why = [needs && `${toCheck === 1 ? "it says" : "each says"} what it needs`,
       onFile && `${toCheck === 1 ? "it's" : "they're"} on file already`].filter(Boolean).join(", or ");
     const check = `${pluralize(toCheck, "bill")} left for you to check: ${why}.`;
-    if (!successCount && !failCount) {
+    // A bill Create found on file is said apart: "3 invoices created" counted one "Already Exists" (review R4's S-2).
+    const onFileWords = onFileCount ? `${onFileCount} already on file` : "";
+    if (!createdCount && !onFileCount && !failCount) {
       // Every bill skipped: removed, or changed so that it isn't ready.
       if (toCheck) toast({ title: check });
-    } else if (successCount && !failCount) {
+    } else if (!failCount) {
       toast({
-        title: `${successCount} invoice${successCount === 1 ? "" : "s"} created`,
+        title: [createdCount && `${createdCount} invoice${createdCount === 1 ? "" : "s"} created`, onFileWords].filter(Boolean).join(", "),
         description: toCheck ? check : "Click an invoice number below to view.",
       });
-    } else if (successCount) {
+    } else if (createdCount || onFileCount) {
       toast({
-        title: `Created ${successCount}, ${failCount} failed`,
+        title: [`Created ${createdCount}`, onFileWords, `${failCount} failed`].filter(Boolean).join(", "),
         description: `${asTable ? "Each says why in its row." : "Review the failed entries above."}${toCheck ? ` ${check}` : ""}`,
         variant: "destructive",
       });
@@ -754,7 +765,7 @@ type FileCardProps = {
   busy: boolean;
   onRemove: () => void;
   onProcess: () => void;
-  onCreate: () => Promise<boolean>;
+  onCreate: () => Promise<Created>;
   onUpdate: (patch: Partial<FileEntry>) => void;
   onUpdateExtracted: (ex: Extracted) => void;
 };
@@ -1159,7 +1170,7 @@ function ReviewForm({
   taxNotes: TaxWarning[];
   onUpdate: (patch: Partial<FileEntry>) => void;
   onUpdateExtracted: (ex: Extracted) => void;
-  onCreate: () => Promise<boolean>;
+  onCreate: () => Promise<Created>;
 }) {
   const ex = entry.extracted!;
   const [showDetails, setShowDetails] = useState(true);
