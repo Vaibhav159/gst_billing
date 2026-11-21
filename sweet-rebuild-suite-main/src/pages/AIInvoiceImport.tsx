@@ -1671,7 +1671,7 @@ function ReviewForm({
             </p>
           )}
         </div>
-        <div className="md:ml-auto max-md:sticky max-md:bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] max-md:z-20 max-md:-mx-3 max-md:px-4 max-md:pt-3 max-md:pb-4 max-md:bg-background max-md:border-t max-md:border-border/40">
+        <div className="md:ml-auto max-md:sticky max-md:bottom-[calc(66px+env(safe-area-inset-bottom,0px))] max-md:z-20 max-md:-mx-3 max-md:px-4 max-md:pt-3 max-md:pb-4 max-md:bg-background max-md:border-t max-md:border-border/40">
           <button
             type="button"
             onClick={() => void onCreate()}
