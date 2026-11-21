@@ -111,8 +111,9 @@ class SecondFirmOfTheOldNameTest(RenamedBook):
     the bills (a tab still running the old restore, the firm form's "Warn, then allow", a script, or what an earlier
     doubling left). The restore's rows name it exactly, so they go to it, and every on-file check went by the firm:
     the whole book was booked again under it, filed months included (479 bills became 563 in the browser). One GSTIN
-    files one return, so a bill on file under any firm of the row's firm's GSTIN is on file, a sale's number is used
-    once in a year across them, and a month filed for one is filed for all."""
+    files one return, so a bill on file under any firm of the row's firm's GSTIN is on file when it is the same bill
+    (number, date and party), and a month filed for one is filed for all. Each firm keeps its own number series, as
+    the bill form numbers it (the walkthrough re-check's WK-1)."""
 
     def setUp(self):
         super().setUp()
@@ -133,10 +134,15 @@ class SecondFirmOfTheOldNameTest(RenamedBook):
         self.assertIn("Invoice J-7: skipped, already on file as J-7 of 12-05-2026 from JAIPUR BULLION.",
                       data["already_on_file"])
 
-    def test_a_sale_number_used_by_the_other_firm_in_the_year_is_refused(self):
+    def test_a_sale_number_the_other_firm_used_in_the_year_is_this_firms_own(self):
+        # Each firm numbers its own sales, as the bill form and the database do (WK-1): RR-1 refused it.
         data = self._restore([self._row("K-1", date(2026, 8, 10))])
+        self.assertEqual((data["created"], data["errors"]), (1, []), data)
+        self.assertEqual(Invoice.objects.get(invoice_number="K-1", invoice_date=date(2026, 8, 10)).business, self.twin)
+        # Its own firm's number used that year is still refused.
+        data = self._restore([self._row("K-1", date(2026, 9, 10))])
         self.assertEqual((data["created"], data["errors"]), (0, [(
-            f"Invoice K-1: {NEW} already used this number in the same financial year, on another date. Renumber it "
+            f"Invoice K-1: {OLD} already used this number in the same financial year, on another date. Renumber it "
             "in the sheet.")]), data)
 
     def test_a_month_filed_for_the_other_firm_is_locked(self):
@@ -144,16 +150,73 @@ class SecondFirmOfTheOldNameTest(RenamedBook):
         self.assertEqual((data["created"], data["errors"]), (0, [
             f"Invoice K-9: its month is filed & locked for {NEW} — unlock on the GST page to import it."]), data)
 
-    def test_another_sale_of_that_date_and_number_names_the_firm_that_holds_it(self):
-        data = self._restore([self._row("K-1", date(2026, 4, 10), customer="RAMESH SONI")])
+    def test_another_partys_sale_of_that_date_and_number_under_the_other_firm_is_not_on_file(self):
+        # Not the same bill: another party's (WK-1). RR-1 refused it as the other firm's number. (June: not filed.)
+        data = self._restore([self._row("K-4", date(2026, 6, 10), customer="RAMESH SONI")])
+        self.assertEqual((data["created"], data["errors"]), (1, []), data)
+        self.assertEqual(Invoice.objects.get(invoice_number="K-4", business=self.twin).party_name, "RAMESH SONI")
+        # Under its own firm, the clash is refused, naming the bill on file.
+        data = self._restore([self._row("K-4", date(2026, 6, 10), customer="SURESH")])
         self.assertEqual((data["created"], data["errors"]), (0, [(
-            f"Invoice K-1 of 10-04-2026: {NEW} has another bill K-1 of that date on file, to WALK-IN. Renumber it in "
-            "the sheet.")]), data)
+            f"Invoice K-4 of 10-06-2026: {OLD} has another bill K-4 of that date on file, to RAMESH SONI. Renumber it "
+            "in the sheet.")]), data)
 
     def test_a_new_bill_still_goes_to_the_firm_it_names(self):
         data = self._restore([self._row("K-10", date(2026, 8, 10))])
         self.assertEqual((data["created"], data["errors"]), (1, []), data)
         self.assertEqual(Invoice.objects.get(invoice_number="K-10").business, self.twin)
+
+
+class BranchBookTest(BaseAPITestCase):
+    """The walkthrough re-check's WK-1: a branch kept under the head firm's GSTIN (the firm form's "Warn, then
+    allow"), each firm numbering its own sales from 1, as the bill form numbers them. Since RR-1 bulk import read the
+    two firms as one book: a restore onto an emptied book brought back 2 of these 4, the branch's bill 1 "the file has
+    it twice" and its bill 2 "the file numbers another bill 2". Across the firms of one GSTIN a bill is on file only
+    when it is the same bill; the number series is each firm's own."""
+
+    HEAD, BRANCH = "KIRAN GOLD HOUSE", "KIRAN GOLD HOUSE BRANCH"
+
+    def setUp(self):
+        super().setUp()
+        self.head = Business.objects.create(name=self.HEAD, gst_number=GSTIN, state_name="RAJASTHAN")
+        self.branch = Business.objects.create(name=self.BRANCH, gst_number=GSTIN, state_name="RAJASTHAN")
+        self.rows = [self._row(self.HEAD, "1", "2026-04-01", "WALK-IN"),
+                     self._row(self.BRANCH, "1", "2026-04-01", "WALK-IN"),
+                     self._row(self.HEAD, "2", "2026-04-05", "SURESH"),
+                     self._row(self.BRANCH, "2", "2026-04-02", "RAMESH")]
+
+    def _row(self, firm, number, day, customer):
+        return {"invoiceNumber": number, "invoice_date": day, "customerName": customer, "customerGST": "",
+                "partyName": customer, "partyAddress": "", "partyGstin": "", "partyState": "", "firmName": firm,
+                "firmGSTIN": GSTIN, "type": "OUTWARD", "total": GOLD["amount"], "items": [GOLD]}
+
+    def _restore(self, rows):
+        r = self.client.post(reverse("bulk-invoice-import"), {"invoices": rows}, format="json")
+        self.assertEqual(r.status_code, 201, getattr(r, "data", None))
+        return r.data
+
+    def _book(self):
+        return sorted(Invoice.objects.filter(business__gst_number=GSTIN).values_list("business__name", "invoice_number"))
+
+    def test_a_restore_onto_an_emptied_book_brings_back_all_four(self):
+        data = self._restore(self.rows)
+        self.assertEqual((data["created"], data["errors"], data["already_on_file_count"]), (4, [], 0), data)
+        self.assertEqual(self._book(), [(self.HEAD, "1"), (self.HEAD, "2"), (self.BRANCH, "1"), (self.BRANCH, "2")])
+        # Restored again over it, each is on file, under its own firm.
+        data = self._restore(self.rows)
+        self.assertEqual((data["created"], data["errors"], data["already_on_file_count"]), (0, [], 4), data)
+        self.assertEqual(len(self._book()), 4)
+
+    def test_a_firms_own_repeat_and_reuse_are_still_refused(self):
+        rows = [self._row(self.BRANCH, "1", "2026-04-01", "WALK-IN"),
+                self._row(self.BRANCH, "1", "2026-04-01", "WALK-IN"),
+                self._row(self.BRANCH, "2", "2026-04-02", "RAMESH"),
+                self._row(self.BRANCH, "2", "2026-04-09", "SURESH")]
+        data = self._restore(rows)
+        self.assertEqual((data["created"], data["errors"]), (2, [
+            "Invoice 1 of 01-04-2026: the file has it twice; the second was left out.",
+            ("Invoice 2 of 09-04-2026 for SURESH: the file numbers another bill 2 in the same financial year "
+             "(02-04-2026, RAMESH). Renumber one of them.")]), data)
 
 
 class GstinNowAnotherFirmsTest(RenamedBook):
