@@ -73,19 +73,36 @@ function listed(parts: string[]): string {
   return parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
 
-function hsnWarning(lines: TaxWarningInput["lines"] = []): TaxWarning | null {
+/**
+ * The lines whose HSN GSTR-1 won't take, or that have none, named, and what to do: on a bill, correct the product and
+ * pick it again; elsewhere, what `fix` says.
+ */
+export function hsnWarning(
+  lines: TaxWarningInput["lines"] = [],
+  fix = (one: boolean) => `Correct ${one ? "it" : "them"} in Products, then pick the ${one ? "product" : "products"} again on this bill.`,
+): TaxWarning | null {
   // A draft from before lines held their own name and HSN may have neither.
   const named = lines.map((line) => ({ name: (line.name || "").trim(), hsn: (line.hsn || "").trim() })).filter((line) => line.name);
   const wrong = named.filter((line) => !line.hsn || hsnProblem(line.hsn));
   const said = [...new Set(wrong.map((line) => `${line.name} has ${line.hsn || "none"}`))];
   if (said.length === 0) return null;
-  const one = said.length === 1;
   return {
     key: "hsn",
     title: "The items' HSN codes",
-    text: `GSTR-1 takes HSN codes of 4, 6 or 8 digits: ${listed(said)}. `
-      + `Correct ${one ? "it" : "them"} in Products, then pick the ${one ? "product" : "products"} again on this bill.`,
+    text: `GSTR-1 takes HSN codes of 4, 6 or 8 digits: ${listed(said)}. ${fix(said.length === 1)}`,
   };
+}
+
+/**
+ * The bill form's HSN warning for a sale in an import's review, or "" (PR 1's hand-on to PR 2): its row is corrected in
+ * the sheet, or its product in Products after the import. A line's HSN is the one bulk import books, the sheet's, or for
+ * a blank one its product's, which the parser fills from the product list as the server does. Only a sale: GSTR-1's HSN
+ * summary is of sales, and a purchase's supplier code blocks no filing. A warning, not a hold: the row stays ticked.
+ */
+export function importHsnWarning(bill: { type: string; items: { productName: string; hsn: string }[] }): string {
+  if ((bill.type || "").toUpperCase() !== "OUTWARD") return "";
+  return hsnWarning(bill.items.map((item) => ({ name: item.productName, hsn: item.hsn })),
+    (one) => `Correct ${one ? "it" : "them"} in the sheet, or in Products after the import.`)?.text ?? "";
 }
 
 export function taxWarnings(input: TaxWarningInput): TaxWarning[] {

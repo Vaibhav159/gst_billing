@@ -501,3 +501,44 @@ describe("the review's ticks, totals and dates (review of P2-G3b, M-6)", () => {
     expect(fetchAllInvoices).toHaveBeenLastCalledWith(expect.objectContaining({ startDate: "2026-05-10", endDate: "2026-05-12" }));
   });
 });
+
+describe("a sale's HSN code GSTR-1 won't take (PR 1's hand-on to PR 2, C-19)", () => {
+  // GSTR-1's HSN summary takes codes of 4, 6 or 8 digits, and "71131" went into the portal file unremarked. The bill
+  // form and AI import warn of it; the Excel review didn't. Each line's HSN is the one bulk import books: the sheet's,
+  // or for a blank one its product's, which the parser fills from the product list as the server does.
+  const withHsn = (number: string, type: "OUTWARD" | "INWARD", ...hsns: string[]) => ({
+    ...bill(number, "2026-05-12", "KAMLA DEVI", { type }),
+    items: hsns.map((hsn, i) => ({ ...bill(number, "2026-05-12").items[0], productName: ["Gold Ornaments", "Gold Chain"][i], hsn })),
+  });
+  const warningOf = (number: string) => within(rowOf(number)).queryByTitle(/^GSTR-1 takes HSN codes/);
+
+  it("warns on a sale's row, which stays Ready, ticked and imported", async () => {
+    apiPost.mockClear();
+    apiPost.mockResolvedValueOnce({ data: { created: 3, skipped: 0, errors: [], error_count: 0, already_on_file: [],
+      already_on_file_count: 0, created_bills: [{ row: 0 }, { row: 1 }, { row: 2 }] } });
+    review(withHsn("H1", "OUTWARD", "71131", "711319"), withHsn("H2", "OUTWARD", ""), withHsn("H3", "OUTWARD", "711319", "7113"));
+    await screen.findByRole("button", { name: "Import 3 Invoices" });
+    const row = rowOf("H1");
+    expect(within(row).getByText("Check HSN")).toBeInTheDocument();
+    expect(warningOf("H1")).toHaveAttribute("title", "GSTR-1 takes HSN codes of 4, 6 or 8 digits: Gold Ornaments has 71131. "
+      + "Correct it in the sheet, or in Products after the import.");
+    expect(within(row).getByText("Ready")).toBeInTheDocument();
+    expect(within(row).getByRole("checkbox")).toBeChecked();
+    // A blank one too.
+    expect(warningOf("H2")).toHaveAttribute("title", expect.stringContaining("Gold Ornaments has none."));
+    // Codes of 4, 6 or 8 digits: none.
+    expect(warningOf("H3")).toBeNull();
+    expect(within(rowOf("H3")).queryByText("Check HSN")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Import 3 Invoices" }));
+    await vi.waitFor(() => expect(apiPost).toHaveBeenCalled());
+    expect(apiPost.mock.calls.at(-1)![1].invoices.map((inv: { invoiceNumber: string }) => inv.invoiceNumber))
+      .toEqual(["H1", "H2", "H3"]);
+  });
+
+  it("gives a purchase none: a supplier's code blocks no filing of the firm's", async () => {
+    review(withHsn("H4", "INWARD", "71131", ""));
+    expect(await within(rowOf("H4")).findByText("Ready")).toBeInTheDocument();
+    expect(warningOf("H4")).toBeNull();
+    expect(within(rowOf("H4")).queryByText("Check HSN")).toBeNull();
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCounterCustomer, taxWarnings } from "./taxWarnings";
+import { importHsnWarning, isCounterCustomer, taxWarnings } from "./taxWarnings";
 
 const buyer = { name: "Anil Gupta", gst_number: "", address: "12 Bapu Bazaar, Udaipur", pan_number: "ABCDE1234F", state_name: "RAJASTHAN" };
 const sale = (over: Record<string, unknown> = {}) =>
@@ -161,6 +161,34 @@ describe("taxWarnings: HSN codes GSTR-1 won't take (C-19)", () => {
   it("says nothing of good codes, of a line with no item picked, or of a purchase", () => {
     expect(keys(sale({ lines: [line("Gold Ring", "7113"), line("Payal", "71171900"), line("", "")] }))).toEqual([]);
     expect(keys(sale({ type: "INWARD", lines: [line("Silver Chain", "71131")] }))).toEqual([]);
+  });
+});
+
+describe("importHsnWarning: an imported sale's HSN codes (PR 1's hand-on to PR 2, C-19)", () => {
+  // A sale's lines as the Excel review holds them: each one's HSN is the code bulk import books, the sheet's, or for a
+  // blank one its product's, which the parser fills from the product list as the server does.
+  const bill = (type: string, ...items: [string, string][]) =>
+    ({ type, items: items.map(([productName, hsn]) => ({ productName, hsn })) });
+
+  it("names a line whose HSN isn't 4, 6 or 8 digits, in the bill form's words, corrected in the sheet or in Products", () => {
+    expect(importHsnWarning(bill("OUTWARD", ["Gold Ornaments", "71131"], ["Gold Chain", "711319"])))
+      .toBe("GSTR-1 takes HSN codes of 4, 6 or 8 digits: Gold Ornaments has 71131. "
+        + "Correct it in the sheet, or in Products after the import.");
+  });
+
+  it("names a line with none too, and speaks of two in the plural", () => {
+    expect(importHsnWarning(bill("OUTWARD", ["Gold Ornaments", " 71131 "], ["Silver Payal", ""], ["Silver Coin", "7106"])))
+      .toBe("GSTR-1 takes HSN codes of 4, 6 or 8 digits: Gold Ornaments has 71131 and Silver Payal has none. "
+        + "Correct them in the sheet, or in Products after the import.");
+  });
+
+  it("says nothing of codes of 4, 6 or 8 digits", () => {
+    expect(importHsnWarning(bill("OUTWARD", ["Silver Coin", "7106"], ["Gold Chain", "711319"], ["Diamond Ring", "71131910"])))
+      .toBe("");
+  });
+
+  it("says nothing of a purchase: GSTR-1's HSN summary is of sales, and a supplier's code blocks no filing", () => {
+    expect(importHsnWarning(bill("INWARD", ["Gold Ornaments", "71131"], ["Silver Payal", ""]))).toBe("");
   });
 });
 
