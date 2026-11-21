@@ -17,9 +17,18 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [focused, setFocused] = useState<string | null>(null);
 
-  // The page that sent you here, with its filters (ProtectedRoute's state), else home (D-33).
+  // The page that sent you here, with its filters (ProtectedRoute's state), else home (D-33). A session that ended
+  // sends its page as ?next=, only ever one of this app's (W-10).
   const from = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
-  const target = from?.pathname ? from.pathname + (from.search ?? "") : "/";
+  const query = new URLSearchParams(location.search);
+  const next = query.get("next") ?? "";
+  const back = /^\/(?![/\\])/.test(next) && !next.startsWith("/login") ? next : "/";
+  const target = from?.pathname ? from.pathname + (from.search ?? "") : back;
+  // Work there that wasn't saved (W-10): a new bill's copy on this device is offered back on its page; other changes
+  // aren't kept.
+  const unsaved = query.get("unsaved") !== "1" ? ""
+    : back === "/billing/invoice/add" ? "You were signed out, so the bill wasn't saved. Sign in, and it's still here."
+    : "You were signed out, so your changes weren't saved. Sign in and make them again.";
 
   // Already signed in (opened /login, or Back to it): go on, in its place. navigate() while rendering did nothing, and
   // left a blank page (D-18).
@@ -75,6 +84,11 @@ export default function LoginPage() {
           <p className="text-[13px] text-muted-foreground mb-6">
             Sign in to your account to continue
           </p>
+          {unsaved && (
+            <p role="status" className="text-[13px] text-warning bg-warning/10 border border-warning/30 rounded-xl px-4 py-3 mb-4">
+              {unsaved}
+            </p>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {/* Username */}
