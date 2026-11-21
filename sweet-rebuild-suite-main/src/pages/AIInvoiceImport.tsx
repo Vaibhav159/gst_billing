@@ -17,7 +17,7 @@ import api from "@/utils/api";
 import { itemUnits } from "@/utils/mockData";
 import { formatApiError } from "@/utils/apiError";
 import { STATE_CODES, normalizeStateName } from "@/utils/taxRules";
-import { bookedAmount, booksIgst, fromAiReading, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, sentLine, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "@/utils/aiImportLine";
+import { bookedAmount, bookedTaxable, booksIgst, fromAiReading, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, sentLine, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "@/utils/aiImportLine";
 import { counts, isReady, type Patch } from "@/utils/aiBatch";
 import AIBatchTable from "@/components/AIBatchTable";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -1191,7 +1191,7 @@ function ReviewForm({
   // What the server will store, not the amounts the AI read: it recomputes every AI line from quantity x rate x
   // (1 + r) (M19), splits the tax under the firm's and party's States, and keeps a purchase's printed total.
   const firm = businesses.find((b) => String(b.id) === billFirm(entry)) || {};
-  const taxableTotal = round2(ex.line_items.reduce((s, li) => s + round2((Number(li.quantity) || 0) * (Number(li.rate) || 0)), 0));
+  const taxableTotal = round2(ex.line_items.reduce((s, li) => s + bookedTaxable(li), 0));
   const igst = booksIgst(entry.type, ex, firm);
   const heads = taxHeads(ex.line_items, entry.type, igst);
   const stored = storedTotal(ex, entry.type);
@@ -1398,8 +1398,8 @@ function ReviewForm({
         <div className="space-y-2.5">
           {ex.line_items.map((li, i) => {
             // To the paisa as the strip and the server round it: 0.5 g at ₹16.49 said ₹8.24, stored ₹8.25 (review of
-            // P2-G5a, M-4).
-            const taxable = round2((Number(li.quantity) || 0) * (Number(li.rate) || 0));
+            // P2-G5a, M-4); in whole paise, not floats (review R4-4).
+            const taxable = bookedTaxable(li);
             const read = Number(li.amount) || 0;
             // Against the line's taxable value and its total both: Tally-style bills print the taxable value, and
             // every correct line read "bill shows" (A-34).

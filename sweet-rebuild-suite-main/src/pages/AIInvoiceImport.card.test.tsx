@@ -166,6 +166,18 @@ describe("the AI import card (P2-G5a)", () => {
     expect(within(short).getByLabelText("HSN")).toHaveValue("711319");
   });
 
+  it("shows the taxable and total Create books, to the paisa: 0.013 g at Rs 6,235 is Rs 81.06 (review R4-4)", async () => {
+    server.post = (url) => Promise.resolve(url === "ai/invoice/process/" ? reading({
+      line_items: [line({ quantity: 0.013, rate: 6235, amount: 0 })], total_amount: 0, cgst_total: 0, sgst_total: 0 }) : {});
+    await readOne();
+    const totals = screen.getByRole("group", { name: "Totals" });
+    expect(totals).toHaveTextContent("Taxable₹81.06");
+    expect(totals).toHaveTextContent("CGST₹1.22");
+    expect(totals).toHaveTextContent("SGST₹1.21");
+    expect(totals).toHaveTextContent("Total₹83.49");
+    expect(screen.getByRole("group", { name: "Line 1" }).querySelector('[data-field="taxable"]')).toHaveTextContent("₹81.06");
+  });
+
   it("says under each line what the product list replaced, or that it's as on the bill (A-16, board 1)", async () => {
     server.post = (url) => Promise.resolve(url === "ai/invoice/process/" ? reading({ line_items: [
       line({ printed_name: "22K Gold Ornaments (916)", hsn_as_read: "7113" }),
