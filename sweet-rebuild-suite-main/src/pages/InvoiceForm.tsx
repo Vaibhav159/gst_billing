@@ -409,9 +409,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, duplicateFrom]);
 
-  // Check for saved draft on mount (create mode only). A copy whose Save was sent is asked about first (W-1, contract
-  // §6): it came back as "an unsaved draft", and saved again it was the same sale twice. Not once this form has sent
-  // its own bill: a duplicate's history entry is replaced then, which runs this again.
+  // Check for saved draft on mount (create mode only). A copy with a key is asked about first (W-1, contract §6): one
+  // whose Save was sent came back as "an unsaved draft", and saved again it was the same sale twice. Not once this form
+  // has sent its own bill: a duplicate's history entry is replaced then, which runs this again.
   useEffect(() => {
     if (mode !== "create" || duplicateFrom || sentAt.current) return;
     let draft: DeviceCopy | null = null;
@@ -422,20 +422,24 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     if (!draft || !(draft.form?.businessId || draft.form?.customerId || draft.items?.some((it) => typedNumber(it.rate) > 0))) return;
     offered.current = draft;
     const key = draft.intentKey;
-    if (!draft.sentAt || !isIntentKey(key)) {
+    // A copy saved before keys can't be looked up.
+    if (!isIntentKey(key)) {
       setDraftOffer("unsent");
       return;
     }
+    // A copy never sent is looked up too (review R1-5): restored and saved in another tab, which wrote it again, it
+    // came back as "an unsaved draft" of a bill on file. Not on file, or not checked, it is a draft as before.
+    const sent = !!draft.sentAt;
     let alive = true;
     lookUpIntent(key)
       .then((bill) => {
         if (!alive) return;
-        if (!bill) { setDraftOffer("notOnFile"); return; }
+        if (!bill) { setDraftOffer(sent ? "notOnFile" : "unsent"); return; }
         dropDeviceCopy(DRAFT_KEY, key);
         setSeenOnFile(bill);
       })
       // Offline: offered back all the same, as a save sent again with its key can't book it twice.
-      .catch(() => { if (alive) setDraftOffer("unchecked"); });
+      .catch(() => { if (alive) setDraftOffer(sent ? "unchecked" : "unsent"); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, duplicateFrom]);
