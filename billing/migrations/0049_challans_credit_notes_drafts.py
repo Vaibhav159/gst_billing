@@ -12,7 +12,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("billing", "0047_db_defaults_for_rollback"),
+        ("billing", "0048_invoice_intent_key"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
