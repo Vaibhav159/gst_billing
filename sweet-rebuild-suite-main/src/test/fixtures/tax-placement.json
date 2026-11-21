@@ -593,7 +593,7 @@
       "pos": "08"
     },
     {
-      "case": "a walk-in of an older State name, Orissa, read as Odisha (NEW 10): B2CL over Rs 1 lakh, in Odisha",
+      "case": "a stored sale with no place recorded, to a walk-in of an older State name, Orissa: B2CS, in the firm's State, as it was booked (RR-2)",
       "firm": {
         "gstin": "08AAGPL3375F1ZO",
         "state": "RAJASTHAN"
@@ -603,6 +603,21 @@
         "state": "ORISSA"
       },
       "place": "",
+      "total": 150000,
+      "table": "b2cs",
+      "pos": "08"
+    },
+    {
+      "case": "a sale sent to a walk-in of an older State name, Orissa, its place recorded as Odisha (NEW 10): B2CL over Rs 1 lakh",
+      "firm": {
+        "gstin": "08AAGPL3375F1ZO",
+        "state": "RAJASTHAN"
+      },
+      "party": {
+        "gstin": "",
+        "state": "ORISSA"
+      },
+      "place": "21",
       "total": 150000,
       "table": "b2cl",
       "pos": "21"

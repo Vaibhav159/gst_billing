@@ -16,6 +16,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework.response import Response
 
+from billing.constants import GST_CODE
 from billing.models import Business, FiledPeriod, Invoice, LineItem
 from billing.tax_rules import (
     HEADS,
@@ -30,6 +31,7 @@ from billing.tax_rules import (
     rate_as_percent,
     recorded_place_of_supply,
     state_code,
+    state_name_code,
 )
 
 TWO_PLACES = Decimal("0.01")
@@ -925,7 +927,16 @@ def gstr1_portal_json(view, request):
             continue
 
         table, inter, pos, downgraded = classify_b2c(business, inv)
-        if downgraded:
+        if downgraded and (code := state_name_code(inv.party_state)):
+            # Another name of a State ("ORISSA"): new bills read it, but a sale that records no place files as it was
+            # booked (the scoped re-check's RR-2). Put right on the customer, it would reach the bill and file it
+            # inter-state against its CGST + SGST; the bill's place says where the goods went.
+            issue("check", label, f"{inv.party_name}'s State \"{inv.party_state.strip()}\" reads as "
+                  f"{GST_CODE[code].title()} ({code}) on new bills, but this sale records no place of supply, so it "
+                  "is filed as it was booked: as local. "
+                  + (FILED_FIX if filed else "If the goods were sent there, set its place of supply on the bill."),
+                  inv, inv.customer, link="bill")
+        elif downgraded:
             issue("check", label, f"{inv.party_name}'s State \"{inv.party_state.strip()}\" isn't one the "
                   "app knows, so the sale is filed as local. "
                   + (FILED_FIX if filed else "Correct the State on the customer."),

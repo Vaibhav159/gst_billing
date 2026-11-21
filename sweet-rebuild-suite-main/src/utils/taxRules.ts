@@ -206,20 +206,33 @@ export function hsnProblem(code: string | null | undefined): string {
 }
 
 /**
+ * A party's 2-digit State code as a stored sale that records no place of supply reads it (gstr1Of): its GSTIN's, else
+ * its State by the GST list's own names only ("&" as "AND", case and spaces aside), as every State was read before the
+ * aliases (NEW 10), so such a sale files as it was booked (the scoped re-check's RR-2). Mirrors
+ * tax_rules.listed_state_code.
+ */
+export function listedStateCode(gstin?: string | null, stateName?: string | null): string {
+  return stateCode(gstin) || CODE_BY_NAME[normalizeStateName(stateName)] || "";
+}
+
+/**
  * The GSTR-1 table a sale files in (C-16) and its place of supply, as tax_rules.classify_b2c gives both: B2B to a
  * party with a GSTIN; to anyone else B2CL when supplied in another State with an invoice value over ₹1 lakh, else
  * B2CS. The place is the bill's own when it records one; else a dealer's GSTIN State; else an unregistered buyer's
  * State when it's another, and the firm's otherwise, a State the app doesn't know included (review of G6: the CA
- * Excel showed "-" for those).
+ * Excel showed "-" for those). A sale that records no place reads both States by the GST list's own names, as it was
+ * booked: read through the aliases, a sale to a walk-in on file as "ORISSA", booked CGST + SGST, turned from
+ * "Rajasthan (08), B2CS" into "Odisha (21), B2CL" (RR-2).
  */
 export function gstr1Of(
   inv: { placeOfSupply?: string; total: number },
   party: { gst_number?: string | null; state_name?: string | null } | undefined,
   firm: { gst_number?: string | null; state_name?: string | null } | undefined,
 ): { table: "B2B" | "B2CL" | "B2CS"; place: string } {
-  const own = stateInfo(firm?.gst_number, firm?.state_name).code;
   if (hasGstin(party?.gst_number)) return { table: "B2B", place: inv.placeOfSupply || stateCode(party?.gst_number) };
-  const theirs = stateInfo(party?.gst_number, party?.state_name).code;
+  const own = inv.placeOfSupply ? stateInfo(firm?.gst_number, firm?.state_name).code
+    : listedStateCode(firm?.gst_number, firm?.state_name);
+  const theirs = listedStateCode(party?.gst_number, party?.state_name);
   const place = inv.placeOfSupply || (own && theirs && theirs !== own ? theirs : own);
   const inter = !!own && !!place && place !== own;
   return { table: inter && inv.total > 100000 ? "B2CL" : "B2CS", place };
