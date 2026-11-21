@@ -1021,9 +1021,14 @@ export function useDashboardStats(filters?: InvoiceFilters, enabled = true) {
   const [data, setData] = useState<DashboardStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  // Each question is numbered and an answer to an earlier one dropped, as useInvoices does (NEW 3 of the audit rerun):
+  // a firm and then "Last Month" picked at once on Reports showed whichever answer came last, the year's figures
+  // under October's dates. A refetch is a question of its own, so its answer still shows.
+  const askedRef = useRef(0);
 
   const fetchStats = useCallback(async () => {
     if (!enabled || !localStorage.getItem("gst_access_token")) return;
+    const asked = ++askedRef.current;
     setIsLoading(true);
     setError(null);
     try {
@@ -1034,12 +1039,14 @@ export function useDashboardStats(filters?: InvoiceFilters, enabled = true) {
 
       const qs = params.toString();
       const res = await api.get<DashboardStats>(`invoices/stats/${qs ? `?${qs}` : ""}`);
+      if (asked !== askedRef.current) return;
       setData(res.data);
     } catch (e) {
+      if (asked !== askedRef.current) return;
       logger.error("Failed to fetch dashboard stats", e);
       setError(formatApiError(e, "Could not load dashboard stats."));
     } finally {
-      setIsLoading(false);
+      if (asked === askedRef.current) setIsLoading(false);
     }
   }, [enabled, JSON.stringify(filters)]);
 
