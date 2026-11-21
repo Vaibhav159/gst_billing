@@ -141,3 +141,23 @@ describe("the Imported Invoices table's bill of more lines (A-38's twin; full re
     expect(within(row).getByText("3%")).toBeInTheDocument();
   });
 });
+
+describe("bulk import's notes (full review of PR 2, R1-M4)", () => {
+  // A sheet's total far from its lines is booked at its lines and said in `notes`: a note, not an error.
+  const note = "Invoice 1 of 10-05-2026: its total 10500.00 is Rs 199.59 from its lines (10300.41). Booked at its lines, "
+    + "rounded to the rupee.";
+
+  it("shows them apart from the errors, with how many more there are, and the import as successful", () => {
+    summary([0, 1], [], { notes: [note], note_count: 23 });
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Import Successful");
+    expect(screen.getByRole("heading", { name: "Notes (23)" })).toBeInTheDocument();
+    expect(screen.getByText(note)).toBeInTheDocument();
+    expect(screen.getByText("…and 22 more.")).toBeInTheDocument();
+    expect(screen.queryByText(/^Errors/)).toBeNull();
+  });
+
+  it("shows nothing from a server that sends none", () => {
+    summary([0, 1]);
+    expect(screen.queryByText(/^Notes/)).toBeNull();
+  });
+});

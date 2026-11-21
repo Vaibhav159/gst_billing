@@ -9,8 +9,10 @@ interface ImportPreviewState {
   invoices: ImportReadyInvoice[];
   // created_bills: each bill created, by its row in `invoices`; none from a server before it. Up to 20 messages of each
   // kind, and how many there were.
+  // notes: bills booked with a caveat (a sheet's total far from its lines, booked at its lines), no error; none from a
+  // server before them (full review of PR 2, R1-M4).
   result: { created: number; skipped: number; errors: string[]; error_count: number; already_on_file: string[];
-            already_on_file_count: number; created_bills?: { row: number }[] };
+            already_on_file_count: number; created_bills?: { row: number }[]; notes?: string[]; note_count?: number };
   businessName?: string;
 }
 
@@ -191,6 +193,19 @@ export default function ImportPreview() {
           </ul>
           {result.already_on_file_count > result.already_on_file.length && (
             <p className="mt-2 text-[11px] text-muted-foreground">…and {result.already_on_file_count - result.already_on_file.length} more.</p>
+          )}
+        </motion.div>
+      )}
+
+      {/* Booked, with a note: no error, the bill went in at its lines (full review of PR 2, R1-M4) */}
+      {(result.notes?.length ?? 0) > 0 && (
+        <motion.div variants={fadeUp} className="rounded-2xl p-5 bg-secondary/20 border border-border/40">
+          <h3 className="text-xs font-display font-bold uppercase tracking-wider text-muted-foreground mb-3">Notes ({result.note_count ?? result.notes!.length})</h3>
+          <ul className="space-y-1 text-[12px] text-muted-foreground max-h-40 overflow-y-auto">
+            {result.notes!.map((msg, i) => <li key={i} className="flex gap-2"><span className="shrink-0">{i + 1}.</span>{msg}</li>)}
+          </ul>
+          {(result.note_count ?? 0) > result.notes!.length && (
+            <p className="mt-2 text-[11px] text-muted-foreground">…and {result.note_count! - result.notes!.length} more.</p>
           )}
         </motion.div>
       )}
