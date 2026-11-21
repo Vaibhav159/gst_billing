@@ -37,7 +37,7 @@ import { todayLocal, invoiceDateWarning, fyBounds } from "@/utils/localDate";
 import { round2, formatMoney, formatRate, billTotal, formatRoundOff, roundOffLabel } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
 import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
-import { billOnFile, dropDeviceCopy, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, onFileWords, type BillOnFile } from "@/utils/billIntent";
+import { billOnFile, dropDeviceCopy, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending, type BillOnFile } from "@/utils/billIntent";
 import { usePermission } from "@/hooks/usePermission";
 import { phoneDigits } from "@/utils/phone";
 
@@ -70,9 +70,10 @@ type SaveTrouble =
   | { kind: "notOnFile" };
 
 // What the banner says of a device copy found on opening (W-1): a bill whose Save was sent isn't "an unsaved draft".
+// Not on file yet, which is all the page knows: the server may still be booking it (review R1-2).
 const DRAFT_OFFER_WORDS = {
   unsent: "You have an unsaved draft. Would you like to restore it?",
-  notOnFile: "A bill was being saved when this page closed, and it isn't on file. Restore it to save it?",
+  notOnFile: "A bill was being saved when this page closed, and it isn't on file yet. Restore it to save it?",
   unchecked: "A bill was being saved when this page closed. It couldn't be checked just now. Restore it? Saving checks first, so it can't be saved twice.",
 };
 
@@ -431,7 +432,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     // came back as "an unsaved draft" of a bill on file. Not on file, or not checked, it is a draft as before.
     const sent = !!draft.sentAt;
     let alive = true;
-    lookUpIntent(key)
+    // This tab's own save of that bill, still on its way (Back, then New Invoice): its end first, then the lookup, as
+    // the bill may be being booked (review R1-2).
+    sendEnded(key)
+      .then(() => (alive ? lookUpIntent(key) : null))
       .then((bill) => {
         if (!alive) return;
         if (!bill) { setDraftOffer(sent ? "notOnFile" : "unsent"); return; }
@@ -461,12 +465,32 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     };
   }, [form, items, dirty, mode]);
 
-  const restoreDraft = () => {
+  const restoreDraft = async () => {
+    // The copy offered, as it was: typing since may have written another bill's over it.
+    const draft = offered.current;
+    let offer = draftOffer;
+    setDraftOffer(null);
+    // A bill whose Save was sent is looked up once more first (review R1-2): it may have been saved since it was
+    // offered, by its own late answer or another tab. On file, it is shown so, and isn't put back.
+    const key = draft?.intentKey;
+    if ((offer === "notOnFile" || offer === "unchecked") && isIntentKey(key)) {
+      try {
+        const bill = await lookUpIntent(key);
+        if (!onPage.current) return;
+        if (bill) {
+          dropDeviceCopy(DRAFT_KEY, key);
+          setSeenOnFile(bill);
+          return;
+        }
+        offer = "notOnFile";
+      } catch {
+        if (!onPage.current) return;
+        offer = "unchecked";
+      }
+    }
     // A bill whose Save was sent, back for saving again: its second save is the same intent, under the same key.
-    const sent = draftOffer === "notOnFile" || draftOffer === "unchecked";
+    const sent = offer === "notOnFile" || offer === "unchecked";
     try {
-      // The copy offered, as it was: typing since may have written another bill's over it.
-      const draft = offered.current;
       if (draft) {
         if (draft.form) {
           // A draft from before numberTyped was saved: a number in it may be typed, so it stays. A sent bill keeps the
@@ -488,18 +512,16 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           setItems(draft.items.map((it: any) => draftFromSaved({ ...it, _key: it._key || newItemKey() }, allProducts) as DraftLine));
         }
         // Its own key back. A copy saved before keys gets one, and counts as never sent.
-        const key = draft.intentKey;
         intentKey.current = isIntentKey(key) ? key : newIntentKey();
         sentAt.current = isIntentKey(key) && sent ? String(draft.sentAt) : null;
         setDirty(true);
-        toast(draftOffer === "notOnFile"
-          ? { title: "Bill restored", description: "It isn't on file, so it's back on the form, with its number." }
-          : draftOffer === "unchecked"
+        toast(offer === "notOnFile"
+          ? { title: "Bill restored", description: "It isn't on file yet, so it's back on the form, with its number." }
+          : offer === "unchecked"
             ? { title: "Bill restored", description: "It couldn't be checked just now. Saving checks first, so it can't be saved twice." }
             : { title: "Draft Restored", description: "Your unsaved invoice has been restored." });
       }
     } catch { /* ignore */ }
-    setDraftOffer(null);
   };
 
   const discardDraft = () => {
@@ -957,7 +979,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         updatedAt: new Date().toISOString(),
       };
       try {
-        const created = await createInvoice({ ...newInvoice, intentKey: key, overrideWarnings: override });
+        // Kept as on its way, by its key, until it ends: an Add bill opened meanwhile waits for it (review R1-2).
+        const created = await whileSending(key, createInvoice({ ...newInvoice, intentKey: key, overrideWarnings: override }));
         // On file, however the answer came: the copy goes, if it is still this bill's.
         dropDeviceCopy(DRAFT_KEY, key);
         if (created?.already_booked) {
@@ -1558,7 +1581,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
               </div>
             )}
             {saveTrouble?.kind === "notOnFile" && (
-              <p role="status" className="mx-5 mt-4 text-[12px] text-muted-foreground">It isn't on file. Save it again when ready: it can't be saved twice.</p>
+              // Not on file yet: the server may still be booking it (review R1-2).
+              <p role="status" className="mx-5 mt-4 text-[12px] text-muted-foreground">It isn't on file yet. Save it again when ready: it can't be saved twice.</p>
             )}
             {saveTrouble?.kind === "numberTaken" && (
               <div role="alert" className="mx-5 mt-4 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12px] flex gap-2">

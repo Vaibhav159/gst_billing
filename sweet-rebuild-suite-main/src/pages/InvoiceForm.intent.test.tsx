@@ -24,7 +24,12 @@ const { get, create, update, server, toast, device } = vi.hoisted(() => {
     answer: "now" as "now" | "never" | "late" | "lost before",
     lookupFails: false,
     lookups: [] as string[],
+    // The requests a page left unanswered: a reload ends them, as it ends the page that sent them.
+    hanging: [] as Array<() => void>,
   };
+  const unanswered = () => new Promise((_, reject) => {
+    server.hanging.push(() => reject(Object.assign(new Error("Request aborted"), { code: "ECONNABORTED" })));
+  });
   const words = (row: Row) => `bill ${row.invoice_number} of ${row.invoice_date.split("-").reverse().join("-")} for ${row.party_name}`;
   const book = (sent: Sent) => {
     const had = sent.intentKey ? server.byKey[sent.intentKey] : undefined;
@@ -67,9 +72,9 @@ const { get, create, update, server, toast, device } = vi.hoisted(() => {
     update: vi.fn().mockResolvedValue({}),
     create: vi.fn(async (sent: Sent): Promise<unknown> => {
       const how = server.answer;
-      if (how === "lost before") return new Promise(() => {});
+      if (how === "lost before") return unanswered();
       const reply = book(sent);
-      if (how === "never") return new Promise(() => {});
+      if (how === "never") return unanswered();
       if (how === "late") throw Object.assign(new Error("timeout of 45000ms exceeded"), { code: "ECONNABORTED" });
       return reply;
     }),
@@ -93,7 +98,7 @@ const DRAFT_KEY = "gst_invoice_draft";
 
 afterEach(() => {
   localStorage.clear();
-  Object.assign(server, { next: 81, booked: [], byKey: {}, answer: "now", lookupFails: false, lookups: [] });
+  Object.assign(server, { next: 81, booked: [], byKey: {}, answer: "now", lookupFails: false, lookups: [], hanging: [] });
   Object.assign(device, { phone: false, mode: "expert" });
   create.mockClear(); get.mockClear(); update.mockClear(); toast.mockClear();
 });
@@ -125,6 +130,9 @@ async function save(button: "Confirm & Save" | "Save & next bill" = "Confirm & S
 const sentKey = (call: number) => (create.mock.calls[call][0] as Sent).intentKey;
 const copy = () => JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "null");
 const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
+/** The page's requests still on their way, ended with it: a reload, a closed tab or Back to another site ends both. */
+const endRequests = () => act(async () => { server.hanging.splice(0).forEach((end) => end()); });
+const ended = async (page: Page) => { page.unmount(); await endRequests(); };
 
 describe("the bill's key (CONTRACT.md §1.1)", () => {
   it("is made when the bill starts, kept with its device copy, and sent unchanged with every create, a refused one's retry too", async () => {
@@ -305,6 +313,7 @@ describe.each(ways)("W-1: $way", ({ phone, entries, answer = "never", leave }) =
     if (answer === "late") expect(await screen.findByText(/couldn't be checked just now/)).toBeInTheDocument();
     expect(copy()).toEqual(expect.objectContaining({ intentKey: key, sentAt: expect.any(String) }));
     await leave(page);
+    await endRequests();
     server.answer = "now";
     server.lookupFails = false;
     return key;
@@ -353,17 +362,42 @@ describe("W-1: a sent bill that isn't on file", () => {
     await save();
     const key = sentKey(0);
     fireEvent(window, new Event("pagehide"));
-    page.unmount();
+    await ended(page);
     server.answer = "now";
     open();
-    expect(await screen.findByText(/A bill was being saved when this page closed, and it isn't on file/)).toBeInTheDocument();
+    // What the page knows: not on file yet (review R1-2).
+    expect(await screen.findByText("A bill was being saved when this page closed, and it isn't on file yet. Restore it to save it?")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
     await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/81"));
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringMatching(/isn't on file, so it's back on the form/) }));
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: "It isn't on file yet, so it's back on the form, with its number." }));
+    // Looked up on opening, and once more at Restore.
+    expect(server.lookups).toEqual([key, key]);
     await save();
     expect(sentKey(1)).toBe(key);
     expect(await screen.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
     expect(server.booked).toHaveLength(1);
+  }, 30000);
+
+  // Review R1-2: Restore took the copy as it was offered, though the bill could have been saved since (its own late
+  // answer, or another tab).
+  it("is looked up once more at Restore: on file since it was offered, it is shown as saved and not put back", async () => {
+    const page = open();
+    await typeBill();
+    server.answer = "lost before";
+    await save();
+    const key = sentKey(0)!;
+    fireEvent(window, new Event("pagehide"));
+    await ended(page);
+    server.answer = "now";
+    open();
+    await screen.findByText(/it isn't on file yet/);
+    server.byKey[key] = { id: 401, invoice_number: "KGH/2026-27/81", invoice_date: "2026-09-14", party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER" };
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    expect(await screen.findByText("Already saved: bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER.")).toBeInTheDocument();
+    expect(server.lookups).toEqual([key, key]);
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Bill restored" }));
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("");
   }, 30000);
 });
 
@@ -379,7 +413,7 @@ describe("W-1: a duplicated bill left mid-save", () => {
     await waitFor(() => expect(page.router.state.location.state).toBeNull());
     const kept = page.router.state.location;
     fireEvent(window, new Event("pagehide"));
-    page.unmount();
+    await ended(page);
     server.answer = "now";
     open([{ pathname: kept.pathname, state: kept.state }]);
     expect(await screen.findByText(/^Already saved: bill KGH\/2026-27\/81 of /)).toBeInTheDocument();

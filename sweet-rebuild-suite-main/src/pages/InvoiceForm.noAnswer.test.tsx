@@ -142,7 +142,8 @@ describe("a save with no answer within its time limit (W-7)", () => {
   it("puts the form back, ready to save, when the bill isn't on file, and saves it once with its key", async () => {
     await saveBill("unreached");
     const sheet = review();
-    expect(await within(sheet).findByText(/It isn't on file/)).toBeInTheDocument();
+    // What the page knows: not on file yet, as the server may still be booking it (review R1-2).
+    expect(await within(sheet).findByText("It isn't on file yet. Save it again when ready: it can't be saved twice.")).toBeInTheDocument();
     const confirm = within(sheet).getByRole("button", { name: "Confirm & Save" });
     expect(confirm).toBeEnabled();
     fireEvent.click(confirm);

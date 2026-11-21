@@ -134,4 +134,23 @@ describe("a save answered after the person moved on (W-11)", () => {
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringMatching(/Add bill checks it/) }));
     expect(numberBox().value).toBe("P-82");
   }, 30000);
+
+  // Review R1-2: the next Add bill looked the first bill up while it was still being saved, said "it isn't on file",
+  // and offered it back after its toast; Restore put it over the next sale.
+  it("is waited for by the next Add bill, which looks it up once it ends: shown as saved, never \"isn't on file\"", async () => {
+    const { firstKey } = await moveOnMidSave();
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(server.lookups).toEqual([]);
+    expect(screen.queryByText(/isn't on file/)).toBeNull();
+    await answerFirst();
+    expect(await screen.findByText(/^Already saved: bill KGH\/2026-27\/81 of \d\d-\d\d-\d{4} for LOCAL BUYER\.$/)).toBeInTheDocument();
+    expect(server.lookups).toEqual([firstKey]);
+    expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
+  }, 30000);
+
+  it("ended with a 502 that booked nothing, is offered back by the next Add bill as not on file yet", async () => {
+    await moveOnMidSave();
+    await answerFirst("502");
+    expect(await screen.findByText("A bill was being saved when this page closed, and it isn't on file yet. Restore it to save it?")).toBeInTheDocument();
+  }, 30000);
 });
