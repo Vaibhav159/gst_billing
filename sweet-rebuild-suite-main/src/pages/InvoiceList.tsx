@@ -45,8 +45,9 @@ interface OutletCtx { selectedFY: string }
 export default function InvoiceList() {
   const { selectedFY } = useOutletContext<OutletCtx>();
   const { toast } = useToast();
-  // Admins only: the API refuses DELETE for editors and viewers.
-  const { canDelete } = usePermission();
+  // Admins only: the API refuses DELETE for editors and viewers. A viewer's writes are refused too: no New, Import,
+  // Edit or Duplicate for one (D-14, B-34, A-41). Bulk PDF, QR Verify, Print, Share and the exports only read.
+  const { canDelete, canCreate, canEdit, canImport } = usePermission();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const { items: businesses } = useBusinesses();
@@ -294,14 +295,16 @@ export default function InvoiceList() {
         </div>
 
         {/* The two imports the desktop list has: a phone had no way into AI import (A-07). */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <Link to="/billing/invoice/ai-import" className="h-12 rounded-[14px] border border-primary/45 bg-primary/10 text-primary text-sm font-semibold flex items-center justify-center gap-2">
-            <Camera className="w-[18px] h-[18px]" /> Read bill photos
-          </Link>
-          <Link to="/billing/invoice/import" className="h-12 rounded-[14px] border border-border bg-card text-foreground text-sm font-semibold flex items-center justify-center gap-2">
-            <Upload className="w-[18px] h-[18px]" /> Import Excel
-          </Link>
-        </div>
+        {canImport && (
+          <div className="grid grid-cols-2 gap-2.5">
+            <Link to="/billing/invoice/ai-import" className="h-12 rounded-[14px] border border-primary/45 bg-primary/10 text-primary text-sm font-semibold flex items-center justify-center gap-2">
+              <Camera className="w-[18px] h-[18px]" /> Read bill photos
+            </Link>
+            <Link to="/billing/invoice/import" className="h-12 rounded-[14px] border border-border bg-card text-foreground text-sm font-semibold flex items-center justify-center gap-2">
+              <Upload className="w-[18px] h-[18px]" /> Import Excel
+            </Link>
+          </div>
+        )}
 
         {/* Why a list opened from a link is short, as on the desktop (P1-g): it said nothing on a phone. */}
         {hygieneFilterLabel && (
@@ -400,9 +403,11 @@ export default function InvoiceList() {
         )}
 
         {/* FAB */}
-        <Link to="/billing/invoice/add" className="mobile-fab">
-          <Plus className="w-6 h-6" />
-        </Link>
+        {canCreate && (
+          <Link to="/billing/invoice/add" className="mobile-fab">
+            <Plus className="w-6 h-6" />
+          </Link>
+        )}
 
         <MobileFilterSheet
           open={filterOpen}
@@ -508,8 +513,12 @@ export default function InvoiceList() {
               Only the two Export options collapse under "More ▾" — they're
               the rarely-used "send a snapshot to the CA" actions. New
               Invoice keeps the primary spot. */}
-          <Link to="/billing/invoice/ai-import" className="premium-btn-outline text-[13px] border-primary/30 text-primary"><Bot className="w-4 h-4" /> AI Import</Link>
-          <Link to="/billing/invoice/import" className="premium-btn-ghost text-[13px]"><Upload className="w-4 h-4" /> Import</Link>
+          {canImport && (
+            <>
+              <Link to="/billing/invoice/ai-import" className="premium-btn-outline text-[13px] border-primary/30 text-primary"><Bot className="w-4 h-4" /> AI Import</Link>
+              <Link to="/billing/invoice/import" className="premium-btn-ghost text-[13px]"><Upload className="w-4 h-4" /> Import</Link>
+            </>
+          )}
           <Link to="/billing/bulk-pdf" className="premium-btn-ghost text-[13px]"><FileText className="w-4 h-4" /> Bulk PDF</Link>
           <Link to="/billing/qr-scanner" className="premium-btn-ghost text-[13px]"><QrCode className="w-4 h-4" /> QR Verify</Link>
           <DropdownMenu>
@@ -553,7 +562,7 @@ export default function InvoiceList() {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <Link to="/billing/invoice/add" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> New Invoice</Link>
+          {canCreate && <Link to="/billing/invoice/add" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> New Invoice</Link>}
         </div>
       </div>
 
@@ -742,7 +751,7 @@ export default function InvoiceList() {
                       <td>
                         <div className="flex items-center gap-0.5">
                           <Link to={`/billing/invoice/${inv.id}`} aria-label="View invoice" className="p-2 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-foreground transition-colors"><Eye className="w-4 h-4" /></Link>
-                          <Link to={`/billing/invoice/edit/${inv.id}`} aria-label="Edit invoice" className="p-2 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors"><Pencil className="w-4 h-4" /></Link>
+                          {canEdit && <Link to={`/billing/invoice/edit/${inv.id}`} aria-label="Edit invoice" className="p-2 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors"><Pencil className="w-4 h-4" /></Link>}
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <button aria-label="More actions" className="p-2 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-foreground transition-colors"><MoreHorizontal className="w-4 h-4" /></button>
@@ -750,7 +759,7 @@ export default function InvoiceList() {
                             <DropdownMenuContent align="end" className="w-44">
                               <DropdownMenuItem onClick={() => navigate(`/billing/invoice/${inv.id}/print`)}><Printer className="w-4 h-4 mr-2" /> Print</DropdownMenuItem>
                               <DropdownMenuItem onClick={() => navigate(`/billing/invoice/${inv.id}/print?share=1`)}><Share2 className="w-4 h-4 mr-2" /> Share PDF</DropdownMenuItem>
-                              <DropdownMenuItem onClick={() => navigate("/billing/invoice/add", { state: { duplicateFrom: inv } })}><Copy className="w-4 h-4 mr-2" /> Duplicate</DropdownMenuItem>
+                              {canCreate && <DropdownMenuItem onClick={() => navigate("/billing/invoice/add", { state: { duplicateFrom: inv } })}><Copy className="w-4 h-4 mr-2" /> Duplicate</DropdownMenuItem>}
                               {canDelete && <DropdownMenuItem onClick={() => setDeleteTarget({ id: inv.id, name: invoiceDeleteName(inv) })} className="text-destructive focus:text-destructive"><Trash2 className="w-4 h-4 mr-2" /> Delete</DropdownMenuItem>}
                             </DropdownMenuContent>
                           </DropdownMenu>
@@ -768,7 +777,7 @@ export default function InvoiceList() {
                   {loadError ? <DataError message={loadError} onRetry={retryLoad} /> : <p className="text-[13px] font-medium text-foreground/70">No invoices found</p>}
                   {(search || bizFilter !== "all" || custFilter !== "all" || typeFilter !== "all" || paymentFilter !== "all" || monthFilter !== "all" || hasHygieneFilter) ? (
                     <button onClick={clearFilters} className="text-[12px] text-primary hover:underline mt-2 font-medium">Clear filters</button>
-                  ) : (
+                  ) : canCreate && (
                     <Link to="/billing/invoice/add" className="inline-flex items-center gap-1.5 text-[12px] text-primary hover:underline mt-2 font-medium">
                       <Plus className="w-3 h-3" /> Create your first invoice
                     </Link>
@@ -816,9 +825,9 @@ export default function InvoiceList() {
                     minimum, and Delete had no accessible name (E5). */}
                 <div className="flex items-center mt-2 pt-1 border-t border-border/20">
                   <IconButton to={`/billing/invoice/${inv.id}`} label="View invoice"><Eye className="w-4 h-4" /></IconButton>
-                  <IconButton to={`/billing/invoice/edit/${inv.id}`} label="Edit invoice" className="hover:text-primary"><Pencil className="w-4 h-4" /></IconButton>
+                  {canEdit && <IconButton to={`/billing/invoice/edit/${inv.id}`} label="Edit invoice" className="hover:text-primary"><Pencil className="w-4 h-4" /></IconButton>}
                   <IconButton to={`/billing/invoice/${inv.id}/print`} label="Print invoice" className="hover:text-success"><Printer className="w-4 h-4" /></IconButton>
-                  <IconButton onClick={() => navigate("/billing/invoice/add", { state: { duplicateFrom: inv } })} label="Duplicate invoice"><Copy className="w-4 h-4" /></IconButton>
+                  {canCreate && <IconButton onClick={() => navigate("/billing/invoice/add", { state: { duplicateFrom: inv } })} label="Duplicate invoice"><Copy className="w-4 h-4" /></IconButton>}
                   {canDelete && <IconButton onClick={() => setDeleteTarget({ id: inv.id, name: invoiceDeleteName(inv) })} label="Delete invoice" className="hover:bg-destructive/10 hover:text-destructive ml-auto"><Trash2 className="w-4 h-4" /></IconButton>}
                 </div>
               </motion.div>

@@ -31,7 +31,8 @@ export default function BusinessList() {
   const { toast } = useToast();
   // Admins only: the API refuses DELETE for editors and viewers.
   // A new firm brings a GSTIN and a bank account to every bill: the admin's (D-16).
-  const { canDelete, isAdmin } = usePermission();
+  // An editor edits a firm, its admin fields locked (D-16); a viewer edits nothing (D-14).
+  const { canDelete, isAdmin, canEdit } = usePermission();
   const isMobile = useIsMobile();
   const { selectedFY } = useOutletContext<{ selectedFY: string }>();
   const { items: businesses, remove: removeBusiness, totalCount: bizTotalCount, uniqueCustomers, hasMore, loadMore, fetchAll, isLoadingMore, error: loadError, refetch: retryLoad } = useBusinesses(selectedFY, true, { uniqueCustomers: true });
@@ -222,7 +223,7 @@ export default function BusinessList() {
                     <td>
                       <div className="flex items-center gap-0.5">
                         <Link to={`/billing/business/${b.id}`} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-secondary/50 text-muted-foreground hover:text-foreground transition-colors"><Eye className="w-4 h-4" /></Link>
-                        <Link to={`/billing/business/edit/${b.id}`} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors"><Pencil className="w-4 h-4" /></Link>
+                        {canEdit && <Link to={`/billing/business/edit/${b.id}`} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors"><Pencil className="w-4 h-4" /></Link>}
                         {canDelete && (<button onClick={() => setDeleteTarget({ id: b.id, name: b.name })} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors"><Trash2 className="w-4 h-4" /></button>)}
                       </div>
                     </td>
