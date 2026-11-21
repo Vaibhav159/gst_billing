@@ -65,12 +65,13 @@ export function gstinKey(raw: string | null | undefined): string {
  * that is MEERA's now (copied by mistake and corrected since) was taken as MEERA, and KIRAN's bills were booked again
  * under her (the scoped re-check's RR-4). Of two or more firms of the GSTIN (a book doubled so before, or a branch kept
  * under one registration), the one the file names exactly, case and spaces aside; else none, and `sharing` lists them.
- * No firm of the GSTIN: none, and `sharing` is empty.
+ * No firm of the GSTIN, or a placeholder for one: none, and `sharing` is empty.
  */
 export function firmOfGstin<F extends { name?: string | null; gst_number?: string | null }>(
   firms: F[], gstin: string | null | undefined, name: string | null | undefined,
 ): { firm: F | null; sharing: F[]; clash?: [F, F] } {
-  const key = gstinKey(gstin);
+  // A placeholder ("NA", "URP") is no GSTIN, as the server's _row_firm asks first: two firms of "NA" were one (RR-5).
+  const key = hasGstin(gstinKey(gstin)) ? gstinKey(gstin) : "";
   const sharing = key ? firms.filter((f) => gstinKey(f.gst_number) === key) : [];
   if (sharing.length < 2) {
     const named = sharing.length && (name || "").trim() ? firms.find((f) => sameFirmName(f.name, name)) : undefined;

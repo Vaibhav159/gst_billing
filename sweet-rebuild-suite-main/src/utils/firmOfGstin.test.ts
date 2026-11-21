@@ -47,6 +47,19 @@ describe("a file's firm whose GSTIN is another firm's, its own name on file (the
   });
 });
 
+describe("a placeholder for a GSTIN (the scoped re-check's RR-5)", () => {
+  // A firm can still hold "NA" from before H12. Read as a GSTIN, a backup's MAHESH JEWELLERS (NA) was taken as SHREE
+  // GOLD (NA), and its bills sent under that name. A placeholder is no GSTIN, as the server's _row_firm asks first.
+  it("finds no firm by it", () => {
+    const shree = { id: 1, name: "SHREE GOLD", gst_number: "NA" };
+    for (const placeholder of ["NA", " na ", "URP", "-"]) {
+      expect(firmOfGstin([shree, aarav], placeholder, "MAHESH JEWELLERS"), placeholder).toEqual({ firm: null, sharing: [] });
+    }
+    expect(firmOfGstin([shree, { ...shree, id: 2, name: "SHREE GOLD BRANCH" }], "NA", "MAHESH JEWELLERS"))
+      .toEqual({ firm: null, sharing: [] });
+  });
+});
+
 describe("matchFirm, the Excel and CSV review's firm, as the server's _row_firm finds it", () => {
   it("of two firms of the sheet's GSTIN, is the one it names, else none", () => {
     expect(matchFirm([head, old, aarav], "KIRAN GOLD HOUSE", GSTIN)).toBe(old);
