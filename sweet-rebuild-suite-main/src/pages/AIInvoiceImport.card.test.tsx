@@ -291,6 +291,24 @@ describe("the AI import card (P2-G5a)", () => {
     await waitFor(() => expect(posted()).toMatchObject({ payment_mode: "cash", customer_state_name: "RAJASTHAN" }));
   });
 
+  it("shows an iPhone photo's thumbnail once the server's JPEG of it arrives (G5b's concern 5)", async () => {
+    // The browser can't show a HEIC: its thumbnail was hidden at the first picture's error, and stayed hidden.
+    let answer = () => {};
+    server.post = (url) => url === "ai/invoice/process/"
+      ? new Promise((resolve) => { answer = () => resolve(reading({}, { preview: "data:image/jpeg;base64,AAAA" })); })
+      : Promise.resolve({});
+    const { container } = render(<MemoryRouter><AIInvoiceImport /></MemoryRouter>);
+    fireEvent.change(container.querySelector('input[type="file"]')!,
+      { target: { files: [new File(["heic"], "IMG_0331.heic", { type: "image/heic", lastModified: 1 })] } });
+    const thumb = () => screen.getByRole("button", { name: "Open the bill photo full size" }).querySelector("img")!;
+    fireEvent.error(thumb());
+    expect(thumb().style.visibility).toBe("hidden");
+    answer();
+    await screen.findByRole("button", { name: /^Create purchase/ });
+    expect(thumb()).toHaveAttribute("src", "data:image/jpeg;base64,AAAA");
+    expect(thumb().style.visibility).toBe("");
+  });
+
   it("shows the photo beside the fields, a HEIC as the server's JPEG, and opens it full size (A-31)", async () => {
     server.post = (url) => Promise.resolve(url === "ai/invoice/process/"
       ? reading({}, { preview: "data:image/jpeg;base64,AAAA" }) : {});

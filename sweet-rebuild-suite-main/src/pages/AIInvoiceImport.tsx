@@ -969,7 +969,10 @@ function FileCard({ entry, businesses, customers, products, busy, onRemove, onPr
         ) : (
           <button type="button" aria-label="Open the bill photo full size" onClick={() => setPhotoOpen(true)}
             className="w-14 h-14 sm:w-12 sm:h-12 rounded-xl sm:rounded-lg shrink-0 bg-secondary/40 overflow-hidden border border-border/60">
+            {/* One element a picture: a HEIC's own was hidden at its error, and the server's JPEG of it, arriving later,
+                stayed hidden in it (G5b's concern 5). */}
             <img
+              key={photoOf(entry)}
               src={photoOf(entry)}
               alt=""
               className="w-full h-full object-cover"
