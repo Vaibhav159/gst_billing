@@ -400,6 +400,13 @@
     overflow-y: visible !important;
   }
 
+  /* What the window scrolls into view (a box tabbed to, the skip link's
+     target) stops below the stuck top bar, not under it: the bar is 65 px on
+     a laptop, the phone header 57 px below the notch's inset. */
+  html {
+    scroll-padding-top: calc(4.5rem + env(safe-area-inset-top, 0px));
+  }
+
   h1, h2, h3, h4, h5, h6 {
     font-family: 'Space Grotesk', system-ui, sans-serif;
   }
