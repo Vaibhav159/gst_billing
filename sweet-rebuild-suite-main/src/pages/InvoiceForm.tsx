@@ -1401,18 +1401,16 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         }} />
       <QuickProductModal open={showQuickProduct} onClose={() => setShowQuickProduct(false)}
         onCreated={(newProd) => {
-          setFallbackEntities((prev) => ({
-            ...prev,
-            products: [
-              ...prev.products,
-              {
-                id: String(newProd.id),
-                name: newProd.name,
-                hsn: newProd.hsn || "",
-                gstRate: newProd.gstRate || 0,
-              },
-            ],
-          }));
+          const product = { id: String(newProd.id), name: newProd.name, hsn: newProd.hsn || "", gstRate: newProd.gstRate || 0 };
+          setFallbackEntities((prev) => ({ ...prev, products: [...prev.products, product] }));
+          // On the line waiting for a product, or a line of its own, as New puts a new party on the bill (W-21): it was
+          // made and left off the bill.
+          setItems((lines) => {
+            const waiting = lines.findIndex((it) => !it.productId);
+            return waiting < 0 ? [...lines, withProduct(blankItem(), product)]
+              : lines.map((it, i) => (i === waiting ? withProduct(it, product) : it));
+          });
+          setDirty(true);
           setShowQuickProduct(false);
         }} />
 

@@ -8,12 +8,13 @@ import { renderAt } from "@/test/renderRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 
-const { createCustomer, onFile, get, toast } = vi.hoisted(() => {
+const { createCustomer, createProduct, onFile, get, toast } = vi.hoisted(() => {
   // The customers the server finds by name (B-17): none unless a test puts some on file.
   const onFile: Record<string, unknown>[] = [];
   return {
     onFile,
     toast: vi.fn(),
+    createProduct: vi.fn().mockResolvedValue({ id: 88, name: "Ring 22K", hsn_code: "711319", gst_tax_rate: "0.03" }),
     createCustomer: vi.fn().mockResolvedValue({
       id: 77, name: "Ramesh Kumar", gst_number: "", pan_number: "", address: "", state_name: "RAJASTHAN", mobile_number: "",
     }),
@@ -33,7 +34,7 @@ vi.mock("@/hooks/useDataStore", () => ({
     items: [{ id: "5", name: "SHREE TRADERS", gst_number: "08AABCS1429B1Z5", address: "Udaipur", pan_number: "", state_name: "RAJASTHAN" }],
     create: createCustomer,
   }),
-  useProducts: () => ({ items: [{ id: "7", name: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, defaultUnit: "gms" }] }),
+  useProducts: () => ({ items: [{ id: "7", name: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, defaultUnit: "gms" }], create: createProduct }),
   generateId: (prefix: string) => `${prefix}1`,
 }));
 
@@ -147,5 +148,31 @@ describe("Quick Add customer's Address, and a name already on file (B-17)", () =
     fireEvent.click(screen.getByRole("button", { name: /Create Customer/ }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
       description: '"Ramesh Kumar" is already a customer. Add the town to the name.' })));
+  });
+});
+
+describe("Quick Add product from the bill form (W-21)", () => {
+  // "Product Created", and line 1 still said "Search Product", while New for a party picks the new party.
+  const addProduct = async () => {
+    fireEvent.click(screen.getByRole("button", { name: /^Product$/ }));
+    fireEvent.change(await screen.findByPlaceholderText("Product name"), { target: { value: "Ring 22K" } });
+    fireEvent.change(screen.getByPlaceholderText("e.g. 71131910"), { target: { value: "711319" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create Product/ }));
+    await waitFor(() => expect(screen.queryByPlaceholderText("Product name")).toBeNull());
+  };
+
+  it("puts the new product on the line waiting for one", async () => {
+    renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, "/billing/invoice/add");
+    await addProduct();
+    expect(screen.getByRole("button", { name: "Product, line 1: Ring 22K" })).toBeInTheDocument();
+    expect(screen.getAllByText("3%").length).toBeGreaterThan(0);
+  });
+
+  it("on a line of its own when every line has a product", async () => {
+    renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, { pathname: "/billing/invoice/add", state: { duplicateFrom } });
+    await screen.findAllByText("Gold Ornaments 22K");
+    await addProduct();
+    expect(screen.getByRole("button", { name: "Product, line 1: Gold Ornaments 22K" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Product, line 2: Ring 22K" })).toBeInTheDocument();
   });
 });
