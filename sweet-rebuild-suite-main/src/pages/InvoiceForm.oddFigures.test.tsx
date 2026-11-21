@@ -76,3 +76,24 @@ describe("a zero quantity on the bill form (W-13)", () => {
     expect(await screen.findByRole("dialog", { name: "Review invoice before saving" })).toBeInTheDocument();
   });
 });
+
+describe("a minus typed in the bill form's quantity (W-14)", () => {
+  // "-2" became 2 without a word: a line meant to take goods off added them.
+  it("is still refused, and says so: goods that came back go on a credit note", async () => {
+    await renderEdit();
+    fireEvent.change(qtyBox(), { target: { value: "-2" } });
+    expect(qtyBox()).toHaveValue("10");
+    expect(screen.getByText("Line 1 quantity: A quantity can't be below 0. Goods that came back go on a credit note."))
+      .toHaveAttribute("role", "alert");
+    // The next figure typed there ends the word.
+    fireEvent.change(qtyBox(), { target: { value: "2" } });
+    expect(qtyBox()).toHaveValue("2");
+    expect(screen.queryByText(/can't be below 0/)).toBeNull();
+  });
+
+  it("in a rate, too", async () => {
+    await renderEdit();
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "-6500" } });
+    expect(screen.getByText("Line 1 rate: A rate can't be below 0.")).toHaveAttribute("role", "alert");
+  });
+});

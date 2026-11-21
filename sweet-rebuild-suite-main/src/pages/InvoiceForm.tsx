@@ -577,9 +577,20 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // they could still be grouping digits (M2). Stripping every comma read a
   // comma-decimal keypad's "10,5" as 105; it stays as typed and is flagged
   // (figureProblem). Any other key is ignored rather than turning the field to 0.
+  // A minus is refused too, and said (W-14): "-2" became 2 without a word, adding goods meant to be taken off. Said
+  // until that box takes its next figure.
+  const [minusTyped, setMinusTyped] = useState<{ key: string; field: "qty" | "rate" } | null>(null);
   const typeFigure = (i: number, field: "qty" | "rate", text: string) => {
-    if (/^(?:\d+(?:,\d{1,3})*,?)?(?:\.\d*)?$/.test(text)) updateItem(i, field, text);
+    const key = items[i]._key;
+    if (/^(?:\d+(?:,\d{1,3})*,?)?(?:\.\d*)?$/.test(text)) {
+      updateItem(i, field, text);
+      setMinusTyped((m) => (m?.key === key && m.field === field ? null : m));
+    } else if (text.includes("-")) setMinusTyped({ key, field });
   };
+  const minusLine = minusTyped ? items.findIndex((it) => it._key === minusTyped.key) : -1;
+  const minusNote = minusLine < 0 ? "" : minusTyped?.field === "qty"
+    ? `Line ${minusLine + 1} quantity: A quantity can't be below 0. Goods that came back go on a credit note.`
+    : `Line ${minusLine + 1} rate: A rate can't be below 0.`;
   const figureProblems = items.flatMap((it, i) => (["qty", "rate"] as const).flatMap((field) => {
     const problem = figureProblem(it[field]);
     return problem ? [`Line ${i + 1} ${field === "qty" ? "quantity" : "rate"} "${it[field]}": ${problem}`] : [];
@@ -1283,6 +1294,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 {figureProblems.map((problem) => (
                   <p key={problem} role="alert" className="text-[11px] text-destructive flex items-center gap-1 mb-1.5"><AlertTriangle className="w-3 h-3 shrink-0" /> {problem}</p>
                 ))}
+                {minusNote && <p role="alert" className="text-[11px] text-destructive flex items-center gap-1 mb-1.5"><AlertTriangle className="w-3 h-3 shrink-0" /> {minusNote}</p>}
                 <button type="button" onClick={addItem} className="text-[12px] text-primary hover:underline font-medium flex items-center gap-1"><Plus className="w-3 h-3" /> Add item</button>
               </div>
             </div>
