@@ -939,3 +939,11 @@ class RowFirmTest(BulkImportMoneyCase):
     def test_a_name_inside_two_firms_is_neither(self):
         Business.objects.create(name="LODHA GEMS", gst_number="08AAACL1234A1Z5", state_name="RAJASTHAN")
         self.assertEqual(self._sent("LODHA", ""), (None, ["Business not found for invoice M-1: LODHA ()"]))
+
+    def test_a_name_holding_a_firms_and_more_is_no_firms(self):
+        # A branch not in the book, AARAV JEWELLERS MUMBAI (27), its row with no GSTIN: taken as AARAV JEWELLERS (08),
+        # Mumbai's sale went into the Jaipur firm's GSTR-1. Only a name inside a firm's is that firm (re-check RC1-2).
+        Business.objects.create(name="AARAV JEWELLERS", gst_number="08AARAV1234A1ZM", state_name="RAJASTHAN")
+        self.assertEqual(self._sent("AARAV JEWELLERS MUMBAI", ""),
+                         (None, ["Business not found for invoice M-1: AARAV JEWELLERS MUMBAI ()"]))
+        self.assertEqual(self._sent("Aarav", "", number="M-2"), ("AARAV JEWELLERS", []))

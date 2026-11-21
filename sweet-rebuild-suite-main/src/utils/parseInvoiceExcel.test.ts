@@ -663,9 +663,16 @@ describe("the firm a sheet is for (matchFirm)", () => {
       expect(matchFirm(three, "jewellers", "")).toBeNull();
     });
 
-    it("is the one firm whose name holds it, or whose name it holds", () => {
+    it("is the one firm whose name holds it: a tab that shortens a firm's name", () => {
       expect(matchFirm(three, "gold house", "")?.id).toBe(3);
-      expect(matchFirm(three, "KIRAN GOLD HOUSE SALES", "")?.id).toBe(3);
+    });
+
+    it("is no firm's when its name holds a firm's and more: a branch's sheet isn't the firm's (re-check RC1-2)", () => {
+      // AARAV JEWELLERS MUMBAI (27), not in the book, its sheet with no GSTIN row: filed under AARAV JEWELLERS (08), its
+      // sale went into the Jaipur firm's GSTR-1 with IGST. The review now says "No Business", and the person picks.
+      const firms = [{ id: 1, name: "AARAV JEWELLERS", gst_number: "08AARAV1234A1ZM" }];
+      expect(matchFirm(firms, "AARAV JEWELLERS MUMBAI", "")).toBeNull();
+      expect(matchFirm(three, "KIRAN GOLD HOUSE SALES", "")).toBeNull();
     });
 
     it("takes the exact name, case aside, before any other", () => {
