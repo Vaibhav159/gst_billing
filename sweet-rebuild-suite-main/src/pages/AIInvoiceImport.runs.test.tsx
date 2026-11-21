@@ -154,6 +154,47 @@ describe("Create the N ready bills takes each bill as it stands at its turn (rev
   });
 });
 
+describe("the table's rules no test held (review R4-9)", () => {
+  it("the footer is off with no bill ready", async () => {
+    const shown = server.post;
+    // Both bills' totals differ from their lines: each needs a look.
+    server.post = (url, body) => url === "ai/invoice/process/"
+      ? Promise.resolve({ data: { ...bill(nameOf(body).replace(".jpg", "")), data: { ...bill("x").data, invoice_number: nameOf(body).replace(".jpg", ""), total_amount: 99000 } } })
+      : shown(url, body);
+    const view = page();
+    view.drop(photo("J-1.jpg", 1), photo("J-2.jpg", 2));
+    await waitFor(() => expect(within(row("J-2")).getByText(/^Total differs/)).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Create the 0 ready bills" })).toBeDisabled();
+  });
+
+  it("a card opened under its row closes once its bill is created: it's its row again", async () => {
+    const view = page();
+    view.drop(photo("J-1.jpg", 1), photo("J-2.jpg", 2));
+    await waitFor(() => expect(createReady(2)).toBeEnabled(), { timeout: 5000 });
+    fireEvent.click(within(row("J-1")).getByRole("button", { name: "Review" }));
+    // The card's header names its photo; the row names the party.
+    expect(screen.getByText("J-1.jpg")).toBeInTheDocument();
+    fireEvent.click(within(row("J-1").nextElementSibling as HTMLElement).getByRole("button", { name: /^Create purchase/ }));
+    await waitFor(() => expect(within(row("J-1")).getByText("Created")).toBeInTheDocument());
+    expect(screen.queryByText("J-1.jpg")).toBeNull();
+  });
+
+  it("Create All's toast doesn't count a card whose own Create is under way as left to check", async () => {
+    phone.on = true;
+    const view = page();
+    view.drop(photo("J-1.jpg", 1), photo("J-2.jpg", 2));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /^Create purchase/ })).toHaveLength(2));
+    hold = true;
+    fireEvent.click(screen.getAllByRole("button", { name: /^Create purchase/ })[0]);
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    hold = false;
+    fireEvent.click(screen.getByRole("button", { name: /^Create All/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "1 invoice created" })));
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "1 invoice created", description: "Click an invoice number below to view." }));
+    await letGo();
+  });
+});
+
 describe("a bill's one firm is its card's (review R4-3)", () => {
   it("a firm un-picked on the card leaves the bill out of Ready and Create All, its row saying so", async () => {
     const view = page();
