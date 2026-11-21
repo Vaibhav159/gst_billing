@@ -115,6 +115,22 @@ describe("mapDjangoInvoice — the e-way bill (B-31)", () => {
       eway_bill_number: "331009876543" } as never);
     expect(inv.eway_bill_number).toBe("331009876543");
   });
+
+  // An e-way bill saved "pending", with no number yet: a viewer's bill page opens it read-only from these (review R-3).
+  it("carries the details saved without a number: transporter, its GSTIN, vehicle and distance", () => {
+    const inv = mapDjangoInvoice({ id: 1, invoice_number: "7", invoice_date: "2026-04-01", total_amount: "61800", line_items: [],
+      eway_bill_number: "", transporter_name: "RAJ ROADWAYS", transporter_gstin: "08AAACR1234A1Z5",
+      vehicle_number: "RJ14AB1234", distance_km: 240 } as never);
+    expect(inv).toMatchObject({ eway_bill_number: "", transporter_name: "RAJ ROADWAYS",
+      transporter_gstin: "08AAACR1234A1Z5", vehicle_number: "RJ14AB1234", distance_km: 240 });
+  });
+
+  it("leaves them blank on a bill with none, as the server's defaults hold them", () => {
+    const inv = mapDjangoInvoice({ id: 1, invoice_number: "7", invoice_date: "2026-04-01", total_amount: "100", line_items: [],
+      eway_bill_number: "", transporter_name: "", transporter_gstin: "", vehicle_number: "", distance_km: null } as never);
+    expect(inv).toMatchObject({ transporter_name: "", transporter_gstin: "", vehicle_number: "" });
+    expect(inv.distance_km).toBeUndefined();
+  });
 });
 
 describe("buildInvoiceParams' sort (B-14)", () => {

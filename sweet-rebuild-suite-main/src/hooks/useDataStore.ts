@@ -248,6 +248,12 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     placeOfSupply: inv.place_of_supply || "",
     // Once saved, the bill page stops asking for one (B-31). List rows don't carry it.
     eway_bill_number: inv.eway_bill_number || "",
+    // Saved "pending", before the number: a viewer's bill page opens the e-way form read-only on these too (review
+    // R-3). Not the vehicle type or mode, which every bill holds by default.
+    transporter_name: inv.transporter_name || "",
+    transporter_gstin: inv.transporter_gstin || "",
+    vehicle_number: inv.vehicle_number || "",
+    distance_km: inv.distance_km ?? undefined,
     party: inv.party_name === undefined ? undefined : {
       name: inv.party_name || "", address: inv.party_address || "", gst_number: inv.party_gstin || "", state_name: inv.party_state || "",
     },
