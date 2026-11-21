@@ -2,12 +2,14 @@
  * The Easy bill form has no Type box for a sale (B-33): an Easy bill is a sale, and purchases are kept on Inward
  * Bills. It offered "Inward (Purchase)" on every bill. Expert keeps the box, on a phone and on a desktop.
  */
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt, renderRoutes } from "@/test/renderRoutes";
 
-const { device, PURCHASE } = vi.hoisted(() => ({
+const { device, switches, PURCHASE } = vi.hoisted(() => ({
   device: { phone: true, mode: "easy" as "easy" | "expert" },
+  // The header's Easy/Expert switch, pressed with the form open: AppLayout keeps the same page mounted.
+  switches: new Set<() => void>(),
   PURCHASE: {
     id: 9, business: 1, customer: 6, invoice_number: "DSM/0418", invoice_date: "2026-09-12", type_of_invoice: "inward",
     payment_mode: "bank", is_igst_applicable: false, financial_year: "2026-27", customer_name: "SHAH BULLION",
@@ -17,7 +19,11 @@ const { device, PURCHASE } = vi.hoisted(() => ({
   },
 }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => device.phone }));
-vi.mock("@/contexts/MobileModeContext", () => ({ useMobileMode: () => ({ mobileMode: device.mode, setMobileMode: vi.fn() }) }));
+vi.mock("@/contexts/MobileModeContext", async () => {
+  const React = await import("react");
+  const subscribe = (l: () => void) => { switches.add(l); return () => { switches.delete(l); }; };
+  return { useMobileMode: () => ({ mobileMode: React.useSyncExternalStore(subscribe, () => device.mode), setMobileMode: vi.fn() }) };
+});
 vi.mock("@/hooks/useDataStore", () => ({
   useInvoices: () => ({ create: vi.fn(), update: vi.fn() }),
   useBusinesses: () => ({ items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" }] }),
@@ -90,5 +96,18 @@ describe("the bill form's Type box (B-33)", () => {
     fireEvent.click(within(asOpened).getAllByRole("button", { name: "Go back" })[0]);
     fireEvent.change(screen.getByLabelText("Type"), { target: { value: "OUTWARD" } });
     expect(within(await review()).getByText(/^Sale · DSM\/0418 · /)).toBeInTheDocument();
+  });
+
+  // Decided by the bill as opened alone, a sale set to Inward in Expert lost its box at the switch to Easy, and saved as
+  // a purchase that Easy couldn't set back (review "wave", W5).
+  it("stays on a sale set to Inward in Expert when the switch goes to Easy, so it can be set back", () => {
+    device.mode = "expert";
+    open();
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "INWARD" } });
+    act(() => { device.mode = "easy"; switches.forEach((l) => l()); });
+    expect(screen.getByLabelText("Type")).toHaveValue("INWARD");
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "OUTWARD" } });
+    // A sale again, as an Easy bill is: no box.
+    expect(typeBox()).toBeNull();
   });
 });

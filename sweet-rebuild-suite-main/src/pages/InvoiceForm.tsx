@@ -895,8 +895,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   {warnings.date && <p className="text-[10px] text-amber-500 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{warnings.date}</p>}
                 </div>
                 {/* No Type box on an Easy sale (B-33): an Easy bill is a sale, purchases are kept on Inward Bills.
-                    Expert keeps it, and a purchase opened in Easy mode still shows it is one, set to Outward or not. */}
-                {!(isEasy && openedType.current === "OUTWARD") && (
+                    Expert keeps it, and a purchase opened in Easy mode still shows it is one, set to Outward or not.
+                    So does a sale set to Inward in Expert when the switch goes to Easy on the open form, so it can be
+                    set back (review "wave", W5). */}
+                {!(isEasy && openedType.current === "OUTWARD" && form.type === "OUTWARD") && (
                   <div className="space-y-1.5">
                     <label htmlFor="invoice-type" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Type</label>
                     <select id="invoice-type" value={form.type} onChange={(e) => set("type", e.target.value)} className="premium-select w-full">
