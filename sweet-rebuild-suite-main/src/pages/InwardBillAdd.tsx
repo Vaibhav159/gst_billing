@@ -614,7 +614,8 @@ export default function InwardBillAdd() {
               <Label>Line items</Label>
               <Badge variant="outline">{intra ? "Intra-state · CGST + SGST" : "Inter-state · IGST"}</Badge>
             </div>
-            <div className="space-y-2">
+            {/* On a tablet each line is two rows, so lines sit further apart than a line's own rows (stage B). */}
+            <div className="space-y-2 sm:space-y-4 lg:space-y-2">
               {/* One card per line on phones. The 5-column desktop grid squeezed
                   HSN, Qty and Rate into ~45px boxes with clipped placeholders —
                   unusable for typing a rate like 7186.75 on a handset. On a

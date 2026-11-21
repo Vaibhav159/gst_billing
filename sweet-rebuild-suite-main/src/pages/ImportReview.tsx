@@ -738,7 +738,7 @@ export default function ImportReview() {
                     </td>
                     <td className="px-3 py-2 max-w-[200px]" title={inv.customerName}>
                       {editingIdx === idx ? (
-                        <input type="text" value={editForm.party} onChange={e => setEditForm(p => ({ ...p, party: e.target.value }))} className="w-full px-1.5 py-1 rounded bg-input border border-border text-[11px]" />
+                        <input type="text" value={editForm.party} onChange={e => setEditForm(p => ({ ...p, party: e.target.value }))} className="w-full min-w-[10rem] px-1.5 py-1 rounded bg-input border border-border text-[11px]" />
                       ) : (
                         <div className="flex flex-col gap-0.5">
                           <span className="inline-flex items-center gap-1 min-w-0"><span className="truncate">{inv.customerName}</span>{v.customerMatch && <Check className="w-3 h-3 text-success shrink-0" aria-label="Matched to an existing customer" />}</span>

@@ -190,6 +190,9 @@ describe("the Excel import's review", () => {
     expect(within(row).getByLabelText("Line 1 quantity")).toHaveClass("w-[80px]");
     expect(within(row).getByLabelText("Line 1 rate")).toHaveClass("w-[92px]");
     expect(row.querySelectorAll('input[type="text"]')[1]).toHaveClass("min-w-[8rem]");
+    // The party's box too: a full-width box in a table that scrolls sideways took no room, 28 px at every width
+    // (measured in a browser, stage B), and showed "SA" of the name being edited.
+    expect(row.querySelectorAll('input[type="text"]')[0]).toHaveClass("min-w-[10rem]");
   });
 
   it("a bill of two lines is '2 lines', not their grams added together", async () => {
