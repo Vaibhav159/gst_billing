@@ -16,7 +16,7 @@ import InvoiceForm from "./InvoiceForm";
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string };
 type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string };
 
-const { get, create, server, toast } = vi.hoisted(() => {
+const { get, create, server, toast, device } = vi.hoisted(() => {
   const server = {
     booked: [] as Row[],
     byKey: {} as Record<string, Row>,
@@ -51,6 +51,7 @@ const { get, create, server, toast } = vi.hoisted(() => {
   };
   return {
     server,
+    device: { phone: false },
     toast: vi.fn(),
     get: vi.fn(answer),
     create: vi.fn(async (sent: Sent): Promise<unknown> => {
@@ -83,12 +84,13 @@ vi.mock("@/hooks/useDataStore", () => ({
   generateId: (prefix: string) => `${prefix}1`,
 }));
 vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn() } }));
-vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => device.phone }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 
 afterEach(() => {
   localStorage.clear();
   Object.assign(server, { booked: [], byKey: {}, answer: "now", lookups: [], lookupFails: 0, numberLookups: [] });
+  device.phone = false;
   create.mockClear(); get.mockClear(); toast.mockClear();
 });
 
@@ -107,7 +109,7 @@ async function saveBill(answer: typeof server.answer) {
   fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "10" } });
   fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6000" } });
   server.answer = answer;
-  fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: device.phone ? /^Create$/ : /Create Invoice/ })[0]);
   fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
 }
@@ -158,6 +160,24 @@ describe("a save with no answer within its time limit (W-7)", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(reviewGone()).toBe(true));
     expect(numberBox().value).toBe("KGH/2026-27/81");
+  }, 30000);
+});
+
+describe("the no-answer box's Check if saved (review R1-9)", () => {
+  // 32 px tall, where the review's other buttons are 44 px, and the GST pills got a 44 px tap (D-25).
+  it("is a 44 px tap on a phone", async () => {
+    device.phone = true;
+    server.lookupFails = 1;
+    await saveBill("timeout");
+    const check = await within(review()).findByRole("button", { name: "Check if saved" });
+    expect(check).toHaveClass("h-11");
+    expect(check).not.toHaveClass("h-8");
+  }, 30000);
+
+  it("keeps its size on a laptop", async () => {
+    server.lookupFails = 1;
+    await saveBill("timeout");
+    expect(await within(review()).findByRole("button", { name: "Check if saved" })).toHaveClass("h-8");
   }, 30000);
 });
 

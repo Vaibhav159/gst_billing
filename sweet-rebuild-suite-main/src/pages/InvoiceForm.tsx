@@ -1544,7 +1544,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 <p className="font-bold">{saveTrouble.words}</p>
                 <p>{saveTrouble.checking ? "Checking whether it is on file…" : "It couldn't be checked just now. Check again, or save it again: it can't be saved twice."}</p>
                 {!saveTrouble.checking && (
-                  <button type="button" onClick={() => checkSaved(intentKey.current)} className="premium-btn-outline h-8 px-3 text-[12px]">Check if saved</button>
+                  // A 44 px tap on a phone, as the review's other buttons (review R1-9).
+                  <button type="button" onClick={() => checkSaved(intentKey.current)} className={cn("premium-btn-outline px-3 text-[12px]", isMobile ? "h-11" : "h-8")}>Check if saved</button>
                 )}
               </div>
             )}
