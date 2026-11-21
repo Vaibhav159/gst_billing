@@ -430,19 +430,29 @@ def classify_b2c(business, invoice):
             return "b2cl", True, pos, False
         return "b2cs", inter, pos, False
 
-    # A sale that records no place reads its States by the GST list's own
-    # names, as it was booked: read through the aliases (NEW 10), a sale to a
-    # walk-in on file as "ORISSA", booked CGST + SGST, filed inter-state, its
-    # tax out of the file, and a filed month built again no longer matched
-    # what was filed (the scoped re-check's RR-2). The aliases are for new
-    # bookings, which record their place.
-    firm, cust_pos = listed_state_code(business), listed_state_code(customer)
-    inter = bool(firm and cust_pos) and firm != cust_pos
+    # A sale that records no place files as it was booked, by its heads (the
+    # walkthrough re-check's WK-3). IGST was booked for another State: the
+    # party's, read with the aliases (NEW 10) as a new bill reads it. CGST +
+    # SGST was booked in the firm's own State, and files there: read through
+    # the aliases, a sale to a walk-in on file as "ORISSA", booked CGST + SGST,
+    # filed inter-state, its tax out of the file (the scoped re-check's RR-2),
+    # and by the parties' States so did one to a Gujarat walk-in. Read by the
+    # GST list's names alone, as RR-2 read every such sale, an IGST sale to
+    # "ORISSA" filed local and its IGST dropped out of the file. Heads that
+    # don't say (none, or both) still read the GST list's names, as RR-2 does.
+    booked = booked_interstate(invoice)
+    if booked is None:
+        firm, cust_pos = listed_state_code(business), listed_state_code(customer)
+    else:
+        firm, cust_pos = state_code(business), state_code(customer)
+    inter = booked is not False and bool(firm and cust_pos) and firm != cust_pos
     # A State name that maps to no code ("KALINGA" from an import, or "ORISSA"
-    # here) is read as local, the safe default, and said rather than filed in
-    # silence (C-41). It tested inter-state first, which needs the code, so it
-    # never fired.
-    downgraded = bool((getattr(customer, "state_name", "") or "").strip()) and not cust_pos
+    # with heads that don't say) is read as local, the safe default, and said
+    # rather than filed in silence (C-41). It tested inter-state first, which
+    # needs the code, so it never fired. So is a CGST + SGST sale to a party of
+    # another State, filed local as it was booked.
+    named = bool((getattr(customer, "state_name", "") or "").strip())
+    downgraded = named and (not cust_pos or (booked is False and bool(firm) and cust_pos != firm))
     if inter and (invoice.total_amount or 0) > B2CL_THRESHOLD:
         return "b2cl", True, cust_pos, False
     return "b2cs", inter, (cust_pos if inter else firm), downgraded
@@ -566,6 +576,21 @@ def normalize_state_name(name):
     "JAMMU AND KASHMIR". Mirrored by normalizeStateName in taxRules.ts (M16).
     """
     return " ".join((name or "").upper().replace("&", " AND ").split())
+
+
+def booked_interstate(invoice):
+    """How a stored sale was booked, by its lines' own heads (the walkthrough re-check's WK-3): True for IGST only,
+    False for CGST + SGST only, None when they carry both or neither, or when it has no lines to read (one not yet
+    saved, or a stand-in). Mirrors bookedInterstate in taxRules.ts."""
+    if getattr(invoice, "pk", 0) is None:
+        return None
+    lines = getattr(invoice, "lineitem_set", None)
+    if lines is None:
+        return None
+    rows = list(lines.all())
+    local = any(li.cgst or li.sgst for li in rows)
+    inter = any(li.igst for li in rows)
+    return None if local == inter else inter
 
 
 def listed_state_code(party):

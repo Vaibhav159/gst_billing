@@ -408,15 +408,20 @@ describe("generateReportExcel's place of supply and GSTR-1 table (C-16)", () => 
   // As classify_b2c files them (review of G6): a walk-in with no State, or one the app doesn't know, on a bill from
   // before the place was recorded, files B2CS in the firm's State; it showed "-".
   it("gives a sale with no known State the firm's place, as GSTR-1 files it", async () => {
+    const gujarat = { name: "GUJARAT WALK-IN", address: "", gst_number: "", state_name: "GUJARAT" };
+    const igst = { totalCGST: 0, totalSGST: 0, totalIGST: 30 };
     const invoices = [
       sale({ id: "5", party: { name: "WALK-IN", address: "", gst_number: "", state_name: "" } }),
       sale({ id: "6", party: { name: "WALK-IN", address: "", gst_number: "", state_name: "KALINGA" } }),
-      sale({ id: "7", party: { name: "GUJARAT WALK-IN", address: "", gst_number: "", state_name: "GUJARAT" } }),
+      sale({ id: "7", party: gujarat, ...igst }),
+      sale({ id: "8", party: gujarat }),
     ];
     const ws = (await workbookOf(generateReportExcel({ invoices, businesses: firm, customers: tCustomers }))).Sheets["TEST JEWELLERS"];
     for (const number of ["5", "6"]) expect([at(ws, rowOf(ws, number), 16), at(ws, rowOf(ws, number), 17)], number).toEqual(["Rajasthan (08)", "B2CS"]);
-    // An inter-state walk-in under Rs 1 lakh: B2CS, in their State.
+    // An inter-state walk-in under Rs 1 lakh, booked IGST: B2CS, in their State.
     expect([at(ws, rowOf(ws, "7"), 16), at(ws, rowOf(ws, "7"), 17)]).toEqual(["Gujarat (24)", "B2CS"]);
+    // Booked CGST + SGST, at the counter: in the firm's State, as it was booked (the walkthrough re-check's WK-3).
+    expect([at(ws, rowOf(ws, "8"), 16), at(ws, rowOf(ws, "8"), 17)]).toEqual(["Rajasthan (08)", "B2CS"]);
   });
 
   // The scoped re-check's RR-2: a stored sale that records no place, to a walk-in on file as "ORISSA", booked CGST +
@@ -426,10 +431,13 @@ describe("generateReportExcel's place of supply and GSTR-1 table (C-16)", () => 
     const invoices = [
       sale({ id: "11", total: 154500, subtotal: 150000, party: orissa }),
       sale({ id: "12", total: 154500, subtotal: 150000, placeOfSupply: "21", party: orissa }),
+      // The walkthrough re-check's WK-3: booked IGST, it was sent to Odisha, as its heads say.
+      sale({ id: "13", total: 61800, subtotal: 60000, totalCGST: 0, totalSGST: 0, totalIGST: 1800, party: orissa }),
     ];
     const ws = (await workbookOf(generateReportExcel({ invoices, businesses: firm, customers: tCustomers }))).Sheets["TEST JEWELLERS"];
     expect([at(ws, rowOf(ws, "11"), 16), at(ws, rowOf(ws, "11"), 17)]).toEqual(["Rajasthan (08)", "B2CS"]);
     expect([at(ws, rowOf(ws, "12"), 16), at(ws, rowOf(ws, "12"), 17)]).toEqual(["Odisha (21)", "B2CL"]);
+    expect([at(ws, rowOf(ws, "13"), 16), at(ws, rowOf(ws, "13"), 17)]).toEqual(["Odisha (21)", "B2CS"]);
   });
 
   it("puts them after Payment when the split is asked for", async () => {

@@ -1,5 +1,5 @@
 {
-  "_about": "Where a supply is taxed, as billing/tax_rules.py and src/utils/taxRules.ts must both decide it (M16). Read by billing/tests/test_tax_placement_parity.py and src/utils/taxPlacementParity.test.ts. Each side also checks that every name in its own state table is listed here, so a state added on one side only fails a test. gstr1_tables (review of G6): the GSTR-1 table a sale files in and its place, as tax_rules.classify_b2c and taxRules.gstr1Of both give them.",
+  "_about": "Where a supply is taxed, as billing/tax_rules.py and src/utils/taxRules.ts must both decide it (M16). Read by billing/tests/test_tax_placement_parity.py and src/utils/taxPlacementParity.test.ts. Each side also checks that every name in its own state table is listed here, so a state added on one side only fails a test. gstr1_tables (review of G6): the GSTR-1 table a sale files in and its place, as tax_rules.classify_b2c and taxRules.gstr1Of both give them. A case's heads, when given, are the stored sale's tax (WK-3: a sale that records no place files as it was booked, by its heads).",
   "state_names": [
     {
       "name": "JAMMU AND KASHMIR",
@@ -651,6 +651,146 @@
       "total": 150000,
       "table": "b2cl",
       "pos": "24"
+    },
+    {
+      "case": "a stored sale with no place recorded, booked IGST, to a walk-in of an older State name, Orissa: B2CS in Odisha, as it was booked (WK-3)",
+      "firm": {
+        "gstin": "08AAGPL3375F1ZO",
+        "state": "RAJASTHAN"
+      },
+      "party": {
+        "gstin": "",
+        "state": "ORISSA"
+      },
+      "place": "",
+      "total": 61800,
+      "heads": {
+        "cgst": 0,
+        "sgst": 0,
+        "igst": 1800
+      },
+      "table": "b2cs",
+      "pos": "21"
+    },
+    {
+      "case": "a stored sale with no place recorded, booked IGST, to an Orissa walk-in, over Rs 1 lakh: B2CL in Odisha (WK-3)",
+      "firm": {
+        "gstin": "08AAGPL3375F1ZO",
+        "state": "RAJASTHAN"
+      },
+      "party": {
+        "gstin": "",
+        "state": "ORISSA"
+      },
+      "place": "",
+      "total": 154500,
+      "heads": {
+        "cgst": 0,
+        "sgst": 0,
+        "igst": 4500
+      },
+      "table": "b2cl",
+      "pos": "21"
+    },
+    {
+      "case": "a stored sale with no place recorded, booked CGST + SGST, to an Orissa walk-in: B2CS in the firm's State (RR-2, WK-3)",
+      "firm": {
+        "gstin": "08AAGPL3375F1ZO",
+        "state": "RAJASTHAN"
+      },
+      "party": {
+        "gstin": "",
+        "state": "ORISSA"
+      },
+      "place": "",
+      "total": 154500,
+      "heads": {
+        "cgst": 2250,
+        "sgst": 2250,
+        "igst": 0
+      },
+      "table": "b2cs",
+      "pos": "08"
+    },
+    {
+      "case": "a stored sale with no place recorded, booked CGST + SGST, to a Gujarat walk-in, over Rs 1 lakh: B2CS in the firm's State, as it was booked (WK-3)",
+      "firm": {
+        "gstin": "08AAGPL3375F1ZO",
+        "state": "RAJASTHAN"
+      },
+      "party": {
+        "gstin": "",
+        "state": "GUJARAT"
+      },
+      "place": "",
+      "total": 154500,
+      "heads": {
+        "cgst": 2250,
+        "sgst": 2250,
+        "igst": 0
+      },
+      "table": "b2cs",
+      "pos": "08"
+    },
+    {
+      "case": "a stored sale with no place recorded, booked IGST, to a Gujarat walk-in, over Rs 1 lakh: B2CL in Gujarat",
+      "firm": {
+        "gstin": "08AAGPL3375F1ZO",
+        "state": "RAJASTHAN"
+      },
+      "party": {
+        "gstin": "",
+        "state": "GUJARAT"
+      },
+      "place": "",
+      "total": 154500,
+      "heads": {
+        "cgst": 0,
+        "sgst": 0,
+        "igst": 4500
+      },
+      "table": "b2cl",
+      "pos": "24"
+    },
+    {
+      "case": "a stored sale with no place recorded, booked IGST, to a walk-in of a State the app doesn't know: B2CS in the firm's State (C-41)",
+      "firm": {
+        "gstin": "08AAGPL3375F1ZO",
+        "state": "RAJASTHAN"
+      },
+      "party": {
+        "gstin": "",
+        "state": "KALINGA"
+      },
+      "place": "",
+      "total": 61800,
+      "heads": {
+        "cgst": 0,
+        "sgst": 0,
+        "igst": 1800
+      },
+      "table": "b2cs",
+      "pos": "08"
+    },
+    {
+      "case": "a sale with its place recorded keeps it, whatever its heads: B2CL in Odisha",
+      "firm": {
+        "gstin": "08AAGPL3375F1ZO",
+        "state": "RAJASTHAN"
+      },
+      "party": {
+        "gstin": "",
+        "state": "ORISSA"
+      },
+      "place": "21",
+      "total": 154500,
+      "heads": {
+        "cgst": 2250,
+        "sgst": 2250,
+        "igst": 0
+      },
+      "table": "b2cl",
+      "pos": "21"
     }
   ]
 }

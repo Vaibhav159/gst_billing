@@ -216,24 +216,38 @@ export function listedStateCode(gstin?: string | null, stateName?: string | null
 }
 
 /**
+ * How a stored sale was booked, by its own heads (the walkthrough re-check's WK-3): true for IGST only, false for
+ * CGST + SGST only, null when it carries both or neither. Mirrors tax_rules.booked_interstate.
+ */
+export function bookedInterstate(inv: { totalCGST?: number; totalSGST?: number; totalIGST?: number }): boolean | null {
+  const local = !!Number(inv.totalCGST) || !!Number(inv.totalSGST);
+  const inter = !!Number(inv.totalIGST);
+  return local === inter ? null : inter;
+}
+
+/**
  * The GSTR-1 table a sale files in (C-16) and its place of supply, as tax_rules.classify_b2c gives both: B2B to a
  * party with a GSTIN; to anyone else B2CL when supplied in another State with an invoice value over ₹1 lakh, else
  * B2CS. The place is the bill's own when it records one; else a dealer's GSTIN State; else an unregistered buyer's
  * State when it's another, and the firm's otherwise, a State the app doesn't know included (review of G6: the CA
- * Excel showed "-" for those). A sale that records no place reads both States by the GST list's own names, as it was
- * booked: read through the aliases, a sale to a walk-in on file as "ORISSA", booked CGST + SGST, turned from
- * "Rajasthan (08), B2CS" into "Odisha (21), B2CL" (RR-2).
+ * Excel showed "-" for those). A sale that records no place files as it was booked, by its heads (WK-3): IGST in the
+ * buyer's State, read with the aliases; CGST + SGST in the firm's. Read through the aliases, a sale to a walk-in on
+ * file as "ORISSA", booked CGST + SGST, turned from "Rajasthan (08), B2CS" into "Odisha (21), B2CL" (RR-2); read by
+ * the GST list's names alone, one booked IGST lost its Odisha. Heads that don't say read the GST list's names.
  */
 export function gstr1Of(
-  inv: { placeOfSupply?: string; total: number },
+  inv: { placeOfSupply?: string; total: number; totalCGST?: number; totalSGST?: number; totalIGST?: number },
   party: { gst_number?: string | null; state_name?: string | null } | undefined,
   firm: { gst_number?: string | null; state_name?: string | null } | undefined,
 ): { table: "B2B" | "B2CL" | "B2CS"; place: string } {
   if (hasGstin(party?.gst_number)) return { table: "B2B", place: inv.placeOfSupply || stateCode(party?.gst_number) };
-  const own = inv.placeOfSupply ? stateInfo(firm?.gst_number, firm?.state_name).code
+  const booked = inv.placeOfSupply ? null : bookedInterstate(inv);
+  const aliases = !!inv.placeOfSupply || booked !== null;
+  const own = aliases ? stateInfo(firm?.gst_number, firm?.state_name).code
     : listedStateCode(firm?.gst_number, firm?.state_name);
-  const theirs = listedStateCode(party?.gst_number, party?.state_name);
-  const place = inv.placeOfSupply || (own && theirs && theirs !== own ? theirs : own);
+  const theirs = aliases ? stateInfo(party?.gst_number, party?.state_name).code
+    : listedStateCode(party?.gst_number, party?.state_name);
+  const place = inv.placeOfSupply || (booked !== false && own && theirs && theirs !== own ? theirs : own);
   const inter = !!own && !!place && place !== own;
   return { table: inter && inv.total > 100000 ? "B2CL" : "B2CS", place };
 }
