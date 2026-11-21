@@ -202,3 +202,63 @@ describe("the GST page's tables on a phone (C-27)", () => {
     expect(headsOf(b2b)).toEqual(["GSTIN", "Invoices", "Total Value"]);
   });
 });
+
+// On a phone the GSTR-3B tab's tables were 435 and 520 px wide in a 316 px box: IGST, 6.1's Net Tax Payable included,
+// sat past the edge until slid sideways (audit rerun, NEW 8). Board 3, approved 21 Nov: on a phone each row's name
+// takes its own line, its CGST, SGST and IGST under it in three columns under one head; Table 4 keeps its 4(A), 4(B)
+// and 4(D) bands. jsdom lays nothing out, so these check the classes that make each row a grid; look/m-3b.js measures.
+describe("the GSTR-3B tab on a phone (NEW 8)", () => {
+  const T4 = {
+    ...Object.fromEntries(["a_1_imports_goods", "a_2_imports_services", "a_3_rcm", "a_4_isd", "a_5_all_other_itc", "a_total",
+      "b_1_non_reclaimable", "b_2_reclaimable", "b_total", "c_net_itc", "d_1_reclaimed", "d_2_ineligible"].map((row) => [row, heads(9000, 9000, 16582.91)])),
+    ecrrs_opening_balance: null, ecrrs_closing_balance: null,
+  };
+  beforeEach(() => {
+    get.mockImplementation((url: string) => Promise.resolve({
+      data: url.startsWith("invoices/gst_summary") ? { ...SUMMARY, gstr3b_table4: T4 } : url.startsWith("invoices/gstr_export") ? EXPORT : {},
+    }));
+  });
+  const tables = async () => [
+    (await screen.findByText("3.1 — Outward Supplies")).closest("table") as HTMLElement,
+    (await screen.findByText("4(A)(1) Import of goods")).closest("table") as HTMLElement,
+  ];
+  const ROWS = ["block", "[&_thead]:block", "[&_tbody]:block", "[&_tr]:grid", "[&_tr]:grid-cols-[repeat(3,minmax(min-content,1fr))]", "[&_tr]:gap-x-2",
+    "[&_tr>:first-child]:col-span-3", "[&_th:first-child]:hidden"];
+
+  it("stacks each row: its name on a line of its own, then CGST, SGST and IGST in three columns under one head", async () => {
+    phone.on = true;
+    renderPage("/billing/gst-summary?tab=gstr3b");
+    const [summary, table4] = await tables();
+    for (const table of [summary, table4]) {
+      expect(table).toHaveClass(...ROWS);
+      // A figure's column grows rather than run into the next (min-content); no minimum width to slide past.
+      expect(table.className).not.toMatch(/min-w-/);
+      // The name is each row's first cell (the grid's first line), the three figures after it.
+      expect(headsOf(table).slice(1)).toEqual(["CGST", "SGST", "IGST"]);
+    }
+    const net = cellsOf(within(summary).getByText("6.1 — Net Tax Payable").closest("tr")!);
+    expect(net).toHaveLength(4);
+    expect(net[0]).toBe("6.1 — Net Tax Payable");
+    // Table 4 is boxed: each row padded 12 px a side, a sub-row's name 12 px further in, and the bands kept, full width.
+    expect(table4).toHaveClass("[&_tr]:px-3", "[&_td.pl-6]:pl-3", "[&_tr>td[colspan]]:-mx-3", "[&_tr>td[colspan]]:px-3");
+    for (const band of ["4(A) ITC Available", "4(B) ITC Reversed", "4(D) Other Details"]) {
+      expect(within(table4).getByText(band).closest("td")).toHaveAttribute("colspan", "4");
+    }
+    // Below 360 px (a 320 px phone) three bold five-figure sums didn't fit Table 4's rows: there the tab is padded 16 px
+    // a side, Table 4's rows 8 and its columns 4 px apart.
+    expect(table4).toHaveClass("max-[359px]:[&_tr]:!px-2", "max-[359px]:[&_tr]:!gap-x-1", "max-[359px]:[&_tr>td[colspan]]:!-mx-2");
+    expect(summary.closest(".p-5")).toHaveClass("max-[359px]:!px-4");
+    // No Cess column, as today.
+    expect(within(table4).queryByText(/Cess/)).toBeNull();
+  });
+
+  it("keeps today's tables on a tablet or desktop", async () => {
+    renderPage("/billing/gst-summary?tab=gstr3b");
+    const [summary, table4] = await tables();
+    expect(summary).toHaveClass("table-premium", "text-[13px]", "min-w-[420px]");
+    expect(table4).toHaveClass("table-premium", "text-[12px]", "min-w-[520px]");
+    for (const table of [summary, table4]) expect(table.className).not.toMatch(/\[&_/);
+    expect(summary.closest(".p-5")!.className).toBe("p-5");
+    expect(headsOf(summary)).toEqual(["", "CGST", "SGST", "IGST"]);
+  });
+});

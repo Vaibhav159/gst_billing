@@ -41,6 +41,18 @@ const PILL_TAP = `${PILL_TAP_AREA} first:rounded-l-[11px]`;
 // masks its rounded corners with the page's colour, as the strip's clip did (4 px covers the corners' reach).
 const PHONE_STRIP = "overflow-hidden overflow-x-auto -ml-[3px] w-[calc(100%-2px)] px-1 -my-[6px] py-[7px]";
 const PHONE_STRIP_FRAME = "pointer-events-none absolute inset-y-0 -left-1 right-1 rounded-xl border border-border shadow-[0_0_0_4px_hsl(var(--background))]";
+// The GSTR-3B tab's tables on a phone (audit rerun, NEW 8; board 3, approved 21 Nov): each row a grid, its name on a
+// line of its own (the first cell spans the three columns), its CGST, SGST and IGST under it, under one head (the
+// name's head hidden), so IGST is on screen with no slide. A column grows for a figure wider than its third
+// (min-content) rather than run into the next. The cells lose the table's padding: the summary's rows are 12 px apart
+// top and bottom, the name 6 px over its figures; Table 4's are boxed, 12 px a side and 10 apart, a sub-row's name 12 px
+// further in, and its 4(A), 4(B) and 4(D) bands reach the box's sides. Below 360 px (a 320 px phone) three bold
+// five-figure sums need 238 px where Table 4 left 204: there the tab is padded 16 px a side (20), Table 4's rows 8 (12)
+// and its columns 4 px apart (8). Tablets and desktops keep the tables.
+const STACK_3B = "block [&_thead]:block [&_tbody]:block [&_tr]:grid [&_tr]:grid-cols-[repeat(3,minmax(min-content,1fr))] [&_tr]:gap-x-2 [&_tr>:first-child]:col-span-3 [&_th:first-child]:hidden [&_th]:px-0 [&_th]:py-2.5 [&_td]:px-0 [&_td+td]:pt-0";
+const STACK_3B_SUMMARY = `${STACK_3B} [&_td:first-child]:pt-3 [&_td:first-child]:pb-1.5 [&_td+td]:pb-3`;
+const STACK_3B_TABLE4 = `${STACK_3B} [&_tr]:px-3 [&_td.pl-6]:pl-3 [&_td:first-child]:pt-2.5 [&_td:first-child]:pb-1 [&_td+td]:pb-2.5 [&_tr>td[colspan]]:-mx-3 [&_tr>td[colspan]]:px-3 [&_tr>td[colspan]]:py-[7px] max-[359px]:[&_tr]:!px-2 max-[359px]:[&_tr]:!gap-x-1 max-[359px]:[&_tr>td[colspan]]:!-mx-2`;
+const STACK_3B_TAB = "max-[359px]:!px-4";
 
 
 type TabKey = "summary" | "gstr1" | "gstr3b" | "gstr2b" | "recon" | "itc-ledger" | "aging";
@@ -1420,7 +1432,7 @@ export default function GSTSummary() {
 
         {/* GSTR-3B filing tab */}
         {activeTab === "gstr3b" && (
-          <div className="p-5">
+          <div className={cn("p-5", isMobile && STACK_3B_TAB)}>
             {exportLoading || !exGstr3b ? (
               <div className="p-8 text-center text-muted-foreground text-sm flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading GSTR-3B…</div>
             ) : (
@@ -1429,7 +1441,7 @@ export default function GSTSummary() {
                   <h3 className="text-[14px] font-semibold">GSTR-3B — Tax Summary</h3>
                   <button onClick={() => handleDownloadJSON("gstr3b")} className="premium-btn-ghost text-[12px] h-9"><FileJson className="w-3.5 h-3.5" /> Raw data (not for upload)</button>
                 </div>
-                <div className="overflow-x-auto"><table className="table-premium text-[13px] min-w-[420px]">
+                <div className="overflow-x-auto"><table className={cn("table-premium text-[13px]", isMobile ? STACK_3B_SUMMARY : "min-w-[420px]")}>
                   <thead><tr><th></th><th className="text-right">CGST</th><th className="text-right">SGST</th><th className="text-right">IGST</th></tr></thead>
                   <tbody>
                     <tr>
@@ -1461,7 +1473,7 @@ export default function GSTSummary() {
                   <div className="space-y-2">
                     <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">Table 4 — ITC Details</h4>
                     <div className="overflow-x-auto rounded-lg border border-border/40">
-                      <table className="table-premium text-[12px] min-w-[520px]">
+                      <table className={cn("table-premium text-[12px]", isMobile ? STACK_3B_TABLE4 : "min-w-[520px]")}>
                         <thead><tr><th>Row</th><th className="text-right">CGST</th><th className="text-right">SGST</th><th className="text-right">IGST</th></tr></thead>
                         <tbody>
                           <tr><td colSpan={4} className="bg-secondary/20 font-semibold text-[11px] uppercase tracking-wider">4(A) ITC Available</td></tr>
