@@ -851,12 +851,13 @@ export default function ImportReview() {
         </div>
       </div>
 
-      {/* Sticky Import Bar: above the tab bar on a phone */}
-      <div className={cn("sticky z-20 elevated-card rounded-2xl p-4 flex items-center gap-4 border-t border-border/30", isMobile ? "above-tab-bar" : "bottom-0")}>
+      {/* Sticky Import Bar: above the tab bar on a phone, where the count takes the first line and the two buttons
+          the second (in one line the import button ran 10-50 px past a 320-360 px screen) */}
+      <div className={cn("sticky z-20 elevated-card rounded-2xl p-4 flex items-center gap-4 border-t border-border/30", isMobile ? "above-tab-bar flex-wrap gap-x-3 gap-y-2" : "bottom-0")}>
         <Link to="/billing/invoice/import" className="premium-btn-ghost text-[13px] h-10">
           <ArrowLeft className="w-4 h-4" /> Cancel
         </Link>
-        <div className="flex-1 text-center">
+        <div className={cn("flex-1 text-center", isMobile && "basis-full order-first")}>
           <span className="text-[12px] text-muted-foreground">
             <span className="font-semibold text-foreground">{selectedInvoices.size}</span> of {validationResults.length} invoices selected
             {" "}({"\u20b9"}{fmt(selectedResults.reduce((s, v) => s + v.invoice.total, 0))})
@@ -867,6 +868,7 @@ export default function ImportReview() {
           disabled={importing || checkingDuplicates || selectedInvoices.size === 0}
           className={cn(
             "h-10 px-6 rounded-xl text-[13px] font-semibold flex items-center gap-2 transition-all",
+            isMobile && "flex-1 justify-center px-3",
             selectedInvoices.size > 0 && !importing && !checkingDuplicates
               ? "bg-primary text-primary-foreground hover:brightness-110 glow-sm"
               : "bg-secondary/40 text-muted-foreground cursor-not-allowed"
