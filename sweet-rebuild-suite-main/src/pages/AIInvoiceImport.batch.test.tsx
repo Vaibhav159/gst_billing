@@ -235,12 +235,22 @@ describe("many bills in one table (board 3)", () => {
     expect(within(row("53")).getByText("Bill 53 of 11-09-2026 is already on file.")).toBeInTheDocument();
   });
 
-  it("the chips say Ready, Needs a look, On file already and Not read, and add up to the bills", async () => {
+  it("the chips say Ready, Needs a look, On file already and Not read: Ready, Needs a look and On file add up to the bills", async () => {
     await readAll("IMG_1187.jpg", "IMG_1188.jpg", "IMG_J28.jpg", "IMG_0331.heic", "IMG_0053.jpg");
-    const chips = ["Ready 1", "Needs a look 2", "On file already 1", "Not read 1"];
+    // The bill not read needs a look too, as the filter shows it (Not read is its own chip as well).
+    const chips = ["Ready 1", "Needs a look 3", "On file already 1", "Not read 1"];
     for (const chip of chips) expect(screen.getByText(chip)).toBeInTheDocument();
-    expect(chips.reduce((n, chip) => n + Number(chip.split(" ").pop()), 0)).toBe(5);
+    expect(chips.slice(0, 3).reduce((n, chip) => n + Number(chip.split(" ").pop()), 0)).toBe(5);
     expect(screen.queryByText(/^(Duplicates|Errors|Pending|Processing|Created)/)).toBeNull();
+  });
+
+  it("'Needs a look' is one number in the strip and the filter, as board 3 has it (review R4's S-5)", async () => {
+    // The strip said "Needs a look 2" beside the filter's "Needs a look · 3" for the same bills.
+    await readAll("IMG_1187.jpg", "IMG_1188.jpg", "IMG_J28.jpg", "IMG_0331.heic", "IMG_0053.jpg");
+    const strip = Number(screen.getByText(/^Needs a look \d+$/).textContent!.split(" ").pop());
+    const shown = Number(filter(/^Needs a look · \d+$/).textContent!.split(" ").pop());
+    expect([strip, shown]).toEqual([3, 3]);
+    expect(screen.getByText("For the 3 shown:")).toBeInTheDocument();
   });
 
   it("a bill being fixed stays in view until its card is closed, though it no longer needs a look", async () => {
