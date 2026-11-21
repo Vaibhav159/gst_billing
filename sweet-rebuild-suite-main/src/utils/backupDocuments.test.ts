@@ -104,8 +104,11 @@ const saved = {
   ],
 };
 
+/** Bill 208 on file, its party as the bill keeps it (B-27), as invoices/ lists it. */
+const sona = { party_name: "SONA ORNAMENTS", party_gstin: "24AACFS5512M1Z8", customer_name: "SONA ORNAMENTS" };
+
 /** The server after the bulk import: the firm as id 1, bill 208 restored as id 555 with new line rows (902 is the ring). */
-function server(over: { bills?: unknown[]; notesOnFile?: unknown[]; refuse?: unknown } = {}) {
+function server(over: { bills?: unknown[]; notesOnFile?: unknown[]; refuse?: unknown; bulk?: object } = {}) {
   type Body = { invoices?: { invoiceNumber: string; type: string }[] } & Record<string, unknown>;
   const posts: { url: string; body: Body }[] = [];
   const asked: string[] = [];
@@ -117,7 +120,7 @@ function server(over: { bills?: unknown[]; notesOnFile?: unknown[]; refuse?: unk
       const rows = path === "businesses/" ? [{ id: 1, name: "LODHA JEWELLERS" }]
         : path === "credit-notes/" ? over.notesOnFile ?? [{ id: 40, business: 1, note_number: "CN/2026-27/1", note_date: "2026-11-14" }]
         : path === "invoices/" ? ((over.bills ?? [
-          { id: 555, business: 1, invoice_number: "208", invoice_date: "2026-11-12", line_items: [{ id: 902 }, { id: 901 }] },
+          { id: 555, business: 1, invoice_number: "208", invoice_date: "2026-11-12", ...sona, line_items: [{ id: 902 }, { id: 901 }] },
         ]) as { invoice_number: string }[]).filter((b) => b.invoice_number === q.get("invoice_number"))
         : [];
       return { data: { results: rows, next: null } };
@@ -125,7 +128,7 @@ function server(over: { bills?: unknown[]; notesOnFile?: unknown[]; refuse?: unk
     post: vi.fn(async (url: string, body: Body) => {
       posts.push({ url, body });
       if (url === "credit-notes/" && over.refuse) throw over.refuse;
-      return { data: url.includes("bulk-import") ? { created: 2, skipped: 0, errors: [] } : { id: posts.length } };
+      return { data: url.includes("bulk-import") ? over.bulk ?? { created: 2, skipped: 0, errors: [] } : { id: posts.length } };
     }),
   };
   return { api: api as unknown as AxiosInstance, posts, asked };
@@ -169,9 +172,9 @@ describe("restoring a backup's credit notes and challans (C-30)", () => {
   });
 
   it("doesn't guess between two bills that match", async () => {
-    const twin = { id: 556, business: 1, invoice_number: "208", invoice_date: "2026-11-12", line_items: [{ id: 903 }, { id: 904 }] };
+    const twin = { id: 556, business: 1, invoice_number: "208", invoice_date: "2026-11-12", ...sona, line_items: [{ id: 903 }, { id: 904 }] };
     const { api, posts } = server({ bills: [
-      { id: 555, business: 1, invoice_number: "208", invoice_date: "2026-11-12", line_items: [{ id: 901 }, { id: 902 }] }, twin] });
+      { id: 555, business: 1, invoice_number: "208", invoice_date: "2026-11-12", ...sona, line_items: [{ id: 901 }, { id: 902 }] }, twin] });
     const report = await restoreBackup({ ...saved, creditNotes: [saved.creditNotes[0]] }, api);
     expect(posts.some((p) => p.url === "credit-notes/")).toBe(false);
     expect(report.creditNotes?.errors).toEqual([
@@ -179,7 +182,7 @@ describe("restoring a backup's credit notes and challans (C-30)", () => {
   });
 
   it("doesn't guess a line when the bill on file has other lines than the backup's copy", async () => {
-    const { api, posts } = server({ bills: [{ id: 555, business: 1, invoice_number: "208", invoice_date: "2026-11-12", line_items: [{ id: 901 }] }] });
+    const { api, posts } = server({ bills: [{ id: 555, business: 1, invoice_number: "208", invoice_date: "2026-11-12", ...sona, line_items: [{ id: 901 }] }] });
     const report = await restoreBackup({ ...saved, creditNotes: [saved.creditNotes[0]] }, api);
     expect(posts.some((p) => p.url === "credit-notes/")).toBe(false);
     expect(report.creditNotes?.errors).toEqual([
@@ -200,6 +203,45 @@ describe("restoring a backup's credit notes and challans (C-30)", () => {
     const report = await restoreBackup({ ...saved, businesses: [], creditNotes: [{ ...saved.creditNotes[0], business: 5, business_name: "GONE FIRM" }] }, api);
     expect(report.creditNotes?.errors).toEqual([
       "Credit note CN/2026-27/2 (bill 208 of 2026-11-12): its firm GONE FIRM isn't on file, so it wasn't restored."]);
+  });
+
+  it("posts no note against another party's bill of its number and date, the bill the bulk import refused", async () => {
+    // PR 2's bulk import finds a sale on file by its party too, and refuses the backup's bill 208 to Sona beside
+    // Mehta's 208 of that day. Found by firm, number and date alone, Sona's note went on Mehta's bill, filed as
+    // Mehta's CDNR (move to PR 3's head, step 2).
+    const mehta = { id: 556, business: 1, invoice_number: "208", invoice_date: "2026-11-12", party_name: "MEHTA JEWELS",
+      party_gstin: "08AABFM2231K1ZC", customer_name: "MEHTA JEWELS", line_items: [{ id: 903 }, { id: 904 }] };
+    const { api, posts } = server({ bills: [mehta], bulk: { created: 1, skipped: 1, error_count: 1, errors: [
+      "Invoice 208 of 12-11-2026: LODHA JEWELLERS has another bill 208 of that date on file, to MEHTA JEWELS. Renumber it in the sheet."] } });
+    const report = await restoreBackup({ ...saved, creditNotes: [saved.creditNotes[0]] }, api);
+    expect(posts.some((p) => p.url === "credit-notes/")).toBe(false);
+    expect(report.creditNotes?.errors).toEqual([
+      "Credit note CN/2026-27/2 (bill 208 of 2026-11-12): bill 208 of that date on file is MEHTA JEWELS's, not SONA ORNAMENTS's, so it wasn't restored."]);
+  });
+
+  it("finds its bill by the party as bulk import does: the GSTIN, else the name written another way", async () => {
+    for (const party of [{ party_name: "Sona Ornaments Pvt Ltd", party_gstin: "24AACFS5512M1Z8" },
+                         { party_name: "  sona  ornaments ", party_gstin: "" }]) {
+      const { api, posts } = server({ bills: [{ id: 555, business: 1, invoice_number: "208", invoice_date: "2026-11-12", ...party,
+        customer_name: "SONA ORNAMENTS", line_items: [{ id: 902 }, { id: 901 }] }] });
+      await restoreBackup({ ...saved, creditNotes: [saved.creditNotes[0]] }, api);
+      expect(posts.filter((p) => p.url === "credit-notes/").map((p) => p.body.invoice)).toEqual([555]);
+    }
+  });
+
+  it("counts a refused bill and its note once each, with PR 2's notes after the failures", async () => {
+    const { api } = server({ bills: [], bulk: { created: 1, skipped: 1, error_count: 1, note_count: 1,
+      errors: ["Invoice 208: its firm's GSTIN 27AAACA1234A1Z5 (LODHA JEWELLERS MUMBAI) is none of ours. Add the firm, then import it again."],
+      notes: ["Invoice 209 of 13-11-2026: its total 61900.00 is Rs 100.00 from its lines (61800.00). Booked at its lines, rounded to the rupee."] } });
+    const summary = restoreSummary(await restoreBackup(saved, api));
+    expect(summary).toEqual({ failed: 3, title: "Restore finished with errors",
+      description: "Created 0 businesses, 0 products, 1 customers · 1 invoices imported, 0 already on file"
+        + " · 0 credit notes restored, 1 already on file"
+        + " · 2 delivery challans are in the file and kept there, not restored"
+        + " · 3 failed: Invoice 208: its firm's GSTIN 27AAACA1234A1Z5 (LODHA JEWELLERS MUMBAI) is none of ours. Add the firm, then import it again."
+        + " | Credit note CN/2026-27/2 (bill 208 of 2026-11-12): its bill isn't on file, so it wasn't restored."
+        + " | Credit note CN/2026-27/3 (bill 999 of 2026-11-13): its bill isn't on file, so it wasn't restored."
+        + " · Notes: Invoice 209 of 13-11-2026: its total 61900.00 is Rs 100.00 from its lines (61800.00). Booked at its lines, rounded to the rupee." });
   });
 
   it("asks nothing about notes for a backup that has none", async () => {

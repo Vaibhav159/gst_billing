@@ -656,6 +656,73 @@ class AdminBillLockTests(DocumentsTestCase):
                                           "from the challan.")
 
 
+class ImportDoorsLeaveALockedBillTests(DocumentsTestCase):
+    """The import doors PR 2 changed that meet a bill already on file change no credited sale (move to PR 3's head,
+    step 2): bulk import (a restore, the Excel import) skips it, the GSTR-2A import's repair is for purchases only, and
+    AI import's inter-firm mirror only reads it."""
+
+    FIELDS = ("customer_id", "business_id", "invoice_number", "invoice_date", "type_of_invoice", "place_of_supply",
+              "total_amount", "round_off", "payment_mode", "party_name", "party_gstin", "party_state")
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(self.admin)
+        made = self.bill(number="304", customer=self.other, lines=[piece("Gold necklace 22K", "18.400", local=False),
+                                                                    piece("Gold ring 22K", "5.200", local=False)])
+        assert made.status_code == 201, made.data
+        self.sale = made.data["id"]
+        assert self.client.post("/api/credit-notes/", {"invoice": self.sale, "note_date": "2026-11-20", "lines": [
+            {"source_line_id": made.data["line_items"][1]["id"], "quantity": "5.200"}]}, format="json").status_code == 201
+        self.before = self.stored()
+
+    def stored(self):
+        bill = Invoice.objects.nocache().get(pk=self.sale)
+        return ({f: getattr(bill, f) for f in self.FIELDS}, list(
+            LineItem.objects.nocache().filter(invoice_id=self.sale).order_by("id").values_list(
+                "id", "product_name", "quantity", "rate", "gst_tax_rate", "cgst", "sgst", "igst", "amount")))
+
+    def test_bulk_import_skips_it_sent_again_with_other_lines(self):
+        row = {"invoiceNumber": "304", "invoice_date": "2026-11-19", "customerName": self.other.name,
+               "customerGST": self.other.gst_number, "partyName": self.other.name, "partyGstin": self.other.gst_number,
+               "partyState": "GUJARAT", "firmName": self.firm.name, "firmGSTIN": self.firm.gst_number, "type": "OUTWARD",
+               "total": 21630, "items": [{"productName": "Gold ring 22K", "hsn": "711319", "gstRate": 3, "qty": 3,
+                                          "rate": 7000, "cgst": 0, "sgst": 0, "igst": 630, "amount": 21630}]}
+        data = self.client.post("/api/invoices/bulk-import/", {"invoices": [row]}, format="json").data
+        assert (data["created"], data["already_on_file_count"], data["errors"]) == (0, 1, [])
+        assert self.stored() == self.before
+
+    def test_the_gstr2a_import_books_a_purchase_of_its_number_beside_it(self):
+        # The buyer's own bill 304 to us, of two rates, on the day of our sale 304 to them (an old-gold exchange): a
+        # repair would add the rate "left out" to whatever find_duplicate returns, which is purchases only.
+        from billing.services.gstr2a_import import import_file
+        from billing.tests.test_gstr2a_import import portal_file
+
+        rows = [[self.other.gst_number, self.other.name, "304", date(2026, 11, 19), 114800, taxable, igst, 0, 0, 0,
+                 "Filed", "No", "Gujarat", "08-Rajasthan"] for taxable, igst in ((100000, 3000), (10000, 1800))]
+        result = import_file(portal_file(recipient_gstin=self.firm.gst_number, rows=rows), filename="2A.xlsx",
+                             dry_run=False)
+        assert (result.errors, result.created_invoices, result.repaired_invoices) == ([], 1, 0)
+        bought = Invoice.objects.get(invoice_number="304", type_of_invoice="inward")
+        assert (bought.customer_id, bought.lineitem_set.count()) == (self.other.id, 2)
+        assert self.stored() == self.before
+
+    def test_ai_imports_inter_firm_mirror_reads_it_and_writes_the_buying_firms_purchase(self):
+        buying = Business.objects.create(name="SONA ORNAMENTS", gst_number=self.other.gst_number, state_name="GUJARAT",
+                                         address="Ahmedabad")
+        r = self.client.post(reverse("ai-invoice-create"), {
+            "business_id": self.firm.id, "type_of_invoice": "outward", "inter_firm": True,
+            "inter_firm_buyer_business_id": buying.id,
+            "invoice_data": {"customer_name": self.other.name, "customer_gst_number": self.other.gst_number,
+                             "invoice_number": "304", "invoice_date": "2026-11-19",
+                             "line_items": [{"product_name": "Gold ring 22K", "hsn_code": "711319", "quantity": 3,
+                                             "rate": 7000, "gst_tax_rate": 0.03}]}}, format="json")
+        assert r.status_code == 200, r.data
+        assert (r.data["duplicate"], r.data["invoice_id"], r.data["inward_duplicate"]) == (True, self.sale, False)
+        mirror = Invoice.objects.get(pk=r.data["inward_invoice_id"])
+        assert (mirror.business_id, mirror.type_of_invoice) == (buying.id, "inward")
+        assert self.stored() == self.before
+
+
 class NoteChecksUnderTheLockTests(DocumentsTestCase):
     """A credit note asks its bill's type and dates again under the bill's
     row lock (N3): a header edit that landed between its first asking and its
