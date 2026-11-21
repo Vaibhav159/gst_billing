@@ -382,7 +382,7 @@ def preview_file(file_path_or_buffer, filename: str | None = None) -> FilePrevie
     # the GSTIN: the first found took its purchases and their credit (the audit rerun's O-1).
     matched_biz, sharing, problem = None, [], ""
     if recipient_gstin:
-        matched_biz, sharing = firm_of_gstin(Business.objects.order_by("id"), recipient_gstin, "")
+        matched_biz, sharing, _clash = firm_of_gstin(Business.objects.order_by("id"), recipient_gstin, "")
     if sharing:
         problem = capfirst(f"{shared_gstin_words(recipient_gstin, sharing)}: a GSTR-2A file names only the GSTIN, so it "
                            "can't say which firm's purchases these are. Nothing was imported.")

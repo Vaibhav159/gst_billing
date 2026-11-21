@@ -14,7 +14,7 @@
 import { mapDjangoInvoice } from "@/hooks/useDataStore";
 import type { AxiosInstance } from "axios";
 import { formatApiError } from "./apiError";
-import { firmOfGstin, neitherOf, sameFirmName, sharedGstinWords } from "./gstin";
+import { clashWords, firmOfGstin, neitherOf, sameFirmName, sharedGstinWords } from "./gstin";
 import { percentToRate } from "./gstRate";
 import { hsnProblem } from "./taxRules";
 import { hsnWarning } from "./taxWarnings";
@@ -118,10 +118,15 @@ export async function restoreBackup(
     // posted again under its old name with its GSTIN, and its whole book booked again under that second firm. A firm
     // of the GSTIN is that firm, its name on file kept; of two, the one the backup names, else neither. Only the firms
     // on file before the restore: a backup's own two firms of one GSTIN come back as two.
-    const { firm: same, sharing } = firmOfGstin(firmsOnFile, b?.gst_number, b?.name);
+    const { firm: same, sharing, clash } = firmOfGstin(firmsOnFile, b?.gst_number, b?.name);
     if (same) {
       firmOf.set(String(b.id), { id: same.id, name: String(same.name) });
       if (b.name && !sameFirmName(same.name, b.name)) firmNotes.push(`The backup's ${b.name} is your firm ${same.name} (same GSTIN).`);
+      continue;
+    }
+    if (clash) {
+      // Its GSTIN one firm's, its name another's (RR-4): its bills go as the backup names them, for the server to refuse.
+      report.skipped.push(`${b.name}: ${clashWords(b.gst_number, clash)}, so neither was taken for it.`);
       continue;
     }
     if (sharing.length) {

@@ -547,6 +547,22 @@ describe("a restore after a firm rename (the audit rerun's O-1)", () => {
     });
   });
 
+  it("takes neither when the backup firm's GSTIN is another firm's and its own name is on file (RR-4)", async () => {
+    // KIRAN's GSTIN, corrected since the backup, is MEERA's now: taken as MEERA, KIRAN's bills were booked again under
+    // her, with a note that it was the same firm.
+    const { api, posts, firmPosts } = server([{ id: 6, name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" },
+                                              { id: 7, name: "MEERA ORNAMENTS", gst_number: KIRAN }],
+                                             { created: 0, skipped: 2, errors: ["Invoice K-1: GSTIN …"], error_count: 2 });
+    const report = await restoreBackup(before(6, "Kiran Gold House", KIRAN), api);
+    expect(firmPosts()).toEqual([]);
+    expect(report.skipped).toEqual([`Kiran Gold House: its GSTIN ${KIRAN} is your firm MEERA ORNAMENTS's, and your firm `
+      + "KIRAN GOLD HOUSE has its name, so neither was taken for it."]);
+    expect(report.invoices.notes).toEqual([]);
+    expect(posts.find((p) => p.url === "customers/")!.body.businesses).toBeUndefined();
+    // Its bills go as the backup names them, for the server to refuse in its words.
+    expect(posts.find((p) => p.url === "invoices/bulk-import/")!.body.invoices[0].firmName).toBe("Kiran Gold House");
+  });
+
   it("restores a backup's two firms of one GSTIN as two, onto a book with neither", async () => {
     const { api, firmPosts } = server([]);
     const backup = before(1, "KIRAN GOLD HOUSE", KIRAN);

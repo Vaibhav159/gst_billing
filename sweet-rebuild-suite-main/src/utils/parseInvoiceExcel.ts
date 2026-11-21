@@ -1,7 +1,7 @@
 import * as XLSX from "xlsx-js-style";
 import { partyKey } from "./billedTo";
 import { fileText } from "./csv";
-import { firmOfGstin, gstinKey, hasGstin, neitherOf, sharedGstinWords } from "./gstin";
+import { clashWords, firmOfGstin, gstinKey, hasGstin, neitherOf, sharedGstinWords } from "./gstin";
 import { lineItemPercent } from "./gstRate";
 import { todayLocal } from "./localDate";
 import { halveTax, round2 } from "./money";
@@ -563,10 +563,10 @@ export function matchFirm<F extends { id: string | number; name: string; gst_num
  */
 export function sharedFirmProblem(firms: Array<{ name?: string | null; gst_number?: string | null }>, name: string,
                                   gstin: string): string {
-  const { sharing } = firmOfGstin(firms, gstin, name);
-  const words = sharedGstinWords(gstin, sharing);
-  return sharing.length ? `${words[0].toUpperCase()}${words.slice(1)}, and this sheet names ${neitherOf(sharing)}: pick its `
-    + "firm before you upload it." : "";
+  const { sharing, clash } = firmOfGstin(firms, gstin, name);
+  const words = clash ? clashWords(gstin, clash) : sharedGstinWords(gstin, sharing);
+  return clash || sharing.length ? `${words[0].toUpperCase()}${words.slice(1)}${clash ? "" : `, and this sheet names `
+    + neitherOf(sharing)}: pick its firm before you upload it.` : "";
 }
 
 /** Optional Product master used to resolve HSN + GST rate from Commodity name. */

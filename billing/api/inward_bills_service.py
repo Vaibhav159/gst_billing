@@ -181,20 +181,27 @@ def gstin_key(value):
 
 
 def firm_of_gstin(firms, gstin, name):
-    """The firm on file a file's firm is by its GSTIN (the audit rerun's O-1), as (firm, sharing).
+    """The firm on file a file's firm is by its GSTIN (the audit rerun's O-1), as (firm, sharing, clash).
 
     One firm of that GSTIN is that firm, whatever the file names it: a backup made before a rename names the old name,
-    and the restore made a second firm of it, the firm's whole book booked again under it. Two or more (a book doubled
-    so before this rule, or a branch kept on purpose under one registration) give the one the file names exactly, case
-    and spaces aside, else (None, every firm of the GSTIN): the newest was taken, quietly. (None, []) when no firm has
-    it. GSTINs compared as gstin_key reads them."""
+    and the restore made a second firm of it, the firm's whole book booked again under it. But not when another firm on
+    file has the file's exact name: then (None, [], (the GSTIN's firm, the named one)), and neither is taken. A
+    backup's KIRAN carrying a GSTIN that is MEERA's now (copied by mistake and corrected since) was taken as MEERA, and
+    KIRAN's bills were booked again under her (the scoped re-check's RR-4). Two or more firms of the GSTIN (a book
+    doubled so before this rule, or a branch kept on purpose under one registration) give the one the file names
+    exactly, else (None, every firm of the GSTIN, None): the newest was taken, quietly. (None, [], None) when no firm
+    has it. Names compared case and spaces aside; GSTINs as gstin_key reads them. Mirrored by firmOfGstin in
+    src/utils/gstin.ts."""
     key = gstin_key(gstin)
+    wanted = " ".join(str(name or "").split()).casefold()
+    named = [firm for firm in firms if wanted and " ".join(firm.name.split()).casefold() == wanted]
     sharing = [firm for firm in firms if key and gstin_key(firm.gst_number) == key]
     if len(sharing) > 1:
-        wanted = " ".join(str(name or "").split()).casefold()
-        named = [firm for firm in sharing if " ".join(firm.name.split()).casefold() == wanted]
-        return (named[0], []) if len(named) == 1 else (None, sharing)
-    return (sharing[0] if sharing else None), []
+        named = [firm for firm in sharing if firm in named]
+        return (named[0], [], None) if len(named) == 1 else (None, sharing, None)
+    if sharing and named and sharing[0] not in named:
+        return None, [], (sharing[0], named[0])
+    return (sharing[0] if sharing else None), [], None
 
 
 def shared_gstin_words(gstin, sharing):

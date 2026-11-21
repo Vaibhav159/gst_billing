@@ -60,18 +60,30 @@ export function gstinKey(raw: string | null | undefined): string {
 /**
  * The firm on file a file's firm is by its GSTIN (the audit rerun's O-1), as the server's firm_of_gstin finds it. One
  * firm of that GSTIN is that firm, whatever the file names it: a backup made before a rename names the old name, and
- * the restore made a second firm of it, booking the firm's whole book again. Of two or more (a book doubled so before,
- * or a branch kept under one registration), the one the file names exactly, case and spaces aside; else none, and
- * `sharing` lists them. No firm of the GSTIN: none, and `sharing` is empty.
+ * the restore made a second firm of it, booking the firm's whole book again. But not when another firm on file has the
+ * file's exact name: then none, and `clash` is [the GSTIN's firm, the named one]. A backup's KIRAN carrying a GSTIN
+ * that is MEERA's now (copied by mistake and corrected since) was taken as MEERA, and KIRAN's bills were booked again
+ * under her (the scoped re-check's RR-4). Of two or more firms of the GSTIN (a book doubled so before, or a branch kept
+ * under one registration), the one the file names exactly, case and spaces aside; else none, and `sharing` lists them.
+ * No firm of the GSTIN: none, and `sharing` is empty.
  */
 export function firmOfGstin<F extends { name?: string | null; gst_number?: string | null }>(
   firms: F[], gstin: string | null | undefined, name: string | null | undefined,
-): { firm: F | null; sharing: F[] } {
+): { firm: F | null; sharing: F[]; clash?: [F, F] } {
   const key = gstinKey(gstin);
   const sharing = key ? firms.filter((f) => gstinKey(f.gst_number) === key) : [];
-  if (sharing.length < 2) return { firm: sharing[0] ?? null, sharing: [] };
+  if (sharing.length < 2) {
+    const named = sharing.length && (name || "").trim() ? firms.find((f) => sameFirmName(f.name, name)) : undefined;
+    return named && named !== sharing[0] ? { firm: null, sharing: [], clash: [sharing[0], named] }
+      : { firm: sharing[0] ?? null, sharing: [] };
+  }
   const named = sharing.filter((f) => sameFirmName(f.name, name));
   return named.length === 1 ? { firm: named[0], sharing: [] } : { firm: null, sharing };
+}
+
+/** Why a file's firm is neither of firmOfGstin's `clash` (RR-4): "its GSTIN … is your firm A's, and your firm B has its name". */
+export function clashWords(gstin: string | null | undefined, [mine, named]: [{ name?: string | null }, { name?: string | null }]): string {
+  return `its GSTIN ${gstinKey(gstin)} is your firm ${mine.name}'s, and your firm ${named.name} has its name`;
 }
 
 /** Two firm names as one: case and spaces aside. */

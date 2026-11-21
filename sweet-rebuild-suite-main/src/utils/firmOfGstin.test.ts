@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firmOfGstin, gstinKey, sharedGstinWords } from "./gstin";
+import { clashWords, firmOfGstin, gstinKey, sharedGstinWords } from "./gstin";
 import { matchFirm, sharedFirmProblem } from "./parseInvoiceExcel";
 
 // The audit rerun's O-1: a firm from a file is found by its GSTIN first, in capitals with the spaces out; of two firms
@@ -22,6 +22,28 @@ describe("firmOfGstin", () => {
     expect(sharedGstinWords(GSTIN.toLowerCase(), [head, old]))
       .toBe(`two firms have GSTIN ${GSTIN} (KIRAN GOLD HOUSE PVT LTD, KIRAN GOLD HOUSE)`);
     expect(gstinKey(" 08vrhfa 2322d1zi ")).toBe(GSTIN);
+  });
+});
+
+describe("a file's firm whose GSTIN is another firm's, its own name on file (the scoped re-check's RR-4)", () => {
+  // In the backup, KIRAN carried a GSTIN that is now MEERA's: copied by mistake and corrected since, or shared by the
+  // two then. Taken as MEERA, KIRAN's bills were booked again under her. Neither is taken, as the server's
+  // firm_of_gstin, and the words name both.
+  const kiran = { id: 6, name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" };
+  const meera = { id: 7, name: "MEERA ORNAMENTS", gst_number: GSTIN };
+
+  it("is neither, and says which is which", () => {
+    expect(firmOfGstin([kiran, meera], GSTIN, " kiran gold  house")).toEqual({ firm: null, sharing: [], clash: [meera, kiran] });
+    expect(clashWords(GSTIN, [meera, kiran]))
+      .toBe(`its GSTIN ${GSTIN} is your firm MEERA ORNAMENTS's, and your firm KIRAN GOLD HOUSE has its name`);
+    expect(firmOfGstin([kiran, meera], GSTIN, "MEERA ORNAMENTS")).toEqual({ firm: meera, sharing: [] });
+    expect(firmOfGstin([kiran, meera], GSTIN, "KIRAN JEWELLERS")).toEqual({ firm: meera, sharing: [] });
+  });
+
+  it("is no firm in the Excel and CSV review, which says why", () => {
+    expect(matchFirm([kiran, meera], "KIRAN GOLD HOUSE", GSTIN)).toBeNull();
+    expect(sharedFirmProblem([kiran, meera], "KIRAN GOLD HOUSE", GSTIN)).toBe(`Its GSTIN ${GSTIN} is your firm MEERA `
+      + "ORNAMENTS's, and your firm KIRAN GOLD HOUSE has its name: pick its firm before you upload it.");
   });
 });
 

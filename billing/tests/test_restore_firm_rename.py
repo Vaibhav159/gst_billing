@@ -156,6 +156,33 @@ class SecondFirmOfTheOldNameTest(RenamedBook):
         self.assertEqual(Invoice.objects.get(invoice_number="K-10").business, self.twin)
 
 
+class GstinNowAnotherFirmsTest(RenamedBook):
+    """The scoped re-check's RR-4: in the backup, KIRAN carried a GSTIN that is now MEERA's (copied by mistake and
+    corrected since, or shared by the two then). One firm of a GSTIN was that firm whatever the row named it, so the
+    rows went to MEERA, though a firm named exactly KIRAN GOLD HOUSE is on file, and KIRAN's bills were booked again
+    under MEERA. Neither is taken, and the words name both."""
+
+    def setUp(self):
+        super().setUp()
+        self.firm.gst_number = "08AAGPL3375F1ZO"
+        self.firm.save()
+        self.meera = Business.objects.create(name="MEERA ORNAMENTS", gst_number=GSTIN, state_name="RAJASTHAN")
+
+    def test_neither_firm_is_taken_and_the_words_name_both(self):
+        data = self._restore(self.backup)
+        self.assertEqual((data["created"], data["already_on_file_count"]), (0, 0), data)
+        self.assertEqual(data["errors"][0], (
+            f"Invoice K-1: GSTIN {GSTIN} is MEERA ORNAMENTS's, but this row names {OLD}, another of your firms: correct "
+            "the firm's name or GSTIN in the file."))
+        self.assertEqual(len(data["errors"]), 6)
+        self.assertEqual(Invoice.objects.filter(business=self.meera).count(), 0)
+
+    def test_a_row_naming_the_gstins_firm_still_goes_to_it(self):
+        data = self._restore([self._row("M-1", date(2026, 8, 10), firm="MEERA ORNAMENTS")])
+        self.assertEqual((data["created"], data["errors"]), (1, []), data)
+        self.assertEqual(Invoice.objects.get(invoice_number="M-1").business, self.meera)
+
+
 class SharedGstinRowTest(BaseAPITestCase):
     """Rule 2: two firms on file with a row's GSTIN. The row's exact name wins, case and spaces aside; naming neither,
     the row is refused with words that say why. The newest firm of the GSTIN took it, quietly."""
