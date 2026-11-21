@@ -19,7 +19,7 @@ import {
 import { useBusinesses } from "@/hooks/useDataStore";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useToast } from "@/hooks/use-toast";
-import { formatCurrency, formatDate } from "@/utils/mockData";
+import { formatCurrency, formatDate, itemUnits } from "@/utils/mockData";
 import { itcCutoff, todayLocal } from "@/utils/localDate";
 import { GST_SLABS, aiRateChoice, percentToRate } from "@/utils/gstRate";
 import { formatMoney, formatRoundOff, isRounding, purchaseLine, round2 } from "@/utils/money";
@@ -51,6 +51,9 @@ const emptyLine: FormLine = {
 /** The most the server takes (inward_bills' 20 MB), and what a file past it is told, here and at nginx's 413 (R2-S5). */
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const TOO_BIG = "This file is too big: the most is 20 MB.";
+
+/** A line's Unit choices: the bill form's units, and a unit read off a photo that they haven't, as AI import offers. */
+const unitOptions = (unit: string): string[] => (unit && !itemUnits.includes(unit as never) ? [unit, ...itemUnits] : itemUnits);
 
 /** The Payment box's choices, as the server keeps a bill's payment mode. */
 const PAYMENT_MODES = ["bank", "cash", "credit", "mixed"];
@@ -616,20 +619,29 @@ export default function InwardBillAdd() {
               {lines.map((l, i) => (
                 <div
                   key={i}
-                  className="rounded-xl border p-3 space-y-2 sm:border-0 sm:p-0 sm:space-y-0 sm:grid sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_minmax(0,1.5fr)_minmax(0,2fr)_minmax(0,1.6fr)_minmax(0,1.5fr)_auto] sm:gap-2 sm:items-center"
+                  className="rounded-xl border p-3 space-y-2 sm:border-0 sm:p-0 sm:space-y-0 sm:grid sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_minmax(0,1.5fr)_minmax(0,1.3fr)_minmax(0,2fr)_minmax(0,1.6fr)_minmax(0,1.5fr)_auto] sm:gap-2 sm:items-center"
                 >
                   <div>
                     <Label className="text-[11px] text-muted-foreground sm:hidden">Product</Label>
                     <Input placeholder="Product" value={l.product_name} onChange={(e) => setLine(i, { product_name: e.target.value })} />
                   </div>
+                  {/* On a phone HSN takes its row, Qty and its Unit the next, Rate and GST the last. */}
                   <div className="grid grid-cols-2 gap-2 sm:contents">
-                    <div>
+                    <div className="col-span-2 sm:col-span-1">
                       <Label className="text-[11px] text-muted-foreground sm:hidden">HSN</Label>
                       <Input placeholder="HSN" value={l.hsn_code} onChange={(e) => setLine(i, { hsn_code: e.target.value })} />
                     </div>
                     <div>
                       <Label className="text-[11px] text-muted-foreground sm:hidden">Qty</Label>
                       <Input placeholder="Qty" inputMode="decimal" value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value })} />
+                    </div>
+                    <div>
+                      {/* A line typed in went in grams, a carat of diamonds too (C-43). */}
+                      <Label className="text-[11px] text-muted-foreground sm:hidden">Unit</Label>
+                      <select aria-label="Unit" value={l.unit} onChange={(e) => setLine(i, { unit: e.target.value })}
+                        className="premium-select w-full px-2.5">
+                        {unitOptions(l.unit).map((u) => <option key={u} value={u}>{u}</option>)}
+                      </select>
                     </div>
                     <div>
                       <Label className="text-[11px] text-muted-foreground sm:hidden">Rate</Label>
