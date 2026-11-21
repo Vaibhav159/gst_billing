@@ -12,7 +12,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.db.models.functions import Trim, Upper
 
 from billing.constants import INVOICE_TYPE_INWARD
-from billing.tax_rules import clean_gstin, split_tax
+from billing.tax_rules import clean_gstin, has_gstin, split_tax
 
 _CENT = Decimal("0.01")
 
@@ -124,24 +124,49 @@ def fy_start(day):
     return date(day.year if day.month >= 4 else day.year - 1, 4, 1)
 
 
+def gstin_firms(business):
+    """The firms whose purchases are one book with a firm's (`business`, the firm or its id): every firm of its GSTIN,
+    as gstin_key reads it, since input credit is claimed by the GSTIN. With two firms of one GSTIN (RR-1's twin of a
+    renamed firm, an earlier doubling, a branch under the head firm's registration), a supplier's bill on file under one
+    was booked again under the other by the bill form, Add Inward Bill and Read bill photos, its credit twice, while
+    bulk import refused it (the walkthrough re-check's WK-2). A firm with no GSTIN, or a placeholder, is only itself.
+    Their ids, as a list or a subquery."""
+    from django.db.models import Value
+    from django.db.models.functions import Replace
+
+    from billing.models import Business
+
+    firm = (business if isinstance(business, Business)
+            else Business.objects.filter(pk=business).only("id", "gst_number").first())
+    if firm is None:
+        return [business]
+    key = gstin_key(firm.gst_number)
+    if not has_gstin(key):
+        return [firm.pk]
+    return (Business.objects.annotate(spelt=Upper(Replace("gst_number", Value(" "), Value(""))))
+            .filter(spelt=key).values_list("id", flat=True))
+
+
 def find_duplicate(business, invoice_number, supplier=None, invoice_date=None, exclude_id=None):
     """Return an existing purchase that is really the same bill, or None.
 
     The one rule for every inward door: inward bills, AI import, GSTR-2A
     import and bulk import each had their own, so "SJ-101" from one and
-    "SJ/101" from another both counted, ITC and all (M28). Same business, same
-    supplier (supplier_key), the same number once spelt one way, the same FY.
-    Supplier numbering is the supplier's own: two suppliers' "001" are two
-    bills, and so is next year's "001" when a series restarts in April.
-    ``exclude_id`` leaves out the bill being edited.
+    "SJ/101" from another both counted, ITC and all (M28). Any firm of the
+    business's GSTIN (gstin_firms, WK-2), the same supplier (supplier_key),
+    the same number once spelt one way, the same FY. Supplier numbering is
+    the supplier's own: two suppliers' "001" are two bills, and so is next
+    year's "001" when a series restarts in April. ``exclude_id`` leaves out
+    the bill being edited. The bill comes with its firm, for the words: a
+    refusal names the firm it is on file under.
     """
     from billing.models import Invoice
 
     key = inward_number_key(invoice_number)
     if not key:
         return None
-    qs = Invoice.objects.defer("source_file", "source_preview").filter(
-        business=business, type_of_invoice=INVOICE_TYPE_INWARD,
+    qs = Invoice.objects.defer("source_file", "source_preview").select_related("business").filter(
+        business_id__in=gstin_firms(business), type_of_invoice=INVOICE_TYPE_INWARD,
     )
     if exclude_id:
         qs = qs.exclude(pk=exclude_id)
@@ -166,13 +191,18 @@ def lock_firms(ids=None):
     one purchase saved on Add Inward Bill while AI import created it, or two bulk imports of one sheet, booked it twice,
     its credit twice (full review of PR 2, R1-I4). ``ids`` None locks every firm (the table is a few rows); a door
     taking two takes them together, by id, so two such doors can't wait on each other. FOR NO KEY UPDATE: the bill
-    form's saves, which take no lock, don't wait on it. Inside the caller's transaction; SQLite takes no row locks."""
+    form's saves, which take no lock, don't wait on it. Inside the caller's transaction; SQLite takes no row locks.
+    The other firms of each one's GSTIN are locked with it, since its duplicate check reads their purchases too (WK-2),
+    and only the firms asked for are returned."""
     from billing.models import Business
 
     firms = Business.objects.select_for_update(no_key=True).order_by("id")
-    if ids is not None:
-        firms = firms.filter(pk__in=[i for i in ids if i not in (None, "")])
-    return list(firms)
+    if ids is None:
+        return list(firms)
+    wanted = [i for i in ids if i not in (None, "")]
+    books = [pk for i in wanted for pk in gstin_firms(i)]
+    asked = {str(i) for i in wanted}
+    return [firm for firm in firms.filter(pk__in=[*wanted, *books]) if str(firm.pk) in asked]
 
 
 def gstin_key(value):

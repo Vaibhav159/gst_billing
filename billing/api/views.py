@@ -1301,7 +1301,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                         return Response(
                             {"error": "duplicate",
                              "detail": f"An inward bill #{bill['invoice_number']} from {bill['customer'].name} "
-                                       f"already exists for {bill['business'].name}.",
+                                       f"already exists for {on_file.business.name}.",
                              "existing": {"id": on_file.pk, "invoice_number": on_file.invoice_number,
                                           "invoice_date": str(on_file.invoice_date)}},
                             status=status.HTTP_409_CONFLICT,
@@ -2033,17 +2033,22 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         # records is one supplier; the number spelt one way; that FY. Two
         # suppliers may both number a bill "1".
         supplier = Customer.objects.filter(pk=customer_id).first() if type_of_invoice == "inward" and customer_id else None
+        # Under any firm of its GSTIN, named when it is another (WK-2).
+        firm = "this business"
         if supplier is not None:
             from billing.api.inward_bills_service import find_duplicate
             business = Business.objects.filter(pk=business_id).first()
-            exists = business is not None and find_duplicate(
-                business, invoice_number, supplier, target_date, exclude_id=exclude_id or None) is not None
+            on_file = business is not None and find_duplicate(
+                business, invoice_number, supplier, target_date, exclude_id=exclude_id or None)
+            exists = bool(on_file)
+            if on_file and on_file.business_id != business.pk:
+                firm = on_file.business.name
         else:
             exists = qs.exists()
         return Response({
             "exists": exists,
             "message": (
-                f"Invoice #{invoice_number} already exists for this business "
+                f"Invoice #{invoice_number} already exists for {firm} "
                 f"in FY {fy_start.year}-{str(fy_start.year + 1)[2:]}"
                 + (f" ({type_of_invoice})" if type_of_invoice in ("outward", "inward") else "")
                 if exists else ""

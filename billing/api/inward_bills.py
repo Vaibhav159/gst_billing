@@ -247,7 +247,7 @@ class InwardBillListCreateView(APIView):
             return Response(
                 {"error": "duplicate", "detail":
                  f"An inward bill #{invoice_number} from {supplier.name} already exists "
-                 f"for {business.name}.",
+                 f"for {on_file.business.name}.",
                  # The bill on file, so a page can link to it (walkthrough W-2).
                  "existing": {"id": on_file.pk, "invoice_number": on_file.invoice_number,
                               "invoice_date": str(on_file.invoice_date)}},
