@@ -21,7 +21,16 @@ describe("taxWarnings: the buyer's name and address (GST Rule 46(f))", () => {
     expect(w.text).toContain("Rule 46(f)");
     expect(w.text).toMatch(/^A bill to a buyer without a GSTIN, with a taxable value of ₹50,000 or more/);
     expect(w.text).toContain("name, address and State");
-    expect(w.text).toContain("add the address and State for Anil Gupta");
+    // Only what is missing (W-22): this buyer's State is on file.
+    expect(w.text).toContain("then add the address for Anil Gupta in Customers.");
+  });
+
+  it("asks only for what is missing: the State, or both (W-22)", () => {
+    const ask = (customer: Record<string, unknown>) => taxWarnings(sale({ subtotal: 60_000, total: 61_800, customer: { ...buyer, ...customer } }))[0].text;
+    expect(ask({ state_name: "" })).toContain("then add the State for Anil Gupta in Customers.");
+    expect(ask({ address: "", state_name: "" })).toContain("then add the address and State for Anil Gupta in Customers.");
+    // The rule's own words stay whole.
+    expect(ask({ state_name: "" })).toContain("must show the buyer's name, address and State (GST Rule 46(f))");
   });
 
   it("warns when the State is missing, as Rule 46(f) asks for it too", () => {

@@ -125,6 +125,8 @@ function buyerWarnings(input: TaxWarningInput): TaxWarning[] {
   const warnings: TaxWarning[] = [];
 
   if (!registered && input.subtotal >= BUYER_ADDRESS_LIMIT && (counter || missing(c.address) || missing(c.state_name))) {
+    // Only what is missing (W-22): a buyer with a State and no address was asked for "the address and State".
+    const add = [missing(c.address) && "address", missing(c.state_name) && "State"].filter(Boolean).join(" and ");
     warnings.push({
       key: "buyer_address",
       title: "The buyer's name and address",
@@ -132,7 +134,7 @@ function buyerWarnings(input: TaxWarningInput): TaxWarning[] {
         ? "A bill to a buyer without a GSTIN, with a taxable value of ₹50,000 or more, must show the buyer's own name, "
           + "address and State (GST Rule 46(f)). Pick or add the buyer's own customer record."
         : "A bill to a buyer without a GSTIN, with a taxable value of ₹50,000 or more, must show the buyer's name, "
-          + `address and State (GST Rule 46(f)). Save the bill, then add the address and State for ${name} in Customers.`,
+          + `address and State (GST Rule 46(f)). Save the bill, then add the ${add} for ${name} in Customers.`,
     });
   }
   if (input.paymentMode === "cash" && input.total >= CASH_LIMIT) {
