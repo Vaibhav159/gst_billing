@@ -5,7 +5,7 @@ import { financialYears, currentFY, formatDate } from "@/utils/mockData";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { useToast } from "@/hooks/use-toast";
 import { useCustomers, useBusinesses, mapDjangoInvoice, fetchAllPages } from "@/hooks/useDataStore";
-import { restoreBackup, restoreSummary } from "@/utils/restoreBackup";
+import { firmsToAdd, restoreBackup, restoreSummary } from "@/utils/restoreBackup";
 import { backupCounts, backupToast, describeCounts, restorePrompt, saveFullBackup, type BackupCounts } from "@/utils/fullBackup";
 import { formatApiError } from "@/utils/apiError";
 import { cn } from "@/utils/utils";
@@ -174,7 +174,8 @@ export default function Backup() {
     // numbers are already on file are skipped by the server. Say so, with
     // what the file holds against everything on file (not one FY's count).
     const inFile = backupCounts(data);
-    if (!confirm(restorePrompt(file.name, inFile, onFile))) return;
+    // With each firm it will add, as its firm step decides (RR-7).
+    if (!confirm(restorePrompt(file.name, inFile, onFile, firmsToAdd(data, businesses)))) return;
     setImporting(true);
     try {
       toast({ title: "Backup Loaded", description: `Found: ${describeCounts(inFile)}. Restoring...` });
