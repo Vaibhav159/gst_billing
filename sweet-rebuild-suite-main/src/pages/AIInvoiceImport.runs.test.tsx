@@ -154,6 +154,23 @@ describe("Create the N ready bills takes each bill as it stands at its turn (rev
   });
 });
 
+describe("a bill's one firm is its card's (review R4-3)", () => {
+  it("a firm un-picked on the card leaves the bill out of Ready and Create All, its row saying so", async () => {
+    const view = page();
+    view.drop(photo("A-1.jpg", 1), photo("B-1.jpg", 2));
+    await waitFor(() => expect(createReady(2)).toBeEnabled(), { timeout: 5000 });
+    fireEvent.click(within(row("A-1")).getByRole("button", { name: "Review" }));
+    const card = row("A-1").nextElementSibling as HTMLElement;
+    fireEvent.change(within(card).getByLabelText("Firm"), { target: { value: "" } });
+    expect(within(card).getByRole("button", { name: /^Create purchase/ })).toBeDisabled();
+    expect(within(row("A-1")).getByText("Pick a firm")).toBeInTheDocument();
+    expect(within(row("A-1")).getByText("No firm: pick one")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create the 1 ready bill" }));
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    expect(sent()).toEqual([["B-1", "B-1.jpg"]]);
+  });
+});
+
 describe("each bill is read once, whichever reader takes it (review R4-2 = R2-I1)", () => {
   /** Reads held until answered, each answer in the order it was sent. */
   let reads: Array<{ name: string; answer: () => void }> = [];

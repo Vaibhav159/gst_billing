@@ -51,6 +51,18 @@ describe("what each bill needs (board 3's 'What to check')", () => {
     expect([isReady(b), rowState(b)]).toEqual([false, "check"]);
   });
 
+  it("a bill whose firm was found and un-picked on its card has no firm: it isn't Ready (review R4-3)", () => {
+    // Its row named the firm found and Create All booked it there, while the card's own Create was off.
+    const b = bill({ businessOverrideId: "" });
+    expect(whatToCheck(b)).toEqual({ words: "No firm: pick one", tint: "amber" });
+    expect([isReady(b), rowState(b)]).toEqual([false, "check"]);
+  });
+
+  it("a bill with Sale or Purchase picked and no firm isn't Ready (review R4-9's isReady survivor)", () => {
+    const b = bill({ matchedBusiness: null, businessOverrideId: "", typeConfirmed: true });
+    expect([isReady(b), rowState(b)]).toEqual([false, "check"]);
+  });
+
   it("asks Sale or Purchase of a bill whose firm was picked but not its type", () => {
     const b = bill({ matchedBusiness: null, typeConfirmed: false });
     expect(whatToCheck(b)).toEqual({ words: "Pick Sale or Purchase", tint: "amber" });

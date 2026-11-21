@@ -88,7 +88,11 @@ export type FileEntry = {
   firmMatch: { buyer?: "gstin" | "name"; seller?: "gstin" | "name" };
 };
 
-/** The firm a bill is created under: the one picked in its review, else the one detected from its GSTINs. */
+/**
+ * The firm a bill is created under: its card's Firm box, which the read fills with the firm it found. One firm: un-picked
+ * on the card ("Pick a firm"), the firm found still made it ready and Create All booked it there, while the card's own
+ * Create was off (review R4-3).
+ */
 export function billFirm(entry: FileEntry): string {
-  return entry.businessOverrideId || (entry.matchedBusiness?.id ? String(entry.matchedBusiness.id) : "");
+  return entry.businessOverrideId;
 }

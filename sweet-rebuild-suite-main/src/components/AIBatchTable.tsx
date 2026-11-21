@@ -94,8 +94,9 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
   const fills = setForAll(entries, shownIds, firm, type);
   const toRate = linesToRate(entries, shownIds);
 
-  const firmName = (e: FileEntry) =>
-    businesses.find((b) => String(b.id) === billFirm(e))?.name || e.matchedBusiness?.name || (billFirm(e) ? "—" : "Pick a firm");
+  // The card's firm: un-picked there, the row named the firm found (review R4-3).
+  const firmName = (e: FileEntry) => !billFirm(e) ? "Pick a firm"
+    : businesses.find((b) => String(b.id) === billFirm(e))?.name || e.matchedBusiness?.name || "—";
   const review = (e: FileEntry) => {
     setOpened((was) => new Set(was).add(e.id));
     onOpen(e);

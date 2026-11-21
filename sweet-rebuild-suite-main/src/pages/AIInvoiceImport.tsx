@@ -922,6 +922,7 @@ function FileCard({ entry, businesses, customers, products, busy, onRemove, onPr
     [entry, customers],
   );
   const pdf = isPdf(entry.file);
+  const firmName = businesses.find((b) => String(b.id) === billFirm(entry))?.name || "";
 
   return (
     <motion.div
@@ -985,7 +986,8 @@ function FileCard({ entry, businesses, customers, products, busy, onRemove, onPr
                   {money(stored.total)}
                 </>
               ) : `${(entry.file.size / 1024 / 1024).toFixed(2)}MB`}
-              {entry.matchedBusiness && <span className="hidden sm:inline">{` · ${entry.matchedBusiness.name}`}</span>}
+              {/* The card's firm, as its Firm box has it (review R4-3). */}
+              {firmName && <span className="hidden sm:inline">{` · ${firmName}`}</span>}
             </span>
         </div>
         {entry.status === "pending" && (
