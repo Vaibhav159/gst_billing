@@ -55,7 +55,8 @@ function readError(e: unknown): string {
   if (err?.response?.data?.error) return err.response.data.error;
   if (err?.code === "ECONNABORTED" || err?.response?.status === 502 || err?.response?.status === 504)
     return "The bill reader didn't answer in time. Try again in a minute.";
-  return "The bill couldn't be read. Try again, or fill it in by hand.";
+  // Where by hand: the card has no form for a bill not read (review R4's S-8).
+  return "The bill couldn't be read. Try again, or enter it by hand: a purchase on Add Inward Bill, a sale on New Invoice.";
 }
 
 /** What a bill's Create wrote: the bill, the one on file already, or nothing. */
