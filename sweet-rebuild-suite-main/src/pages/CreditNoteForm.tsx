@@ -28,10 +28,24 @@ import { formatDate } from "@/utils/mockData";
 import { formatMoney, formatRate, formatRoundOff, roundedBill, roundOffLabel } from "@/utils/money";
 import { gstr1Of } from "@/utils/taxRules";
 import { cn } from "@/utils/utils";
-import type { DjangoBusiness, DjangoInvoice, DjangoLineItem } from "@/types/api";
+import type { CreditNoteOnFile, DjangoBusiness, DjangoInvoice, DjangoLineItem } from "@/types/api";
 
 const NUMBER_LIMIT = 16; // Rule 53(1A)
 const thou = (n: string | number | undefined) => Math.round((Number(n) || 0) * 1000);
+
+/** PR 3's `newIntentKey()` (src/utils/billIntent.ts), copied until the move brings it: a UUID, or as random a key of the server's shape. */
+function newIntentKey(): string {
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  if (typeof c?.randomUUID === "function") return c.randomUUID();
+  if (typeof c?.getRandomValues === "function") {
+    return Array.from(c.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  const bits = () => Math.random().toString(36).slice(2, 12);
+  return `${Date.now().toString(36)}-${bits()}-${bits()}`;
+}
+
+/** Why the last Confirm & Save opened no note: a refusal, an answer that never came, or a note on file for these pieces. */
+type Trouble = { kind: "refused" | "lost" | "duplicate"; words: string; existing?: CreditNoteOnFile };
 
 /** What came back of a line, read: its share, or the problem with what was typed. */
 function readBack(text: string, left: number, unit: string): { share?: number; problem: string } {
@@ -57,7 +71,12 @@ export default function CreditNoteForm() {
   const [back, setBack] = useState<Record<number, string>>({});
   const [reviewing, setReviewing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState("");
+  const [trouble, setTrouble] = useState<Trouble | null>(null);
+  // One key for this opening of the form, sent with every save of its note (W-3: a lost answer, then Confirm & Save
+  // again, made the note twice). The server books a key once and answers a second send with the note on file. The
+  // form leaves once a note is on file, so the key never outlives its note here.
+  const intentKey = useRef("");
+  if (!intentKey.current) intentKey.current = newIntentKey();
   const reviewRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   useDialogFocus(reviewing, reviewRef, confirmRef);
@@ -147,19 +166,34 @@ export default function CreditNoteForm() {
 
   const save = async () => {
     if (saving) return;
+    // "Record it anyway": the person's own press, on the server naming a note that credits these pieces (W-3, two tabs).
+    const override = trouble?.kind === "duplicate";
     setSaving(true);
-    setSaveError("");
+    setTrouble(null);
     try {
       const note = await creditNotesApi.create({
         invoice: inv.id, note_date: date, ...(typed.current && number.trim() ? { note_number: number.trim() } : {}),
         lines: chosen.map((r) => ({ source_line_id: r.line.id, quantity: r.quantity })),
+        intent_key: intentKey.current, ...(override ? { override_warnings: true } : {}),
       });
-      toast({ title: "Credit note saved", description: `${note.note_number} against bill ${inv.invoice_number}` });
+      // A second send of this note, the first one's answer lost: nothing was made, and the note on file opens.
+      toast(note.already_booked
+        ? { title: "Credit note already saved", description: note.detail || `${note.note_number} against bill ${inv.invoice_number}` }
+        : { title: "Credit note saved", description: `${note.note_number} against bill ${inv.invoice_number}` });
       leave(`/billing/credit-note/${note.id}`);
     } catch (e) {
-      const message = refusalWords(e, "Could not save the credit note.");
-      setSaveError(message);
-      toast({ title: "Credit note not saved", description: message, variant: "destructive" });
+      const answer = (e as { response?: { status?: number; data?: { error?: unknown; existing?: CreditNoteOnFile } } } | null)?.response;
+      // No answer, or the server's or its proxy's own failure, may have saved it (PR 3's maybeBooked rule): the same
+      // key makes Confirm & Save again safe. A refusal (4xx) saved nothing.
+      const lost = !answer?.status || answer.status >= 500;
+      const duplicate = answer?.status === 409 && answer.data?.error === "duplicate_credit_note";
+      const words = lost
+        ? "The answer didn't come back, so the note may be saved. Confirm & Save again: it won't be saved twice."
+        : refusalWords(e, "Could not save the credit note.");
+      setTrouble({ kind: lost ? "lost" : duplicate ? "duplicate" : "refused", words, existing: duplicate ? answer.data?.existing : undefined });
+      toast(lost
+        ? { title: "Credit note may be saved", description: words }
+        : { title: "Credit note not saved", description: words, variant: "destructive" });
       setSaving(false);
     }
   };
@@ -296,7 +330,7 @@ export default function CreditNoteForm() {
       </div>
       <div className="flex gap-2">
         <Link to={billUrl} className="premium-btn-ghost flex-1 text-[13px]">Cancel</Link>
-        <button type="button" onClick={() => { setSaveError(""); setReviewing(true); }} disabled={!ready}
+        <button type="button" onClick={() => { setTrouble(null); setReviewing(true); }} disabled={!ready}
           className="premium-btn-primary flex-1 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed">Review &amp; save</button>
       </div>
     </div>
@@ -354,13 +388,24 @@ export default function CreditNoteForm() {
               <div className="flex justify-between"><span className="text-muted-foreground">Reason</span><span>Goods returned</span></div>
               {totals}
             </div>
-            {saveError && <p role="alert" className="mx-5 mt-4 px-3 py-2 rounded-lg bg-destructive/10 text-destructive text-[12px]">{saveError}</p>}
+            {trouble && (
+              <div role="alert" className={cn("mx-5 mt-4 px-3 py-2 rounded-lg text-[12px] space-y-1",
+                trouble.kind === "lost" ? "bg-warning/10 text-warning" : "bg-destructive/10 text-destructive")}>
+                <p>{trouble.words}</p>
+                {/* In a tab of its own: the weights typed here stay as they are. */}
+                {trouble.existing && (
+                  <Link to={`/billing/credit-note/${trouble.existing.id}`} target="_blank" rel="noopener" className="inline-block font-semibold text-primary hover:underline">
+                    Open {trouble.existing.note_number}
+                  </Link>
+                )}
+              </div>
+            )}
             <div className="px-5 py-4 flex items-center gap-2">
               <button onClick={() => setReviewing(false)} disabled={saving} className="premium-btn-ghost flex-1 h-11 text-[13px] disabled:opacity-50">Go back</button>
               <button ref={confirmRef} onClick={() => void save()} disabled={saving}
                 onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
                 className="premium-btn-primary flex-1 h-11 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed">
-                <Save className="w-4 h-4" /> {saving ? "Saving…" : "Confirm & Save"}
+                <Save className="w-4 h-4" /> {saving ? "Saving…" : trouble?.kind === "duplicate" ? "Record it anyway" : "Confirm & Save"}
               </button>
             </div>
           </div>

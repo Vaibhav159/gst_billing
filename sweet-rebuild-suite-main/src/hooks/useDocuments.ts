@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useState } from "react";
 import api from "@/utils/api";
 import type {
+  AlreadyBooked,
   ChallanSummary,
   DjangoBillDraft,
   DjangoChallan,
@@ -44,7 +45,7 @@ export interface LinePayload {
 export const draftsApi = {
   list: async () => (await api.get<DjangoBillDraft[]>("bill-drafts/")).data,
   get: async (id: number | string) => (await api.get<DjangoBillDraft>(`bill-drafts/${id}/`)).data,
-  create: async (body: Partial<DjangoBillDraft>) => (await api.post<DjangoBillDraft>("bill-drafts/", body)).data,
+  create: async (body: Partial<DjangoBillDraft>) => (await api.post<AlreadyBooked<DjangoBillDraft>>("bill-drafts/", body)).data,
   /** `version` is the one opened: a save over someone else's is a 409 naming them. */
   update: async (id: number, body: Partial<DjangoBillDraft> & { version: number }) =>
     (await api.patch<DjangoBillDraft>(`bill-drafts/${id}/`, body)).data,
@@ -61,13 +62,15 @@ export interface ChallanBody {
   place_of_supply?: string;
   note?: string;
   lines?: LinePayload[];
+  /** One key per challan being typed: a second send of it is answered with the challan on file. */
+  intent_key?: string;
 }
 
 export const challansApi = {
   list: async (params: Params = {}) =>
     (await api.get<PaginatedResponse<DjangoChallan>>(`delivery-challans/${query(params)}`)).data,
   get: async (id: number | string) => (await api.get<DjangoChallan>(`delivery-challans/${id}/`)).data,
-  create: async (body: ChallanBody) => (await api.post<DjangoChallan>("delivery-challans/", body)).data,
+  create: async (body: ChallanBody) => (await api.post<AlreadyBooked<DjangoChallan>>("delivery-challans/", body)).data,
   update: async (id: number, body: Partial<ChallanBody>) =>
     (await api.patch<DjangoChallan>(`delivery-challans/${id}/`, body)).data,
   remove: async (id: number) => {
@@ -89,13 +92,21 @@ export interface CreditNoteBody {
   note_date: string;
   note_number?: string;
   lines: { source_line_id: number; quantity: string }[];
+  /** One key per opening of the form: a second send of the note is answered with the note on file (W-3). */
+  intent_key?: string;
+  /** Recorded anyway, by the person's press, over a note on file crediting the same pieces (409 duplicate_credit_note). */
+  override_warnings?: boolean;
 }
+
+/** billIntent.ts's SAVE_TIME_LIMIT_MS on PR 3, until the move brings it: a save never answered showed "Saving…" for good (W-7). */
+const SAVE_TIME_LIMIT_MS = 45_000;
 
 export const creditNotesApi = {
   list: async (params: Params = {}) =>
     (await api.get<PaginatedResponse<DjangoCreditNote>>(`credit-notes/${query(params)}`)).data,
   get: async (id: number | string) => (await api.get<DjangoCreditNote>(`credit-notes/${id}/`)).data,
-  create: async (body: CreditNoteBody) => (await api.post<DjangoCreditNote>("credit-notes/", body)).data,
+  create: async (body: CreditNoteBody) =>
+    (await api.post<AlreadyBooked<DjangoCreditNote>>("credit-notes/", body, { timeout: SAVE_TIME_LIMIT_MS })).data,
   remove: async (id: number) => {
     await api.delete(`credit-notes/${id}/`);
   },

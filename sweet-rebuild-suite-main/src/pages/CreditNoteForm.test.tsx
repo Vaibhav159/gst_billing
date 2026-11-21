@@ -172,8 +172,10 @@ describe("the credit-note form", () => {
     expect(server.posts).toEqual([]);
     fireEvent.click(within(review).getByRole("button", { name: /Confirm & Save/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/3"));
-    // The number wasn't typed: the server gives the next.
-    expect(server.posts).toEqual([["credit-notes/", { invoice: 208, note_date: "2026-11-20", lines: [{ source_line_id: 501, quantity: "18.400" }] }]]);
+    // The number wasn't typed: the server gives the next. The key is this opening's (W-3).
+    expect(server.posts).toEqual([["credit-notes/", {
+      invoice: 208, note_date: "2026-11-20", lines: [{ source_line_id: 501, quantity: "18.400" }], intent_key: expect.stringMatching(/^[A-Za-z0-9-]{8,64}$/),
+    }]]);
   });
 
   it("sends a typed number", async () => {
