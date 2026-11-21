@@ -29,7 +29,8 @@ vi.mock("@/hooks/useDataStore", () => ({
 }));
 vi.mock("@/utils/api", () => ({ default: { get: () => Promise.resolve({ data: { count: 0, next: null, previous: null, results: [] } }) } }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: true, canDelete: false }) }));
+// An editor: PR 3 shows Edit to canEdit alone (D-14), and the lock is inside it.
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: true, canEdit: true, canDelete: false }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
 import InvoiceDetail from "./InvoiceDetail";

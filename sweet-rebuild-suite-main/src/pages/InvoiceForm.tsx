@@ -1158,9 +1158,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   const saveAndNext = newBill && !isMobile;
   const startNextBill = () => {
     startBill();
-    // The draft and the challan pieces went into the bill just made: the next bill is a fresh one.
+    // The draft and the challan pieces went into the bill just made: the next bill is a fresh one, with none of the
+    // draft's notices (a "changed meanwhile" left up offered to reload a draft that is gone).
     setServerDraft(null);
     setChallanSource(null);
+    setDraftConflict(null);
     setDraftGone(null);
     setDraftLost(null);
     numberTyped.current = false;
@@ -2006,9 +2008,10 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
 
         {/* Mobile fixed bottom actions, at <body>: the page root animates in
             with a transform, which made it the bar's containing block (UX4).
-            The submit button joins the form by id from there. */}
+            The submit button joins the form by id from there. Just above the tab bar, as PR 3's save bars: at
+            bottom-16 the buttons' lower edge sat 2 px under it, the inset's padding replacing py-3's. */}
         {isMobile && createPortal(
-          <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
+          <div className="fixed above-tab-bar left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3">
             <div className="flex items-center gap-2">
               {/* Practice's two longer words fit a 360 px phone without their icons. */}
               <button type="button" disabled={isSaving} onClick={() => navigate(backTo())} className={cn("premium-btn-ghost flex-1 h-10 text-[13px] disabled:opacity-50", isPractice && "!px-3")}>{!isPractice && <X className="w-4 h-4" />} {cancelText}</button>

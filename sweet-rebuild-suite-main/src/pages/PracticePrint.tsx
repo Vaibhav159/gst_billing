@@ -91,11 +91,13 @@ export default function PracticePrint() {
   return (
     <div className="min-h-screen bg-background flex flex-col">
       <div className="no-print sticky top-0 z-10 safe-area-top border-b border-border bg-card">
-        <div className={cn("flex items-center gap-2", isMobile ? "px-4 py-3" : "px-8 py-4 gap-3")}>
+        {/* On a narrow phone Print and PDF take a line of their own: at 320 px PDF ran 7 px past the screen, and the
+            page cuts that off now (PR 3's sticky bars). The number stays whole. */}
+        <div className={cn("flex items-center gap-2", isMobile ? "px-4 py-3 flex-wrap gap-y-2" : "px-8 py-4 gap-3")}>
           <Link to="/billing/practice" className="text-[12px] text-muted-foreground hover:text-foreground flex items-center gap-1">
             <ArrowLeft className="w-4 h-4" /> Back
           </Link>
-          <span className={cn("font-mono font-semibold text-warning", isMobile ? "text-[13px]" : "text-[14px] ml-2")}>{bill.invoice.invoiceNumber}</span>
+          <span className={cn("font-mono font-semibold text-warning", isMobile ? "text-[13px] whitespace-nowrap" : "text-[14px] ml-2")}>{bill.invoice.invoiceNumber}</span>
           <div className="flex items-center gap-2 ml-auto">
             <button onClick={print} className={cn("premium-btn-primary !bg-warning !text-warning-foreground text-[13px]", isMobile && "!h-11")} disabled={loading || !made.blob}>
               <Printer className="w-4 h-4" /> Print

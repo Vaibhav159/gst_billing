@@ -232,7 +232,9 @@ export default function AuditLog() {
                   const aCfg = actionConfig[entry.action as AuditAction] || actionConfig.updated;
                   const eCfg = entityConfig[entry.entity as AuditEntity] || entityConfig.invoice;
                   const ActionIcon = aCfg.icon;
-                  const link = getEntityLink(entry.entity as AuditEntity, entry.entityId);
+                  // A draft opens on the bill form, a write a viewer can't make (DraftPermission refuses even the read):
+                  // a viewer reads its entry without the link (D-14).
+                  const link = entry.entity === "bill_draft" && !canCreate ? null : getEntityLink(entry.entity as AuditEntity, entry.entityId);
                   return (
                     <motion.div key={entry.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}
                       className="elevated-card rounded-xl p-4 flex items-start gap-3">
