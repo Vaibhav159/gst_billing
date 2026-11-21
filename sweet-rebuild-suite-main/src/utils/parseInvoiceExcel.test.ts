@@ -652,6 +652,28 @@ describe("the firm a sheet is for (matchFirm)", () => {
     expect(matchFirm(firms, "AARAV", "(blank)")?.id).toBe(1);
   });
 
+  describe("a sheet that names no GSTIN, as the server's _row_firm reads it (full review of PR 2, R1-I2)", () => {
+    // The first firm whose name held the sheet's: the review showed a firm the server then refused or never picked.
+    const three = [{ id: 1, name: "AARAV JEWELLERS", gst_number: "08AARAV1234A1ZM" },
+                   { id: 2, name: "AARAV JEWELLERS MUMBAI", gst_number: "27ABCDE1234F1Z0" },
+                   { id: 3, name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }];
+
+    it("is no firm's when two firms' names hold its name", () => {
+      expect(matchFirm(three, "AARAV", "")).toBeNull();
+      expect(matchFirm(three, "jewellers", "")).toBeNull();
+    });
+
+    it("is the one firm whose name holds it, or whose name it holds", () => {
+      expect(matchFirm(three, "gold house", "")?.id).toBe(3);
+      expect(matchFirm(three, "KIRAN GOLD HOUSE SALES", "")?.id).toBe(3);
+    });
+
+    it("takes the exact name, case aside, before any other", () => {
+      expect(matchFirm(three, "aarav jewellers", "")?.id).toBe(1);
+      expect(matchFirm(three, " Aarav Jewellers Mumbai ", "(blank)")?.id).toBe(2);
+    });
+  });
+
   it("takes the firm picked over all of it", () => {
     expect(matchFirm(firms, "AARAV JEWELLERS", "08AARAV1234A1ZM", "2")?.id).toBe(2);
   });
