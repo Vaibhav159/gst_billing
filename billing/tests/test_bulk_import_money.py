@@ -6,9 +6,11 @@ wrong, a restore gets wrong too.
 
 from decimal import Decimal as D
 
+from django.test import TestCase
 from django.urls import reverse
 
 from billing.models import Business, Customer, Invoice, Product
+from billing.services.bulk_import import _row_firm
 from billing.tax_rules import slab_names
 from billing.tests.test_base import BaseAPITestCase
 
@@ -947,3 +949,15 @@ class RowFirmTest(BulkImportMoneyCase):
         self.assertEqual(self._sent("AARAV JEWELLERS MUMBAI", ""),
                          (None, ["Business not found for invoice M-1: AARAV JEWELLERS MUMBAI ()"]))
         self.assertEqual(self._sent("Aarav", "", number="M-2"), ("AARAV JEWELLERS", []))
+
+
+class RowFirmExactFirstTest(TestCase):
+    """A row naming a firm exactly is that firm, even beside a longer firm name that holds it: by the inside rule alone,
+    "Kiran Gems" is in two firms' names and would be refused. No test held the exact name first (re-check RC1-3)."""
+
+    def test_an_exact_name_wins_over_a_longer_firm_name_that_holds_it(self):
+        firms = [Business.objects.create(name=n, gst_number="", state_name="RAJASTHAN")
+                 for n in ("KIRAN GEMS", "KIRAN GEMS AND JEWELS")]
+        by_name = {b.name.lower(): b for b in firms}
+        firm, _why = _row_firm("Kiran Gems", "", {}, by_name)
+        self.assertEqual(firm and firm.name, "KIRAN GEMS")
