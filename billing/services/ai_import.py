@@ -864,9 +864,15 @@ def detect_firm(extracted_data):
     supplier), and is backfilled from its record. With no firm found, the
     bill's buyer GSTIN goes back as `recipient_gst_number` for the card's hint.
 
+    A side whose GSTIN two or more of our firms share, the bill naming none of
+    them, is ours all the same: its direction is kept, and "shared_firms" lists
+    them for the card to pick from. Given neither, the card said neither GSTIN
+    on the bill was ours (the scoped re-check's RR-6).
+
     Mutates `extracted_data`; returns {"matched_business", "detected_type",
-    "inter_firm_buyer"}, each None when not found, and "firm_match": how each
-    side found as ours was known, {"buyer"/"seller": "gstin" or "name"}."""
+    "inter_firm_buyer"}, each None when not found, "shared_firms" ([] but for
+    that case), and "firm_match": how each side found as ours was known,
+    {"buyer"/"seller": "gstin" or "name"}."""
     firms = list(Business.objects.only("id", "name", "gst_number").order_by("id"))
     buyer_gstin = spaceless(extracted_data.get("buyer_gst_number"))
     seller_gstin = spaceless(extracted_data.get("seller_gst_number"))
@@ -901,6 +907,15 @@ def detect_firm(extracted_data):
         return {"id": biz.id, "name": biz.name, "gst_number": biz.gst_number}
 
     matched_business = detected_type = our_role = inter_firm_buyer = None
+    shared_firms = []
+    if buyer_biz is None and seller_biz is None:
+        # One side's GSTIN two or more of our firms share, the bill naming none of them (RR-6); both sides so, it can't
+        # say which is ours.
+        shared = [(side, sharing) for side, gstin in (("seller", seller_gstin), ("buyer", buyer_gstin))
+                  if len(sharing := [f for f in firms if gstin and spaceless(f.gst_number) == gstin]) > 1]
+        if len(shared) == 1:
+            our_role, shared_firms = shared[0][0], [firm(f) for f in shared[0][1]]
+            detected_type = INVOICE_TYPE_OUTWARD if our_role == "seller" else INVOICE_TYPE_INWARD
     if buyer_biz and seller_biz:
         matched_business, inter_firm_buyer = firm(seller_biz), firm(buyer_biz)
         our_role, detected_type = "seller", INVOICE_TYPE_OUTWARD
@@ -917,15 +932,16 @@ def detect_firm(extracted_data):
         # Not our own GSTIN, read on both sides (S-a).
         extracted_data["recipient_gst_number"] = buyer_gstin
 
-    if matched_business and not inter_firm_buyer:
+    us = [matched_business] if matched_business else shared_firms
+    if us and not inter_firm_buyer:
         # The other side's own fields first, then the legacy customer_* ones,
         # never our firm: by its GSTIN on file or as read, or by its name on
         # file or as read on our side (M3). The other side's copy of our name,
         # with no valid GSTIN of its own, is the AI's confusion, read as
         # nothing; with its own valid GSTIN it is a namesake, the party (I1).
         our_gstin_read, our_name_read = our_read[our_role]
-        ours = {spaceless(matched_business["gst_number"]), our_gstin_read} - {""}
-        our_names = {firm_key(matched_business["name"]), firm_key(our_name_read)} - {""}
+        ours = ({spaceless(f["gst_number"]) for f in us} | {our_gstin_read}) - {""}
+        our_names = ({firm_key(f["name"]) for f in us} | {firm_key(our_name_read)}) - {""}
         if our_role == "buyer":
             other_name, other_gstin = extracted_data.get("seller_name") or "", seller_gstin
         else:
@@ -953,7 +969,7 @@ def detect_firm(extracted_data):
         if existing is None and other_name:
             # By name only when the GSTINs don't disagree, as the bill on file is found (gstins_disagree): Mumbai's
             # card was filled with its Jaipur namesake's address, PAN and mobile (review of P2-G4, M-1's twin).
-            namesake = Customer.objects.filter(businesses__id=matched_business["id"], name__iexact=other_name).first()
+            namesake = Customer.objects.filter(businesses__id__in=[f["id"] for f in us], name__iexact=other_name).first()
             if namesake and not gstins_disagree(namesake.gst_number, other_gstin):
                 existing = namesake
         if existing:
@@ -966,6 +982,7 @@ def detect_firm(extracted_data):
                     extracted_data[ai_key] = getattr(existing, db_field)
 
     return {"matched_business": matched_business, "detected_type": detected_type, "inter_firm_buyer": inter_firm_buyer,
+            "shared_firms": shared_firms,
             # By its GSTIN or by its name alone: the card's "Not between our firms" keeps the side known by its
             # GSTIN, a namesake whose GSTIN was misread being the party (review of P2-G2, S2, S5, R9).
             "firm_match": {side: how for side, biz, how in (("buyer", buyer_biz, buyer_how),

@@ -89,6 +89,8 @@ export type FileEntry = {
   interFirmBuyer: { id: number; name: string; gst_number?: string } | null;
   // How each side was known as one of our firms: by its GSTIN, or by its name alone (review of P2-G2, S5).
   firmMatch: { buyer?: "gstin" | "name"; seller?: "gstin" | "name" };
+  // Our firms that share our side's GSTIN, the bill naming none of them: its type kept, the firm to pick (RR-6).
+  sharedFirms?: Array<{ id: number; name: string; gst_number: string }>;
 };
 
 /**

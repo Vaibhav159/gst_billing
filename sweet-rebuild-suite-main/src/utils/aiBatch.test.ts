@@ -51,6 +51,15 @@ describe("what each bill needs (board 3's 'What to check')", () => {
     expect([isReady(b), rowState(b)]).toEqual([false, "check"]);
   });
 
+  it("says two of our firms have its GSTIN when they share it and the bill names neither (RR-6)", () => {
+    const pair = [KIRAN, { ...KIRAN, id: 3, name: "KIRAN GOLD HOUSE PVT LTD" }];
+    const b = bill({ matchedBusiness: null, businessOverrideId: "", sharedFirms: pair });
+    expect(whatToCheck(b)).toEqual({ words: "No firm: two of your firms have its GSTIN", tint: "amber" });
+    expect(whatToCheck(bill({ matchedBusiness: null, businessOverrideId: "", sharedFirms: [...pair, { ...KIRAN, id: 4 }] })).words)
+      .toBe("No firm: 3 of your firms have its GSTIN");
+    expect(isReady(b)).toBe(false);
+  });
+
   it("a bill whose firm was found and un-picked on its card has no firm: it isn't Ready (review R4-3)", () => {
     // Its row named the firm found and Create All booked it there, while the card's own Create was off.
     const b = bill({ businessOverrideId: "" });

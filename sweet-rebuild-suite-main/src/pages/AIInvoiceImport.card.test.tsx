@@ -394,6 +394,24 @@ describe("the AI import card (P2-G5a)", () => {
     expect(screen.getByRole("button", { name: /^Create purchase/ })).toBeEnabled();
   });
 
+  it("keeps a sale's type when two of our firms share its GSTIN and the bill names neither, and asks which (RR-6)", async () => {
+    // It said "Pick Sale or Purchase: neither GSTIN on the bill is one of your firms": the GSTIN is ours, twice.
+    const pair = [{ id: 1, name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" },
+                  { id: 2, name: "KIRAN GOLD HOUSE PVT LTD", gst_number: "08AAGPL3375F1ZO" }];
+    data.businesses.items = pair.map((f) => ({ ...f, id: String(f.id) }));
+    server.post = (url) => Promise.resolve(url === "ai/invoice/process/" ? reading({
+      seller_gst_number: "08AAGPL 3375F1ZO", seller_name: "KIRAN JEWELLERS", buyer_gst_number: "08BBBBB0000B1ZT",
+      buyer_name: "JAIPUR BULLION" }, { matched_business: null, detected_type: "outward", shared_firms: pair }) : {});
+    await readOne();
+    expect(screen.queryByText(/neither GSTIN on the bill is one of your firms/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Sale" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Two of your firms have GSTIN 08AAGPL3375F1ZO (KIRAN GOLD HOUSE, KIRAN GOLD HOUSE PVT LTD), and "
+      + "the bill names neither: pick its firm.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Firm"), { target: { value: "2" } });
+    expect(screen.queryByText(/of your firms have GSTIN/)).toBeNull();
+    expect(screen.getByRole("button", { name: /^Create sale/ })).toBeEnabled();
+  });
+
   it("holds every card's Create while Create All runs, the ones it leaves too (A-14)", async () => {
     phone.on = true;
     let finish: () => void = () => {};

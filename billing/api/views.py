@@ -2929,6 +2929,8 @@ class AIInvoiceProcessingView(APIView):
                     "inter_firm_buyer_business": inter_firm_buyer,
                     # How each side was known as ours: its GSTIN or its name (review of P2-G2, S5).
                     "firm_match": found["firm_match"],
+                    # Our firms that share our side's GSTIN, the bill naming none of them, for the card to ask (RR-6).
+                    "shared_firms": found.get("shared_firms") or [],
                     # Which of the N rotated Gemini keys handled this
                     # request. Lets the UI show "Gemini #2/3" so the
                     # user can see when they're burning through the
