@@ -4,8 +4,8 @@
  * line was one row in a 896 px page: "Gold Ornaments 22K Hallmarked" needs 202 px and had 129 at 768 px, 158 at 1280.
  * jsdom lays nothing out, so the layout's test checks the classes; the session measures the page in a browser.
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { renderAt } from "@/test/renderRoutes";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { itemUnits } from "@/utils/mockData";
 import InwardBillAdd from "./InwardBillAdd";
@@ -32,7 +32,7 @@ beforeEach(() => {
 });
 
 function open() {
-  const view = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+  const view = renderAt("/billing/inward-bills/add", <InwardBillAdd />);
   fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
   fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
   return view;
@@ -58,6 +58,8 @@ describe("a purchase's lines typed by hand (C-43)", () => {
     expect(offered(units()[0])).toEqual(itemUnits);
     expect(units().map((u) => u.value)).toEqual(["gms", "gms"]);
     fireEvent.change(units()[1], { target: { value: "ct" } });
+    // Each line needs a quantity since PR 2's W-12 (a 0 is refused before Save).
+    for (const qty of screen.getAllByPlaceholderText("Qty")) fireEvent.change(qty, { target: { value: "1" } });
     expect(await save()).toEqual(["gms", "ct"]);
   });
 
