@@ -29,10 +29,18 @@ import { downloadCSV, toCSV } from "@/utils/csv";
 interface OutletCtx { selectedFY: string }
 const MONTHS = ["April","May","June","July","August","September","October","November","December","January","February","March"];
 const SHORT = ["Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec","Jan","Feb","Mar"];
-// A month pill's 44 px to tap on a tablet, drawn as before (D-25): an invisible ::after 6 px above and below (the
-// pills touch side by side). The strip doesn't clip there, so its first pill rounds its own left corners: its 12 px
-// less its 1 px border, as the clip drew them. The strip spans the page, past March, so March stays square (review, m3).
-const PILL_TAP = "relative after:absolute after:inset-x-0 after:-inset-y-[6px] first:rounded-l-[11px]";
+// A month pill's 44 px to tap, drawn as before (D-25): an invisible ::after 6 px above and below (the pills touch side
+// by side). On a tablet the strip doesn't clip, so its first pill rounds its own left corners: its 12 px less its 1 px
+// border, as the clip drew them. The strip spans the page, past March, so March stays square (review, m3).
+const PILL_TAP_AREA = "relative after:absolute after:inset-x-0 after:-inset-y-[6px]";
+const PILL_TAP = `${PILL_TAP_AREA} first:rounded-l-[11px]`;
+// A phone's strip scrolls sideways, and a scroller clips what reaches outside it (audit rerun, D-25; board 2, approved
+// 21 Nov). So the scroller reaches 6 px past the strip above and below, taking no room (-6 px margins; the wrapper's
+// flow-root keeps them off its neighbours), its pills where they were (7 px: the 6 and the strip's 1 px border), its
+// sides where the border's inner edges were. PHONE_STRIP_FRAME draws the strip's border on top, where it was, and
+// masks its rounded corners with the page's colour, as the strip's clip did (4 px covers the corners' reach).
+const PHONE_STRIP = "overflow-hidden overflow-x-auto -ml-[3px] w-[calc(100%-2px)] px-1 -my-[6px] py-[7px]";
+const PHONE_STRIP_FRAME = "pointer-events-none absolute inset-y-0 -left-1 right-1 rounded-xl border border-border shadow-[0_0_0_4px_hsl(var(--background))]";
 
 
 type TabKey = "summary" | "gstr1" | "gstr3b" | "gstr2b" | "recon" | "itc-ledger" | "aging";
@@ -841,14 +849,14 @@ export default function GSTSummary() {
           /* relative wrapper + right-edge fade: at 375px most month pills sit
              off-screen in this scroll strip with nothing signalling "more
              this way". Fade only on mobile, where the strip actually scrolls. */
-          <div className="relative">
-            {/* A phone's strip scrolls sideways, and a scroller clips whatever sticks out of it: its pills keep their size. */}
-            <div className={cn("flex rounded-xl border border-border", isMobile ? "overflow-hidden overflow-x-auto max-w-full -mx-1 px-1" : "flex-shrink-0")}>
-              <button onClick={() => setSelectedMonth("All")} className={cn("px-3 py-2 text-[11px] font-medium transition-all whitespace-nowrap", !isMobile && PILL_TAP, selectedMonth === "All" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary/40")}>All</button>
+          <div className={cn("relative", isMobile && "flow-root")}>
+            <div className={cn("flex", isMobile ? PHONE_STRIP : "rounded-xl border border-border flex-shrink-0")}>
+              <button onClick={() => setSelectedMonth("All")} className={cn("px-3 py-2 text-[11px] font-medium transition-all whitespace-nowrap", isMobile ? PILL_TAP_AREA : PILL_TAP, selectedMonth === "All" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary/40")}>All</button>
               {MONTHS.map((m) => (
-                <button key={m} onClick={() => setSelectedMonth(m)} className={cn("px-2 py-2 text-[11px] font-medium transition-all whitespace-nowrap", !isMobile && PILL_TAP, selectedMonth === m ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary/40")}>{m.slice(0, 3)}</button>
+                <button key={m} onClick={() => setSelectedMonth(m)} className={cn("px-2 py-2 text-[11px] font-medium transition-all whitespace-nowrap", isMobile ? PILL_TAP_AREA : PILL_TAP, selectedMonth === m ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary/40")}>{m.slice(0, 3)}</button>
               ))}
             </div>
+            {isMobile && <div aria-hidden className={PHONE_STRIP_FRAME} />}
             {isMobile && <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-background to-transparent" />}
           </div>
         )}

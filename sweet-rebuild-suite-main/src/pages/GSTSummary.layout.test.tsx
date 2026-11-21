@@ -4,7 +4,8 @@
  * - D-25: the month pills are 32 px tall. On a tablet each gets an invisible ::after 6 px above and below (44 px to
  *   tap); they touch side by side, so no wider. The strip clipped anything outside it (overflow-hidden, there only to
  *   round its corners), so its first pill rounds its own; the strip ends past March, which stays square. A phone's
- *   strip scrolls sideways, and a scroller clips what sticks out of it, so the phone's pills are as before.
+ *   strip scrolls sideways, and a scroller clips what sticks out of it: there the scroller reaches 6 px past the strip
+ *   each way, taking no room, and a frame on top draws the strip's border and masks its corners (audit rerun, board 2).
  * - C-27 (board 5, approved 7 Nov): on a phone the rate table (8 columns), the GSTR-3B summary and the HSN table hid
  *   their totals past the edge of a 314 px box. There the total now comes straight after the row's name: Rate, Total
  *   Tax, then the rest; the 3B rows' Total before CGST, SGST, IGST; HSN, Total Value, then the rest. The GSTR-1 tab's
@@ -95,13 +96,30 @@ describe("the GST page's month pills (D-25)", () => {
     for (const pill of [all, sep, mar]) expect(pill.className).not.toMatch(/last:rounded/);
   });
 
-  it("are as before on a phone, whose strip scrolls", async () => {
+  // A phone's strip scrolls sideways, and a scroller clips what reaches outside it, so its pills had 33 px to tap
+  // (audit rerun, D-25). Board 2, approved 21 Nov: the pills look as before and take a tap 6 px above and below. The
+  // scroller reaches 6 px past the strip each way, taking no room (-6 px margins), and its 1 px border is drawn by a
+  // box on top where the strip's was, its rounded corners masked with the page's colour as the strip's clip did.
+  it("have 44 px to tap on a phone too, the strip scrolling and drawn as before", async () => {
     phone.on = true;
     renderPage();
     await screen.findByText("3%");
-    const { strip, sep } = pills();
-    expect(strip).toHaveClass("overflow-hidden", "overflow-x-auto");
-    expect(sep.className).not.toMatch(/after:/);
+    const { strip, all, sep, mar } = pills();
+    expect(strip).toHaveClass("overflow-hidden", "overflow-x-auto", "-my-[6px]", "py-[7px]", "-ml-[3px]", "w-[calc(100%-2px)]", "px-1");
+    expect(strip).not.toHaveClass("border", "rounded-xl", "max-w-full");
+    for (const pill of [all, sep, mar]) {
+      expect(pill).toHaveClass("relative", "after:absolute", "after:inset-x-0", "after:-inset-y-[6px]");
+      // The strip's corners still clip on a phone (the mask), so no pill rounds its own.
+      expect(pill.className).not.toMatch(/rounded/);
+    }
+    const wrap = strip.parentElement!;
+    expect(wrap).toHaveClass("relative", "flow-root");
+    const frame = strip.nextElementSibling!;
+    expect(frame).toHaveAttribute("aria-hidden");
+    expect(frame).toHaveClass("pointer-events-none", "absolute", "inset-y-0", "-left-1", "right-1", "rounded-xl", "border", "border-border",
+      "shadow-[0_0_0_4px_hsl(var(--background))]");
+    // The fade at the right still lies over both.
+    expect(frame.nextElementSibling).toHaveClass("pointer-events-none", "bg-gradient-to-l", "from-background");
   });
 });
 
