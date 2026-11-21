@@ -63,7 +63,8 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
   const [picked, setPicked] = useState<Filter | null>(null);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [firmPicked, setFirmPicked] = useState("");
-  const [type, setType] = useState<"inward" | "outward">("inward");
+  // On Pick, not board 3's Purchase: the type is set only once picked (R4's S-3, the user's choice).
+  const [type, setType] = useState<"inward" | "outward" | "">("");
   const [slab, setSlab] = useState("3");
   // The sideways scroll's width: a card opened under its row is held to it, so it never scrolls out of sight with the
   // table (at 900 px its Firm, Bill number and Seller were cut at the left; review R4-8).
@@ -141,7 +142,8 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
         </label>
         <label className={LABEL}>
           Type
-          <select value={type} onChange={(ev) => setType(ev.target.value as "inward" | "outward")} className={SELECT}>
+          <select value={type} onChange={(ev) => setType(ev.target.value as "inward" | "outward" | "")} className={SELECT}>
+            <option value="">Pick</option>
             <option value="inward">Purchase</option>
             <option value="outward">Sale</option>
           </select>

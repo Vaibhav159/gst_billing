@@ -122,15 +122,16 @@ const changeable = (e: FileEntry) => e.status === "ready" && !e.creating && !e.o
 /**
  * "Set for all": the firm and type for the bills shown that have none, neither found on the bill nor picked. Board 3's
  * own row 0098 (AARAV JEWELLERS, a sale) is among them: overwritten, a sale read with our firm as seller would be booked
- * as a purchase from its buyer. A bill between our firms keeps its firm, locked (A-13).
+ * as a purchase from its buyer. A bill between our firms keeps its firm, locked (A-13). The type only once one is
+ * picked: a press meant for the firm made each no-firm bill a purchase (R4's S-3, the user's choice over board 3).
  */
-export function setForAll(entries: FileEntry[], shown: Set<string>, firmId: string, type: "inward" | "outward"): Patch[] {
+export function setForAll(entries: FileEntry[], shown: Set<string>, firmId: string, type: "inward" | "outward" | ""): Patch[] {
   const patches: Patch[] = [];
   for (const e of entries) {
     if (!shown.has(e.id) || !changeable(e) || e.interFirm) continue;
     const patch: Partial<FileEntry> = {};
     if (!billFirm(e) && firmId) patch.businessOverrideId = firmId;
-    if (!e.typeConfirmed) Object.assign(patch, { type, typeConfirmed: true });
+    if (!e.typeConfirmed && type) Object.assign(patch, { type, typeConfirmed: true });
     if (Object.keys(patch).length) patches.push({ id: e.id, patch });
   }
   return patches;

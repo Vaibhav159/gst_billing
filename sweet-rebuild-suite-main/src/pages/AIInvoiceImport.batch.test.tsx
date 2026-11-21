@@ -210,6 +210,8 @@ describe("many bills in one table (board 3)", () => {
     try {
       await readAll("IMG_1187.jpg", "IMG_J28.jpg");
       expect(screen.getByLabelText("Firm")).toHaveValue("1");
+      // The type is still picked by hand (R4's S-3): one more tap when the bills are purchases.
+      fireEvent.change(screen.getByLabelText("Type"), { target: { value: "inward" } });
       fireEvent.click(screen.getByRole("button", { name: "Set for all" }));
       expect(screen.getByText("Ready 2")).toBeInTheDocument();
     } finally {
@@ -295,7 +297,16 @@ describe("many bills in one table (board 3)", () => {
     expect(screen.getByLabelText("Firm")).toHaveValue("");
     expect(set).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Firm"), { target: { value: "1" } });
-    expect(screen.getByLabelText("Type")).toHaveValue("inward");
+    // The Type starts on Pick, not on board 3's Purchase (R4's S-3, the user's choice): the firm only, the type still
+    // to pick, and nothing more for Set for all to fill until one is.
+    expect(screen.getByLabelText("Type")).toHaveValue("");
+    fireEvent.click(set);
+    expect(shownBills()).toEqual(["1187", "0098"]);
+    expect(cells(row("1187")).slice(2, 4)).toEqual(["KIRAN GOLD HOUSE", "—"]);
+    expect(cells(row("1187"))[7]).toBe("Pick Sale or Purchase");
+    expect(set).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "inward" } });
+    expect(set).toBeEnabled();
     fireEvent.click(set);
     // 1187 needs nothing more, so it leaves "Needs a look"; 0098 keeps its firm and type, and why it wasn't created.
     expect(shownBills()).toEqual(["0098"]);
