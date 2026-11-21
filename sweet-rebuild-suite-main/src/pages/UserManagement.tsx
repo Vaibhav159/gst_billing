@@ -89,10 +89,11 @@ function UserCard({ u, lockedAs, onRole, onToggle, onSetPassword }: {
       </div>
       <div className="flex items-center gap-2 text-[13px]">
         <span className="w-11 shrink-0 text-muted-foreground">Role</span>
-        {lockedAs ? (
+        {/* An owner's role is no one's to change here (review "wave", W2): they are an admin whatever is picked. */}
+        {lockedAs || u.is_owner ? (
           <>
             <span className={cn("premium-badge text-[10px]", rc.bg, rc.color)}>{rc.label}</span>
-            <LockedNote who={lockedAs} className="ml-auto" />
+            {lockedAs && <LockedNote who={lockedAs} className="ml-auto" />}
           </>
         ) : (
           <select aria-label={`Role, ${name}`} value={u.role} onChange={(e) => onRole(u.id, e.target.value)} className="premium-select flex-1 min-w-0">
@@ -497,11 +498,17 @@ export default function UserManagement() {
                       // the cell's padding and 9 px up and down, the 32 px Set password 6 px up and down, and each 2 px
                       // into the 4 px between two, where they meet. Set password's insets are 1 px more, as an ::after
                       // starts inside its 1 px border (S-1).
+                      // No pencil on an owner's row, the owner's own view included: an owner is an admin whatever role
+                      // is picked, and the server refuses the change (review "wave", W2). Set password, first then,
+                      // reaches across the cell's padding as the pencil does.
                       <div className="flex items-center gap-1">
+                        {!u.is_owner && (
                         <button onClick={() => setEditingId(u.id)} className="relative after:absolute after:-inset-y-[9px] after:-left-4 after:-right-0.5 p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Change role">
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        <button onClick={() => setSettingPasswordFor(u)} className="relative after:absolute after:-inset-y-[7px] after:-inset-x-[3px] h-8 px-2.5 rounded-[10px] border border-primary/50 text-primary text-[12px] font-medium whitespace-nowrap hover:bg-primary/10 transition-colors">
+                        )}
+                        <button onClick={() => setSettingPasswordFor(u)} className={cn("relative after:absolute after:-inset-y-[7px] h-8 px-2.5 rounded-[10px] border border-primary/50 text-primary text-[12px] font-medium whitespace-nowrap hover:bg-primary/10 transition-colors",
+                          u.is_owner ? "after:-left-[17px] after:-right-[3px]" : "after:-inset-x-[3px]")}>
                           Set password
                         </button>
                         <button onClick={() => handleToggleActive(u.id, u.is_active, u.username)} className="relative after:absolute after:-inset-y-[9px] after:-left-0.5 after:-right-4 p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground transition-colors" title={u.is_active ? "Deactivate" : "Activate"}>
