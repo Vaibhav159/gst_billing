@@ -1227,8 +1227,9 @@ function ReviewForm({
     });
   };
   // Our side's GSTIN as read, for the hint when no firm was found: the seller's on a sale, the buyer's on a purchase.
-  // It named the buyer's even on a sale, the customer's own (review of P2-G2, S-b); before a pick, neither.
-  const ourGstinRead = !entry.matchedBusiness && entry.typeConfirmed
+  // It named the buyer's even on a sale, the customer's own (review of P2-G2, S-b); before a pick, neither. Gone once a
+  // firm is picked, by hand or by Set for all (review R4's S-4).
+  const ourGstinRead = !billFirm(entry) && entry.typeConfirmed
     ? (entry.type === "outward" ? ex.seller_gst_number : ex.buyer_gst_number || ex.recipient_gst_number) || "" : "";
 
   // What the server will store, not the amounts the AI read: it recomputes every AI line from quantity x rate x

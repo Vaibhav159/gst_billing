@@ -790,6 +790,9 @@ describe("which side of the bill is us (A-04; review of P2-G2, S2, S5, R9, S-b)"
     expect(screen.getByText("GSTIN 08AARAV1234A1Z on invoice doesn't match any of your businesses — pick manually.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Purchase" }));
     expect(screen.getByText("GSTIN 24AABCS1234A1Z5 on invoice doesn't match any of your businesses — pick manually.")).toBeInTheDocument();
+    // Picked by hand, the firm is there: the hint goes (review R4's S-4).
+    fireEvent.change(screen.getByLabelText("Firm"), { target: { value: "1" } });
+    expect(screen.queryByText(/on invoice doesn't match/)).toBeNull();
   });
 
   it("swaps the sides as read without picking Sale or Purchase while neither side is ours", async () => {
