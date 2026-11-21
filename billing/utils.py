@@ -28,10 +28,10 @@ from billing.tax_rules import (
     clean_gstin,
     gstin_problem,
     hsn_problem,
-    normalize_state_name,
     place_code,
     slab_names,
     slab_rate,
+    state_name_code,
     state_name_from_gstin,
     worked_out_place,
 )
@@ -255,11 +255,11 @@ def _gst_state(raw):
     """A State as the GST list spells it, or "" when the list doesn't know it:
     stored as typed, "Maharashtra" was refused by the API as no valid choice
     (A-26). A State code is its State: "27", or "8" as a sheet keeps 08
-    (review of P2-G3a, S4)."""
+    (review of P2-G3a, S4). An older name is today's State's (NEW 10)."""
     if raw.isdigit():
         return GST_CODE.get(raw.zfill(2), "")
-    state = normalize_state_name(raw)
-    return state if state in GST_CODE.values() else ""
+    # An older name as today's: "Orissa" is ODISHA (the audit rerun's NEW 10).
+    return GST_CODE.get(state_name_code(raw), "")
 
 
 def _product_rate(raw):

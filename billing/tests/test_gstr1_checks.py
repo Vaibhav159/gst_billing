@@ -89,12 +89,13 @@ class PortalIssuesTest(BaseAPITestCase):
         self.assertEqual(self._issues(), [])
 
     def test_a_state_the_app_doesnt_know_is_named(self):
-        # C-41: "ORISSA" from an import was filed as a local sale in silence.
-        stranger = self._party("CUTTACK BUYER", state_name="ORISSA")
+        # C-41: a State an import gave that the app can't read was filed as a local sale in silence. ("ORISSA", the
+        # finding's own, is read as Odisha since the audit rerun's NEW 10.)
+        stranger = self._party("CUTTACK BUYER", state_name="KALINGA")
         self._sale("P-41", customer=stranger)
         issue = self._one(self._issues(), customer_id=stranger.id)
         self.assertEqual(issue["link"], "customer")
-        self.assertIn("ORISSA", issue["detail"])
+        self.assertIn("KALINGA", issue["detail"])
 
     def test_a_walk_in_of_no_state_is_left_alone(self):
         # Most walk-ins have no State on file: only a name the app can't read is said.

@@ -19,7 +19,6 @@ from simple_history.models import HistoricalRecords
 from billing.cache import invalidate
 from billing.constants import (
     BILLING_DECIMAL_PLACE_PRECISION,
-    GST_CODE,
     GST_TAX_RATE,
     HSN_CODE,
     INVOICE_TYPE_CHOICES,
@@ -33,9 +32,9 @@ from billing.tax_rules import (
     bill_total,
     line_taxable,
     line_taxable_expr,
-    normalize_state_name,
     normalize_tax_heads,
     rate_as_percent,
+    state_name_code,
     supply_direction_known,
     supply_interstate,
 )
@@ -52,14 +51,10 @@ class AbstractBaseModel(models.Model):
 
 def get_state_code_from_state_name(state_name):
     # invert the GST_CODE dict, on one spelling per name ("&" as "AND",
-    # whitespace collapsed) so "JAMMU & KASHMIR" is a state too (M16)
-    wanted = normalize_state_name(state_name)
-    if not wanted:
-        return ""
-
-    state_code = [k for k, v in GST_CODE.items() if normalize_state_name(v) == wanted]
-
-    return int(state_code[0]) if state_code else ""
+    # whitespace collapsed) so "JAMMU & KASHMIR" is a state too (M16), and
+    # an older name as today's ("ORISSA" is Odisha's 21, NEW 10)
+    state_code = state_name_code(state_name)
+    return int(state_code) if state_code else ""
 
 
 class Business(AbstractBaseModel):

@@ -326,10 +326,43 @@ def default_place_of_supply(business, customer):
     return buyer if buyer and buyer != firm else firm
 
 
-# Older or other names bills print, as the GST list names the State: each fell back to the counter's State. The
-# merged UT is the list's 26, its two old halves keeping their own (review of P2-G4, S-8).
-_STATE_ALIASES = {"ORISSA": "ODISHA", "PONDICHERRY": "PUDUCHERRY", "NCT OF DELHI": "DELHI", "UTTARANCHAL": "UTTARAKHAND",
-                  "DADRA AND NAGAR HAVELI AND DAMAN AND DIU": "DADRA AND NAGAR HAVELI"}
+# Older and other names of today's States, as the GST list's code, keyed as state_name_code reads a name. Bills print
+# them (each fell back to the counter's State, review of P2-G4, S-8), and old records and files hold them: a customer
+# on file with "ORISSA" read as no State, so a bill to Odisha took the shop's, and C-41's check never named it (the
+# audit rerun's NEW 10). The merged UT is the list's 26; its two old halves keep their own, 25 and 26, as the list has
+# them (S-8). Mirrored by STATE_ALIASES in src/utils/taxRules.ts; src/test/fixtures/state-aliases.json holds both.
+STATE_ALIASES = {
+    "ORISSA": "21",
+    "PONDICHERRY": "34",
+    "UTTARANCHAL": "05",
+    "DADRA AND NAGAR HAVELI AND DAMAN AND DIU": "26",
+    "DAMAN AND DIU AND DADRA AND NAGAR HAVELI": "26",
+    "NCT OF DELHI": "07",
+    "NATIONAL CAPITAL TERRITORY OF DELHI": "07",
+    "NEW DELHI": "07",
+    "ANDAMAN AND NICOBAR": "35",
+    "JAMMU KASHMIR": "01",
+    "J AND K": "01",
+    "TAMILNADU": "33",
+    "CHATTISGARH": "22",
+    "CHHATISGARH": "22",
+    "TELENGANA": "36",
+    "ANDHRA PRADESH NEW": "37",
+}
+
+
+def state_name_code(name):
+    """A State's name as its 2-digit GST code, or "" for none: the GST list's
+    own name, "&" as "AND", case, spaces, brackets, dots, commas and dashes
+    aside; else an older or other name (STATE_ALIASES). Every reader of a
+    State name reads it through this. Mirrored by stateNameCode in taxRules.ts."""
+    from billing.constants import GST_CODE
+
+    key = normalize_state_name(re.sub(r"[().,\-]", " ", str(name or "")))
+    if not key:
+        return ""
+    return next((code for code, state in GST_CODE.items() if normalize_state_name(state) == key),
+                STATE_ALIASES.get(key, ""))
 
 
 def place_code(printed):
@@ -341,9 +374,7 @@ def place_code(printed):
     digits = re.search(r"(?<!\d)(\d{1,2})(?!\d)", text)
     if digits and digits.group(1).zfill(2) in GST_CODE:
         return digits.group(1).zfill(2)
-    name = normalize_state_name(re.sub(r"[\d()\-:]+", " ", text))
-    name = _STATE_ALIASES.get(name, name)
-    return next((code for code, state in GST_CODE.items() if normalize_state_name(state) == name), "")
+    return state_name_code(re.sub(r"[\d:]+", " ", text))
 
 
 def hsn_problem(code):

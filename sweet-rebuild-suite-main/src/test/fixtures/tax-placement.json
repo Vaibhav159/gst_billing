@@ -585,12 +585,27 @@
       },
       "party": {
         "gstin": "",
-        "state": "ORISSA"
+        "state": "KALINGA"
       },
       "place": "",
       "total": 150000,
       "table": "b2cs",
       "pos": "08"
+    },
+    {
+      "case": "a walk-in of an older State name, Orissa, read as Odisha (NEW 10): B2CL over Rs 1 lakh, in Odisha",
+      "firm": {
+        "gstin": "08AAGPL3375F1ZO",
+        "state": "RAJASTHAN"
+      },
+      "party": {
+        "gstin": "",
+        "state": "ORISSA"
+      },
+      "place": "",
+      "total": 150000,
+      "table": "b2cl",
+      "pos": "21"
     },
     {
       "case": "a Gujarat walk-in, no place recorded, under Rs 1 lakh: B2CS, in their State",
