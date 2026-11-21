@@ -13,6 +13,7 @@ from unittest import mock, skipUnless
 from django.contrib.auth.models import Group, User
 from django.db import connection
 from django.db.migrations.loader import MigrationLoader
+from django.db.models import QuerySet
 from django.test import TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -281,6 +282,22 @@ class KeyLookupTest(IntentTestCase):
         resp = self._list(as_viewer, intent_key=KEY)
         self.assertEqual((resp.status_code, [b["id"] for b in resp.data["results"]]), (200, [first.data["id"]]))
         self.assertEqual(self._list(APIClient(), intent_key=KEY).status_code, 401)
+
+    def test_a_lookup_before_the_create_and_after_it(self):
+        self.assertEqual(self._list(intent_key=KEY).data["count"], 0)
+        first = self._post(intent_key=KEY)
+        self.assertEqual([b["id"] for b in self._list(intent_key=KEY).data["results"]], [first.data["id"]])
+
+    def test_a_lookup_reads_past_the_cache(self):
+        # Cacheops keeps a list's read of bills for 30 minutes in production. A lookup that raced the create (a page
+        # checking a copy while its save was still on its way) could keep "not on file" after the bill was booked,
+        # and the page offered a booked bill back as not on file (PR 3's scoped review, R1). Redis isn't in the tests,
+        # so this checks that the lookup's read goes past the cache, as the create's own check does (_bill_for_key).
+        self._post(intent_key=KEY)
+        with mock.patch.object(QuerySet, "nocache", autospec=True, side_effect=lambda qs: qs) as nocache:
+            resp = self._list(intent_key=KEY)
+        self.assertEqual(resp.data["count"], 1)
+        self.assertIn(Invoice, {c.args[0].model for c in nocache.call_args_list})
 
     def test_the_list_without_it_is_as_today(self):
         self._post(intent_key=KEY)
