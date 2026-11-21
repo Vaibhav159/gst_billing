@@ -42,6 +42,14 @@ import { exportFileName, exportKind } from "@/utils/pdfFileName";
 
 interface OutletCtx { selectedFY: string }
 
+// The phone sheet's Month and Sort (B-20): the FY's months from April, and the orders the desktop's headers give.
+const PHONE_MONTHS = ["4", "5", "6", "7", "8", "9", "10", "11", "12", "1", "2", "3"];
+const PHONE_SORTS: [string, string][] = [
+  ["date:desc", "Newest first"], ["date:asc", "Oldest first"],
+  ["total:desc", "Amount, high to low"], ["total:asc", "Amount, low to high"],
+  ["invoiceNumber:asc", "Invoice #, A to Z"], ["invoiceNumber:desc", "Invoice #, Z to A"],
+];
+
 export default function InvoiceList() {
   const { selectedFY } = useOutletContext<OutletCtx>();
   const { toast } = useToast();
@@ -223,6 +231,27 @@ export default function InvoiceList() {
     toast({ title: "Exported", description: `${pluralize(all.length, "invoice")} exported to CSV` });
   };
 
+  // The desktop's Export menu and the phone's ⋯ both (B-20).
+  const handleExportExcel = async () => {
+    let all: Invoice[];
+    try { all = await fetchAllInvoices(apiFilters, { withItems: true }); } catch (e) {
+      toast({ title: "Export failed", description: formatApiError(e, "Could not load invoices."), variant: "destructive" });
+      return;
+    }
+    try {
+      // Every buyer named, past the first 1,000 too (review of G6).
+      const everyone = await everyCustomer(customers, !!moreCustomers);
+      // Its Summary names the firm and the period the list shows (C-39).
+      const period = narrowPeriod(apiFilters) ?? (apiFilters.fyFilter === "all" ? "All years" : `FY ${apiFilters.fyFilter}`);
+      downloadReportExcel({ invoices: all, businesses, customers: everyone, firm: exportFirm, period }, exportName("GST-invoices", "xlsx"), { includePayment: includeSplit });
+    } catch (e) {
+      // It made no file, said nothing, and toasted "Excel Exported" (C-10).
+      toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
+      return;
+    }
+    toast({ title: "Excel Exported", description: `${pluralize(all.length, "invoice")}${includeSplit ? " · with cash/bank split" : ""}` });
+  };
+
   // Stat cards — match the GST/Reports visual idiom: compact currency on
   // the value (₹61.07L beats ₹61,07,168 for fit + scannability), full value
   // in the title attr for screen readers / hover, and a sub-line that
@@ -289,9 +318,27 @@ export default function InvoiceList() {
   if (isMobile) {
     return (
       <div className="p-4 pb-40 space-y-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold text-foreground tracking-tight">Invoices</h1>
-          <p className="text-xs text-muted-foreground mt-0.5">{pluralize(totalCount, "invoice")} · {period}</p>
+        {/* The desktop's QR Verify, Bulk PDF and exports under a ⋯ at the title's right (B-20; board "InvoiceList").
+            They read, so they are every role's (D-14). */}
+        <div className="flex items-center gap-2">
+          <div className="flex-1 min-w-0">
+            <h1 className="text-2xl font-display font-bold text-foreground tracking-tight">Invoices</h1>
+            <p className="text-xs text-muted-foreground mt-0.5">{pluralize(totalCount, "invoice")} · {period}</p>
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button aria-label="More actions" title="More actions"
+                className="w-11 h-11 shrink-0 rounded-xl border border-border bg-input/50 text-muted-foreground flex items-center justify-center">
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-52">
+              <DropdownMenuItem asChild className="py-3"><Link to="/billing/qr-scanner"><QrCode className="w-4 h-4 mr-2" /> QR Verify</Link></DropdownMenuItem>
+              <DropdownMenuItem asChild className="py-3"><Link to="/billing/bulk-pdf"><FileText className="w-4 h-4 mr-2" /> Bulk PDF</Link></DropdownMenuItem>
+              <DropdownMenuItem onClick={handleExportCSV} className="py-3"><Download className="w-4 h-4 mr-2" /> Export to CSV</DropdownMenuItem>
+              <DropdownMenuItem onClick={handleExportExcel} className="py-3"><FileSpreadsheet className="w-4 h-4 mr-2" /> Export to Excel</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
 
         {/* The two imports the desktop list has: a phone had no way into AI import (A-07). */}
@@ -439,6 +486,20 @@ export default function InvoiceList() {
               options: [{ label: "All Customers", value: "all" }, ...customers.map((c) => ({ label: c.name, value: c.id }))],
               onChange: setCustFilter,
             },
+            // The desktop's month pills and sorting headers, their state and all (B-20). A month is a month of the year
+            // picked, named as the heading names it ("Sep 2026"): under All FY it waits for one, as the greyed pills do
+            // (B-15).
+            {
+              label: "Month", value: monthFilter,
+              options: noYear ? [{ label: "Pick a year first", value: "all" }]
+                : [{ label: "All months", value: "all" }, ...PHONE_MONTHS.map((m) => ({ label: narrowPeriod({ fyFilter, monthFilter: m }) ?? m, value: m }))],
+              onChange: setMonthFilter,
+            },
+            {
+              label: "Sort", value: `${sortBy}:${sortDir}`,
+              options: PHONE_SORTS.map(([value, label]) => ({ label, value })),
+              onChange: (v) => { const [by, dir] = v.split(":"); setSortBy(by as typeof sortBy); setSortDir(dir as typeof sortDir); },
+            },
           ]}
         />
 
@@ -539,25 +600,7 @@ export default function InvoiceList() {
               <DropdownMenuItem onClick={handleExportCSV}>
                 <Download className="w-4 h-4 mr-2" /> Export to CSV
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={async () => {
-                let all: Invoice[];
-                try { all = await fetchAllInvoices(apiFilters, { withItems: true }); } catch (e) {
-                  toast({ title: "Export failed", description: formatApiError(e, "Could not load invoices."), variant: "destructive" });
-                  return;
-                }
-                try {
-                  // Every buyer named, past the first 1,000 too (review of G6).
-                  const everyone = await everyCustomer(customers, !!moreCustomers);
-                  // Its Summary names the firm and the period the list shows (C-39).
-                  const period = narrowPeriod(apiFilters) ?? (apiFilters.fyFilter === "all" ? "All years" : `FY ${apiFilters.fyFilter}`);
-                  downloadReportExcel({ invoices: all, businesses, customers: everyone, firm: exportFirm, period }, exportName("GST-invoices", "xlsx"), { includePayment: includeSplit });
-                } catch (e) {
-                  // It made no file, said nothing, and toasted "Excel Exported" (C-10).
-                  toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
-                  return;
-                }
-                toast({ title: "Excel Exported", description: `${pluralize(all.length, "invoice")}${includeSplit ? " · with cash/bank split" : ""}` });
-              }}>
+              <DropdownMenuItem onClick={handleExportExcel}>
                 <FileSpreadsheet className="w-4 h-4 mr-2" /> Export to Excel
               </DropdownMenuItem>
             </DropdownMenuContent>
