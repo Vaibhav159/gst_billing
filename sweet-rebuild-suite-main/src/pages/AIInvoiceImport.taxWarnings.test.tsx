@@ -163,7 +163,7 @@ describe("AIInvoiceImport's customer list, which the warnings read", () => {
   it("is read once the first bill is ready to review, not before", async () => {
     const finish = readingWaits();
     dropBill();
-    await screen.findByText(/Extracting/);
+    await screen.findByText("Reading…");
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     expect(server.reads).toBe(0);
     await finish();
@@ -175,7 +175,7 @@ describe("AIInvoiceImport's customer list, which the warnings read", () => {
     server.customers = [];
     const finish = readingWaits();
     dropBill();
-    await screen.findByText(/Extracting/);
+    await screen.findByText("Reading…");
     server.customers = [buyerOnFile];
     await finish();
     // Until the list read once the bill is ready answers, the bill's own fields; then the buyer added meanwhile.

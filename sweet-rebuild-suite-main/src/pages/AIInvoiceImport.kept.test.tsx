@@ -108,7 +108,7 @@ describe("the AI import page keeps its bills (A-19)", () => {
       : Promise.resolve({ data: { invoice_id: 77 } });
     const first = page();
     first.drop(photo());
-    await screen.findByText(/Extracting/);
+    await screen.findByText("Reading…");
     first.unmount();
     // The reader answers once the page has gone.
     await act(async () => answer());
