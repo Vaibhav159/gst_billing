@@ -660,6 +660,9 @@ export function useCustomers(fy?: string, businessId?: string, enabled = true) {
       const data = res.data;
       setItems((prev) => [...prev, ...(data.results || [])]);
       setNextUrl(parseNextUrl(data.next || null));
+      // A press that works ends an earlier press's error, as the invoices' does (review W8): a search matching nothing
+      // loaded said "Couldn't load this data" instead of "No customers found".
+      setError(null);
     } catch (e) {
       logger.error("Failed to load more customers", e);
       setError(formatApiError(e, "Could not load more customers."));
@@ -742,6 +745,8 @@ export function useProducts(fy?: string, businessId?: string, enabled = true) {
       const results = (data.results || []).map(mapDjangoProduct);
       setItems((prev) => [...prev, ...results]);
       setNextUrl(parseNextUrl(data.next || null));
+      // A press that works ends an earlier press's error, as the invoices' does (review W8).
+      setError(null);
     } catch (e) {
       logger.error("Failed to load more products", e);
       setError(formatApiError(e, "Could not load more products."));
@@ -1140,6 +1145,8 @@ export function useBusinesses(fy?: string, enabled = true, { uniqueCustomers: as
       const data = res.data;
       setItems((prev) => [...prev, ...(data.results || [])]);
       setNextUrl(parseNextUrl(data.next || null));
+      // A press that works ends an earlier press's error, as the invoices' does (review W8).
+      setError(null);
     } catch (e) {
       logger.error("Failed to load more businesses", e);
       setError(formatApiError(e, "Could not load more businesses."));
