@@ -511,14 +511,15 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
 
   /**
    * `intentKey` is the bill's key (walkthrough W-1; CONTRACT.md §1): every create of one bill sends the same, and the
-   * server books it once.
+   * server books it once. `overrideWarnings` records a purchase the server called a duplicate (W-2).
    */
-  const create = async (data: Partial<Invoice> & { intentKey?: string }) => {
+  const create = async (data: Partial<Invoice> & { intentKey?: string; overrideWarnings?: boolean }) => {
     // Single-round-trip create: invoice fields + line items in one POST.
     // Backend (InvoiceViewSet.create) bulk-creates the items + sets the
     // total in the same transaction.
     const apiPayload: Record<string, any> = {};
     if (data.intentKey) apiPayload.intent_key = data.intentKey;
+    if (data.overrideWarnings) apiPayload.override_warnings = true;
 
     if (data.customerId) apiPayload.customer = data.customerId;
     if (data.businessId) apiPayload.business = data.businessId;

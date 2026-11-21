@@ -1,5 +1,6 @@
 /**
- * A new bill's create carries the bill's key (walkthrough W-1; CONTRACT.md §1.2).
+ * A new bill's create carries the bill's key (walkthrough W-1; CONTRACT.md §1.2), and a purchase recorded anyway says
+ * so (W-2, §2).
  */
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +24,13 @@ describe("useInvoices().create", () => {
     expect(url).toBe("invoices/");
     expect(body).toEqual(expect.objectContaining({ intent_key: "0b6f3c1e-1111-4222-8333-444455556666", invoice_number: "81" }));
     expect(body).not.toHaveProperty("override_warnings");
+  });
+
+  it("sends override_warnings for a purchase recorded anyway", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices(undefined, false));
+    await act(() => result.current.create({ ...bill, type: "INWARD", intentKey: "0b6f3c1e-1111-4222-8333-444455556666", overrideWarnings: true }));
+    expect(post.mock.calls[0][1]).toEqual(expect.objectContaining({ override_warnings: true, type_of_invoice: "inward" }));
   });
 
   it("sends no key when it is given none, as an old tab sends", async () => {

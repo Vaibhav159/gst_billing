@@ -58,6 +58,9 @@ type DeviceCopy = {
 const deviceCopy = (form: object, items: DraftLine[], numberTyped: boolean, intentKey: string, sentAt: string | null) =>
   JSON.stringify({ form, items, numberTyped, savedAt: new Date().toISOString(), intentKey, sentAt });
 
+/** What the review says of a save that didn't end in a bill: a purchase the server calls a duplicate (W-2). */
+type SaveTrouble = { kind: "duplicate"; words: string; existing?: { id: string; number: string } };
+
 // What the banner says of a device copy found on opening (W-1): a bill whose Save was sent isn't "an unsaved draft".
 const DRAFT_OFFER_WORDS = {
   unsent: "You have an unsaved draft. Would you like to restore it?",
@@ -708,6 +711,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   })();
 
   const [isSaving, setIsSaving] = useState(false);
+  // The last save's refusal, on the review until it is opened again.
+  const [saveTrouble, setSaveTrouble] = useState<SaveTrouble | null>(null);
   // Which of the review's saves was pressed, for its "Saving…" (review of B-21).
   const [savingNext, setSavingNext] = useState(false);
   // Review-before-save: the calculator, absorbed. Submit opens the sheet;
@@ -766,6 +771,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     }
     if (items.some((it) => !it.productId)) { toast({ title: "Incomplete items", description: "Select a product for all line items.", variant: "destructive" }); return; }
     if (figureProblems.length) { toast({ title: "Check the figures", description: figureProblems[0], variant: "destructive" }); return; }
+    setSaveTrouble(null);
     setShowReview(true);
   };
 
@@ -817,6 +823,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
 
     if (mode === "create") {
       const key = intentKey.current;
+      // Recorded anyway: the person chose it, on the server's refusal (W-2).
+      const override = saveTrouble?.kind === "duplicate";
+      setSaveTrouble(null);
       // The device copy says the bill was sent, as it was sent (W-1): autosave is off from here, and a copy that outlives
       // the answer is looked up before it is offered back, and keeps its number.
       sentAt.current = new Date().toISOString();
@@ -847,7 +856,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         updatedAt: new Date().toISOString(),
       };
       try {
-        const created = await createInvoice({ ...newInvoice, intentKey: key });
+        const created = await createInvoice({ ...newInvoice, intentKey: key, overrideWarnings: override });
         // On file, however the answer came: the copy goes, if it is still this bill's.
         dropDeviceCopy(DRAFT_KEY, key);
         if (created?.already_booked) {
@@ -883,9 +892,19 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         // A refusal booked nothing: the copy is no longer a sent bill's. No answer, or the server's own failure, may
         // have booked it, and the copy keeps saying so.
         if (!maybeBooked(err)) sentAt.current = null;
-        toast({ title: `Create Failed ${errorTag(err)}`, description: formatApiError(err, "Create failed."), variant: "destructive", duration: 12000 });
+        // A purchase for a supplier bill on file (W-2): said as Add Inward Bill says it, and on the review with its one
+        // way on. Nothing was booked.
+        const refusal = err?.response?.status === 409 && err.response.data?.error === "duplicate" ? err.response.data : null;
+        const words: string = refusal?.detail || "An inward bill with this number already exists for this firm.";
+        toast(refusal
+          ? { title: "Possible duplicate", description: words, variant: "destructive" }
+          : { title: `Create Failed ${errorTag(err)}`, description: formatApiError(err, "Create failed."), variant: "destructive", duration: 12000 });
         // The person moved on (W-11): the toast is all; the copy as sent stays, unless the next bill's is there.
         if (!onPage.current) return;
+        if (refusal) {
+          const existing = refusal.existing?.id ? { id: String(refusal.existing.id), number: String(refusal.existing.invoice_number ?? "") } : undefined;
+          setSaveTrouble({ kind: "duplicate", words, existing });
+        }
         setDirty(true);
         setIsSaving(false); // let user retry the submit after a failure
       }
@@ -1380,11 +1399,33 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
 
             {taxNotes.length > 0 && <div className="px-5 pt-4"><TaxWarningList warnings={taxNotes} /></div>}
 
+            {/* The number box's amber line, before Confirm (W-2): a purchase's third copy was booked with it ignored. */}
+            {warnings.invoiceNumber && !saveTrouble && (
+              <p role="note" className="mx-5 mt-4 text-[12px] text-amber-500 flex items-start gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />{warnings.invoiceNumber}
+              </p>
+            )}
+            {saveTrouble?.kind === "duplicate" && (
+              <div role="alert" className="mx-5 mt-4 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12px] flex gap-2">
+                <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="space-y-1">
+                  <p>{saveTrouble.words}</p>
+                  <p className="text-muted-foreground">Saving will record a second copy.</p>
+                  {/* In a tab of its own: the purchase typed here stays as it is. */}
+                  {saveTrouble.existing && (
+                    <Link to={`/billing/inward-bills/${saveTrouble.existing.id}`} target="_blank" rel="noopener" className="font-semibold text-primary hover:underline">
+                      Open bill {saveTrouble.existing.number}
+                    </Link>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="px-5 py-4 flex items-center gap-2">
               <button onClick={() => setShowReview(false)} disabled={isSaving} className={cn("premium-btn-ghost h-11 text-[13px] disabled:opacity-50", !saveAndNext && "flex-1")}>
                 Go back
               </button>
-              {saveAndNext && (
+              {saveAndNext && saveTrouble?.kind !== "duplicate" && (
                 <button onClick={() => performSave(true)} disabled={isSaving}
                   className="premium-btn-outline flex-1 h-11 text-[13px] !font-semibold !border-primary/50 !text-primary disabled:opacity-50 disabled:cursor-not-allowed">
                   {isSaving && savingNext ? "Saving…" : "Save & next bill"}
@@ -1398,7 +1439,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 disabled={isSaving}
                 className="premium-btn-primary flex-1 h-11 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <Save className="w-4 h-4" /> {isSaving && !savingNext ? "Saving…" : "Confirm & Save"}
+                <Save className="w-4 h-4" /> {isSaving && !savingNext ? "Saving…" : saveTrouble?.kind === "duplicate" ? "Record anyway" : "Confirm & Save"}
               </button>
             </div>
           </div>
