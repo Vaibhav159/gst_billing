@@ -175,12 +175,13 @@ describe("the bill's key (CONTRACT.md §1.1)", () => {
       items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
       numberTyped: true, intentKey: "0b6f3c1e-1111-4222-8333-444455556666" }));
     open();
-    fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+    expect(await screen.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
     await waitFor(() => expect(numberBox().value).toBe("P-77"));
     await save();
     expect(sentKey(0)).toBe("0b6f3c1e-1111-4222-8333-444455556666");
-    // A copy that was never sent isn't looked up.
-    expect(server.lookups).toEqual([]);
+    // A copy never sent is looked up too, once (review R1-5): not on file, it is offered as a draft, as before.
+    expect(server.lookups).toEqual(["0b6f3c1e-1111-4222-8333-444455556666"]);
   }, 30000);
 
   it("can be handed to the form, as a saved draft will hand its own", async () => {
@@ -233,6 +234,36 @@ describe("a device copy saved before bills had keys", () => {
     await save();
     expect(sentKey(0)).toMatch(/^[0-9a-f-]{36}$/);
     expect(server.lookups).toEqual([]);
+  }, 30000);
+});
+
+// Review R1-5: only a copy whose Save was sent was looked up. Tab A typing a bill and tab B restoring its copy and
+// saving it left tab A to write the copy again, and the next Add bill offered it as "an unsaved draft" of a bill on
+// file; Restore gave it a fresh number, and Save said "Already saved".
+describe("a device copy never sent, with a key", () => {
+  const unsent = () => localStorage.setItem(DRAFT_KEY, JSON.stringify({
+    form: { businessId: "1", customerId: "5", invoiceNumber: "KGH/2026-27/81", date: "2026-09-14", type: "OUTWARD", paymentMode: "", isIGST: false },
+    items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
+    numberTyped: false, intentKey: "0b6f3c1e-1111-4222-8333-444455556666", sentAt: null }));
+
+  it("is looked up, and when its bill is on file (saved from another tab) is shown as saved, and its copy goes", async () => {
+    unsent();
+    server.byKey["0b6f3c1e-1111-4222-8333-444455556666"] = { id: 401, invoice_number: "KGH/2026-27/81", invoice_date: "2026-09-14",
+      party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER" };
+    open();
+    expect(await screen.findByText("Already saved: bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/billing/invoice/401");
+    expect(screen.queryByText(/unsaved draft/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+  }, 30000);
+
+  it("is offered as today's draft when the lookup can't be had", async () => {
+    unsent();
+    server.lookupFails = true;
+    open();
+    expect(await screen.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
+    expect(server.lookups).toEqual(["0b6f3c1e-1111-4222-8333-444455556666"]);
   }, 30000);
 });
 
