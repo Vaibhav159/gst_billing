@@ -33,9 +33,9 @@ from billing.tax_rules import (
     has_gstin,
     is_interstate,
     itc_refusal,
+    line_taxable_expr,
     no_quantity,
     no_quantity_words,
-    line_taxable_expr,
     normalize_rate,
 )
 from billing.utils import AIInvoiceProcessingError, AIInvoiceProcessor
