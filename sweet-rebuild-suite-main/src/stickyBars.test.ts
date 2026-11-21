@@ -69,3 +69,14 @@ describe("a phone's save bar sticks above the tab bar", () => {
     expect(decls(bar[0])).toEqual(["bottom: calc(66px + env(safe-area-inset-bottom, 0px))"]);
   });
 });
+
+// Keyboard focus, the skip link and a box tabbed back to scroll into view under the stuck top bar (65 px on a laptop,
+// 57 px on a phone below the notch) and stayed hidden there (WCAG 2.2 2.4.11; review SA-1). The window keeps the bar's
+// height and a little more clear at the top whenever it scrolls something into view.
+describe("what focus scrolls to stays clear of the stuck top bar", () => {
+  it("keeps 4.5 rem and the notch's inset clear at the window's top", () => {
+    const padded: string[] = [];
+    css.walkDecls("scroll-padding-top", (d) => { padded.push(`${(d.parent as Rule).selector} { ${d.value} }`); });
+    expect(padded).toEqual(["html { calc(4.5rem + env(safe-area-inset-top, 0px)) }"]);
+  });
+});
