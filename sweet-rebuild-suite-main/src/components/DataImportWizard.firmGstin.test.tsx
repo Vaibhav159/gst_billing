@@ -57,6 +57,16 @@ describe("the wizard's firm rows, by their GSTIN (O-1)", () => {
       .toBeInTheDocument();
   });
 
+  it("adds none when the row's GSTIN is one firm's and its name another's, saying why (RR-4)", async () => {
+    store.businesses.items = [{ id: "6", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" },
+                              { id: "7", name: "MEERA ORNAMENTS", gst_number: GSTIN }];
+    await importFirms(`KIRAN GOLD HOUSE,${GSTIN},Jaipur,9876543210`, "MUMBAI GEMS,27AAACM1234A1Z5,Mumbai,9876500000");
+    expect(await screen.findByText("1 of 2 imported")).toBeInTheDocument();
+    expect(createBusiness.mock.calls.map(([b]) => b.name)).toEqual(["MUMBAI GEMS"]);
+    expect(screen.getByText(`Row 2: its GSTIN ${GSTIN} is your firm MEERA ORNAMENTS's, and your firm KIRAN GOLD HOUSE has `
+      + "its name; nothing added.")).toBeInTheDocument();
+  });
+
   it("of two firms of the GSTIN, takes the one named, else adds none, saying why", async () => {
     store.businesses.items = [{ id: "6", name: "KIRAN GOLD HOUSE PVT LTD", gst_number: GSTIN },
                               { id: "10", name: "KIRAN GOLD HOUSE", gst_number: GSTIN }];

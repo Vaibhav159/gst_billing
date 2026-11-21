@@ -322,7 +322,8 @@ def _row_firm(name, gstin, firms, by_name):
     """The firm a row sent with none picked is booked under, else None and why, when it can say.
 
     By the GSTIN the row gives, upper-cased with the spaces out, else its name case aside. One firm of the GSTIN is
-    that firm whatever the row names it; two or more, the one it names exactly, else none, saying why (firm_of_gstin):
+    that firm whatever the row names it, unless the name is another firm's (RR-4); two or more, the one it names
+    exactly, else none, saying why (firm_of_gstin):
     the newest firm of a GSTIN took every row, and a restore after a rename booked the firm's whole book again under
     the firm its old name made (the audit rerun's O-1). A GSTIN that is none of ours is another firm's bill, by its
     exact name only (one whose GSTIN was corrected since the backup): an editor's restore of a backup holding AARAV
@@ -333,10 +334,13 @@ def _row_firm(name, gstin, firms, by_name):
     RC1-2)."""
     key = name.lower()
     if has_gstin(gstin_key(gstin)):
-        firm, sharing = firm_of_gstin(firms, gstin, name)
+        firm, sharing, clash = firm_of_gstin(firms, gstin, name)
         if sharing:
             return None, (f"{shared_gstin_words(gstin, sharing)}, and this row names "
                           f"{'neither' if len(sharing) == 2 else 'none of them'}: correct the firm's name in the file.")
+        if clash:
+            return None, (f"GSTIN {gstin_key(gstin)} is {clash[0].name}'s, but this row names {clash[1].name}, another "
+                          "of your firms: correct the firm's name or GSTIN in the file.")
         firm = firm or by_name.get(key)
         return firm, "" if firm else f"its firm's GSTIN {gstin} ({name}) is none of ours. Add the firm, then import it again."
     if not key:

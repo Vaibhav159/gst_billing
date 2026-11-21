@@ -10,7 +10,7 @@ import { findHeader } from "@/utils/importHeaders";
 import { gstStateName, hsnProblem } from "@/utils/taxRules";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
 import { fileText } from "@/utils/csv";
-import { firmOfGstin, hasGstin, neitherOf, sameFirmName, sharedGstinWords, validateGstin } from "@/utils/gstin";
+import { clashWords, firmOfGstin, hasGstin, neitherOf, sameFirmName, sharedGstinWords, validateGstin } from "@/utils/gstin";
 
 type ImportStep = "upload" | "preview" | "mapping" | "result";
 type ImportEntity = "customers" | "products" | "businesses";
@@ -250,9 +250,10 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
           // By its GSTIN first, in capitals with the spaces out (O-1): a firm of it, under another name too, is that firm,
           // nothing added and its name kept; of two, the one the row names. Posted, a second firm of one GSTIN split the
           // book, as the restore's firm step did.
-          const { firm: same, sharing } = firmOfGstin(knownFirms, mapped.gst, mapped.name);
-          if (same || sharing.length) {
-            const why = !same ? `${sharedGstinWords(mapped.gst, sharing)}, and this row names ${neitherOf(sharing)}`
+          const { firm: same, sharing, clash } = firmOfGstin(knownFirms, mapped.gst, mapped.name);
+          if (same || sharing.length || clash) {
+            const why = clash ? clashWords(mapped.gst, clash)
+              : !same ? `${sharedGstinWords(mapped.gst, sharing)}, and this row names ${neitherOf(sharing)}`
               : sameFirmName(same.name, mapped.name) ? `${mapped.name} is on file already (same GSTIN)`
               : `${mapped.name} is your firm ${same.name} (same GSTIN)`;
             (same ? notes : failures).push(`Row ${idx + 2}: ${why}; nothing added.`);
