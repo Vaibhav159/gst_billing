@@ -32,6 +32,8 @@ import { cn } from "@/utils/utils";
 import type { CreditNoteOnFile, DjangoBusiness, DjangoInvoice, DjangoLineItem } from "@/types/api";
 
 const NUMBER_LIMIT = 16; // Rule 53(1A)
+// A note sent again is answered with the note as first sent: one changed after a lost answer isn't (review RW-4).
+const NOT_ON_IT = "If you changed anything since, it isn't on it: check it there.";
 const thou = (n: string | number | undefined) => Math.round((Number(n) || 0) * 1000);
 
 /** Why the last Confirm & Save opened no note: a refusal, an answer that never came, or a note on file for these pieces. */
@@ -166,9 +168,10 @@ export default function CreditNoteForm() {
         lines: chosen.map((r) => ({ source_line_id: r.line.id, quantity: r.quantity })),
         intent_key: intentKey.current, ...(override ? { override_warnings: true } : {}),
       });
-      // A second send of this note, the first one's answer lost: nothing was made, and the note on file opens.
+      // A second send of this note, the first one's answer lost: nothing was made, and the note on file opens, as first
+      // sent. A change made since isn't on it, which is said (review RW-4, as R1-1 says it of a bill).
       toast(note.already_booked
-        ? { title: "Credit note already saved", description: note.detail || `${note.note_number} against bill ${inv.invoice_number}` }
+        ? { title: "Credit note already saved", description: `${note.detail || `${note.note_number} against bill ${inv.invoice_number}`} ${NOT_ON_IT}`, duration: 12000 }
         : { title: "Credit note saved", description: `${note.note_number} against bill ${inv.invoice_number}` });
       leave(`/billing/credit-note/${note.id}`);
     } catch (e) {

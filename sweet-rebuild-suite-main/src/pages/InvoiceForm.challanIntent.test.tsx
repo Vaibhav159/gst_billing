@@ -44,7 +44,10 @@ const { get, post, patch, create, toast, server } = vi.hoisted(() => {
         reply = { ...had, already_booked: true,
           detail: `Already saved: this is challan ${had.challan_number} of ${had.challan_date.split("-").reverse().join("-")} for LOCAL BUYER. Nothing was saved twice.` };
       } else {
-        const made = { ...body, id: 31 + server.challans.length };
+        // As the server keeps it: its ids as numbers, and each piece in its place with its figures as stored decimals.
+        const lines = (body.lines as Array<Record<string, unknown>>).map((l, i) => ({ ...l, id: 301 + i, position: i, state: "with_buyer",
+          quantity: Number(l.quantity).toFixed(3), rate: Number(l.rate).toFixed(3), gst_tax_rate: Number(l.gst_tax_rate).toFixed(4) }));
+        const made = { ...body, id: 31 + server.challans.length, business: Number(body.business), customer: Number(body.customer), lines };
         server.challans.push(made);
         reply = made;
       }
@@ -54,7 +57,13 @@ const { get, post, patch, create, toast, server } = vi.hoisted(() => {
       if (how === "never") return Promise.reject(Object.assign(new Error("timeout of 45000ms exceeded"), { code: "ECONNABORTED" }));
       return Promise.resolve({ data: reply });
     }),
-    patch: vi.fn((_url: string, body: Body) => Promise.resolve({ data: { ...body, id: 12 } })),
+    // An edit: saved, its answer lost as the next of `answers` says (review RW-5).
+    patch: vi.fn((_url: string, body: Body, _config?: { timeout?: number }) => {
+      const how = server.answers.shift();
+      if (how === "502") return Promise.reject({ response: { status: 502, data: "<html><title>502 Bad Gateway</title></html>" } });
+      if (how === "never") return Promise.reject(Object.assign(new Error("timeout of 45000ms exceeded"), { code: "ECONNABORTED" }));
+      return Promise.resolve({ data: { ...body, id: 12 } });
+    }),
   };
 });
 
@@ -178,5 +187,86 @@ describe("a double-click on Create challan", () => {
     expect(review()).toBeInTheDocument();
     fireEvent.click(review(), { detail: 1 });
     expect(screen.queryByRole("dialog", { name: "Review challan before saving" })).toBeNull();
+  }, 30000);
+});
+
+// The scoped review's RW-4: a challan changed after a lost answer, then sent again, opened as first sent, in silence.
+describe("a challan sent again after a lost answer (review RW-4)", () => {
+  it("says the change made since isn't on the challan on file, which opens as first sent", async () => {
+    renderNew();
+    await reviewChallan();
+    server.answers = ["502"];
+    await confirm(1);
+    // A piece weighed again before Create challan again.
+    fireEvent.click(within(review()).getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "12" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create challan/ }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Review challan before saving" })).getByRole("button", { name: /Confirm & Save/ }));
+    expect(await screen.findByText("Landed on /billing/challan/31")).toBeInTheDocument();
+    const day = server.challans[0].challan_date.split("-").reverse().join("-");
+    expect(toast).toHaveBeenLastCalledWith({
+      title: "Challan already saved", duration: Infinity,
+      description: `Already saved: this is challan DC/2026-27/15 of ${day} for LOCAL BUYER. Nothing was saved twice. The change made since isn't on it: edit the challan.`,
+    });
+    expect(server.challans).toHaveLength(1);
+    expect(server.challans[0].lines).toEqual([expect.objectContaining({ quantity: "10.000" })]);
+  }, 30000);
+
+  it.each([
+    ["its number", () => fireEvent.change(numberBox(), { target: { value: "DC/2026-27/16" } })],
+    ["its note", () => fireEvent.change(screen.getByLabelText(/Note/), { target: { value: "By hand" } })],
+    ["a piece's rate", () => fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } })],
+  ])("says so for a change of %s too", async (_what, change) => {
+    renderNew();
+    await reviewChallan();
+    server.answers = ["never"];
+    await confirm(1);
+    fireEvent.click(within(review()).getAllByRole("button", { name: "Go back" })[0]);
+    change();
+    fireEvent.click(screen.getByRole("button", { name: /Create challan/ }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Review challan before saving" })).getByRole("button", { name: /Confirm & Save/ }));
+    expect(await screen.findByText("Landed on /billing/challan/31")).toBeInTheDocument();
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description: expect.stringMatching(/The change made since isn't on it: edit the challan\.$/) }));
+  }, 30000);
+});
+
+// The scoped review's RW-5: a challan's edit had no time limit, and a lost answer said "Challan not saved".
+describe("a challan's edit, its answer lost (review RW-5)", () => {
+  const EDIT_UNHEARD = "The answer didn't come back, so the change may already be saved. Update challan again: it is the same change.";
+  async function reviewEdit() {
+    renderAt("/billing/challan/edit/:id", <InvoiceForm mode="edit" kind="challan" />, "/billing/challan/edit/12");
+    await waitFor(() => expect(numberBox()).toHaveValue("DC/2026-27/14"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "8" } });
+    fireEvent.click(screen.getByRole("button", { name: /Update challan/ }));
+    return screen.findByRole("dialog", { name: "Review challan before saving" });
+  }
+  const update = async (times: number) => {
+    fireEvent.click(within(review()).getByRole("button", { name: /Confirm & Save/ }));
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(times));
+    await waitFor(() => expect(within(review()).getByRole("button", { name: /Confirm & Save/ })).toBeEnabled());
+  };
+
+  it("waits as a create does; a 502 or no answer says the change may be saved, and Update challan again sends the same change", async () => {
+    await reviewEdit();
+    server.answers = ["502", "never"];
+    await update(1);
+    expect(toast).toHaveBeenLastCalledWith({ title: "Challan may be updated", description: EDIT_UNHEARD, duration: 12000 });
+    await update(2);
+    expect(toast).toHaveBeenLastCalledWith({ title: "Challan may be updated", description: EDIT_UNHEARD, duration: 12000 });
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Challan not saved/) }));
+    fireEvent.click(within(review()).getByRole("button", { name: /Confirm & Save/ }));
+    expect(await screen.findByText("Landed on /billing/challan/12")).toBeInTheDocument();
+    expect(patch.mock.calls.map((c) => c[0])).toEqual(["delivery-challans/12/", "delivery-challans/12/", "delivery-challans/12/"]);
+    expect(patch.mock.calls[1][1]).toEqual(patch.mock.calls[0][1]);
+    expect(patch.mock.calls[2][1]).toEqual(patch.mock.calls[0][1]);
+    expect(patch.mock.calls.map((c) => c[2])).toEqual([{ timeout: 45000 }, { timeout: 45000 }, { timeout: 45000 }]);
+  }, 30000);
+
+  it("keeps today's words for a refusal", async () => {
+    await reviewEdit();
+    const detail = "A piece on this challan is billed or came back, so it can't be changed. Make a new challan for anything else.";
+    patch.mockRejectedValueOnce({ response: { status: 409, data: { error: "challan_settled", detail } } });
+    await update(1);
+    expect(toast).toHaveBeenLastCalledWith({ title: "Challan not saved (409)", description: detail, variant: "destructive", duration: 12000 });
   }, 30000);
 });
