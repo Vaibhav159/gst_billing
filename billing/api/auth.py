@@ -18,7 +18,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.views import TokenBlacklistView, TokenObtainPairView, TokenRefreshView
 
 from .password_sessions import PASSWORD_CHANGED, SIGN_IN_AGAIN, issued_under_current_password, stamp
 from .serializers import CustomTokenObtainPairSerializer
@@ -105,6 +105,15 @@ class PasswordBoundTokenRefreshSerializer(TokenRefreshSerializer):
 
 class ThrottledTokenRefreshView(TokenRefreshView):
     serializer_class = PasswordBoundTokenRefreshSerializer
+    throttle_classes = [DynamicScopedRateThrottle]
+    throttle_scope = "token_refresh"
+
+
+class ThrottledTokenBlacklistView(TokenBlacklistView):
+    """Sign out (R4, S2), throttled as renewal is. Under DRF's default throttles the anonymous rate (100 a day per
+    address in production) covered it, and past that the browser's Sign out ended nothing on the server: the refresh
+    token renewed for 30 days (review "wave", W7)."""
+
     throttle_classes = [DynamicScopedRateThrottle]
     throttle_scope = "token_refresh"
 
