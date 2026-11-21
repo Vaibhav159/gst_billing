@@ -210,10 +210,15 @@ describe("many bills in one table (board 3)", () => {
     try {
       await readAll("IMG_1187.jpg", "IMG_J28.jpg");
       expect(screen.getByLabelText("Firm")).toHaveValue("1");
+      // Pressed on Pick, the firm alone: S-3's own case, the button on from the first render (review S3-2).
+      fireEvent.click(screen.getByRole("button", { name: "Set for all" }));
+      expect(cells(row("1187")).slice(2, 4)).toEqual(["KIRAN GOLD HOUSE", "—"]);
       // The type is still picked by hand (R4's S-3): one more tap when the bills are purchases.
       fireEvent.change(screen.getByLabelText("Type"), { target: { value: "inward" } });
       fireEvent.click(screen.getByRole("button", { name: "Set for all" }));
       expect(screen.getByText("Ready 2")).toBeInTheDocument();
+      // Pressed, the Type is back on Pick: a bill read later isn't made a purchase by a press for its firm (S3-3).
+      expect(screen.getByLabelText("Type")).toHaveValue("");
     } finally {
       data.businesses.items = [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" },
         { id: "2", name: "AARAV JEWELLERS", gst_number: "08AARAV1234A1ZM" }];
@@ -293,7 +298,7 @@ describe("many bills in one table (board 3)", () => {
     expect(shownBills()).toEqual(["1187", "0098"]);
     expect(screen.getByText("For the 2 shown:")).toBeInTheDocument();
     const set = screen.getByRole("button", { name: "Set for all" });
-    // Off until a firm is picked: there are two.
+    // Off until a firm or a type is picked: there are two firms.
     expect(screen.getByLabelText("Firm")).toHaveValue("");
     expect(set).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Firm"), { target: { value: "1" } });
@@ -307,7 +312,14 @@ describe("many bills in one table (board 3)", () => {
     expect(set).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Type"), { target: { value: "inward" } });
     expect(set).toBeEnabled();
+    // Back on Pick, the type is left alone again: nothing for Set for all to fill (review S3-2).
+    expect(within(screen.getByLabelText("Type")).getByRole("option", { name: "Pick" })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "" } });
+    expect(set).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "inward" } });
     fireEvent.click(set);
+    // Pressed, the Type is back on Pick, so a type picked for one pile is never one a later pile didn't pick (S3-3).
+    expect(screen.getByLabelText("Type")).toHaveValue("");
     // 1187 needs nothing more, so it leaves "Needs a look"; 0098 keeps its firm and type, and why it wasn't created.
     expect(shownBills()).toEqual(["0098"]);
     expect(cells(row("0098")).slice(2, 4)).toEqual(["AARAV JEWELLERS", "Sale"]);
@@ -316,6 +328,21 @@ describe("many bills in one table (board 3)", () => {
     expect(cells(row("1187")).slice(2, 4)).toEqual(["KIRAN GOLD HOUSE", "Purchase"]);
     // Nothing left to fill.
     expect(set).toBeDisabled();
+  });
+
+  it("Set for all gives a type alone to the bills shown that have their firm (review S3-1)", async () => {
+    // 1187's firm picked on its card; the bar's Firm left on "Pick a firm", its Type on Purchase.
+    await readAll("IMG_1187.jpg", "IMG_J28.jpg");
+    fireEvent.click(within(row("1187")).getByRole("button", { name: "Review" }));
+    const card = row("1187").nextElementSibling as HTMLElement;
+    fireEvent.change(within(card).getByLabelText("Firm"), { target: { value: "1" } });
+    const bar = screen.getByText(/^For the \d+ shown:$/).parentElement as HTMLElement;
+    expect(within(bar).getByLabelText("Firm")).toHaveValue("");
+    fireEvent.change(within(bar).getByLabelText("Type"), { target: { value: "inward" } });
+    const set = screen.getByRole("button", { name: "Set for all" });
+    expect(set).toBeEnabled();
+    fireEvent.click(set);
+    expect(cells(row("1187")).slice(2, 4)).toEqual(["KIRAN GOLD HOUSE", "Purchase"]);
   });
 
   it("'3 lines with no rate' and Apply set 3% on those lines only (board 3's '11 lines with no rate')", async () => {

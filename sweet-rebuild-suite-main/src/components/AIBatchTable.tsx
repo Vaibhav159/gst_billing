@@ -63,7 +63,8 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
   const [picked, setPicked] = useState<Filter | null>(null);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [firmPicked, setFirmPicked] = useState("");
-  // On Pick, not board 3's Purchase: the type is set only once picked (R4's S-3, the user's choice).
+  // On Pick, not board 3's Purchase: the type is set only once picked (R4's S-3, the user's choice), and goes back on
+  // Pick after each press, so a pick for one pile is never one for bills read later (review S3-3).
   const [type, setType] = useState<"inward" | "outward" | "">("");
   const [slab, setSlab] = useState("3");
   // The sideways scroll's width: a card opened under its row is held to it, so it never scrolls out of sight with the
@@ -149,7 +150,8 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
           </select>
         </label>
         {/* The firm and type only where the bill gave none and no one picked one (ruling 4). */}
-        <button type="button" onClick={() => onEdit(fills)} disabled={!firm || !fills.length || creating} className={BUTTON}>
+        {/* On whenever a press changes something: a firm, a type, or both (review S3-1). */}
+        <button type="button" onClick={() => { onEdit(fills); setType(""); }} disabled={!fills.length || creating} className={BUTTON}>
           Set for all
         </button>
         {toRate > 0 && (
