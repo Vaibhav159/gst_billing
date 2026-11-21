@@ -71,6 +71,10 @@ export default function InwardBills() {
     page,
   });
   const totalPages = Math.max(1, Math.ceil(count / 15));
+  // An empty answer to a search or a filter says so (NEW 7 of the audit rerun): it said "No inward bills yet. Click Add
+  // Inward Bill to record one." The register with none in the year keeps those words. The search as asked, not as typed.
+  const noneFound = debouncedSearch.trim() ? "No inward bills match your search."
+    : business !== "all" || dateFrom || dateTo ? "No inward bills match these filters." : null;
 
   // The filtered bills' totals, every page of them, as the server sums them (C-38): the register showed a count only.
   // Lighter than the labels' grey, the total in full, as board 7 draws them (round-2 review S-4).
@@ -224,7 +228,7 @@ export default function InwardBills() {
           ) : items.length === 0 ? (
             <div className="rounded-lg border bg-card py-12 text-center text-muted-foreground">
               <FileText className="h-8 w-8 mx-auto mb-2 opacity-40" />
-              No inward bills yet.{canCreate && <> Tap <span className="font-medium">Add Inward Bill</span> to record one.</>}
+              {noneFound ?? <>No inward bills yet.{canCreate && <> Tap <span className="font-medium">Add Inward Bill</span> to record one.</>}</>}
             </div>
           ) : (
             items.map((b) => {
@@ -296,7 +300,7 @@ export default function InwardBills() {
               <TableRow>
                 <TableCell colSpan={9} className="text-center py-12 text-muted-foreground">
                   <FileText className="h-8 w-8 mx-auto mb-2 opacity-40" />
-                  No inward bills yet.{canCreate && <> Click <span className="font-medium">Add Inward Bill</span> to record one.</>}
+                  {noneFound ?? <>No inward bills yet.{canCreate && <> Click <span className="font-medium">Add Inward Bill</span> to record one.</>}</>}
                 </TableCell>
               </TableRow>
             ) : (
