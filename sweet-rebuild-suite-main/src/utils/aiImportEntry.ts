@@ -17,6 +17,9 @@ export type LineItem = {
   unit?: string;        // as the app spells it, the product's when the bill shows none, else "" (A-15, A-16)
   printed_name?: string; // the line's words as the bill prints them, when the reader gave them (A-16)
   hsn_as_read?: string;  // the bill's short HSN, when the list's full one was taken (A-16)
+  // Which of its unit and HSN the server's match filled from the list, on a line read as one of its goods: as read only,
+  // made `picked` on the card (fromAiReading), never sent back (RC2-2).
+  from_list?: Array<"unit" | "hsn_code">;
   // What the line held before a product was picked, and what the pick filled: a later pick replaces only that (M-9).
   picked?: { before: PickFields; filled: PickFields };
 };

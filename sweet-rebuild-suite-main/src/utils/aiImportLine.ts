@@ -13,6 +13,10 @@ import { defaultPlaceOfSupply, isIntraState, placeFromHeads, stateCodeOf, worked
 
 type Line = { quantity: number; rate: number; gst_tax_rate: number | null };
 
+/** Which of a line's unit and HSN the server's match filled from the product list (match_products' `from_list`). */
+export type FromList = Array<"unit" | "hsn_code">;
+type ReadLine = Pick<Line, "gst_tax_rate"> & { unit?: string; hsn_code?: string; hsn_as_read?: string; from_list?: FromList };
+
 /**
  * The AI's reading, with each rate as the slab it is, or unchosen (null).
  *
@@ -21,15 +25,47 @@ type Line = { quantity: number; rate: number; gst_tax_rate: number | null };
  * is booked as 0%, so a 0 the AI read went in tax-free. A 0, a missing rate and
  * one off the slab list start unchosen, as on the inward form (aiRateChoice),
  * and Create waits until a person picks (review of M19).
+ *
+ * What the server's match filled from the list is kept as a pick's is (`picked`), so a pick of another product
+ * replaces it: taken for the bill's own, gold picked over a line read as diamonds was booked in carats under 710239
+ * (re-check RC2-2).
  */
-export function fromAiReading<T extends { line_items: Pick<Line, "gst_tax_rate">[] }>(extracted: T): T {
+export function fromAiReading<T extends { line_items: ReadLine[] }>(extracted: T): T {
   return {
     ...extracted,
-    line_items: extracted.line_items.map((li) => {
+    line_items: extracted.line_items.map(({ from_list: fromList, ...li }) => {
       const slab = aiRateChoice(li.gst_tax_rate);
-      return { ...li, gst_tax_rate: slab ? percentToRate(slab) : null };
+      const line = { ...li, gst_tax_rate: slab ? percentToRate(slab) : null };
+      return fromList ? matched(line, fromList) : line;
     }),
   };
+}
+
+/**
+ * A line the server's match named as one of the list's goods, what it filled kept as a pick's: before it, the line held
+ * the bill's own, no unit and no HSN or the short one printed.
+ */
+function matched<L extends Omit<ReadLine, "from_list">>(li: L, fromList: FromList): L & { picked: { before: PickFields; filled: PickFields } } {
+  const filled: PickFields = { unit: li.unit || "", gst_tax_rate: li.gst_tax_rate ?? null, hsn_code: li.hsn_code || "" };
+  const before: PickFields = { ...filled, ...(fromList.includes("unit") ? { unit: "" } : {}),
+    ...(fromList.includes("hsn_code") ? { hsn_code: li.hsn_as_read || "" } : {}) };
+  return { ...li, picked: { before, filled } };
+}
+
+/**
+ * A line on a card read before the server said what its match filled (RC2-2's stand-in): named as one of the list's
+ * goods, with that product's unit and HSN and no short HSN read, both are taken as the match's. A line read since says
+ * so, and one picked on the card has its pick's; either is left as it is.
+ * ponytail: a bill that printed exactly its product's unit and HSN loses them to a later pick, on such a card only.
+ */
+export function asMatched<L extends Omit<ReadLine, "from_list"> & { product_name: string; picked?: unknown }>(
+  li: L, products: Array<{ name: string; hsn?: string | null; defaultUnit?: string | null }>,
+): L {
+  if (li.picked || li.hsn_as_read) return li;
+  const p = products.find((pr) => goodsKey(pr.name) === goodsKey(li.product_name));
+  const hsn = (p?.hsn || "").trim();
+  if (!p || !hsn || !p.defaultUnit || (li.hsn_code || "").trim() !== hsn || li.unit !== p.defaultUnit) return li;
+  return matched(li, ["unit", "hsn_code"]);
 }
 
 /** Lines still waiting for a rate. A picked 0% is a rate. */

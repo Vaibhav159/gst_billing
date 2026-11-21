@@ -99,7 +99,12 @@ def match_products(lines):
     7113" where every other door stores "Gold Ornaments 22K / 711319", and the
     product counts left its bills out (A-16). Case and spacing aside; a
     different HSN stays as the bill has it. A unit the bill shows is spelt the
-    app's way first ("Grams" is gms); a placeholder ("-") is none (A-15)."""
+    app's way first ("Grams" is gms); a placeholder ("-") is none (A-15).
+
+    A line the list has says which of its unit and HSN came from the list, not
+    the bill (`from_list`, beside `hsn_as_read`): taken for the bill's own, they
+    stayed under another product picked on the card, gold in carats under the
+    diamonds' 710239 (re-check RC2-2)."""
     from billing.models import Product
 
     key = lambda name: " ".join(str(name or "").split()).casefold()  # noqa: E731
@@ -120,13 +125,18 @@ def match_products(lines):
         if product.name != line.get("product_name") and not line.get("printed_name"):
             line["printed_name"] = line.get("product_name")
         line["product_name"] = product.name
+        filled = []
         hsn = str(line.get("hsn_code") or "").strip()
         if product.hsn_code and product.hsn_code.startswith(hsn):
-            if hsn and hsn != product.hsn_code:
-                line["hsn_as_read"] = hsn
+            if hsn != product.hsn_code:
+                filled.append("hsn_code")
+                if hsn:
+                    line["hsn_as_read"] = hsn
             line["hsn_code"] = product.hsn_code
         if not line.get("unit") and product.default_unit:
             line["unit"] = product.default_unit
+            filled.insert(0, "unit")
+        line["from_list"] = filled
     return lines
 
 

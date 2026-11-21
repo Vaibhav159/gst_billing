@@ -293,6 +293,26 @@ class ProductListTest(TestCase):
         self.assertEqual([(ln["product_name"], ln["hsn_code"], ln["unit"]) for ln in lines], [
             ("Gold Ornaments 22K", "711319", "gms"), ("Cut & Polished Diamonds", "710239", "pcs")])
 
+    def test_a_matched_line_says_which_of_its_unit_and_hsn_the_list_filled(self):
+        # Filled from the list, they aren't the bill's: the card's pick of another product replaced only its own, and
+        # gold went in carats under the diamonds' 710239 (re-check RC2-2). A line the list doesn't have says nothing.
+        from billing.services.ai_import import match_products
+
+        lines = match_products([
+            {"product_name": "Cut & Polished Diamonds", "hsn_code": None, "unit": None},
+            {"product_name": "Gold Ornaments 22K", "hsn_code": "7113", "unit": "pcs"},
+            {"product_name": "Gold Ornaments 22K", "hsn_code": "7117", "unit": "Grams"},
+            {"product_name": "Gold Ornaments 22K", "hsn_code": "711319", "unit": ""},
+            {"product_name": "Hallmarking charges", "hsn_code": "", "unit": ""},
+        ])
+        self.assertEqual([(ln["unit"], ln["hsn_code"], ln.get("hsn_as_read"), ln.get("from_list")) for ln in lines], [
+            ("ct", "710239", None, ["unit", "hsn_code"]),
+            ("pcs", "711319", "7113", ["hsn_code"]),
+            ("gms", "7117", None, []),
+            ("gms", "711319", None, ["unit"]),
+            ("", "", None, None),
+        ])
+
     def test_a_different_hsn_and_an_unknown_good_stay_as_the_bill_has_them(self):
         from billing.services.ai_import import match_products
 
