@@ -5,8 +5,8 @@
  * minmax(0, 1fr), which a long line can't widen), two from sm, and every item allowed narrower than its content.
  * The browser check is notes/pr3/g2/measure.js.
  */
-import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { screen } from "@testing-library/react";
+import { renderAt } from "@/test/renderRoutes";
 import { describe, expect, it, vi } from "vitest";
 import InwardBillAdd from "./InwardBillAdd";
 
@@ -33,7 +33,7 @@ const fitsAPhone = (grid: Element | null) =>
 
 describe("a captured bill on a phone (C-26)", () => {
   it("keeps the firm picker, the capture card and the bill's fields to the screen", async () => {
-    render(<MemoryRouter initialEntries={["/billing/inward-bills/add?capture=12"]}><InwardBillAdd /></MemoryRouter>);
+    renderAt("/billing/inward-bills/add", <InwardBillAdd />, "/billing/inward-bills/add?capture=12");
     expect(await screen.findByText("Converting capture #12")).toBeInTheDocument();
     fitsAPhone(screen.getByText("Buying firm").closest(".grid"));
     fitsAPhone((await screen.findByText("Supplier name")).closest(".grid"));
