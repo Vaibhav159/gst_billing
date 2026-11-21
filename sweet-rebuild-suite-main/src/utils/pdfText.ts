@@ -13,11 +13,13 @@ const EMOJI = String.raw`(?:${PICT}${MARK}*(?:\u200D${PICT}${MARK}*)*|${MARK}+)`
 const RUN = new RegExp(String.raw`[ \t]*(?:${EMOJI})+[ \t]*`, "gu");
 
 const lineBreak = (ch: string | undefined) => ch === undefined || ch === "\n" || ch === "\r";
+// Punctuation that takes no space before it: "Bazaar 🏠, Udaipur" reads "Bazaar, Udaipur".
+const closing = (ch: string | undefined) => ch !== undefined && /[,.;:!?)\]}]/.test(ch);
 
-/** `text` without its emoji: one space where one stood between words, none at either end of a line. */
+/** `text` without its emoji: one space where one stood between words, none at either end of a line or before punctuation. */
 export function withoutEmoji(text: string): string {
   return text.replace(RUN, (run: string, at: number, whole: string) =>
-    !lineBreak(whole[at - 1]) && !lineBreak(whole[at + run.length]) && /[ \t]/.test(run) ? " " : "");
+    !lineBreak(whole[at - 1]) && !lineBreak(whole[at + run.length]) && !closing(whole[at + run.length]) && /[ \t]/.test(run) ? " " : "");
 }
 
 /** A copy of `value` with every string in it through withoutEmoji, however deep: a bill's names, lines and notes. */

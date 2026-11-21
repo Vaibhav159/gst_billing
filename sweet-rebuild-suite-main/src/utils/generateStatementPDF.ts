@@ -1,4 +1,5 @@
 import jsPDF from "jspdf";
+import { withoutEmojiDeep } from "@/utils/pdfText";
 
 interface StatementInvoice {
   invoiceNumber: string;
@@ -28,6 +29,8 @@ function fmt(n: number): string {
 const signed = (n: number) => `${n < 0 ? "-" : ""}${fmt(n)}`;
 
 export function generateStatementPDF(opts: StatementOptions): Blob {
+  // The PDF's fonts have no emoji: each is left out, as on the bill's PDF (W-4), and the rest of each name kept.
+  opts = withoutEmojiDeep(opts);
   const pdf = new jsPDF("p", "mm", "a4");
   const w = 210;
   let y = 15;
