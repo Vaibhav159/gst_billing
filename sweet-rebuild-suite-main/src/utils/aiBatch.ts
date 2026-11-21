@@ -4,7 +4,7 @@
  * "Created 7, 17 failed — Review the failed entries above", its reasons inside 24 cards about 21 screens long.
  */
 import { billFirm, type FileEntry, type LineItem } from "./aiImportEntry";
-import { bookedAmount, bookedTax, gstinMisread, linesWithoutRate, pickProductWords, taxDiffers, totalDiffers } from "./aiImportLine";
+import { bookedAmount, bookedTax, gstinMisread, halfRateWords, linesWithoutRate, pickProductWords, taxDiffers, totalDiffers } from "./aiImportLine";
 import { percentToRate } from "./gstRate";
 import { formatMoney, round2 } from "./money";
 import { pluralize } from "./utils";
@@ -35,8 +35,8 @@ export function rowState(entry: FileEntry): RowState {
 /**
  * Whether a bill can be created with the rest in one go: all that its own Create refuses without is there (a firm,
  * Sale or Purchase, its date, a rate on every line: createOne's checks), no create of it was refused, and nothing a
- * person must see differs from the bill: its tax (A-01), its total (A-06), the other party's GSTIN (A-11). Tax warnings
- * never stop it. Create All sent the bills it now leaves, and failed them on their cards. Nor a bill read as one on
+ * person must see differs from the bill: its tax (A-01), its total (A-06), the other party's GSTIN (A-11). Nor a rate at
+ * half a slab with no tax or total read to check it (rerun NEW 2). Tax warnings never stop it. Create All sent the bills it now leaves, and failed them on their cards. Nor a bill read as one on
  * file: only its own Create can tell whether it is that bill, so no count of ready bills takes it either (review of
  * P2-G5a, I-1).
  */
@@ -44,7 +44,7 @@ export function isReady(entry: FileEntry): boolean {
   const ex = entry.extracted;
   return entry.status === "ready" && !entry.creating && !entry.onFile && !!ex && !!billFirm(entry) && entry.typeConfirmed
     && !!ex.invoice_date && !linesWithoutRate(ex.line_items) && !pickProductWords(ex.line_items) && !entry.errorMsg
-    && !taxDiffers(ex, entry.type) && !totalDiffers(ex, entry.type) && !gstinMisread(ex);
+    && !taxDiffers(ex, entry.type) && !totalDiffers(ex, entry.type) && !halfRateWords(ex) && !gstinMisread(ex);
 }
 
 /** The lines' total as the server stores them, to the paisa: board 3's "Worked out". */
@@ -98,6 +98,7 @@ export function whatToCheck(entry: FileEntry, warnings: Array<{ title: string }>
     return look(`Total differs from the bill by ${asPrinted(Math.abs(workedOut(entry) - (Number(ex.total_amount) || 0)))}`);
   }
   if (taxDiffers(ex, entry.type)) return look(`Tax differs from the bill by ${asPrinted(taxGap(ex, entry.type))}`);
+  if (halfRateWords(ex)) return look(halfRateWords(ex));
   if (gstinMisread(ex)) return look(`${entry.type === "outward" ? "Buyer" : "Supplier"} GSTIN fails its check digit`);
   return warnings.length ? look(warnings[0].title) : { words: "", tint: "none" };
 }

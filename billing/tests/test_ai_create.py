@@ -134,6 +134,36 @@ class AICreateTests(TestCase):
         self.assertFalse(Invoice.objects.exists())
         self.assertFalse(Customer.objects.filter(name="MUMBAI BUYER").exists())
 
+    def _gold_at(self, rate, **read):
+        """The rerun's sale (NEW 2): gold 20 g x 6,000 at `rate`, the bill's figures as `read` gives them."""
+        return {**self._payload()["invoice_data"], **read, "line_items": [
+            {"product_name": "Gold Ornaments 22K", "hsn_code": "711319", "quantity": 20, "rate": 6000, "gst_tax_rate": rate}]}
+
+    def test_a_rate_at_half_a_slab_with_nothing_read_to_check_it_waits_for_its_card(self):
+        # Rerun NEW 2: gold read at 1.5%, half of 3%, its CGST, SGST and total not read. Nothing proves the half, so
+        # the card holds it from Create All (the CA's half-rate rule); sent here, it was booked at 1.5%, half its tax.
+        said = ("Line 1's GST rate 1.5% is half of 3%, and the bill shows no tax or total to check it: pick the rate on "
+                "its card, then create it from there.")
+        for read in ({"cgst_total": 0, "sgst_total": 0, "igst_total": 0, "total_amount": 0}, {}):
+            with self.subTest(read=read):
+                r = self.client.post(reverse("ai-invoice-create"), self._payload(invoice_data=self._gold_at(0.015, **read)),
+                                     format="json")
+                self.assertEqual((r.status_code, r.data.get("error"), r.data.get("half_rate")), (400, said, True))
+        self.assertFalse(Invoice.objects.exists())
+        self.assertFalse(Customer.objects.filter(name="MUMBAI BUYER").exists())
+        # Its own card's Create, the rate as a person left it, books it as read.
+        data = self._post(invoice_data=self._gold_at(0.015, total_amount=0), confirm_rate="true")
+        self.assertEqual(Invoice.objects.get(id=data["invoice_id"]).lineitem_set.get().gst_tax_rate, Decimal("0.015"))
+
+    def test_a_rate_at_half_a_slab_beside_the_bills_tax_or_total_and_a_full_rate_are_booked_as_read(self):
+        # Something to check it against: the card compares and says what differs. 3% is no half of a slab.
+        for n, (rate, read) in enumerate([(0.015, {"igst_total": 1800}), (0.015, {"total_amount": 123600}),
+                                          (0.015, {"cgst_total": 900, "sgst_total": 900}), (0.03, {})]):
+            with self.subTest(rate=rate, read=read):
+                data = self._post(invoice_data={**self._gold_at(rate, **read), "invoice_number": f"AI-H{n}"})
+                li = Invoice.objects.get(id=data["invoice_id"]).lineitem_set.get()
+                self.assertEqual(li.gst_tax_rate, Decimal(str(rate)))
+
     def test_a_sale_line_read_at_0_stays_0(self):
         """M19: the 3% default for sales fired on an explicit 0 as well as a
         missing rate, so an exempt line was taxed."""

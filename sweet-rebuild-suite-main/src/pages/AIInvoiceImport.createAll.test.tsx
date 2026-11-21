@@ -156,6 +156,56 @@ describe("Create All and a bill's own tax (A-01)", () => {
   });
 });
 
+describe("A rate at half a slab, with nothing on the bill to check it (rerun NEW 2)", () => {
+  const HELD = "GST 1.5% is half of 3%, and the bill shows no tax or total to check it: pick the rate";
+  /** Bills read as `serve` reads them, the first `n` with their CGST, SGST and total not read. */
+  function serveUnchecked(rates: number[], n: number) {
+    serve(rates);
+    const read = server.post;
+    const sent: FormData[] = [];
+    let k = 0;
+    server.post = async (url: string, body?: unknown) => {
+      if (url === "ai/invoice/create/") sent.push(body as FormData);
+      const r = (await read(url, body)) as { data: { data: Record<string, unknown> } };
+      if (url !== "ai/invoice/process/" || ++k > n) return r;
+      return { data: { ...r.data, data: { ...r.data.data, cgst_total: 0, sgst_total: 0, total_amount: 0 } } };
+    };
+    return sent;
+  }
+
+  it("Create All leaves gold read at 1.5% with no tax or total read, its card saying why", async () => {
+    // Its row was Ready and Create All booked it at 1.5%, half its credit.
+    serveUnchecked([0.015, 0.03], 1);
+    await dropBills(2);
+    expect(screen.getByText(HELD)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Create All 1$/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Create All/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(creates()).toBe(1);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "1 invoice created",
+      description: expect.stringMatching(/^1 bill left for you to check: it says what it needs\./) }));
+  });
+
+  it("its own card creates it as read, saying the rate was looked at", async () => {
+    const sent = serveUnchecked([0.015], 1);
+    const { container } = render(<MemoryRouter><AIInvoiceImport /></MemoryRouter>);
+    fireEvent.change(container.querySelector<HTMLInputElement>('input[type="file"]')!,
+      { target: { files: [new File(["jpeg"], "bill.jpg", { type: "image/jpeg" })] } });
+    fireEvent.click(await screen.findByRole("button", { name: /^Create purchase/ }, { timeout: 5000 }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].get("confirm_rate")).toBe("true");
+    expect(JSON.parse(String(sent[0].get("invoice_data"))).line_items[0].gst_tax_rate).toBe(0.015);
+  });
+
+  it("Create All sends no word that a rate was looked at", async () => {
+    const sent = serveUnchecked([0.03, 0.03], 0);
+    await dropBills(2);
+    fireEvent.click(screen.getByRole("button", { name: /Create All/ }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent.map((fd) => fd.get("confirm_rate"))).toEqual([null, null]);
+  });
+});
+
 describe("A bill whose firm wasn't found (review of P2-G2, R9)", () => {
   it("Create All leaves it, its card asking Sale or Purchase: it was booked a purchase unasked", async () => {
     serve([0.03, 0.03]);
