@@ -16,6 +16,7 @@ import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
 import { applyRowEdit, fileHeads } from "@/utils/importRowEdit";
 import { defaultPlaceOfSupply, stateCode } from "@/utils/taxRules";
+import { importHsnWarning } from "@/utils/taxWarnings";
 import { inwardNumberKey, partyKey } from "@/utils/billedTo";
 import { fyBounds } from "@/utils/localDate";
 import { fyOf } from "@/utils/pdfFileName";
@@ -694,6 +695,7 @@ export default function ImportReview() {
                 const inv = v.invoice;
                 const isSelected = selectedInvoices.has(idx);
                 const canSelect = v.status === "ready" || v.status === "missing_customer";
+                const hsn = importHsnWarning(inv);
 
                 return (
                   <tr key={idx} className={cn(
@@ -709,6 +711,8 @@ export default function ImportReview() {
                     </td>
                     <td className="px-3 py-2">
                       <span className="inline-flex items-center gap-1" title={v.why}>{statusIcon(v.status)}<span className="text-[10px]">{statusLabel(v.status)}</span></span>
+                      {/* A sale's HSN GSTR-1 won't take: a warning, the row still ticked (PR 1's hand-on, C-19). */}
+                      {hsn && <span className="flex items-center gap-1 mt-0.5 whitespace-nowrap text-amber-600 dark:text-amber-400" title={hsn}><AlertTriangle className="w-3 h-3 shrink-0" /><span className="text-[10px]">Check HSN</span></span>}
                     </td>
                     <td className="px-3 py-2 font-medium text-primary">{inv.invoiceNumber}</td>
                     <td className={cn("px-3 py-2 tabular-nums whitespace-nowrap", v.status === "bad_date" && "text-destructive font-medium")}
