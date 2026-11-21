@@ -69,6 +69,16 @@ describe("a quantity of 0 or less (W-12)", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
+  // The walkthrough re-check's WK-6: "0.0004", a slip for 0.4, was stored as 0.000 beside its ₹40. The line keeps 3
+  // decimals, so a quantity that is 0 at three is refused as W-12's 0 is.
+  it("refuses a quantity that is 0 at three decimals", async () => {
+    typed(["0.0004", "100000"], ["1e-5", "100"], ["0.0005", "100"]);
+    saveBill();
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Check the quantity", description: "Line 1, 2, 3: the quantity must be more than 0." })));
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("saves the smallest weight a line keeps", async () => {
     typed(["0.001", "6000"]);
     saveBill();

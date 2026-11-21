@@ -674,6 +674,19 @@ def check_line_money(item_data, qty, rate, amount):
         })
 
 
+def no_quantity(qty):
+    """Whether a line's quantity books nothing: 0 or less, or 0 at the 3 decimals its column keeps, as either store
+    rounds it (Postgres takes 0.0005 up, SQLite down). A line of -1 was booked with negative tax and a 0 as a Rs 0
+    line (walkthrough W-12); "0.0004", a slip for 0.4, was stored as 0.000 beside its Rs 40 (the walkthrough
+    re-check's WK-6). Mirrored on Add Inward Bill's page."""
+    return qty * 1000 <= Decimal("0.5")
+
+
+def no_quantity_words(lines):
+    """W-12's refusal, each line named: "Line 2, 4: the quantity must be more than 0." """
+    return f"Line {', '.join(str(n) for n in lines)}: the quantity must be more than 0."
+
+
 def within_weight_rounding(line):
     """Whether a stored line may keep its money through an edit (re-review of B-12).
 

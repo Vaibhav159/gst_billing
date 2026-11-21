@@ -50,6 +50,15 @@ class InwardQuantityTest(BaseAPITestCase):
         self.assertFalse(self._booked().exists())
         self.assertFalse(Customer.objects.filter(name="SHREE JEWELS").exists())
 
+    def test_a_quantity_that_is_0_at_three_decimals_is_refused(self):
+        # The walkthrough re-check's WK-6: "0.0004", a slip for 0.4, was stored as 0.000 beside its Rs 40, and "1e-5"
+        # the same; "0.0005" was 0.001 on Postgres and 0.000 on SQLite. The column keeps 3 decimals.
+        for quantity in ("0.0004", "1e-5", "0.0005", "0.00049"):
+            resp = self._create(line(quantity, rate="100000"))
+            self.assertEqual(resp.status_code, 400, (quantity, resp.data))
+            self.assertEqual(resp.data, {"error": "Line 1: the quantity must be more than 0."}, quantity)
+        self.assertFalse(self._booked().exists())
+
     def test_the_smallest_weight_a_line_keeps_is_booked(self):
         resp = self._create(line("0.001"))
         self.assertEqual(resp.status_code, 201, resp.data)
