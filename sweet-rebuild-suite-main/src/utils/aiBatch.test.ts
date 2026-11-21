@@ -204,6 +204,42 @@ describe("what each bill needs (board 3's 'What to check')", () => {
   });
 });
 
+describe("a rate at half a slab, with nothing on the bill to check it (rerun NEW 2)", () => {
+  // The rerun's KIRAN sale: gold 20 g × 6,000 read at 1.5%, half of 3%, its CGST, SGST and total not read. Nothing
+  // could be compared, so it was Ready, and Create All booked half its credit (the CA's half-rate rule: flagged, left).
+  const gold = (rate: number) => line({ quantity: 20, rate: 6000, gst_tax_rate: rate, amount: 0 });
+  const edge = (ex: Partial<Extracted> = {}) => bill({ type: "outward" },
+    { line_items: [gold(0.015)], cgst_total: 0, sgst_total: 0, igst_total: 0, total_amount: 0, ...ex });
+  const HELD = "GST 1.5% is half of 3%, and the bill shows no tax or total to check it: pick the rate";
+
+  it("is held, saying so, and isn't counted Ready", () => {
+    expect(whatToCheck(edge())).toEqual({ words: HELD, tint: "amber" });
+    expect([isReady(edge()), rowState(edge())]).toEqual([false, "check"]);
+    expect(counts([edge(), bill()])).toMatchObject({ ready: 1, check: 1 });
+    // Its figures not given at all, as a reader may leave them out, it's the same.
+    const unsaid = edge({ cgst_total: undefined, sgst_total: undefined, igst_total: undefined, total_amount: undefined });
+    expect([whatToCheck(unsaid).words, isReady(unsaid)]).toEqual([HELD, false]);
+  });
+
+  it("names the line on a bill of more than one", () => {
+    expect(whatToCheck(edge({ line_items: [gold(0.03), gold(0.015)] })).words)
+      .toBe("GST 1.5% on line 2 is half of 3%, and the bill shows no tax or total to check it: pick the rate");
+  });
+
+  it("with its total read, still says the total differs", () => {
+    expect(whatToCheck(edge({ total_amount: 123600 })).words).toBe("Total differs from the bill by ₹1,800");
+    // With its tax read, the tax.
+    expect(whatToCheck(edge({ cgst_total: 1800, sgst_total: 1800 })).words).toBe("Tax differs from the bill by ₹1,800");
+  });
+
+  it("a full 3% line with no tax or total read is still Ready, as is the same bill once 3% is picked", () => {
+    const full = edge({ line_items: [gold(0.03)] });
+    expect([isReady(full), whatToCheck(full)]).toEqual([true, { words: "", tint: "none" }]);
+    // A 0% line is no half of anything.
+    expect(isReady(edge({ line_items: [gold(0)] }))).toBe(true);
+  });
+});
+
 describe("the chips and the filters", () => {
   it("the chips add up to every bill; 'Needs a look' shows the unread too", () => {
     const bills = [bill({ id: "a" }), bill({ id: "b" }), bill({ id: "c", ...noFirm }), bill({ id: "d" }, { invoice_date: "" }),

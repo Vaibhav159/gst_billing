@@ -92,6 +92,24 @@ def _figures_problem(invoice_data):
     return ""
 
 
+def _unchecked_half_rate(invoice_data):
+    """Why a bill waits for its card, or "": a line's rate is exactly half a GST slab (1.5%, half of 3%) and the bill
+    gives no tax and no total to check it against (rerun NEW 2). The CA's half-rate rule doubles a rate only when the
+    bill proves it (_full_rates, at the read), else books it as read, flagged, and Create All leaves it: gold read at
+    its CGST alone, with nothing read beside it, was booked at half its tax. Its card's own Create sends
+    `confirm_rate`, a person having left the rate as it stands. Asked after _figures_problem: every rate is a slab."""
+    if sum(_tax_total(invoice_data.get(f"{h}_total")) for h in HEADS) > 0 or _printed_total(invoice_data.get("total_amount")):
+        return ""
+    for n, line in enumerate(invoice_data.get("line_items") or [], start=1):
+        if line.get("gst_tax_rate") in (None, ""):
+            continue
+        pct = normalize_rate(line["gst_tax_rate"], assume="fraction") * 100
+        if pct > 0 and pct * 2 in GST_SLABS:
+            return (f"Line {n}'s GST rate {pct.normalize():f}% is half of {(pct * 2).normalize():f}%, and the bill shows "
+                    "no tax or total to check it: pick the rate on its card, then create it from there.")
+    return ""
+
+
 def match_products(lines):
     """Each line read as one of the product list's goods, as the list has it: its
     name, its HSN when the bill's is blank or the list's in short (7113 of
@@ -274,6 +292,9 @@ def create_from_ai(request):
             )
         if problem := _figures_problem(invoice_data):
             return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
+        if str(request.data.get("confirm_rate", "")).lower() not in ("true", "1") and (
+                problem := _unchecked_half_rate(invoice_data)):
+            return Response({"error": problem, "half_rate": True}, status=status.HTTP_400_BAD_REQUEST)
 
         # Inter-firm: both parties on the bill are our businesses.
         # The primary invoice (business_id/type above — the seller's

@@ -7,7 +7,7 @@
  * a bill with making charges showed 1,05,000 in review and stored 1,03,000.
  */
 import { validateGstin } from "./gstin";
-import { aiRateChoice, percentToRate, rateToPercent } from "./gstRate";
+import { aiRateChoice, GST_SLABS, percentToRate, rateToPercent } from "./gstRate";
 import { aiLine, round2, roundedBill } from "./money";
 import { defaultPlaceOfSupply, isIntraState, placeFromHeads, stateCodeOf, workedOutPlace } from "./taxRules";
 
@@ -81,11 +81,34 @@ export function linesWithoutProduct(lines: Array<{ product_name?: string | null 
   return lines.flatMap((li, i) => ((li.product_name || "").trim() ? [] : [i + 1]));
 }
 
+/** "line 2", "lines 2 and 3", "lines 1, 2 and 4". */
+const lineNumbers = (n: number[]) => `${n.length === 1 ? "line" : "lines"} ${n.length === 1 ? n[0] : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`}`;
+
 /** "Pick a product for line 2", "… for lines 2 and 3": what Create and Ready wait for, or "". */
 export function pickProductWords(lines: Array<{ product_name?: string | null }>): string {
   const n = linesWithoutProduct(lines);
   if (!n.length) return "";
-  return `Pick a product for ${n.length === 1 ? "line" : "lines"} ${n.length === 1 ? n[0] : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`}`;
+  return `Pick a product for ${lineNumbers(n)}`;
+}
+
+/**
+ * What a bill needs when a line's rate is exactly half a GST slab (1.5%, half of 3%) and the bill shows no tax and no
+ * total to check it, or "" (rerun NEW 2). The CA's half-rate rule doubles a rate only when the bill proves it, else books
+ * it as read, flagged, and Create All leaves it: with nothing read to compare, gold read at its CGST alone was Ready and
+ * booked half its credit. A person picks the rate on its card, and its own Create books it as it then stands.
+ */
+export function halfRateWords(ex: { line_items: Array<Pick<Line, "gst_tax_rate">>; cgst_total?: number | null;
+  sgst_total?: number | null; igst_total?: number | null; total_amount?: number | null }): string {
+  if ((ex.cgst_total || 0) + (ex.sgst_total || 0) + (ex.igst_total || 0) > 0 || (Number(ex.total_amount) || 0) > 0) return "";
+  const half = (li: Pick<Line, "gst_tax_rate">) => {
+    const pct = li.gst_tax_rate === null || li.gst_tax_rate === undefined ? 0 : rateToPercent(li.gst_tax_rate);
+    return pct > 0 && GST_SLABS.some((slab) => Math.abs(slab - 2 * pct) < 1e-9);
+  };
+  const n = ex.line_items.flatMap((li, i) => (half(li) ? [i + 1] : []));
+  if (!n.length) return "";
+  const pct = rateToPercent(ex.line_items[n[0] - 1].gst_tax_rate);
+  return `GST ${pct}%${ex.line_items.length > 1 ? ` on ${lineNumbers(n)}` : ""} is half of ${2 * pct}%, and the bill shows `
+    + "no tax or total to check it: pick the rate";
 }
 
 /** The slab picker's value for a line: the slab as text, or "" when none was read. */

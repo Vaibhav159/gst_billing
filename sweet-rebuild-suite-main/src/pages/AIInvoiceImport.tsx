@@ -17,7 +17,7 @@ import api from "@/utils/api";
 import { itemUnits } from "@/utils/mockData";
 import { formatApiError } from "@/utils/apiError";
 import { STATE_CODES, normalizeStateName } from "@/utils/taxRules";
-import { asMatched, bookedAmount, bookedTaxable, booksIgst, fromAiReading, gstinWarning, lineNote, linesWithoutRate, pickProductWords, rateChoice, rateFromChoice, sentLine, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "@/utils/aiImportLine";
+import { asMatched, bookedAmount, bookedTaxable, booksIgst, fromAiReading, gstinWarning, halfRateWords, lineNote, linesWithoutRate, pickProductWords, rateChoice, rateFromChoice, sentLine, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "@/utils/aiImportLine";
 import { counts, isReady, type Patch } from "@/utils/aiBatch";
 import AIBatchTable, { NOT_KEPT } from "@/components/AIBatchTable";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -356,6 +356,9 @@ export default function AIInvoiceImport() {
         fd.append("invoice_data", JSON.stringify({ ...entry.extracted, line_items: entry.extracted!.line_items.map(sentLine) }));
         fd.append("source_file", entry.file, entry.file.name);
         if (confirmFirm) fd.append("confirm_firm", "true");
+        // Its own card's Create, its rate as a person left it: the server books a rate at half a slab with nothing
+        // read to check it only so (rerun NEW 2). Create All leaves such a bill.
+        if (ask) fd.append("confirm_rate", "true");
         // Inter-firm: ask the backend to also write the INWARD mirror
         // for the buyer firm from this same upload.
         if (entry.interFirm && entry.interFirmBuyer) {
@@ -1597,6 +1600,8 @@ function ReviewForm({
       )}
       {/* As for a rate: with none, a line added here was booked as "Item" with no HSN (review R4-6). */}
       {unnamed && <p className="text-[12px] text-warning">{unnamed}</p>}
+      {/* A rate at half a slab with no tax or total read to check it: Create All leaves it (rerun NEW 2). */}
+      {halfRateWords(ex) && <p className="text-[12px] text-warning">{halfRateWords(ex)}</p>}
 
       {/* The bill's figures as they will be stored, beside Create (board 1): taxable, the tax under each head, the
           total, "as the bill shows" when it is the bill's own (review of P2-G1, S2). On a phone Create stays in sight
