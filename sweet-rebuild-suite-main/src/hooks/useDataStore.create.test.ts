@@ -1,6 +1,7 @@
 /**
- * A new bill's create carries the bill's key (walkthrough W-1; CONTRACT.md §1.2), and a purchase recorded anyway says
- * so (W-2, §2).
+ * A new bill's create carries the bill's key (walkthrough W-1; CONTRACT.md §1.2), a purchase recorded anyway says so
+ * (W-2, §2), and the create has a time limit of its own (W-7): with none, a save never answered showed "Saving…" for
+ * good.
  */
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,14 +17,15 @@ const bill = { businessId: "1", customerId: "5", invoiceNumber: "81", invoice_da
 afterEach(() => post.mockReset());
 
 describe("useInvoices().create", () => {
-  it("sends the bill's key as intent_key", async () => {
+  it("sends the bill's key as intent_key, with a time limit of its own", async () => {
     post.mockResolvedValue(saved);
     const { result } = renderHook(() => useInvoices(undefined, false));
     await act(() => result.current.create({ ...bill, intentKey: "0b6f3c1e-1111-4222-8333-444455556666" }));
-    const [url, body] = post.mock.calls[0];
+    const [url, body, config] = post.mock.calls[0];
     expect(url).toBe("invoices/");
     expect(body).toEqual(expect.objectContaining({ intent_key: "0b6f3c1e-1111-4222-8333-444455556666", invoice_number: "81" }));
     expect(body).not.toHaveProperty("override_warnings");
+    expect(config).toEqual(expect.objectContaining({ timeout: 45_000 }));
   });
 
   it("sends override_warnings for a purchase recorded anyway", async () => {

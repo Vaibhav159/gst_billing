@@ -58,8 +58,14 @@ type DeviceCopy = {
 const deviceCopy = (form: object, items: DraftLine[], numberTyped: boolean, intentKey: string, sentAt: string | null) =>
   JSON.stringify({ form, items, numberTyped, savedAt: new Date().toISOString(), intentKey, sentAt });
 
-/** What the review says of a save that didn't end in a bill: a purchase the server calls a duplicate (W-2). */
-type SaveTrouble = { kind: "duplicate"; words: string; existing?: { id: string; number: string } };
+/**
+ * What the review says of a save that didn't end in a bill: a purchase the server calls a duplicate (W-2); no answer,
+ * while the bill is looked up by its key or couldn't be, and then not on file (W-7).
+ */
+type SaveTrouble =
+  | { kind: "duplicate"; words: string; existing?: { id: string; number: string } }
+  | { kind: "noAnswer"; words: string; checking: boolean }
+  | { kind: "notOnFile" };
 
 // What the banner says of a device copy found on opening (W-1): a bill whose Save was sent isn't "an unsaved draft".
 const DRAFT_OFFER_WORDS = {
@@ -711,8 +717,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   })();
 
   const [isSaving, setIsSaving] = useState(false);
-  // The last save's refusal, on the review until it is opened again.
+  // The last save's refusal, or its missing answer, on the review until it is opened again.
   const [saveTrouble, setSaveTrouble] = useState<SaveTrouble | null>(null);
+  // While a save with no answer is looked up, the saves wait for the check (W-7).
+  const checking = saveTrouble?.kind === "noAnswer" && saveTrouble.checking;
   // Which of the review's saves was pressed, for its "Saving…" (review of B-21).
   const [savingNext, setSavingNext] = useState(false);
   // Review-before-save: the calculator, absorbed. Submit opens the sheet;
@@ -799,6 +807,30 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     setIsSaving(false);
   };
 
+  // The bill on file, however the page learnt it (an already_booked answer, or the lookup after no answer): its copy
+  // goes, while it is still this bill's, and the bill opens with the words for it (W-1, W-7, W-8).
+  const billIsOnFile = (bill: BillOnFile, key: string, detail?: string) => {
+    dropDeviceCopy(DRAFT_KEY, key);
+    toast({ title: `Bill ${bill.number} is on file`, description: detail || onFileWords(bill) });
+    leave(`/billing/invoice/${bill.id}`);
+  };
+
+  // Whether a save with no answer became a bill, by its key (W-7; contract §6): it ends in the bill on file, or the form
+  // back, ready to save. A resend under the same key is as safe; the check needs no write.
+  const checkSaved = async (key: string) => {
+    setSaveTrouble((t) => (t?.kind === "noAnswer" ? { ...t, checking: true } : t));
+    let bill: BillOnFile | null;
+    try {
+      bill = await lookUpIntent(key);
+    } catch {
+      if (onPage.current && intentKey.current === key) setSaveTrouble((t) => (t?.kind === "noAnswer" ? { ...t, checking: false } : t));
+      return;
+    }
+    if (!onPage.current || intentKey.current !== key) return;
+    if (bill) billIsOnFile(bill, key);
+    else setSaveTrouble((t) => (t?.kind === "noAnswer" ? { kind: "notOnFile" } : t));
+  };
+
   const performSave = async (next = false) => {
     // Guard against rapid double-clicks creating duplicate invoices.
     // setIsSaving is reset only inside the create/update branches below
@@ -862,9 +894,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         if (created?.already_booked) {
           // The server had this key's bill already (a second send of one intent): nothing was made, and the bill on file
           // opens, as the contract has it, whichever save was pressed and on a phone too.
-          const bill = billOnFile(created);
-          toast({ title: `Bill ${bill.number} is on file`, description: created.detail || onFileWords(bill) });
-          leave(`/billing/invoice/${bill.id}`);
+          billIsOnFile(billOnFile(created), key, created.detail);
           return;
         }
         toast(next ? { title: `Bill ${invoiceNumber} saved` } : { title: "Invoice Created", description: `${invoiceNumber} — ${formatMoney(total)}` });
@@ -896,9 +926,22 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         // way on. Nothing was booked.
         const refusal = err?.response?.status === 409 && err.response.data?.error === "duplicate" ? err.response.data : null;
         const words: string = refusal?.detail || "An inward bill with this number already exists for this firm.";
+        // No answer, within the time limit or at all (W-7): not an error, as the bill may be on file. The review says so
+        // and looks it up by its key.
+        const unheard = !err?.response;
+        const noAnswer = "No answer from the server yet. The bill may already be saved.";
+        if (unheard && onPage.current) {
+          setSaveTrouble({ kind: "noAnswer", words: noAnswer, checking: true });
+          setDirty(true);
+          setIsSaving(false);
+          void checkSaved(key);
+          return;
+        }
         toast(refusal
           ? { title: "Possible duplicate", description: words, variant: "destructive" }
-          : { title: `Create Failed ${errorTag(err)}`, description: formatApiError(err, "Create failed."), variant: "destructive", duration: 12000 });
+          : unheard
+            ? { title: "No answer from the server yet", description: "The bill may already be saved. Add bill checks it when opened." }
+            : { title: `Create Failed ${errorTag(err)}`, description: formatApiError(err, "Create failed."), variant: "destructive", duration: 12000 });
         // The person moved on (W-11): the toast is all; the copy as sent stays, unless the next bill's is there.
         if (!onPage.current) return;
         if (refusal) {
@@ -1405,6 +1448,18 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />{warnings.invoiceNumber}
               </p>
             )}
+            {saveTrouble?.kind === "noAnswer" && (
+              <div role="status" className="mx-5 mt-4 rounded-lg border border-warning/40 bg-warning/10 p-3 text-[12px] text-warning space-y-1.5">
+                <p className="font-bold">{saveTrouble.words}</p>
+                <p>{saveTrouble.checking ? "Checking whether it is on file…" : "It couldn't be checked just now. Check again, or save it again: it can't be saved twice."}</p>
+                {!saveTrouble.checking && (
+                  <button type="button" onClick={() => checkSaved(intentKey.current)} className="premium-btn-outline h-8 px-3 text-[12px]">Check if saved</button>
+                )}
+              </div>
+            )}
+            {saveTrouble?.kind === "notOnFile" && (
+              <p role="status" className="mx-5 mt-4 text-[12px] text-muted-foreground">It isn't on file. Save it again when ready: it can't be saved twice.</p>
+            )}
             {saveTrouble?.kind === "duplicate" && (
               <div role="alert" className="mx-5 mt-4 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12px] flex gap-2">
                 <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" aria-hidden="true" />
@@ -1426,7 +1481,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 Go back
               </button>
               {saveAndNext && saveTrouble?.kind !== "duplicate" && (
-                <button onClick={() => performSave(true)} disabled={isSaving}
+                <button onClick={() => performSave(true)} disabled={isSaving || checking}
                   className="premium-btn-outline flex-1 h-11 text-[13px] !font-semibold !border-primary/50 !text-primary disabled:opacity-50 disabled:cursor-not-allowed">
                   {isSaving && savingNext ? "Saving…" : "Save & next bill"}
                 </button>
@@ -1436,7 +1491,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 onClick={() => performSave()}
                 // A held Enter (from Rate, which opened the review) repeats: only a fresh press saves.
                 onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
-                disabled={isSaving}
+                disabled={isSaving || checking}
                 className="premium-btn-primary flex-1 h-11 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Save className="w-4 h-4" /> {isSaving && !savingNext ? "Saving…" : saveTrouble?.kind === "duplicate" ? "Record anyway" : "Confirm & Save"}

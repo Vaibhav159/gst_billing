@@ -250,11 +250,15 @@ describe.each(ways)("W-1: $way", ({ phone, entries, answer = "never", leave }) =
     const page = open(entries ?? [ADD], entries ? entries.length - 1 : undefined);
     await typeBill();
     server.answer = answer;
+    // Past the time limit the page looks the bill up itself (W-7): here it can't, so the person refreshes.
+    if (answer === "late") server.lookupFails = true;
     await save();
     const key = sentKey(0);
+    if (answer === "late") expect(await screen.findByText(/couldn't be checked just now/)).toBeInTheDocument();
     expect(copy()).toEqual(expect.objectContaining({ intentKey: key, sentAt: expect.any(String) }));
     await leave(page);
     server.answer = "now";
+    server.lookupFails = false;
     return key;
   }
 
@@ -262,7 +266,7 @@ describe.each(ways)("W-1: $way", ({ phone, entries, answer = "never", leave }) =
     const key = await savedUnheard();
     open();
     expect(await screen.findByText("Already saved: bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER.")).toBeInTheDocument();
-    expect(server.lookups).toEqual([key]);
+    expect(server.lookups.at(-1)).toBe(key);
     expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/billing/invoice/401");
     expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
     expect(screen.queryByText(/unsaved draft/)).toBeNull();
