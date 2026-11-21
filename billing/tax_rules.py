@@ -430,15 +430,22 @@ def classify_b2c(business, invoice):
             return "b2cl", True, pos, False
         return "b2cs", inter, pos, False
 
-    inter = is_interstate(business, customer)
-    cust_pos = state_code(customer)
-    # A State name that maps to no code ("ORISSA" from an import) is read as
-    # local, the safe default, and said rather than filed in silence (C-41).
-    # It tested inter-state first, which needs the code, so it never fired.
+    # A sale that records no place reads its States by the GST list's own
+    # names, as it was booked: read through the aliases (NEW 10), a sale to a
+    # walk-in on file as "ORISSA", booked CGST + SGST, filed inter-state, its
+    # tax out of the file, and a filed month built again no longer matched
+    # what was filed (the scoped re-check's RR-2). The aliases are for new
+    # bookings, which record their place.
+    firm, cust_pos = listed_state_code(business), listed_state_code(customer)
+    inter = bool(firm and cust_pos) and firm != cust_pos
+    # A State name that maps to no code ("KALINGA" from an import, or "ORISSA"
+    # here) is read as local, the safe default, and said rather than filed in
+    # silence (C-41). It tested inter-state first, which needs the code, so it
+    # never fired.
     downgraded = bool((getattr(customer, "state_name", "") or "").strip()) and not cust_pos
     if inter and (invoice.total_amount or 0) > B2CL_THRESHOLD:
         return "b2cl", True, cust_pos, False
-    return "b2cs", inter, (cust_pos if inter else state_code(business)), downgraded
+    return "b2cs", inter, (cust_pos if inter else firm), downgraded
 
 
 def normalize_tax_heads(cgst, sgst, igst, interstate):
@@ -559,6 +566,21 @@ def normalize_state_name(name):
     "JAMMU AND KASHMIR". Mirrored by normalizeStateName in taxRules.ts (M16).
     """
     return " ".join((name or "").upper().replace("&", " AND ").split())
+
+
+def listed_state_code(party):
+    """A party's 2-digit State code as a stored sale that records no place of
+    supply reads it (classify_b2c): its GSTIN's, else its State by the GST
+    list's own names only ("&" as "AND", case and spaces aside), as every State
+    was read before the aliases (NEW 10), so such a sale files as it was booked
+    (the scoped re-check's RR-2). Mirrors listedStateCode in taxRules.ts."""
+    from billing.constants import GST_CODE
+
+    gstin = clean_gstin(getattr(party, "gst_number", ""))
+    if gstin:
+        return gstin[:2]
+    name = normalize_state_name(getattr(party, "state_name", ""))
+    return next((code for code, state in GST_CODE.items() if name and normalize_state_name(state) == name), "")
 
 
 def state_code(party):

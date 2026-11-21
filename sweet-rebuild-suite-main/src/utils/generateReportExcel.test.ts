@@ -397,6 +397,19 @@ describe("generateReportExcel's place of supply and GSTR-1 table (C-16)", () => 
     expect([at(ws, rowOf(ws, "7"), 16), at(ws, rowOf(ws, "7"), 17)]).toEqual(["Gujarat (24)", "B2CS"]);
   });
 
+  // The scoped re-check's RR-2: a stored sale that records no place, to a walk-in on file as "ORISSA", booked CGST +
+  // SGST, read "Odisha (21), B2CL" through the aliases. It files as it was booked; a new one sent there records 21.
+  it("gives a stored sale to an older State name the place it was booked in", async () => {
+    const orissa = { name: "CUTTACK BUYER", address: "", gst_number: "", state_name: "ORISSA" };
+    const invoices = [
+      sale({ id: "11", total: 154500, subtotal: 150000, party: orissa }),
+      sale({ id: "12", total: 154500, subtotal: 150000, placeOfSupply: "21", party: orissa }),
+    ];
+    const ws = (await workbookOf(generateReportExcel({ invoices, businesses: firm, customers: tCustomers }))).Sheets["TEST JEWELLERS"];
+    expect([at(ws, rowOf(ws, "11"), 16), at(ws, rowOf(ws, "11"), 17)]).toEqual(["Rajasthan (08)", "B2CS"]);
+    expect([at(ws, rowOf(ws, "12"), 16), at(ws, rowOf(ws, "12"), 17)]).toEqual(["Odisha (21)", "B2CL"]);
+  });
+
   it("puts them after Payment when the split is asked for", async () => {
     const ws = (await workbookOf(generateReportExcel({ invoices: [tInv()], businesses: firm, customers: tCustomers, includePayment: true }))).Sheets["TEST JEWELLERS"];
     const head = rowOf(ws, "S.No.");
