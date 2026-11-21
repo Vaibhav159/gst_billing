@@ -3,6 +3,7 @@
 import io
 from datetime import date
 from decimal import Decimal
+from unittest import mock
 
 from django.test import TestCase
 from openpyxl import Workbook
@@ -89,6 +90,29 @@ class GSTR2AImportTests(TestCase):
         import_file(portal_file(), filename="2A.xlsx", dry_run=False)
         for gstin in ("27AAAAA0000A1Z5", "08BBBBB0000B1Z5"):
             self.assertEqual(list(Customer.objects.get(gst_number=gstin).businesses.all()), [self.biz], gstin)
+
+    def test_a_new_supplier_is_asked_of_the_registry_once_the_file_is_in_not_inside_its_lock(self):
+        # A registry call is a POST of up to 4 s. Inside the file's transaction it held the firm's lock: a month's file
+        # of 20 new suppliers, the registry slow, held every other purchase door for the firm about 80 s (re-check
+        # RC1-4). Asked once the file is in, as the other doors ask; the bill's copy of the party still takes what it
+        # fills, a fill-in reaching the bills of months not filed.
+        rows = [["27AAAAA0000A1Z2", "SOLANKI JEWELLERS", "S-101", date(2026, 5, 10), 10300, 10000, 300, 0, 0, 0, "Filed",
+                 "No", "Maharashtra", "08-Rajasthan"]]
+        asked = []
+
+        def registry(gstin):
+            asked.append(gstin)
+            return {"address": "12 Zaveri Bazaar, Mumbai"}
+
+        with mock.patch("billing.gstin._fetch_tally", side_effect=registry):
+            with self.captureOnCommitCallbacks(execute=False) as later:
+                result = import_file(portal_file(rows=rows), filename="2A.xlsx", dry_run=False)
+            self.assertEqual((result.errors, result.created_invoices, asked), ([], 1, []))
+            for callback in later:
+                callback()
+        self.assertEqual(asked, ["27AAAAA0000A1Z2"])
+        bill = Invoice.objects.get(invoice_number="S-101")
+        self.assertEqual((bill.customer.address, bill.party_address), ("12 Zaveri Bazaar, Mumbai",) * 2)
 
     def test_dry_run_commits_nothing(self):
         import_file(portal_file(), filename="2A.xlsx", dry_run=True)

@@ -471,10 +471,14 @@ def _find_or_create_supplier(row: GSTR2ARow, dry_run: bool) -> tuple[Customer | 
         gst_number=row.supplier_gstin,
         state_name=row.supplier_state[:255] if row.supplier_state else "",
     )
-    # 2A rows carry no address; the registry does. Empty fields only.
+    # 2A rows carry no address; the registry does. Empty fields only, once the
+    # file is in, as the other doors ask: a POST of up to 4 s inside the file's
+    # transaction held the firm's lock for each new supplier (re-check RC1-4).
+    # Nothing here reads what it fills: the bill's copy of the party takes it as
+    # a fill-in, which reaches the bills of months not filed.
     from billing.gstin import enrich_customer
 
-    enrich_customer(cust)
+    transaction.on_commit(lambda c=cust: enrich_customer(c))
     return cust, True
 
 
