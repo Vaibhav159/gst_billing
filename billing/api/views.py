@@ -1,7 +1,6 @@
 import contextlib
 import csv
 import logging
-import re
 from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -39,6 +38,7 @@ from rest_framework.views import APIView
 from simple_history.utils import bulk_update_with_history
 
 from billing.api.documents import (
+    INTENT_KEY,
     bill_documents,
     bill_has_notes,
     bill_locked,
@@ -104,8 +104,8 @@ from .serializers import (
 logger = logging.getLogger(__name__)
 
 
-# The bill form's key for one intent (walkthrough W-1): a UUID from the page, or anything of this shape.
-INTENT_KEY = re.compile(r"[A-Za-z0-9-]{8,64}")
+# The bill form's key for one intent (walkthrough W-1): a UUID from the page, or anything of INTENT_KEY's shape, the
+# one rule the documents' creates use too (documents.py).
 INTENT_KEY_PROBLEM = "intent_key: send the key the page made for this bill (letters, digits and dashes, 8 to 64)."
 
 
@@ -1279,8 +1279,12 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         """The bill, and what is filed against it (C1, I1): its credit notes
         and the challans whose pieces it billed. Either locks it. The bill's
         page only: no list pays for it."""
-        invoice = self.get_object()
-        return Response({**self.get_serializer(invoice).data, "documents": bill_documents(invoice)})
+        return Response(self._on_file(self.get_object()))
+
+    def _on_file(self, invoice):
+        """The bill as GET invoices/<id>/ gives it, what is filed against it included: the retrieve's body, and the
+        body a key sent again is answered with (contract §1.3)."""
+        return {**self.get_serializer(invoice).data, "documents": bill_documents(invoice)}
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -1556,7 +1560,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
     def _already_booked(self, bill):
         """The bill on file for a key sent again, as GET invoices/<id>/ gives it: nothing is booked twice."""
-        return Response({**self.get_serializer(bill).data, "already_booked": True, "detail": _already_saved(bill)})
+        return Response({**self._on_file(bill), "already_booked": True, "detail": _already_saved(bill)})
 
     def perform_update(self, serializer):
         inst = serializer.instance

@@ -10,6 +10,9 @@ import { inflateSync } from "node:zlib";
 import { renderToBuffer } from "@react-pdf/renderer";
 import { describe, expect, it } from "vitest";
 import TallyInvoicePDF from "./TallyInvoicePDF";
+import { challanForPrint, creditNoteForPrint, printMeta } from "@/components/documents/printable";
+import type { DjangoChallan, DjangoCreditNote } from "@/types/api";
+import { billedTo } from "@/utils/billedTo";
 
 type Props = Parameters<typeof TallyInvoicePDF>[0];
 
@@ -408,5 +411,62 @@ describe("TallyInvoicePDF's bill and purchase, unchanged by the new kinds", () =
     const text = pageTexts(pdf)[0];
     for (const words of ["PURCHASE RECORD", "Supplier (Bill from)", "Invoice No.30", "This document is not a tax invoice issued by us."]) expect(text).toContain(words);
     expect(text).not.toMatch(/Bank Details|FOR (RECIPIENT|TRANSPORTER|SUPPLIER)|CHALLAN|CREDIT|PRACTICE/);
+  });
+});
+
+describe("TallyInvoicePDF and emoji on a challan, a credit note and a practice bill (W-4)", () => {
+  // The move put the new kinds through the bill's withoutEmojiDeep(props), their meta too. Each is built here as its
+  // print page builds it: DocumentPrint from the document (printable.ts) with its own party copy over the record,
+  // PracticePrint from the bill as the device keeps it. The party, a product and the note print without their emoji.
+  const party = { party_name: "Asha 💍 Jewellers", party_address: "8 Demo Road 🏠, Pune", party_gstin: "27XTZPS7585P1ZB", party_state: "MAHARASHTRA" };
+  const line = {
+    id: 1, product_name: "Silver 💎 Utensils", hsn_code: "711411", unit: "gms", gst_tax_rate: "0.03", quantity: "520.614",
+    rate: "117", cgst: "0", sgst: "0", igst: "1827.36", amount: "62739.20", taxable: "60911.84", position: 0,
+  };
+  const doc = { id: 14, business: 9, business_name: "MEERA ORNAMENTS", customer: 190, place_of_supply: "27", lines: [line], ...party };
+  const record = { ...props.customer, name: "Kulkarni Jewellers", mobile_number: "9800000000" };
+  const printed = async (p: Partial<Props>) => pageTexts(await render({ ...props, ...p } as Props))[0];
+  const asTyped = (text: string) => {
+    expect(text).toContain("Asha Jewellers");
+    expect(text).toContain("8 Demo Road, Pune");
+    expect(text).toContain("Silver Utensils");
+    expect(text).not.toMatch(/Asha \S+ Jewellers|Road \S+, Pune|Silver \S+ Utensils|=/);
+  };
+
+  it("a challan: its party, a piece and its courier note", async () => {
+    const challan = { ...doc, challan_number: "DC/2026-27/14", challan_date: "2026-10-07", note: "Courier 🚚, AWB 7741 2208 📦" } as unknown as DjangoChallan;
+    const invoice = challanForPrint(challan);
+    const text = await printed({ invoice, customer: billedTo(invoice, record), kind: "challan", meta: printMeta("challan", challan) } as Partial<Props>);
+    asTyped(text);
+    expect(text).toContain("Dispatched throughCourier, AWB 7741 2208Destination");
+  });
+
+  it("a credit note: its party, a line and its reason", async () => {
+    const note = {
+      ...doc, note_number: "CN/2026-27/3", note_date: "2026-11-20", invoice: 208, invoice_number: "208", invoice_date: "2026-11-12",
+      reason: "returned", round_off: "0.80", total_amount: "62740.00",
+    } as unknown as DjangoCreditNote;
+    const invoice = creditNoteForPrint(note);
+    // The reason is the app's own words today; the print takes whatever its meta holds through the same filter.
+    const meta = { ...printMeta("credit_note", note), reason: "Goods returned 🔁 unworn" };
+    const text = await printed({ invoice, customer: billedTo(invoice, record), kind: "credit_note", meta } as Partial<Props>);
+    asTyped(text);
+    expect(text).toContain("ReasonGoods returned unworn");
+    expect(text).toContain("Against Tax Invoice208 dated 12-Nov-26");
+  });
+
+  it("a practice bill: its party, a line and its firm (it has no note)", async () => {
+    const invoice = {
+      ...props.invoice, invoiceNumber: "PRACTICE-3", customerName: "Asha 💍 Jewellers", businessName: "MEERA 🌟 ORNAMENTS",
+      items: [{ ...props.invoice.items[0], productName: "Silver 💎 Utensils" }],
+    };
+    const text = await printed({
+      invoice, kind: "practice",
+      business: { ...props.business, name: "MEERA 🌟 ORNAMENTS" },
+      customer: { ...props.customer, name: "Asha 💍 Jewellers", address: "8 Demo Road 🏠, Pune" },
+    } as Partial<Props>);
+    asTyped(text);
+    expect(text).toContain("MEERA ORNAMENTS");
+    expect(text).not.toMatch(/MEERA \S+ ORNAMENTS/);
   });
 });

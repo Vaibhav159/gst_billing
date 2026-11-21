@@ -149,7 +149,7 @@ def _line_snapshot(lines):
 
 # One intent, one record (walkthrough W-3, W-8, W-9; contract notes/pr2/walk-fixes/CONTRACT.md §1.2, §4): the key the
 # page makes for a new challan, note or draft, a UUID or anything of this shape, sent with every send of it. PR 2's
-# bills follow the same rule in views.py: two copies until this branch sits on PR 2's, then one.
+# bills take this one rule: views.py imports it from here, and nothing here imports views.py.
 INTENT_KEY = re.compile(r"[A-Za-z0-9-]{8,64}")
 
 
