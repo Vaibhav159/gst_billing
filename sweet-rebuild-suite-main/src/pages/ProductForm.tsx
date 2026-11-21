@@ -294,8 +294,9 @@ export default function ProductForm() {
           </motion.div>
 
           {/* ── Sidebar ── */}
-          <motion.div variants={fadeUp} className="lg:col-span-4 space-y-5">
-            <div className="elevated-card rounded-2xl p-6 space-y-3 lg:sticky lg:top-24">
+          {/* The whole column sticks, not its first card: the Tips card under it slid under the stuck card. */}
+          <motion.div variants={fadeUp} className="lg:col-span-4 space-y-5 lg:sticky lg:top-24 lg:self-start">
+            <div className="elevated-card rounded-2xl p-6 space-y-3">
               <button type="submit" disabled={isSaving} className="premium-btn-primary w-full h-11 text-[14px] font-semibold disabled:opacity-50 disabled:cursor-not-allowed">
                 <Save className="w-4 h-4" /> {isSaving ? (isEdit ? "Updating…" : "Creating…") : (isEdit ? "Update Product" : "Create Product")}
               </button>
