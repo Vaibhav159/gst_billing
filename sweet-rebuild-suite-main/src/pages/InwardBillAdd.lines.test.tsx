@@ -1,0 +1,81 @@
+/**
+ * Typing a purchase's lines by hand on Inward Bills (C-43). A line had no Unit box: every line typed in went in grams,
+ * a carat of diamonds too, while the bill form offers gms, ct, pcs and the rest.
+ */
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { itemUnits } from "@/utils/mockData";
+import InwardBillAdd from "./InwardBillAdd";
+
+const { created, extract } = vi.hoisted(() => ({ created: { form: null as FormData | null }, extract: vi.fn() }));
+
+vi.mock("@/hooks/useDataStore", () => ({
+  useBusinesses: () => ({ items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" }] }),
+}));
+vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: [] })), post: vi.fn() } }));
+vi.mock("@/hooks/useGstinLookup", () => ({ useGstinLookup: () => ({ status: "idle" }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }), toast: vi.fn() }));
+vi.mock("@/hooks/useInwardBills", () => ({
+  extractInwardBill: extract, extractInwardCapture: vi.fn(), getCapture: vi.fn(),
+  createInwardBill: vi.fn(async (fd: FormData) => { created.form = fd; return { id: 9, invoice_number: "J-7" }; }),
+}));
+
+// jsdom lays nothing out, so it has no scrollIntoView for the firm picker's option.
+Element.prototype.scrollIntoView ??= () => {};
+
+beforeEach(() => {
+  extract.mockReset();
+  created.form = null;
+});
+
+function open() {
+  const view = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+  fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+  fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
+  return view;
+}
+
+const units = () => screen.getAllByRole("combobox", { name: "Unit" }) as HTMLSelectElement[];
+const offered = (select: HTMLSelectElement) => Array.from(select.options).map((o) => o.value);
+
+async function save() {
+  fireEvent.click(screen.getByRole("button", { name: /Save inward bill/ }));
+  await waitFor(() => expect(created.form).not.toBeNull());
+  return JSON.parse(String(created.form!.get("lines"))).map((l: { unit: string }) => l.unit);
+}
+
+describe("a purchase's lines typed by hand (C-43)", () => {
+  it("each line has a Unit box offering the bill form's units, grams to start, and saves the one picked", async () => {
+    open();
+    fireEvent.click(screen.getByRole("button", { name: /Enter details manually/ }));
+    fireEvent.change(screen.getByText("Invoice #").parentElement!.querySelector("input")!, { target: { value: "J-7" } });
+    fireEvent.change(screen.getByLabelText("Invoice date"), { target: { value: "2026-09-02" } });
+    fireEvent.click(screen.getByRole("button", { name: /Add line/ }));
+    expect(units()).toHaveLength(2);
+    expect(offered(units()[0])).toEqual(itemUnits);
+    expect(units().map((u) => u.value)).toEqual(["gms", "gms"]);
+    fireEvent.change(units()[1], { target: { value: "ct" } });
+    expect(await save()).toEqual(["gms", "ct"]);
+  });
+
+  it("a line read from a photo keeps the unit it was read with, one the list hasn't too", async () => {
+    extract.mockResolvedValueOnce({
+      supplier: { name: "JAIPUR BULLION", gstin: "08BBBBB0000B1ZT", address: "", pan: "", mobile: "" },
+      invoice_number: "J-7", invoice_date: "2026-09-02", tax_type: "cgst_sgst",
+      line_items: [
+        { product_name: "Cut & Polished Diamonds", hsn_code: "710239", quantity: 1.5, rate: 50000, gst_tax_rate: 0.0025, unit: "ct" },
+        { product_name: "Ruby", hsn_code: "710391", quantity: 12, rate: 900, gst_tax_rate: 0.03, unit: "ratti" },
+      ],
+      warnings: { gstin_mismatch: false, duplicate: false, extraction_failed: false },
+    });
+    const { container } = open();
+    fireEvent.change(container.querySelector('input[type="file"]')!,
+      { target: { files: [new File(["jpeg"], "bill.jpg", { type: "image/jpeg" })] } });
+    await screen.findByDisplayValue("J-7");
+    expect(units().map((u) => u.value)).toEqual(["ct", "ratti"]);
+    expect(offered(units()[1])).toEqual(["ratti", ...itemUnits]);
+    expect(offered(units()[0])).toEqual(itemUnits);
+    expect(await save()).toEqual(["ct", "ratti"]);
+  });
+});
