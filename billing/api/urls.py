@@ -1,8 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-from rest_framework_simplejwt.views import TokenBlacklistView
 
-from .auth import ThrottledTokenObtainPairView, ThrottledTokenRefreshView
+from .auth import ThrottledTokenBlacklistView, ThrottledTokenObtainPairView, ThrottledTokenRefreshView
 from .gstin_lookup import GstinLookupView
 from .inward_bills import (
     InwardBillDetailView,
@@ -85,5 +84,5 @@ urlpatterns = [
     path("token/", ThrottledTokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("token/refresh/", ThrottledTokenRefreshView.as_view(), name="token_refresh"),
     # Sign out, on the server too (R4, S2): the refresh token sent is blacklisted, so a copy of it renews nothing.
-    path("token/blacklist/", TokenBlacklistView.as_view(), name="token_blacklist"),
+    path("token/blacklist/", ThrottledTokenBlacklistView.as_view(), name="token_blacklist"),
 ]
