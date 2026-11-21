@@ -86,7 +86,11 @@ class PasswordBoundTokenRefreshSerializer(TokenRefreshSerializer):
         refresh = self.token_class(attrs["refresh"])
         user_id = refresh.payload.get(jwt_settings.USER_ID_CLAIM)
         user = get_user_model().objects.filter(**{jwt_settings.USER_ID_FIELD: user_id}).first()
-        if user is not None and not issued_under_current_password(refresh, user):
+        if user is None:
+            # Deleted in the Django admin: SimpleJWT's own lookup below raised, a 500, and the browser kept the tokens
+            # (review "wave", X1). Refused, in the words SimpleJWT's access check uses.
+            raise AuthenticationFailed("User not found", code="user_not_found")
+        if not issued_under_current_password(refresh, user):
             raise AuthenticationFailed(PASSWORD_CHANGED, code="password_changed")
         unmarked = refresh.get(jwt_settings.REVOKE_TOKEN_CLAIM) is None
         if unmarked and not OutstandingToken.objects.filter(jti=refresh[jwt_settings.JTI_CLAIM]).exists():
@@ -94,7 +98,7 @@ class PasswordBoundTokenRefreshSerializer(TokenRefreshSerializer):
             # with no mark the check above lets it through, so its renewal took the new password's mark (R4, M1).
             raise AuthenticationFailed(SIGN_IN_AGAIN, code="token_not_valid")
         data = super().validate(attrs)
-        if user is not None and unmarked and "refresh" in data:
+        if unmarked and "refresh" in data:
             # A session from before the mark leaves its renewal marked (review of D-24, M-1): unmarked, it renewed
             # unmarked for as long as it was used. The mark is the password as read before the checks, so a change
             # landing during this renewal still ends the pair it gets.
