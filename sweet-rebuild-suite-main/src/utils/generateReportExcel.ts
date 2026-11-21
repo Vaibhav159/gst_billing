@@ -144,14 +144,18 @@ function writeColHeaders(ws: any, r: number): number {
 }
 
 /**
- * "Gujarat (24)": where a sale was supplied, as GSTR-1 files it. A purchase is supplied where its goods are delivered,
- * the shop: the place it stores, else the firm's own State. It gave the supplier's, and an IGST purchase from
- * Maharashtra read "Maharashtra (27)", which a CA can read as credit not available (rerun NEW 9). The supplier's State
- * stays in its GSTIN, in the GST Number column.
+ * "Gujarat (24)": where a sale was supplied, as GSTR-1 files it. A purchase: the place it stores, else the one its heads
+ * say. IGST, or no tax, is delivered to the shop, in the firm's own State: it gave the supplier's, and an IGST purchase
+ * from Maharashtra read "Maharashtra (27)", which a CA can read as credit not available (rerun NEW 9). CGST + SGST was
+ * supplied at the supplier's counter, in its State (its GSTIN's, else its State on file, else the firm's): given the
+ * firm's, a Maharashtra supplier's CGST + SGST read as a local purchase, where another State's SGST is no credit (the
+ * scoped re-check's RR-3). The supplier's GSTIN stays in the GST Number column.
  */
 function placeOf(inv: Invoice, party: { gst_number?: string | null; state_name?: string | null } | undefined, firm: Business | undefined) {
+  const own = stateInfo(firm?.gst_number, firm?.state_name).code;
+  const local = !(inv.totalIGST > 0) && (inv.totalCGST > 0 || inv.totalSGST > 0);
   const code = inv.type === "OUTWARD" ? gstr1Of(inv, party, firm).place
-    : inv.placeOfSupply || stateInfo(firm?.gst_number, firm?.state_name).code;
+    : inv.placeOfSupply || (local && stateInfo(party?.gst_number, party?.state_name).code) || own;
   return code ? `${STATE_CODES[code] || code} (${code})` : "-";
 }
 
