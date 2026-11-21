@@ -139,6 +139,13 @@ describe("what a failed read says on the AI import page", () => {
     expect(await screen.findByText("Today's free bill reads are used up. More in about 3 hours.")).toBeInTheDocument();
   });
 
+  it("a read failing with no words of the server's names where to fill the bill in (review R4's S-8)", async () => {
+    // "…or fill it in by hand" named no place: the card has no form for a bill not read.
+    failed({ response: { status: 500, data: "<html>Server Error</html>" } });
+    expect(await screen.findByText("The bill couldn't be read. Try again, or enter it by hand: a purchase on Add Inward Bill, a sale on New Invoice."))
+      .toBeInTheDocument();
+  });
+
   it("reads the page giving up after 120 s as the reader not answering in time (A-20)", async () => {
     failed({ code: "ECONNABORTED", message: "timeout of 120000ms exceeded" });
     expect(await screen.findByText(LATE)).toBeInTheDocument();
