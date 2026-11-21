@@ -218,6 +218,10 @@ MAX_DISTANCE_KM = 2**31 - 1
 ROW_EWAY = {"ewayBillNumber": "eway_bill_number", "transporterName": "transporter_name",
             "transporterGstin": "transporter_gstin", "vehicleNumber": "vehicle_number", "vehicleType": "vehicle_type",
             "transportMode": "transport_mode"}
+# What the e-way form's save refuses that a row leaves out, keeping its bill: how a note names it, and why.
+EWAY_LEFT_OUT = {"vehicle_type": ("vehicle type", "the e-way form doesn't offer it"),
+                 "transport_mode": ("transport mode", "the e-way form doesn't offer it"),
+                 "transporter_gstin": ("transporter GSTIN", "it isn't a GSTIN")}
 
 
 def _row_date(inv_data):
@@ -234,11 +238,13 @@ def _row_date(inv_data):
 
 
 def _row_eway(inv_data):
-    """The row's e-way details as Invoice fields, and what's wrong with them, if anything: what the columns can't hold,
-    then what the e-way form's own save refuses, through its serializer. Stored, a vehicle type or transport mode it
-    doesn't offer, or a mistyped transporter GSTIN, showed in the form as "Regular" or "Road" while it sent the stored
-    value, and its save refused a value the user couldn't see (review of G4, M5). bulk_create runs no checks of its own;
-    a row without them (an Excel sheet) keeps the columns' defaults."""
+    """The row's e-way details as Invoice fields, what the columns can't hold, if anything, and what was left out.
+
+    A value the e-way form's own save refuses (its serializer: a vehicle type or transport mode it doesn't offer, a
+    mistyped transporter GSTIN) is left out, the column's default kept, and said. Stored, it showed in the form as
+    "Regular" or "Road" while the form sent it, and the save refused a value the user couldn't see (review of G4, M5);
+    refused, a backup's bill saved before that save checked them was lost on restore. bulk_create runs no checks of its
+    own; a row without them (an Excel sheet) keeps the columns' defaults."""
     # Here, as the serializers module reads this one's MAX_DISTANCE_KM.
     from billing.api.serializers import EwayBillSerializer
 
@@ -247,7 +253,7 @@ def _row_eway(inv_data):
         value = str(inv_data.get(key) or "").strip()
         column = Invoice._meta.get_field(name)
         if len(value) > column.max_length:
-            return {}, f"{capfirst(column.verbose_name)} '{value}' is longer than {column.max_length} characters."
+            return {}, f"{capfirst(column.verbose_name)} '{value}' is longer than {column.max_length} characters.", []
         if value:
             fields[name] = value
     distance = inv_data.get("distanceKm")
@@ -255,18 +261,24 @@ def _row_eway(inv_data):
         try:
             km = int(str(distance).strip())
         except ValueError:
-            return {}, f"Distance (KM) '{distance}' isn't a whole number."
+            return {}, f"Distance (KM) '{distance}' isn't a whole number.", []
         if km < 0:
-            return {}, f"Distance (KM) '{distance}' can't be below 0."
+            return {}, f"Distance (KM) '{distance}' can't be below 0.", []
         if km > MAX_DISTANCE_KM:
-            return {}, f"Distance (KM) '{distance}' is too large."
+            return {}, f"Distance (KM) '{distance}' is too large.", []
         fields["distance_km"] = km
-    # Kept as that save keeps them: a transporter GSTIN in capitals, a placeholder ("NA") as none.
+    left_out = []
     checked = EwayBillSerializer(data=fields, partial=True)
     if not checked.is_valid():
-        name, (said, *_) = next(iter(checked.errors.items()))
-        return {}, f"{capfirst(Invoice._meta.get_field(name).verbose_name)} {said}"
-    return dict(checked.validated_data), ""
+        for name, said in checked.errors.items():
+            if name not in EWAY_LEFT_OUT:
+                return {}, f"{capfirst(Invoice._meta.get_field(name).verbose_name)} {said[0]}", []
+            label, why = EWAY_LEFT_OUT[name]
+            left_out.append(f'{label} "{fields.pop(name)}" left out ({why}).')
+        checked = EwayBillSerializer(data=fields, partial=True)
+        checked.is_valid(raise_exception=True)
+    # Kept as that save keeps them: a transporter GSTIN in capitals, a placeholder ("NA") as none.
+    return dict(checked.validated_data), "", left_out
 
 
 # The bill's own copy of its party (B-27) by the names the import rows use: a restore sends what the bill kept, which
@@ -985,7 +997,7 @@ def _import_rows(request, all_businesses):
                         )
                         continue
 
-                    eway, problem = _row_eway(inv_data)
+                    eway, problem, eway_left_out = _row_eway(inv_data)
                     if problem:
                         errors.append(f"Invoice {invoice_number}: {problem}")
                         skipped_count += 1
@@ -1045,6 +1057,7 @@ def _import_rows(request, all_businesses):
                     invoices_to_create.append((invoice, inv_data, lines))
                     if note:
                         notes.append(f"{bill}: {note}")
+                    notes.extend(f"{bill}: {said}" for said in eway_left_out)
                     if backfill_gstin:
                         customer.save(update_fields=["gst_number"])
                         cust_by_gst[backfill_gstin] = customer
