@@ -1111,6 +1111,13 @@ class BillDraft(AbstractBaseModel):
     created_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     updated_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     version = models.PositiveIntegerField(default=1, help_text="Raised by each save, so a save over another's is refused.")
+    # One intent, one draft (W-9; contract §4): a Save draft sent again with it finds this draft. Every draft has one,
+    # the page's or one made at the create, to pass on to the bill made from it. Unique where set.
+    intent_key = models.CharField(
+        max_length=64, null=True, blank=True, unique=True, editable=False,
+        help_text="The page's key for the intent this draft was saved from, or one made for it; a bill made from it "
+                  "takes it.",
+    )
 
     class Meta:
         ordering = ["-updated_at", "-id"]
@@ -1129,6 +1136,11 @@ class DeliveryChallan(PartyCopy, AbstractBaseModel):
     challan_date = models.DateField()
     note = models.CharField(max_length=255, blank=True, default="", help_text="Courier and AWB, or anything else.")
     created_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    # One intent, one challan (W-8; contract §4): a create sent again with it finds this challan. Unique where set.
+    intent_key = models.CharField(
+        max_length=64, null=True, blank=True, unique=True, editable=False,
+        help_text="The page's key for the intent this challan was saved from; blank on challans saved without one.",
+    )
 
     class Meta:
         ordering = ["-challan_date", "-id"]
@@ -1182,6 +1194,11 @@ class CreditNote(PartyCopy, AbstractBaseModel):
     round_off = models.DecimalField(max_digits=12, decimal_places=BILLING_DECIMAL_PLACE_PRECISION, default=0)
     total_amount = models.DecimalField(max_digits=12, decimal_places=BILLING_DECIMAL_PLACE_PRECISION, default=0)
     created_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    # One intent, one note (W-3; contract §4): a create sent again with it finds this note. Unique where set.
+    intent_key = models.CharField(
+        max_length=64, null=True, blank=True, unique=True, editable=False,
+        help_text="The page's key for the intent this note was saved from; blank on notes saved without one.",
+    )
 
     class Meta:
         ordering = ["-note_date", "-id"]

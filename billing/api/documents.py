@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
@@ -146,6 +147,46 @@ def _line_snapshot(lines):
     return [{f: str(getattr(line, f)) for f in LINE_FIELDS} for line in lines]
 
 
+# One intent, one record (walkthrough W-3, W-8, W-9; contract notes/pr2/walk-fixes/CONTRACT.md §1.2, §4): the key the
+# page makes for a new challan, note or draft, a UUID or anything of this shape, sent with every send of it. PR 2's
+# bills follow the same rule in views.py: two copies until this branch sits on PR 2's, then one.
+INTENT_KEY = re.compile(r"[A-Za-z0-9-]{8,64}")
+
+
+def _intent_key(request, what):
+    """The key the page made for this create, or None. "" and null are no key, as none is (ruled 21 Nov): a page bug
+    can never block a save. Any other shape is a 400."""
+    key = request.data.get("intent_key")
+    if key is None or key == "":
+        return None
+    if not (isinstance(key, str) and INTENT_KEY.fullmatch(key)):
+        raise ValidationError({"error": f"intent_key: send the key the page made for this {what} (letters, digits "
+                                        "and dashes, 8 to 64)."})
+    return key
+
+
+def _booked(queryset, key):
+    """The record booked under an intent key, or None. These tables are outside CACHEOPS: a record booked a moment
+    ago is found."""
+    return queryset.filter(intent_key=key).first() if key else None
+
+
+def _answer_booked(view, record, words):
+    """A create sent again with its key (contract §1.3): the record on file as its GET gives it, a 200, nothing booked
+    twice and nothing logged."""
+    return Response({**view.get_serializer(record).data, "already_booked": True,
+                     "detail": f"Already saved: {words}. Nothing was saved twice."})
+
+
+def _number_on_file(model, number_field, date_field, business_id, number, day, exclude=None):
+    """The firm's document of this number in the financial year of `day`, or None: what a number clash met."""
+    start = fy_start(day)
+    return (model.objects.select_related("customer")
+            .filter(business_id=business_id, **{number_field: number, f"{date_field}__gte": start,
+                                                f"{date_field}__lt": date(start.year + 1, 4, 1)})
+            .exclude(pk=exclude).first())
+
+
 # ── Saved drafts ───────────────────────────────────────────────────────────
 
 
@@ -165,8 +206,10 @@ class BillDraftSerializer(serializers.ModelSerializer):
     class Meta:
         model = BillDraft
         fields = ["id", "business", "business_name", "customer", "label", "invoice_number", "invoice_date",
-                  "data", "total", "version", "created_by_name", "updated_by_name", "created_at", "updated_at"]
-        read_only_fields = ["version", "created_at", "updated_at"]
+                  "data", "total", "version", "intent_key", "created_by_name", "updated_by_name", "created_at",
+                  "updated_at"]
+        # The key is the draft's for good: a save never changes it, so the bill made from it carries it (§4).
+        read_only_fields = ["version", "intent_key", "created_at", "updated_at"]
 
     def get_created_by_name(self, obj):
         return _who(obj.created_by)
@@ -227,9 +270,29 @@ class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
     def get_serializer_class(self):
         return BillDraftListSerializer if self.action == "list" else BillDraftSerializer
 
+    def create(self, request, *args, **kwargs):
+        # One intent, one draft (W-9): Save draft sent again after a lost answer gets the draft it saved.
+        key = _intent_key(request, "draft")
+        if booked := _booked(self.get_queryset(), key):
+            return self._already_booked(booked)
+        try:
+            with transaction.atomic():
+                return super().create(request, *args, **kwargs)
+        except IntegrityError:
+            # Two sends of one intent at once: the other saved it, and its key stopped this one.
+            if booked := _booked(self.get_queryset(), key):
+                return self._already_booked(booked)
+            raise
+
     def perform_create(self, serializer):
-        serializer.validated_data.update(created_by=self.request.user, updated_by=self.request.user)
+        # Every draft has a key to pass on to the bill made from it (contract §4): the page's, or one made here.
+        key = _intent_key(self.request, "draft") or str(uuid.uuid4())
+        serializer.validated_data.update(created_by=self.request.user, updated_by=self.request.user, intent_key=key)
         super().perform_create(serializer)
+
+    def _already_booked(self, draft):
+        words = f"this is the draft for {draft.label.strip()}" if draft.label.strip() else "this draft"
+        return _answer_booked(self, draft, words)
 
     def perform_update(self, serializer):
         sent = self.request.data.get("version")
@@ -361,8 +424,19 @@ def _challan_lines(challan, items):
             for i, row in enumerate(rows)]
 
 
-DUPLICATE_CHALLAN = {"error": "duplicate_challan_number",
-                     "detail": "A challan with this number already exists for this firm in the same financial year."}
+def _challan_words(challan):
+    """A challan as the shop names it: "challan DC/2026-27/14 of 18-11-2026 for Mehta Jewels", the party as on it."""
+    return (f"challan {challan.challan_number} of {challan.challan_date:%d-%m-%Y} for "
+            f"{challan.party_name or challan.customer.name}")
+
+
+def _duplicate_challan(challan):
+    """The number clash's 409, naming the challan on file (W-8): after a lost answer, that is the one just saved."""
+    clash = _number_on_file(DeliveryChallan, "challan_number", "challan_date", challan.business_id,
+                            challan.challan_number, challan.challan_date, exclude=challan.pk)
+    return Conflict({"error": "duplicate_challan_number",
+                     "detail": "A challan with this number already exists for this firm in the same financial year"
+                               + (f": {_challan_words(clash)}." if clash else ".")})
 
 
 class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
@@ -413,17 +487,27 @@ class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
             raise Conflict({"error": "challan_settled", "detail": detail})
 
     def create(self, request, *args, **kwargs):
+        # One intent, one challan (W-8): a key on file is its challan, asked first, whatever else the request carries.
+        key = _intent_key(request, "challan")
+        if booked := _booked(self.get_queryset(), key):
+            return self._already_booked(booked)
         header = ChallanHeaderSerializer(data=request.data)
         header.is_valid(raise_exception=True)
         try:
             with transaction.atomic():
-                challan = DeliveryChallan(**header.validated_data, created_by=request.user)
+                challan = DeliveryChallan(**header.validated_data, created_by=request.user, intent_key=key)
                 challan.save()
                 DeliveryChallanLine.objects.bulk_create(_challan_lines(challan, request.data.get("lines") or []))
         except IntegrityError:
-            raise Conflict(DUPLICATE_CHALLAN) from None
+            # Two sends of one intent at once: the other booked it, and its key stopped this one.
+            if booked := _booked(self.get_queryset(), key):
+                return self._already_booked(booked)
+            raise _duplicate_challan(challan) from None
         self._log("created", challan, request.user, snapshot=self._full_snapshot(challan))
         return Response(ChallanSerializer(self.get_queryset().get(pk=challan.pk)).data, status=201)
+
+    def _already_booked(self, challan):
+        return _answer_booked(self, challan, f"this is {_challan_words(challan)}")
 
     def update(self, request, *args, **kwargs):
         challan = self.get_object()
@@ -444,7 +528,7 @@ class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
                     challan.lines.all().delete()
                     DeliveryChallanLine.objects.bulk_create(_challan_lines(challan, request.data.get("lines") or []))
         except IntegrityError:
-            raise Conflict(DUPLICATE_CHALLAN) from None
+            raise _duplicate_challan(challan) from None
         self._log("updated", challan, request.user, details="Updated the challan", snapshot=before)
         return Response(ChallanSerializer(self.get_queryset().get(pk=challan.pk)).data)
 
@@ -693,6 +777,11 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         data = request.data
+        # One intent, one note (W-3): a key on file is its note, asked before any other check, so a retry after a
+        # lost answer gets it, not "more than billed" or a number clash.
+        key = _intent_key(request, "credit note")
+        if booked := _booked(self.get_queryset(), key):
+            return self._already_booked(booked)
         sent = data.get("invoice")
         invoice = (Invoice.objects.filter(pk=_id(sent, "invoice"), type_of_invoice=INVOICE_TYPE_OUTWARD).first()
                    if sent not in (None, "") else None)
@@ -714,10 +803,25 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 # at once both read none before them (I4).
                 invoice = (Invoice.objects.select_for_update(of=("self",)).select_related("business", "customer")
                            .filter(pk=invoice.pk).first())
+                # The same intent sent at once waited on this lock while the first booked it: that note.
+                if booked := _booked(self.get_queryset(), key):
+                    return self._already_booked(booked)
                 # Asked again of the bill as locked: a header edit or an undo
                 # that committed since the first asking made it a purchase,
                 # redated it or moved its firm (N3).
                 self._bill_takes(invoice, note_date)
+                # Two tabs make two keys (W-3): the same pieces of this bill are credited again only when the person
+                # says so. Under the lock, so two at once can't both miss the other; before "more than billed", so a
+                # full return's twin is named too, and that check still applies after "record it anyway".
+                if str(data.get("override_warnings", "")).lower() not in ("true", "1") and (
+                        twin := self._same_return(invoice, wanted)):
+                    return Response({
+                        "error": "duplicate_credit_note",
+                        "detail": f"Credit note {twin.note_number} of {twin.note_date:%d-%m-%Y} already credits these "
+                                  f"pieces of bill {invoice.invoice_number}. If this is another return of the same "
+                                  "pieces, record it anyway.",
+                        "existing": {"id": twin.pk, "note_number": twin.note_number, "note_date": str(twin.note_date)},
+                    }, status=409)
                 rows = self._rows(invoice, wanted)
                 round_off, total = note_total(row.amount for row in rows)
                 earlier = CreditNote.objects.filter(invoice=invoice).aggregate(t=Sum("total_amount"), n=Count("id"))
@@ -729,7 +833,7 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 number = typed or next_number(CreditNote, "note_number", "note_date", invoice.business_id,
                                               note_date, "CN")
                 note = CreditNote(business=invoice.business, customer=invoice.customer, invoice=invoice,
-                                  note_number=number, note_date=note_date, reason="returned",
+                                  note_number=number, note_date=note_date, reason="returned", intent_key=key,
                                   place_of_supply=invoice.place_of_supply, round_off=round_off,
                                   total_amount=total, created_by=request.user, workspace_id=invoice.workspace_id,
                                   **{field: getattr(invoice, field) for field in PARTY_FIELDS})
@@ -738,11 +842,19 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
                     row.note = note
                 CreditNoteLine.objects.bulk_create(rows)
         except IntegrityError:
+            # Two sends of one intent at once: the other booked it, and its key stopped this one.
+            if booked := _booked(self.get_queryset(), key):
+                return self._already_booked(booked)
+            # Named, as a sale's clash names its bill (W-8).
+            clash = _number_on_file(CreditNote, "note_number", "note_date", invoice.business_id, number, note_date)
             raise Conflict({"error": "duplicate_credit_note_number",
-                            "detail": "A credit note with this number already exists for this firm "
-                                      "in the same financial year."}) from None
+                            "detail": "A credit note with this number already exists for this firm in the same "
+                                      "financial year" + (f": {_note_words(clash)}." if clash else ".")}) from None
         self._log("created", note, request.user, snapshot=self._full_snapshot(note))
         return Response(CreditNoteSerializer(self.get_queryset().get(pk=note.pk)).data, status=201)
+
+    def _already_booked(self, note):
+        return _answer_booked(self, note, f"this is {_note_words(note)}")
 
     @staticmethod
     def _bill_takes(invoice, note_date):
@@ -779,6 +891,17 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 line_id = None
             wanted.setdefault(line_id, []).append(back)
         return wanted
+
+    @staticmethod
+    def _same_return(invoice, wanted):
+        """The note on file for this bill crediting just these pieces, or None: the same set of bill lines, each with
+        the same quantity back, as `_rows` would make them. Their money follows: a note's line is worked out from its
+        bill line and quantity, and a bill with a note against it can't change (bill_locked)."""
+        asked = {(line_id, sum(backs, Decimal("0"))) for line_id, backs in wanted.items()}
+        for note in CreditNote.objects.filter(invoice=invoice).prefetch_related("lines"):
+            if {(line.source_line_id, line.quantity) for line in note.lines.all()} == asked:
+                return note
+        return None
 
     @staticmethod
     def _rows(invoice, wanted):
@@ -823,6 +946,12 @@ class CreditNoteViewSet(AuditLogMixin, viewsets.ModelViewSet):
         day = _day(request.query_params.get("date") or timezone.localdate(), "date")
         return Response({"next_number": next_number(CreditNote, "note_number", "note_date",
                                                     _id(business_id, "business_id"), day, "CN")})
+
+
+def _note_words(note):
+    """A note as the shop names it: "credit note CN/2026-27/5 of 21-11-2026 on bill 535 for Mehta Jewels"."""
+    return (f"credit note {note.note_number} of {note.note_date:%d-%m-%Y} on bill {note.invoice.invoice_number} for "
+            f"{note.party_name or note.customer.name}")
 
 
 def bill_has_notes(invoice):

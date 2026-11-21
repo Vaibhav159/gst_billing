@@ -1,0 +1,487 @@
+"""One intent, one record on the documents' creates (breaker walkthrough W-3, W-8's challan part and W-9; the contract
+notes/pr2/walk-fixes/CONTRACT.md §1 and §4).
+
+A challan, a credit note or a draft sent again after a lost answer was booked again: nothing tied the sends of one
+intent together. Each create now takes the key its page made (`intent_key`), and a key on file answers 200 with the
+record it booked. Two tabs make two keys, so a credit note also refuses the same return of the same pieces of a bill
+on file, until the person records it anyway (W-3).
+"""
+
+import contextlib
+import re
+import threading
+from unittest import mock, skipUnless
+
+from django.db import connection
+from django.test import TransactionTestCase
+
+from billing.api import documents
+from billing.api.documents import BillDraftSerializer, ChallanHeaderSerializer, CreditNoteViewSet
+from billing.models import AuditLog, BillDraft, CreditNote, DeliveryChallan, FiledPeriod
+from billing.tests.test_documents_api import DocumentsSetup, DocumentsTestCase, piece
+
+KEY = "3f2c8a9e-6b1d-4c7e-9a0f-1d2e3c4b5a69"
+OTHER_KEY = "9b7e1c2d-0a4f-4e8b-8c3d-5f6a7b8c9d01"
+MALFORMED = (" ", "short", "a" * 65, "3f2c8a9e 6b1d", "../../etc/passwd", "key_with_underscore", "कुंजी-12345678",
+             12345678, ["3f2c8a9e-6b1d"], {"k": KEY}, True)
+UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+
+
+def malformed(what):
+    return {"error": f"intent_key: send the key the page made for this {what} (letters, digits and dashes, 8 to 64)."}
+
+
+@contextlib.contextmanager
+def first_looks_missed(times):
+    """The key's first `times` look-ups find nothing, as for the second of two sends at once: its insert meets the
+    first's key, and the store's unique rule decides."""
+    real, calls = documents._booked, []
+
+    def lookup(queryset, key):
+        calls.append(key)
+        return None if len(calls) <= times else real(queryset, key)
+
+    with mock.patch.object(documents, "_booked", lookup):
+        yield
+
+
+class KeyTestCase(DocumentsTestCase):
+    URL = ""
+
+    def assert_already_booked(self, resp, first, detail):
+        """A 200 that books nothing: the record on file as its GET gives it, with `already_booked` and the words."""
+        assert resp.status_code == 200, resp.data
+        assert resp.data["already_booked"] is True
+        assert resp.data["detail"] == detail
+        on_file = self.client.get(f"{self.URL}{first['id']}/").data
+        assert {k: v for k, v in resp.data.items() if k not in ("already_booked", "detail")} == on_file
+
+
+# ── Challans ───────────────────────────────────────────────────────────────
+
+
+class ChallanKeyTests(KeyTestCase):
+    URL = "/api/delivery-challans/"
+    WORDS = "Already saved: this is challan DC/2026-27/14 of 18-11-2026 for Mehta Jewels. Nothing was saved twice."
+
+    def post(self, number="DC/2026-27/14", day="2026-11-18", customer=None, lines=None, **extra):
+        return self.client.post(self.URL, {
+            "business": self.firm.id, "customer": (customer or self.buyer).id, "challan_number": number,
+            "challan_date": day, "note": "AWB 7741 2208", "lines": lines or [piece(), piece("Gold bangles 22K", "20.800")],
+            **extra}, format="json")
+
+    def test_the_same_key_twice_gives_one_challan(self):
+        # W-8's challan: a lost answer, then Save again said "Challan not saved (409)".
+        first = self.post(intent_key=KEY)
+        assert first.status_code == 201, first.data
+        logged = AuditLog.objects.count()
+        self.assert_already_booked(self.post(intent_key=KEY), first.data, self.WORDS)
+        assert DeliveryChallan.objects.count() == 1
+        assert AuditLog.objects.count() == logged
+
+    def test_the_same_key_with_other_content_is_still_one_challan(self):
+        # The retry typed the next number, or changed the date, the party or the pieces; or would be refused.
+        first = self.post(intent_key=KEY).data
+        for extra in ({"number": "DC/2026-27/15"}, {"day": "2026-11-20"}, {"customer": self.other},
+                      {"lines": [piece("Gold ring 22K", "2.000")]}, {"number": "", "lines": "not lines"}):
+            self.assert_already_booked(self.post(intent_key=KEY, **extra), first, self.WORDS)
+        assert DeliveryChallan.objects.count() == 1
+
+    def test_the_key_is_kept_and_another_key_is_another_challan(self):
+        first = self.post(intent_key=KEY)
+        assert DeliveryChallan.objects.get(pk=first.data["id"]).intent_key == KEY
+        assert "intent_key" not in first.data  # a challan's wire shape is as before
+        assert self.post(intent_key=OTHER_KEY, number="DC/2026-27/15").status_code == 201
+        assert DeliveryChallan.objects.count() == 2
+
+    def test_no_key_an_empty_key_and_null_are_todays_create(self):
+        for n, extra in enumerate(({}, {"intent_key": ""}, {"intent_key": None})):
+            resp = self.post(number=f"DC/2026-27/{20 + n}", **extra)
+            assert resp.status_code == 201, (extra, resp.data)
+        assert DeliveryChallan.objects.count() == 3
+        assert not DeliveryChallan.objects.filter(intent_key__isnull=False).exists()
+        # A number taken is today's 409, not already_booked.
+        again = self.post(number="DC/2026-27/20", intent_key="")
+        assert (again.status_code, again.data["error"]) == (409, "duplicate_challan_number")
+
+    def test_a_malformed_key_is_a_400_and_books_nothing(self):
+        for key in MALFORMED:
+            resp = self.post(intent_key=key)
+            assert (resp.status_code, resp.data) == (400, malformed("challan")), key
+        assert not DeliveryChallan.objects.exists()
+
+    def test_a_key_whose_challan_was_deleted_books_again(self):
+        first = self.post(intent_key=KEY).data
+        assert self.as_(self.admin).delete(f"{self.URL}{first['id']}/").status_code == 204
+        again = self.post(intent_key=KEY)
+        assert again.status_code == 201, again.data
+        assert DeliveryChallan.objects.get().intent_key == KEY
+
+    def test_the_unique_rule_decides_two_at_once(self):
+        # The second of two at once found no challan for the key; its insert met the first's key: the 200, not a
+        # 500, a number clash or a second challan.
+        first = self.post(intent_key=KEY).data
+        for number in ("DC/2026-27/14", "DC/2026-27/15"):
+            with first_looks_missed(1):
+                self.assert_already_booked(self.post(intent_key=KEY, number=number), first, self.WORDS)
+        assert DeliveryChallan.objects.count() == 1
+
+
+class ChallanClashWordsTests(DocumentsTestCase):
+    """W-8's challan part: the number clash names the challan on file, as the sale's names its bill."""
+
+    def test_a_new_challan_of_a_number_on_file_names_it(self):
+        self.challan(number="DC/2026-27/14", day="2026-11-18")
+        again = self.client.post("/api/delivery-challans/", {
+            "business": self.firm.id, "customer": self.other.id, "challan_number": "DC/2026-27/14",
+            "challan_date": "2027-01-05", "lines": [piece()]}, format="json")
+        assert again.status_code == 409, again.data
+        assert again.data == {"error": "duplicate_challan_number",
+                              "detail": "A challan with this number already exists for this firm in the same "
+                                        "financial year: challan DC/2026-27/14 of 18-11-2026 for Mehta Jewels."}
+
+    def test_an_edit_to_a_number_on_file_names_that_challan(self):
+        self.challan(number="DC/2026-27/14", day="2026-11-18")
+        other = self.challan(number="DC/2026-27/15", day="2026-11-19", customer=self.other)
+        resp = self.client.patch(f"/api/delivery-challans/{other['id']}/", {"challan_number": "DC/2026-27/14"},
+                                 format="json")
+        assert resp.status_code == 409, resp.data
+        assert resp.data["detail"].endswith("year: challan DC/2026-27/14 of 18-11-2026 for Mehta Jewels."), resp.data
+
+
+# ── Credit notes ───────────────────────────────────────────────────────────
+
+
+class CreditNoteKeyTestCase(KeyTestCase):
+    URL = "/api/credit-notes/"
+
+    def setUp(self):
+        super().setUp()
+        made = self.bill(number="535", lines=[piece("Gold necklace 22K", "18.400"), piece("Gold ring 22K", "5.200")])
+        assert made.status_code == 201, made.data
+        self.sale = made.data["id"]
+        self.necklace, self.ring = sorted(line["id"] for line in made.data["line_items"])
+
+    def note(self, back=None, day="2026-11-21", **extra):
+        """A note for `back`, {bill line: quantity back}: half the ring by default."""
+        return self.client.post(self.URL, {
+            "invoice": self.sale, "note_date": day,
+            "lines": [{"source_line_id": line, "quantity": q} for line, q in (back or {self.ring: "2.600"}).items()],
+            **extra}, format="json")
+
+    @staticmethod
+    def words(number="CN/2026-27/1"):
+        return (f"Already saved: this is credit note {number} of 21-11-2026 on bill 535 for Mehta Jewels. "
+                "Nothing was saved twice.")
+
+
+class CreditNoteKeyTests(CreditNoteKeyTestCase):
+    def test_the_same_key_twice_gives_one_note(self):
+        # W-3's lost answer: the server saved CN/2026-27/5, the form said "Credit note not saved", and Confirm & Save
+        # again made CN/2026-27/6.
+        first = self.note(intent_key=KEY)
+        assert first.status_code == 201, first.data
+        logged = AuditLog.objects.count()
+        self.assert_already_booked(self.note(intent_key=KEY), first.data, self.words())
+        assert CreditNote.objects.count() == 1
+        assert AuditLog.objects.count() == logged
+
+    def test_the_same_key_with_other_content_is_still_one_note(self):
+        first = self.note(intent_key=KEY).data
+        for extra in ({"back": {self.ring: "1.000"}}, {"back": {self.necklace: "18.400"}}, {"note_number": "CN-9"},
+                      {"day": "2026-11-22"}, {"lines": "not lines"}, {"invoice": "abc"}):
+            self.assert_already_booked(self.note(intent_key=KEY, **extra), first, self.words())
+        assert CreditNote.objects.count() == 1
+
+    def test_the_keys_200_comes_before_more_than_billed_a_number_clash_and_a_month_filed(self):
+        # A full return sent again would credit more than billed; its own number is taken; its month filed since.
+        everything = {self.necklace: "18.400", self.ring: "5.200"}
+        first = self.note(everything, intent_key=KEY).data
+        self.assert_already_booked(self.note(everything, intent_key=KEY), first, self.words())
+        self.assert_already_booked(self.note(everything, intent_key=KEY, note_number="CN/2026-27/1"), first,
+                                   self.words())
+        FiledPeriod.objects.create(business=self.firm, year=2026, month=11)
+        self.assert_already_booked(self.note(everything, intent_key=KEY), first, self.words())
+        assert CreditNote.objects.count() == 1
+
+    def test_the_key_is_kept_and_another_key_for_other_pieces_is_another_note(self):
+        first = self.note(intent_key=KEY)
+        assert CreditNote.objects.get(pk=first.data["id"]).intent_key == KEY
+        assert "intent_key" not in first.data  # a note's wire shape is as before
+        assert self.note({self.ring: "1.000"}, intent_key=OTHER_KEY).status_code == 201
+        assert CreditNote.objects.count() == 2
+
+    def test_no_key_an_empty_key_and_null_are_todays_create(self):
+        for back, extra in (({self.ring: "1.000"}, {}), ({self.ring: "1.500"}, {"intent_key": ""}),
+                            ({self.necklace: "1.000"}, {"intent_key": None})):
+            resp = self.note(back, **extra)
+            assert resp.status_code == 201, (extra, resp.data)
+        assert CreditNote.objects.count() == 3
+        assert not CreditNote.objects.filter(intent_key__isnull=False).exists()
+
+    def test_a_malformed_key_is_a_400_and_books_nothing(self):
+        for key in MALFORMED:
+            resp = self.note(intent_key=key)
+            assert (resp.status_code, resp.data) == (400, malformed("credit note")), key
+        assert not CreditNote.objects.exists()
+
+    def test_a_key_whose_note_was_deleted_books_again(self):
+        first = self.note(intent_key=KEY).data
+        assert self.as_(self.admin).delete(f"{self.URL}{first['id']}/").status_code == 204
+        again = self.note(intent_key=KEY)
+        assert again.status_code == 201, again.data
+        assert CreditNote.objects.get().intent_key == KEY
+
+    def test_the_unique_rule_decides_two_at_once(self):
+        # Both look-ups missed, before the bill's lock and after it: the insert meets the key, and the loser's
+        # IntegrityError is the look-up and the 200.
+        first = self.note({self.ring: "1.000"}, intent_key=KEY).data
+        with first_looks_missed(2):
+            self.assert_already_booked(self.note({self.ring: "2.000"}, intent_key=KEY), first, self.words())
+        assert CreditNote.objects.count() == 1
+
+
+class SameReturnTests(CreditNoteKeyTestCase):
+    """W-3's two tabs: two keys, one return. A note on file for the same pieces of the bill is a 409 until the person
+    records it anyway."""
+
+    def refusal(self, first, number="CN/2026-27/1"):
+        return {"error": "duplicate_credit_note",
+                "detail": f"Credit note {number} of 21-11-2026 already credits these pieces of bill 535. If this is "
+                          "another return of the same pieces, record it anyway.",
+                "existing": {"id": first["id"], "note_number": number, "note_date": "2026-11-21"}}
+
+    def test_the_same_return_from_two_tabs_is_a_409_naming_the_note_on_file(self):
+        # CN/2026-27/3 and /4, Rs 979 each, on bill 535.
+        first = self.note(intent_key=KEY).data
+        for extra in ({"intent_key": OTHER_KEY}, {}, {"intent_key": OTHER_KEY, "day": "2026-11-25"},
+                      {"intent_key": OTHER_KEY, "note_number": "CN-77"}):
+            resp = self.note(**extra)
+            assert (resp.status_code, resp.data) == (409, self.refusal(first)), (extra, resp.data)
+        assert CreditNote.objects.count() == 1
+
+    def test_the_same_set_in_another_order_or_split_is_the_same_return(self):
+        first = self.note({self.necklace: "2.000", self.ring: "1.000"}, intent_key=KEY).data
+        swapped = self.note({self.ring: "1.000", self.necklace: "2.000"}, intent_key=OTHER_KEY)
+        assert (swapped.status_code, swapped.data) == (409, self.refusal(first))
+        split = self.client.post(self.URL, {"invoice": self.sale, "note_date": "2026-11-21", "lines": [
+            {"source_line_id": self.ring, "quantity": "0.500"}, {"source_line_id": self.necklace, "quantity": "2"},
+            {"source_line_id": self.ring, "quantity": "0.500"}]}, format="json")
+        assert (split.status_code, split.data) == (409, self.refusal(first))
+        assert CreditNote.objects.count() == 1
+
+    def test_record_it_anyway_books_another_note(self):
+        first = self.note({self.ring: "1.000"}, intent_key=KEY).data
+        for n, flag in enumerate((True, "true", "1")):
+            resp = self.note({self.ring: "1.000"}, intent_key=f"tab-{n}-key-0001", override_warnings=flag)
+            assert resp.status_code == 201, (flag, resp.data)
+        for flag in (False, "false", "0", ""):
+            resp = self.note({self.ring: "1.000"}, intent_key=OTHER_KEY, override_warnings=flag)
+            assert resp.status_code == 409, (flag, resp.data)
+        assert CreditNote.objects.count() == 4
+        # "Record it anyway" sent again after a lost answer is its own note, already booked.
+        again = self.note({self.ring: "1.000"}, intent_key="tab-0-key-0001", override_warnings=True)
+        assert (again.status_code, again.data["already_booked"]) == (200, True)
+        assert first["id"] != again.data["id"]
+        assert CreditNote.objects.count() == 4
+
+    def test_a_full_return_from_two_tabs_is_the_409_and_more_than_billed_still_applies_after_it(self):
+        everything = {self.necklace: "18.400", self.ring: "5.200"}
+        first = self.note(everything, intent_key=KEY).data
+        resp = self.note(everything, intent_key=OTHER_KEY)
+        assert (resp.status_code, resp.data) == (409, self.refusal(first))
+        anyway = self.note(everything, intent_key=OTHER_KEY, override_warnings=True)
+        assert anyway.status_code == 400, anyway.data
+        assert "can come back" in anyway.data["lines"]
+        assert CreditNote.objects.count() == 1
+
+    def test_another_return_of_other_pieces_or_quantities_books(self):
+        assert self.note({self.ring: "2.600"}, intent_key=KEY).status_code == 201
+        for n, back in enumerate(({self.ring: "1.000"}, {self.necklace: "2.000"},
+                                  {self.ring: "1.000", self.necklace: "2.000"})):
+            resp = self.note(back, intent_key=f"other-return-{n}")
+            assert resp.status_code == 201, (back, resp.data)
+        assert CreditNote.objects.count() == 4
+
+    def test_a_note_on_another_bill_is_no_twin(self):
+        other = self.bill(number="536", lines=[piece("Gold ring 22K", "5.200")]).data
+        assert self.note(intent_key=KEY).status_code == 201
+        resp = self.client.post(self.URL, {"invoice": other["id"], "note_date": "2026-11-21", "lines": [
+            {"source_line_id": other["line_items"][0]["id"], "quantity": "2.600"}], "intent_key": OTHER_KEY},
+            format="json")
+        assert resp.status_code == 201, resp.data
+
+
+class CreditNoteClashWordsTests(CreditNoteKeyTestCase):
+    """The credit note's number clash names the note on file (W-8's words, on the notes)."""
+
+    def test_the_409_names_the_note_on_file_and_its_bill(self):
+        assert self.note({self.ring: "1.000"}, note_number="CN-7").status_code == 201
+        other = self.bill(number="536", lines=[piece("Gold ring 22K", "5.200")]).data
+        for invoice, line in ((self.sale, self.ring), (other["id"], other["line_items"][0]["id"])):
+            resp = self.client.post(self.URL, {"invoice": invoice, "note_date": "2027-02-01", "note_number": "CN-7",
+                                               "lines": [{"source_line_id": line, "quantity": "2.000"}]},
+                                    format="json")
+            assert resp.status_code == 409, resp.data
+            assert resp.data == {"error": "duplicate_credit_note_number",
+                                 "detail": "A credit note with this number already exists for this firm in the same "
+                                           "financial year: credit note CN-7 of 21-11-2026 on bill 535 for Mehta "
+                                           "Jewels."}
+
+
+# ── Drafts ─────────────────────────────────────────────────────────────────
+
+
+class DraftKeyTests(KeyTestCase):
+    URL = "/api/bill-drafts/"
+    WORDS = "Already saved: this is the draft for Anita Sharma. Nothing was saved twice."
+
+    def body(self, **extra):
+        return {"business": self.firm.id, "customer": self.buyer.id, "label": "Anita Sharma", "invoice_number": "214",
+                "invoice_date": "2026-11-16", "total": "76220", "data": {"items": [piece()]}, **extra}
+
+    def post(self, **extra):
+        return self.client.post(self.URL, self.body(**extra), format="json")
+
+    def test_the_same_key_twice_gives_one_draft(self):
+        # W-9: Save draft, "Draft not saved (502)", Save draft again: drafts 4 and 5.
+        first = self.post(intent_key=KEY)
+        assert first.status_code == 201, first.data
+        logged = AuditLog.objects.count()
+        self.assert_already_booked(self.post(intent_key=KEY), first.data, self.WORDS)
+        assert BillDraft.objects.count() == 1
+        assert AuditLog.objects.count() == logged
+
+    def test_the_same_key_with_other_content_is_still_one_draft(self):
+        first = self.post(intent_key=KEY).data
+        for extra in ({"label": "Mehta Jewels"}, {"data": {"items": []}}, {"total": "1"}, {"invoice_number": "215"},
+                      {"data": "not a form"}):
+            self.assert_already_booked(self.post(intent_key=KEY, **extra), first, self.WORDS)
+        assert BillDraft.objects.count() == 1
+
+    def test_a_draft_with_no_party_yet_is_this_draft(self):
+        first = self.post(intent_key=KEY, label="", customer=None).data
+        self.assert_already_booked(self.post(intent_key=KEY), first,
+                                   "Already saved: this draft. Nothing was saved twice.")
+
+    def test_a_draft_made_with_no_key_gets_one(self):
+        # Every draft has a key to pass on to the bill made from it (contract §4).
+        made = [self.post(**extra) for extra in ({}, {"intent_key": ""}, {"intent_key": None})]
+        assert [r.status_code for r in made] == [201] * 3, [r.data for r in made]
+        keys = [r.data["intent_key"] for r in made]
+        assert all(UUID4.fullmatch(key) for key in keys), keys
+        assert len(set(keys)) == 3
+        assert sorted(BillDraft.objects.values_list("intent_key", flat=True)) == sorted(keys)
+        self.assert_already_booked(self.post(intent_key=keys[0]), made[0].data, self.WORDS)
+        assert BillDraft.objects.count() == 3
+
+    def test_the_key_is_in_the_list_and_the_detail_and_no_save_changes_it(self):
+        made = self.post(intent_key=KEY).data
+        assert made["intent_key"] == KEY
+        assert [d["intent_key"] for d in self.client.get(self.URL).data] == [KEY]
+        assert self.client.get(f"{self.URL}{made['id']}/").data["intent_key"] == KEY
+        patched = self.client.patch(f"{self.URL}{made['id']}/", {"label": "A", "version": 1, "intent_key": OTHER_KEY},
+                                    format="json")
+        assert (patched.status_code, patched.data["intent_key"]) == (200, KEY), patched.data
+        put = self.client.put(f"{self.URL}{made['id']}/", self.body(version=2, intent_key=OTHER_KEY), format="json")
+        assert (put.status_code, put.data["intent_key"]) == (200, KEY), put.data
+        assert BillDraft.objects.get().intent_key == KEY
+
+    def test_a_malformed_key_is_a_400_and_books_nothing(self):
+        for key in MALFORMED:
+            resp = self.post(intent_key=key)
+            assert (resp.status_code, resp.data) == (400, malformed("draft")), key
+        assert not BillDraft.objects.exists()
+
+    def test_a_key_whose_draft_was_billed_books_again(self):
+        made = self.post(intent_key=KEY).data
+        assert self.bill(draft_id=made["id"]).status_code == 201
+        again = self.post(intent_key=KEY)
+        assert again.status_code == 201, again.data
+        assert again.data["id"] != made["id"]
+        assert BillDraft.objects.get().intent_key == KEY
+
+    def test_the_unique_rule_decides_two_at_once(self):
+        first = self.post(intent_key=KEY).data
+        with first_looks_missed(1):
+            self.assert_already_booked(self.post(intent_key=KEY, label="Mehta Jewels"), first, self.WORDS)
+        assert BillDraft.objects.count() == 1
+
+
+# ── At once, on Postgres ───────────────────────────────────────────────────
+
+
+def _held(real, barrier):
+    """`real`, then a wait for the other request to get as far: both are past the key's first look-up."""
+
+    def wrapper(*args, **kwargs):
+        found = real(*args, **kwargs)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            barrier.wait(timeout=3)
+        return found
+
+    return wrapper
+
+
+@skipUnless(connection.vendor == "postgresql", "two requests at once need a database that runs them at once")
+class AtOnceTests(DocumentsSetup, TransactionTestCase):
+    """Two sends at once, both held past the key's first look-up (at a check each makes after it), so what decides
+    is the store's unique rule, or a credit note's lock on its bill: one record, and never a 500."""
+
+    def at_once(self, url, bodies, owner, name, static=False):
+        barrier, answers = threading.Barrier(2), []
+
+        def go(body):
+            try:
+                answers.append(self.as_(self.editor).post(url, body, format="json"))
+            finally:
+                connection.close()
+
+        held = _held(getattr(owner, name), barrier)
+        with mock.patch.object(owner, name, staticmethod(held) if static else held):
+            threads = [threading.Thread(target=go, args=(body,)) for body in bodies]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(60)
+        return sorted(answers, key=lambda r: r.status_code)
+
+    def test_a_challan_sent_twice_at_once_is_one_challan(self):
+        for numbers in (("DC/2026-27/14", "DC/2026-27/14"), ("DC/2026-27/21", "DC/2026-27/22")):
+            DeliveryChallan.objects.all().delete()
+            bodies = [{"business": self.firm.id, "customer": self.buyer.id, "challan_number": n,
+                       "challan_date": "2026-11-18", "lines": [piece()], "intent_key": KEY} for n in numbers]
+            answers = self.at_once("/api/delivery-challans/", bodies, ChallanHeaderSerializer, "validate_challan_number")
+            assert [r.status_code for r in answers] == [200, 201], [r.data for r in answers]
+            assert answers[0].data["id"] == answers[1].data["id"]
+            assert DeliveryChallan.objects.count() == 1
+
+    def test_a_draft_sent_twice_at_once_is_one_draft(self):
+        body = {"business": self.firm.id, "label": "Anita Sharma", "data": {"items": [piece()]}, "intent_key": KEY}
+        answers = self.at_once("/api/bill-drafts/", [body, body], BillDraftSerializer, "validate_data")
+        assert [r.status_code for r in answers] == [200, 201], [r.data for r in answers]
+        assert BillDraft.objects.count() == 1
+
+    def sale(self):
+        made = self.bill(number="535", lines=[piece("Gold ring 22K", "5.200")])
+        assert made.status_code == 201, made.data
+        return made.data["id"], made.data["line_items"][0]["id"]
+
+    def test_a_note_sent_twice_at_once_is_one_note(self):
+        sale, ring = self.sale()
+        body = {"invoice": sale, "note_date": "2026-11-21", "intent_key": KEY,
+                "lines": [{"source_line_id": ring, "quantity": "2.600"}]}
+        answers = self.at_once("/api/credit-notes/", [body, body], CreditNoteViewSet, "_wanted", static=True)
+        assert [r.status_code for r in answers] == [200, 201], [r.data for r in answers]
+        assert answers[0].data["already_booked"] is True
+        assert CreditNote.objects.count() == 1
+
+    def test_one_return_from_two_tabs_at_once_is_one_note_and_a_409(self):
+        sale, ring = self.sale()
+        bodies = [{"invoice": sale, "note_date": "2026-11-21", "intent_key": key,
+                   "lines": [{"source_line_id": ring, "quantity": "2.600"}]} for key in (KEY, OTHER_KEY)]
+        answers = self.at_once("/api/credit-notes/", bodies, CreditNoteViewSet, "_wanted", static=True)
+        assert [r.status_code for r in answers] == [201, 409], [r.data for r in answers]
+        assert answers[1].data["error"] == "duplicate_credit_note"
+        assert answers[1].data["existing"]["id"] == answers[0].data["id"]
+        assert CreditNote.objects.count() == 1

@@ -33,11 +33,11 @@ class ReturnsTestCase(DocumentsTestCase):
         assert response.status_code == 201, response.data
         return response.data
 
-    def note(self, bill, back, day="2026-11-20"):
+    def note(self, bill, back, day="2026-11-20", **extra):
         lines = sorted(self.client.get(f"/api/invoices/{bill['id']}/").data["line_items"], key=lambda li: li["id"])
         response = self.client.post("/api/credit-notes/", {
             "invoice": bill["id"], "note_date": day,
-            "lines": [{"source_line_id": li["id"], "quantity": q} for li, q in zip(lines, back, strict=False)],
+            "lines": [{"source_line_id": li["id"], "quantity": q} for li, q in zip(lines, back, strict=False)], **extra,
         }, format="json")
         assert response.status_code == 201, response.data
         return response.data
@@ -90,7 +90,7 @@ class PortalFileTests(ReturnsTestCase):
         self.note(self.b2cs, ["2.100"])
         (row,) = self.portal()["file"]["b2cs"]
         assert (row["txval"], row["camt"], row["samt"]) == (15540.0, 233.1, 233.1)
-        self.note(self.b2cs, ["2.100"], day="2026-11-21")
+        self.note(self.b2cs, ["2.100"], day="2026-11-21", override_warnings=True)  # the other half, the same pieces
         assert "b2cs" not in self.portal()["file"]
 
     def test_a_note_in_a_later_month_files_there_against_an_empty_month(self):
