@@ -521,7 +521,7 @@ describe("a sale's HSN code GSTR-1 won't take (PR 1's hand-on to PR 2, C-19)", (
     const row = rowOf("H1");
     expect(within(row).getByText("Check HSN")).toBeInTheDocument();
     expect(warningOf("H1")).toHaveAttribute("title", "GSTR-1 takes HSN codes of 4, 6 or 8 digits: Gold Ornaments has 71131. "
-      + "Correct it in the sheet, or in Products after the import.");
+      + "Correct it in the sheet, or in Products if the sheet gives none, then upload the file again.");
     expect(within(row).getByText("Ready")).toBeInTheDocument();
     expect(within(row).getByRole("checkbox")).toBeChecked();
     // A blank one too.

@@ -170,16 +170,18 @@ describe("importHsnWarning: an imported sale's HSN codes (PR 1's hand-on to PR 2
   const bill = (type: string, ...items: [string, string][]) =>
     ({ type, items: items.map(([productName, hsn]) => ({ productName, hsn })) });
 
-  it("names a line whose HSN isn't 4, 6 or 8 digits, in the bill form's words, corrected in the sheet or in Products", () => {
+  // Corrected in Products after the import, a bill imported keeps the code it was booked with (HSN review, HSN-1): what
+  // fixes it is the sheet, or Products for a line the sheet gives none, and the file uploaded again.
+  it("names a line whose HSN isn't 4, 6 or 8 digits, in the bill form's words, corrected before the file goes again", () => {
     expect(importHsnWarning(bill("OUTWARD", ["Gold Ornaments", "71131"], ["Gold Chain", "711319"])))
       .toBe("GSTR-1 takes HSN codes of 4, 6 or 8 digits: Gold Ornaments has 71131. "
-        + "Correct it in the sheet, or in Products after the import.");
+        + "Correct it in the sheet, or in Products if the sheet gives none, then upload the file again.");
   });
 
   it("names a line with none too, and speaks of two in the plural", () => {
     expect(importHsnWarning(bill("OUTWARD", ["Gold Ornaments", " 71131 "], ["Silver Payal", ""], ["Silver Coin", "7106"])))
       .toBe("GSTR-1 takes HSN codes of 4, 6 or 8 digits: Gold Ornaments has 71131 and Silver Payal has none. "
-        + "Correct them in the sheet, or in Products after the import.");
+        + "Correct them in the sheet, or in Products if the sheet gives none, then upload the file again.");
   });
 
   it("says nothing of codes of 4, 6 or 8 digits", () => {
