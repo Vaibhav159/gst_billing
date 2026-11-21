@@ -383,7 +383,9 @@ export default function InwardBillAdd() {
                 accept="application/pdf,image/jpeg,image/png,image/heic,image/heif,image/webp"
                 className="hidden"
                 // Emptied after each pick, as AI import's is (A-35): a box still holding the file sends no change when
-                // the same photo is picked again (review of P2-G4, I-2).
+                // the same photo is picked again (review of P2-G4, I-2). Off while a read is under way: picked again
+                // then, a photo was read twice, the later answer winning (R2-M3).
+                disabled={extracting}
                 onChange={(e) => { void handleFile(e.target.files?.[0] || null); e.target.value = ""; }}
               />
             </label>

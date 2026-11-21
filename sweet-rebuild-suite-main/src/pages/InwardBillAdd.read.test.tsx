@@ -229,6 +229,17 @@ describe("a capture's read and the file box (review of P2-G4, M-8: W20, W23)", (
     expect(await screen.findByDisplayValue("J-7")).toBeInTheDocument();
   });
 
+  it("reads a photo once when it is picked again while it is being read: the box is off meanwhile (R2-M3)", async () => {
+    extract.mockImplementation(() => new Promise(() => {}));
+    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
+    const box = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(box, { target: { files: [new File(["jpeg"], "bill.jpg", { type: "image/jpeg" })] } });
+    await waitFor(() => expect(extract).toHaveBeenCalledTimes(1));
+    expect(box).toBeDisabled();
+  });
+
   it("fills Payment with the mode read off the bill, as AI import books it (R2-I2, A-30's twin)", async () => {
     // A bill with "Cash" circled was saved "Not recorded" here and booked cash through AI import.
     const payment = () => screen.getByRole("option", { name: "— Not recorded" }).closest("select") as HTMLSelectElement;
