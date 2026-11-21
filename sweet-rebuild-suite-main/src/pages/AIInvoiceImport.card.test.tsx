@@ -102,8 +102,9 @@ describe("the AI import card (P2-G5a)", () => {
   });
 
   it("fills a line's HSN, rate and unit from the product picked off the list (A-16)", async () => {
+    // The bill's HSN in short, 7113 of the list's 711319: another HSN of its own stays (M-9, below).
     server.post = (url) => Promise.resolve(url === "ai/invoice/process/"
-      ? reading({ line_items: [line({ product_name: "Gold Bar", hsn_code: "7108", gst_tax_rate: null, unit: "" })] }) : {});
+      ? reading({ line_items: [line({ product_name: "Gold Bar", hsn_code: "7113", gst_tax_rate: null, unit: "" })] }) : {});
     await readOne();
     const product = screen.getByLabelText("Product · from your list");
     // The list's goods, the bill's own name first while the list hasn't it (board 1's "Product · from your list").
@@ -131,6 +132,38 @@ describe("the AI import card (P2-G5a)", () => {
     fireEvent.change(within(unread).getByLabelText("Product · from your list"), { target: { value: "Cut & Polished Diamonds" } });
     expect(within(unread).getByLabelText("Unit")).toHaveValue("gms");
     expect(within(unread).getByLabelText("GST rate")).toHaveValue("0.25");
+  });
+
+  it("a second pick replaces what the first pick filled, not what the bill showed (review of P2-G5a, M-9)", async () => {
+    // Diamonds picked by mistake, then gold: the line kept 0.25% and ct, and gold was booked at 0.25% in carats.
+    data.products.items = [GOLD, { id: "8", name: "Cut & Polished Diamonds", hsn: "710239", gstRate: 0.25, defaultUnit: "ct" }];
+    server.post = (url) => Promise.resolve(url === "ai/invoice/process/"
+      ? reading({ line_items: [line({ product_name: "Ornaments", hsn_code: "", gst_tax_rate: null, unit: "" })] })
+      : { data: { invoice_id: 77, invoice_number: "J-28" } });
+    await readOne();
+    const product = () => screen.getByLabelText("Product · from your list");
+    fireEvent.change(product(), { target: { value: "Cut & Polished Diamonds" } });
+    expect([screen.getByLabelText("Unit"), screen.getByLabelText("GST rate"), screen.getByLabelText("HSN")].map((b) => (b as HTMLInputElement).value))
+      .toEqual(["ct", "0.25", "710239"]);
+    fireEvent.change(product(), { target: { value: "Gold Ornaments 22K" } });
+    expect([screen.getByLabelText("Unit"), screen.getByLabelText("GST rate"), screen.getByLabelText("HSN")].map((b) => (b as HTMLInputElement).value))
+      .toEqual(["gms", "3", "711319"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Create purchase/ }));
+    await waitFor(() => expect(posted().line_items[0]).toEqual(expect.objectContaining(
+      { product_name: "Gold Ornaments 22K", unit: "gms", gst_tax_rate: 0.03, hsn_code: "711319" })));
+    // What the card keeps of its picks isn't sent.
+    expect(posted().line_items[0]).not.toHaveProperty("picked");
+  });
+
+  it("keeps the bill's own HSN where it isn't the list's in short, as the server's match does (review of P2-G5a, M-9)", async () => {
+    server.post = (url) => Promise.resolve(url === "ai/invoice/process/"
+      ? reading({ line_items: [line({ product_name: "Ornaments", hsn_code: "7117" }), line({ product_name: "Ornaments", hsn_code: "7113" })] }) : {});
+    await readOne();
+    const [own, short] = [1, 2].map((n) => screen.getByRole("group", { name: `Line ${n}` }));
+    fireEvent.change(within(own).getByLabelText("Product · from your list"), { target: { value: "Gold Ornaments 22K" } });
+    fireEvent.change(within(short).getByLabelText("Product · from your list"), { target: { value: "Gold Ornaments 22K" } });
+    expect(within(own).getByLabelText("HSN")).toHaveValue("7117");
+    expect(within(short).getByLabelText("HSN")).toHaveValue("711319");
   });
 
   it("says under each line what the product list replaced, or that it's as on the bill (A-16, board 1)", async () => {

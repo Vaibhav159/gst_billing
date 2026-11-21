@@ -17,11 +17,11 @@ import api from "@/utils/api";
 import { itemUnits } from "@/utils/mockData";
 import { formatApiError } from "@/utils/apiError";
 import { STATE_CODES, normalizeStateName } from "@/utils/taxRules";
-import { bookedAmount, booksIgst, fromAiReading, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers } from "@/utils/aiImportLine";
+import { bookedAmount, booksIgst, fromAiReading, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, sentLine, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "@/utils/aiImportLine";
 import { counts, isReady, type Patch } from "@/utils/aiBatch";
 import AIBatchTable from "@/components/AIBatchTable";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { GST_SLABS, percentToRate } from "@/utils/gstRate";
+import { GST_SLABS } from "@/utils/gstRate";
 import { formatMoney, round2 } from "@/utils/money";
 import TaxWarningList from "@/components/TaxWarningList";
 import { aiImportTaxWarnings } from "@/utils/aiImportWarnings";
@@ -336,7 +336,7 @@ export default function AIInvoiceImport() {
         const fd = new FormData();
         fd.append("business_id", bizId);
         fd.append("type_of_invoice", entry.type);
-        fd.append("invoice_data", JSON.stringify(entry.extracted));
+        fd.append("invoice_data", JSON.stringify({ ...entry.extracted, line_items: entry.extracted!.line_items.map(sentLine) }));
         fd.append("source_file", entry.file, entry.file.name);
         if (confirmFirm) fd.append("confirm_firm", "true");
         // Inter-firm: ask the backend to also write the INWARD mirror
@@ -1141,16 +1141,12 @@ function ReviewForm({
   // A line named as one of the list's goods takes its HSN; goods were renamed by category and missed by the product
   // counts (A-16). Its rate and unit only where the bill showed none: a product whose unit was never set is "gms",
   // and 1.829 ct became 1.829 gms (A-15), and its rate replaced the bill's, on a purchase the credit claimed, as the
-  // server's match takes the list's unit only for a line with none (review of P2-G5a, M-9).
+  // server's match takes the list's unit only for a line with none (review of P2-G5a, M-9). A later pick replaces
+  // only what a pick filled (withProduct).
   const pickProduct = (i: number, typed: string) => {
     const p = products.find((pr) => nameKey(pr.name) === nameKey(typed));
     const li = ex.line_items[i];
-    updateLine(i, p ? {
-      product_name: p.name,
-      hsn_code: p.hsn || li.hsn_code,
-      gst_tax_rate: li.gst_tax_rate ?? (p.gstRate !== null && p.gstRate !== undefined ? percentToRate(p.gstRate) : null),
-      unit: li.unit || p.defaultUnit,
-    } : { product_name: typed });
+    updateLine(i, p ? withProduct(li, p) : { product_name: typed });
   };
   // Read the wrong way round: our firm on the other side. The sides swap, and with them sale and purchase; the other
   // party stays the other party (review of P2-G2, S2). While neither side is ours, only the sides swap: Sale or

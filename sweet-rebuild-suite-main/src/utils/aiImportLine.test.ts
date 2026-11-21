@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bookedAmount, bookedTax, booksIgst, fromAiReading, gstinMisread, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers } from "./aiImportLine";
+import { bookedAmount, bookedTax, booksIgst, fromAiReading, gstinMisread, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "./aiImportLine";
 
 describe("AI import review lines (M19)", () => {
   it("shows a stored rate as its slab, not rounded to one decimal", () => {
@@ -230,3 +230,36 @@ describe("booksIgst: whether the server books the tax as IGST (supply_interstate
   });
 });
 
+
+describe("withProduct: a product picked for a line (A-16; review of P2-G5a, M-9)", () => {
+  const diamonds = { name: "Cut & Polished Diamonds", hsn: "710239", gstRate: 0.25, defaultUnit: "ct" };
+  const gold = { name: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, defaultUnit: "gms" };
+  const unread = { product_name: "Ornaments", unit: "", gst_tax_rate: null, hsn_code: "" };
+  const fields = (li: { unit?: string; gst_tax_rate: number | null; hsn_code: string }) => [li.unit, li.gst_tax_rate, li.hsn_code];
+
+  it("fills only what the bill didn't show, and the list's HSN over a blank or short one", () => {
+    expect(fields(withProduct(unread, gold))).toEqual(["gms", 0.03, "711319"]);
+    expect(fields(withProduct({ product_name: "CPD", unit: "ct", gst_tax_rate: 0.03, hsn_code: "7102" }, diamonds)))
+      .toEqual(["ct", 0.03, "710239"]);
+    // Another HSN than the list's stays as the bill has it, as match_products keeps it.
+    expect(withProduct({ ...unread, hsn_code: "7117" }, gold).hsn_code).toBe("7117");
+  });
+
+  it("a second pick replaces what the first filled: gold isn't left at 0.25% in carats", () => {
+    expect(fields(withProduct(withProduct(unread, diamonds), gold))).toEqual(["gms", 0.03, "711319"]);
+    // The bill's own HSN, unit and rate stand through both.
+    const shown = { product_name: "Ornaments", unit: "ct", gst_tax_rate: 0.03, hsn_code: "7117" };
+    expect(fields(withProduct(withProduct(shown, diamonds), gold))).toEqual(["ct", 0.03, "7117"]);
+  });
+
+  it("keeps a field put right by hand since the last pick", () => {
+    const picked = withProduct(unread, diamonds);
+    expect(fields(withProduct({ ...picked, unit: "gms" }, gold))).toEqual(["gms", 0.03, "711319"]);
+    expect(fields(withProduct({ ...picked, gst_tax_rate: 0.05 }, gold))).toEqual(["gms", 0.05, "711319"]);
+  });
+
+  it("a product with no rate or unit of its own leaves those as the bill had them, not as the last pick did", () => {
+    expect(fields(withProduct(withProduct(unread, diamonds), { name: "Making charges", hsn: "", gstRate: null, defaultUnit: "" })))
+      .toEqual(["", null, ""]);
+  });
+});
