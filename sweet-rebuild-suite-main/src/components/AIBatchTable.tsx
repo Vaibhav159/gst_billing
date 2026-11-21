@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { cn, pluralize } from "@/utils/utils";
@@ -65,6 +65,17 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
   const [firmPicked, setFirmPicked] = useState("");
   const [type, setType] = useState<"inward" | "outward">("inward");
   const [slab, setSlab] = useState("3");
+  // The sideways scroll's width: a card opened under its row is held to it, so it never scrolls out of sight with the
+  // table (at 900 px its Firm, Bill number and Seller were cut at the left; review R4-8).
+  const scroller = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState(0);
+  useEffect(() => {
+    const box = scroller.current;
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => setRoom(box.clientWidth));
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, []);
 
   const rows = useMemo(() => entries.map((e) => {
     const state = rowState(e);
@@ -155,20 +166,23 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
         )}
       </div>
 
-      {/* Sideways inside its card where the window is narrower than the table. */}
-      <div className="overflow-auto">
-        <table className="w-full min-w-[960px] border-collapse text-[13px]">
+      {/* Sideways inside its card where the window is narrower than the table. Under 1280 px, board 3's widths held (a
+          fixed layout), the firm and party a share of what's left and "What to check" the rest, a long number or name
+          cut short with its title: at 1024 px a 19-character number and a 72-character party made it 1165 px in a
+          958 px box, "What to check" cut mid-word and Review off to the right (review R4-8). From 1280 px, as before. */}
+      <div ref={scroller} className="overflow-auto">
+        <table className="w-full min-w-[950px] table-fixed xl:table-auto border-collapse text-[13px]">
           <thead>
             <tr className="text-left text-muted-foreground text-[11px] tracking-[0.06em] uppercase">
               <th className="px-4 py-2.5 font-semibold w-[92px]">Bill</th>
               <th className="px-2 py-2.5 font-semibold w-[96px]">Date</th>
-              <th className="px-2 py-2.5 font-semibold">Firm</th>
+              <th className="px-2 py-2.5 font-semibold w-[10%] xl:w-auto">Firm</th>
               <th className="px-2 py-2.5 font-semibold w-[86px]">Type</th>
-              <th className="px-2 py-2.5 font-semibold">Party</th>
+              <th className="px-2 py-2.5 font-semibold w-[13%] xl:w-auto">Party</th>
               <th className="px-2 py-2.5 font-semibold text-right w-[116px]">Worked out</th>
               <th className="px-2 py-2.5 font-semibold text-right w-[104px]">Bill shows</th>
               <th className="px-2 py-2.5 font-semibold">What to check</th>
-              <th className="px-4 py-2.5 w-[84px]" />
+              <th className="px-2 py-2.5 w-[84px]" />
             </tr>
           </thead>
           <tbody>
@@ -178,7 +192,7 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
               return (
                 <Fragment key={e.id}>
                 <tr className="border-t border-border/50">
-                  <td className="px-4 py-3 font-semibold text-primary whitespace-nowrap">{ex?.invoice_number || "—"}</td>
+                  <td className="px-4 py-3 font-semibold text-primary whitespace-nowrap"><Name text={ex?.invoice_number || "—"} /></td>
                   <td className="px-2 py-3 text-secondary-foreground tabular-nums whitespace-nowrap">
                     {ex ? (ex.invoice_date ? ddmmyyyy(ex.invoice_date) : "Type it") : "—"}
                   </td>
@@ -192,9 +206,9 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
                   <td className="px-2 py-3 whitespace-nowrap"><Name text={ex ? ex.customer_name || "—" : e.file.name} /></td>
                   <td className="px-2 py-3 text-right tabular-nums">{ex ? formatMoney(workedOut(e)) : "—"}</td>
                   <td className="px-2 py-3 text-right tabular-nums text-secondary-foreground">{total > 0 ? asPrinted(total) : "—"}</td>
-                  {/* Room for two lines of it however long the names are; the table scrolls sideways sooner. */}
+                  {/* Two lines of it at most, all of it in its title. */}
                   <td className="px-2 py-3">
-                    <div className="min-w-[10rem]">
+                    <div className="min-w-0 xl:min-w-[10rem]">
                       {check.words && (
                         <span title={check.words} className={cn("inline-flex max-w-full text-[12px] px-2.5 py-1 rounded-[8px]", TINT[check.tint])}>
                           <span className="line-clamp-2">{check.words}</span>
@@ -202,7 +216,7 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
                       )}
                     </div>
                   </td>
-                  <td className="px-4 py-3 text-right">
+                  <td className="px-2 py-3 text-right">
                     {/* A bill read as one on file is still to review: its card says so, with View to the bill on file,
                         and its own Create decides (review of P2-G5a, I-1). */}
                     {(state === "check" || state === "ready" || (state === "onFile" && e.status === "ready")) && (
@@ -216,7 +230,9 @@ export default function AIBatchTable({ entries, businesses, customers, creating,
                 </tr>
                 {isOpen(e) && (
                   <tr>
-                    <td colSpan={9} className="px-3 pb-3">{card(e)}</td>
+                    <td colSpan={9} className="px-3 pb-3">
+                      <div className="sticky left-3" style={room ? { width: room - 24 } : undefined}>{card(e)}</div>
+                    </td>
                   </tr>
                 )}
                 </Fragment>
