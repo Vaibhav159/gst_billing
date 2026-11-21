@@ -1013,10 +1013,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           setIsSaving(false);
           return;
         }
+        // Unheard after the person moved on: the bill named, as the next bill's copy may have taken its device copy's
+        // place, and no Add bill would check it (review R1-3).
         toast(refusal
           ? { title: "Possible duplicate", description: words, variant: "destructive" }
           : unheard
-            ? { title: "No answer from the server yet", description: "The bill may already be saved. Add bill checks it when opened." }
+            ? { title: "No answer from the server yet", description: `Bill ${invoiceNumber} may already be saved: look for it in Invoices before typing it again.` }
             : { title: `Create Failed ${errorTag(err)}`, description: formatApiError(err, "Create failed."), variant: "destructive", duration: 12000 });
         // The person moved on (W-11): the toast is all; the copy as sent stays, unless the next bill's is there.
         if (!onPage.current) return;
