@@ -79,3 +79,20 @@ describe("useInvoices().update and the version the form opened (W-5)", () => {
     expect(post.mock.calls[0][1]).not.toHaveProperty("version");
   });
 });
+
+describe("useInvoices() sends the quantity typed (W-13)", () => {
+  // A 0 went as 1, and the server refused "amount 0 is not quantity x rate (6500)" about a figure nobody typed.
+  it("with an edited bill", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { items: [{ ...line, qty: 0, amount: 0, cgst: 0, sgst: 0 }] as never }));
+    expect(post.mock.calls[0][1].line_items[0]).toHaveProperty("quantity", 0);
+  });
+
+  it("with a new bill", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.create({ items: [{ ...line, qty: 0, amount: 0, cgst: 0, sgst: 0 }] as never }));
+    expect(post.mock.calls[0][1].line_items[0]).toHaveProperty("quantity", 0);
+  });
+});
