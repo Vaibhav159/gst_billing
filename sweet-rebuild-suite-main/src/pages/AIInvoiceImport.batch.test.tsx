@@ -80,6 +80,11 @@ const READS: Record<string, unknown> = {
   "IMG_LONG.jpg": bill("88", "SHRI GANESH JEWELLERS AND BULLION TRADERS", [line(100000)], { total_amount: 103000 }),
   "IMG_0053.jpg": bill("53", "PATEL DIAMONDS", [line(100000)], { total_amount: 103000 },
     { already_on_file: { id: 454, message: "Bill 53 of 11-09-2026 is already on file." } }),
+  // KIRAN's sales to a walk-in, one line's HSN 71131, the other's none: GSTR-1 takes neither (HSN review, HSN-2).
+  ...Object.fromEntries([["IMG_H1.jpg", "H-1", "71131"], ["IMG_H2.jpg", "H-2", ""]].map(([photo, number, hsn_code]) => [photo,
+    bill(number, "LOCAL BUYER", [{ ...line(10000), hsn_code }], { seller_gst_number: KIRAN.gst_number, seller_name: KIRAN.name,
+      buyer_gst_number: "", buyer_name: "LOCAL BUYER", customer_gst_number: "", total_amount: 10300, cgst_total: 150,
+      sgst_total: 150 }, { detected_type: "outward" })])),
 };
 /** The bill reader's answer to IMG_0331.heic: busy. */
 const BUSY = { response: { status: 503, data: { error: "The bill reader is busy. Try again in a minute." } } };
@@ -451,6 +456,22 @@ describe("many bills in one table (board 3)", () => {
     fireEvent.click(within(card).getByRole("button", { name: /^Create purchase/ }));
     await waitFor(() => expect(creates()).toHaveLength(2));
     expect(JSON.parse(String((creates()[1].body as FormData).get("invoice_data"))).invoice_number).toBe("58");
+  });
+
+  it("a sale whose HSN GSTR-1 won't take says so in its row, and is Ready and created with the rest (HSN review, HSN-2)", async () => {
+    // A tax warning, not a hold: it needs no look, and Create sends the line's code as the card has it.
+    await readAll("IMG_H1.jpg", "IMG_H2.jpg", "IMG_J29.jpg");
+    for (const number of ["H-1", "H-2"]) expect(within(row(number)).getByText("The items' HSN codes")).toBeInTheDocument();
+    expect(filter(/^Ready · 3$/)).toBeEnabled();
+    expect(filter(/^Needs a look · 0$/)).toBeDisabled();
+    // The strip's chips: Ready 3, and no Needs a look (a chip of none isn't shown).
+    expect(screen.getByText("Ready 3")).toBeInTheDocument();
+    expect(screen.queryByText(/^Needs a look \d+$/)).toBeNull();
+    fireEvent.click(footer());
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    const sent = creates().map((p) => JSON.parse(String((p.body as FormData).get("invoice_data"))));
+    expect(sent.map((b) => [b.invoice_number, b.line_items.map((li: { hsn_code: string }) => li.hsn_code)]).sort())
+      .toEqual([["H-1", ["71131"]], ["H-2", [""]], ["J-29", ["711319"]]]);
   });
 
   it("a bill addressed to another of our firms is left to its card, which asks (A-12)", async () => {

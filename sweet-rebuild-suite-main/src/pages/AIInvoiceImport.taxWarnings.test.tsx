@@ -159,6 +159,43 @@ describe("AIInvoiceImport's tax warnings", () => {
   });
 });
 
+describe("AIInvoiceImport's HSN warning (PR 1's hand-on to PR 2, HSN review HSN-2)", () => {
+  // The card's HSN is the one Create sends and the server stores. Read as 71131, a sale was created with no warning.
+  const withHsn = (hsn_code: string) => {
+    server.customers = [buyerOnFile];
+    server.post = (url: string) => Promise.resolve({ data: url === "ai/invoice/process/"
+      ? { ...reading, data: { ...reading.data, line_items: [{ ...reading.data.line_items[0], hsn_code }] } }
+      : { invoice_id: 77, invoice_number: "28" } });
+  };
+
+  it("warns of a sale's line whose HSN GSTR-1 won't take, goes once it's corrected on the card, and holds nothing", async () => {
+    withHsn("71131");
+    await importOneBill();
+    const shown = await screen.findByRole("note", { name: "Tax warnings" });
+    expect(within(shown).getByText("The items' HSN codes")).toBeInTheDocument();
+    expect(within(shown).getByText("GSTR-1 takes HSN codes of 4, 6 or 8 digits: Gold Ornaments 22K has 71131. "
+      + "Correct it on this card, and in Products if your product list has it.")).toBeInTheDocument();
+    expect(screen.getByText("Tax warnings")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Create sale/ })).toBeEnabled();
+    fireEvent.change(within(screen.getByRole("group", { name: "Line 1" })).getByLabelText("HSN"), { target: { value: "711319" } });
+    await waitFor(() => expect(note()).toBeNull());
+  });
+
+  it("warns of a sale's line with none", async () => {
+    withHsn("");
+    await importOneBill();
+    expect(await screen.findByText(/Gold Ornaments 22K has none\./)).toBeInTheDocument();
+  });
+
+  it("says nothing of a purchase's", async () => {
+    withHsn("71131");
+    await importOneBill();
+    await screen.findByRole("note", { name: "Tax warnings" });
+    fireEvent.click(screen.getByRole("button", { name: "Purchase" }));
+    await waitFor(() => expect(note()).toBeNull());
+  });
+});
+
 describe("AIInvoiceImport's customer list, which the warnings read", () => {
   it("is read once the first bill is ready to review, not before", async () => {
     const finish = readingWaits();

@@ -45,6 +45,8 @@ export interface TaxWarningInput {
   } | null;
   /** The bill's items: a line with no name has no item picked yet. */
   lines?: { name: string; hsn: string }[];
+  /** What to do about an HSN GSTR-1 won't take, where it isn't the bill form's: AI import's card (HSN review, HSN-2). */
+  hsnFix?: (one: boolean) => string;
 }
 
 // The names a shop gives one general customer for counter sales. Such a record holds no buyer's own name, address
@@ -110,7 +112,7 @@ export function importHsnWarning(bill: { type: string; items: { productName: str
 
 export function taxWarnings(input: TaxWarningInput): TaxWarning[] {
   if ((input.type || "").toUpperCase() !== "OUTWARD") return [];
-  const hsn = hsnWarning(input.lines);
+  const hsn = hsnWarning(input.lines, input.hsnFix);
   return [...buyerWarnings(input), ...(hsn ? [hsn] : [])];
 }
 

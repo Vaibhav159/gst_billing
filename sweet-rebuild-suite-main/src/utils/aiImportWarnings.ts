@@ -32,7 +32,7 @@ export function aiImportTaxWarnings(
     customer_pan_number?: string;
     customer_state_name?: string;
     payment_mode?: string;
-    line_items: Line[];
+    line_items: Array<Line & { product_name?: string; hsn_code?: string }>;
   },
   customers: Party[],
   businessId?: string,
@@ -59,5 +59,10 @@ export function aiImportTaxWarnings(
       // An empty State takes the bill's too, as Create now fills it (review of P2-G5a, M-11).
       state_name: filled(party.state_name, bill.customer_state_name),
     },
+    // Each line's HSN as the card holds it, the one Create sends and the server stores: passed none, a sale read as
+    // 71131 was created unwarned (PR 1's hand-on to PR 2; HSN review, HSN-2). The card's HSN box corrects it, and a
+    // code from the product list is that product's in Products too. A warning only: no Ready or Create waits on it.
+    lines: bill.line_items.map((li) => ({ name: li.product_name || "", hsn: li.hsn_code || "" })),
+    hsnFix: (one) => `Correct ${one ? "it" : "them"} on this card, and in Products if your product list has ${one ? "it" : "them"}.`,
   });
 }
