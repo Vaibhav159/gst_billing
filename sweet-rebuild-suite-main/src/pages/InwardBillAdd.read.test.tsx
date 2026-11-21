@@ -278,18 +278,65 @@ describe("a capture's read and the file box (review of P2-G4, M-8: W20, W23)", (
   it("leaves Payment as it is when the read gives no mode, or one it doesn't offer (R2-I2)", async () => {
     const payment = () => screen.getByRole("option", { name: "— Not recorded" }).closest("select") as HTMLSelectElement;
     extract.mockResolvedValueOnce(read({ payment_mode: "" })).mockResolvedValueOnce(read({ payment_mode: "upi" }))
-      .mockResolvedValueOnce(read());
+      .mockResolvedValueOnce(read()).mockResolvedValueOnce(read({ payment_mode: "cash" }));
     const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
     fireEvent.click(screen.getByRole("button", { name: /Enter details manually/ }));
     fireEvent.change(payment(), { target: { value: "credit" } });
-    for (const name of ["none.jpg", "upi.jpg", "unsaid.jpg"]) {
+    // Picked by hand, it stays through any read, one marking another mode too (re-check RC2-3).
+    for (const name of ["none.jpg", "upi.jpg", "unsaid.jpg", "cash.jpg"]) {
       fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["jpeg"], name, { type: "image/jpeg" })] } });
       await waitFor(() => expect(extract.mock.calls.map(([f]) => f.name)).toContain(name));
       await screen.findByDisplayValue("J-7");
       expect(payment().value).toBe("credit");
     }
+  });
+
+  it("a second photo read replaces the first read's mode, blank when its bill marks none (re-check RC2-3)", async () => {
+    // The wrong photo first, OTHER TRADERS' cash bill; then the right one, JAIPUR BULLION's B-7, a credit purchase
+    // marking no mode: everything else was B-7's, Payment still the first bill's "Cash", and B-7 saved as a cash
+    // purchase.
+    const payment = () => screen.getByRole("option", { name: "— Not recorded" }).closest("select") as HTMLSelectElement;
+    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
+    const pick = (name: string) => fireEvent.change(container.querySelector('input[type="file"]')!,
+      { target: { files: [new File(["jpeg"], name, { type: "image/jpeg" })] } });
+    extract.mockResolvedValueOnce(read({ invoice_number: "A-1", payment_mode: "cash",
+      supplier: { name: "OTHER TRADERS", gstin: "08AAACO1111A1Z5", address: "", pan: "", mobile: "" } }));
+    pick("wrong.jpg");
+    await screen.findByDisplayValue("A-1");
+    expect(payment().value).toBe("cash");
+    extract.mockResolvedValueOnce(read({ invoice_number: "B-7", payment_mode: "bank" }));
+    pick("bank.jpg");
+    await screen.findByDisplayValue("B-7");
+    expect(payment().value).toBe("bank");
+    extract.mockResolvedValueOnce(read({ invoice_number: "B-7", payment_mode: "" }));
+    pick("right.jpg");
+    await waitFor(() => expect(payment().value).toBe(""));
+    fireEvent.click(screen.getByRole("button", { name: /Save inward bill/ }));
+    await waitFor(() => expect(created.form).not.toBeNull());
+    expect([created.form!.get("invoice_number"), created.form!.get("payment_mode")]).toEqual(["B-7", ""]);
+  });
+
+  it("a failed read after a read's mode leaves Payment blank, as it leaves the rest of the form (re-check RC2-3)", async () => {
+    const payment = () => screen.getByRole("option", { name: "— Not recorded" }).closest("select") as HTMLSelectElement;
+    extract.mockResolvedValueOnce(read({ payment_mode: "bank" }));
+    const { container } = render(<MemoryRouter><InwardBillAdd /></MemoryRouter>);
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: "KIRAN GOLD HOUSE" }));
+    const input = container.querySelector('input[type="file"]')!;
+    fireEvent.change(input, { target: { files: [new File(["jpeg"], "a.jpg", { type: "image/jpeg" })] } });
+    await screen.findByDisplayValue("J-7");
+    expect(payment().value).toBe("bank");
+    extract.mockResolvedValueOnce(read({ invoice_number: "", line_items: [], payment_mode: undefined,
+      supplier: { name: "", gstin: "", address: "", pan: "", mobile: "" }, reason: "The bill reader is busy. Try again in a minute.",
+      warnings: { gstin_mismatch: false, duplicate: false, extraction_failed: true } }));
+    fireEvent.change(input, { target: { files: [new File(["jpeg"], "b.jpg", { type: "image/jpeg" })] } });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Couldn't read this bill" })));
+    expect(screen.queryByDisplayValue("J-7")).toBeNull();
+    expect(payment().value).toBe("");
   });
 
   it("offers WebP photos in its file box, as the server reads them (A-33)", () => {
