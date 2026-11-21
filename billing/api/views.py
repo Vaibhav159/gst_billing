@@ -1168,8 +1168,10 @@ def _changed_since(invoice, sent):
     """The 409's body when the bill was changed since the form opened it at version `sent`, else None (W-5).
 
     The version is the bill's updated_at as the API serves it, which each change of the bill moves: its save(), and
-    the line API's rebill. Who changed it is the bill's last audit entry since; a change none records gives the time
-    alone. A request with no version goes on as before: the other callers, and a tab opened before this, send none.
+    the line API's rebill. Who changed it is the change's own audit entry, which each writer logs just after its save:
+    the earliest at or after updated_at. A change none records gives the time alone: the bill's last entry since the
+    version named someone beside another change's time, e.g. an edit's user at a GSTR-2A repair's (review R2-3). A
+    request with no version goes on as before: the other callers, and a tab opened before this, send none.
     """
     if sent in (None, ""):
         return None
@@ -1179,10 +1181,8 @@ def _changed_since(invoice, sent):
         opened = None
     if opened is not None and opened == invoice.updated_at:
         return None
-    since = AuditLog.objects.filter(entity="invoice", entity_id=invoice.pk)
-    if opened is not None:
-        since = since.filter(timestamp__gte=opened)
-    entry = since.select_related("user").order_by("-timestamp").first()
+    entry = (AuditLog.objects.filter(entity="invoice", entity_id=invoice.pk, timestamp__gte=invoice.updated_at)
+             .select_related("user").order_by("timestamp").first())
     who = entry.user.get_full_name() or entry.user.username if entry and entry.user else ""
     at = timezone.localtime(invoice.updated_at)
     when = f"{at.hour % 12 or 12}:{at:%M} {'am' if at.hour < 12 else 'pm'}, {at.day} {at:%b}"

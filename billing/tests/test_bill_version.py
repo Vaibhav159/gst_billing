@@ -8,7 +8,10 @@ plain words, taken under the bill's row lock, and the bill stays as the first sa
 
 from decimal import Decimal as D
 
+from django.contrib.auth.models import Group, User
 from django.urls import reverse
+from django.utils import timezone
+from rest_framework.test import APIClient
 
 from billing.models import Invoice
 from billing.tests.test_base import BaseAPITestCase
@@ -87,6 +90,33 @@ class BillVersionTest(BaseAPITestCase):
         Invoice.objects.get(pk=self.invoice.pk).save()
         r = self._save(opened, 6600)
         self.assertEqual(r.status_code, 409, r.data)
+        self.assertTrue(r.data["detail"].startswith("This bill was changed since you opened it (at "), r.data["detail"])
+
+    def _patched_by_meera(self):
+        """A second user changes the bill's payment mode on its own page, which writes an audit entry."""
+        meera = User.objects.create_user(username="meera", first_name="Meera")
+        meera.groups.add(Group.objects.get(name="admin"))
+        other = APIClient()
+        other.force_authenticate(user=meera)
+        r = other.patch(reverse("invoice-detail", args=[self.invoice.id]), {"payment_mode": "credit"}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+
+    def test_the_words_name_whoever_made_the_change(self):
+        opened = self._opened()
+        self._patched_by_meera()
+        r = self._save(opened, 6600)
+        self.assertEqual(r.status_code, 409, r.data)
+        self.assertTrue(r.data["detail"].startswith("This bill was changed since you opened it (by Meera at "), r.data["detail"])
+
+    def test_no_name_beside_the_time_of_a_later_change_nobody_is_on_record_for(self):
+        # Review R2-3: Meera's edit, then a GSTR-2A repair, which moves updated_at and logs no entry for the bill. The
+        # name came from Meera's entry and the time from the repair: "by Meera at" a time she changed nothing.
+        opened = self._opened()
+        self._patched_by_meera()
+        Invoice.objects.filter(pk=self.invoice.pk).update(updated_at=timezone.now())
+        r = self._save(opened, 6600)
+        self.assertEqual(r.status_code, 409, r.data)
+        self.assertNotIn("Meera", r.data["detail"])
         self.assertTrue(r.data["detail"].startswith("This bill was changed since you opened it (at "), r.data["detail"])
 
     def test_a_save_with_no_version_goes_on_as_before(self):
