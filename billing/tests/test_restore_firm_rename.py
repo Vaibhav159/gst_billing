@@ -29,9 +29,8 @@ GOLD = {"productName": "Gold", "hsn": "711319", "gstRate": 3, "qty": 1, "rate": 
         "igst": 0, "amount": 10300}
 
 
-class RestoreAfterRenameTest(BaseAPITestCase):
-    """The probe's own case: a book with a firm and its bills, some in filed months; backed up; the firm renamed with
-    its GSTIN kept; restored. As the admin (the base user) and as the owner (the superuser)."""
+class RenamedBook(BaseAPITestCase):
+    """A book with a firm and its bills, some in filed months, and its backup's rows."""
 
     def setUp(self):
         super().setUp()
@@ -65,6 +64,11 @@ class RestoreAfterRenameTest(BaseAPITestCase):
         owner = APIClient()
         owner.force_authenticate(User.objects.create_superuser(username="owner", password="pw", email="o@x"))
         return owner
+
+
+class RestoreAfterRenameTest(RenamedBook):
+    """The probe's own case: a book with a firm and its bills, some in filed months; backed up; the firm renamed with
+    its GSTIN kept; restored. As the admin (the base user) and as the owner (the superuser)."""
 
     def _check(self, client):
         r = client.patch(reverse("business-detail", args=[self.firm.pk]), {"name": NEW}, format="json")
@@ -100,6 +104,56 @@ class RestoreAfterRenameTest(BaseAPITestCase):
         data = self._restore([{**row, "firmName": NEW} for row in self.backup])
         self.assertEqual((data["created"], data["errors"], data["already_on_file_count"]), (0, [], 6), data)
         self.assertEqual((self._book(), Invoice.objects.filter(business=branch).count()), (before, 0))
+
+
+class SecondFirmOfTheOldNameTest(RenamedBook):
+    """The scoped re-check's RR-1: after the rename, a second firm of the old name and the same GSTIN, holding none of
+    the bills (a tab still running the old restore, the firm form's "Warn, then allow", a script, or what an earlier
+    doubling left). The restore's rows name it exactly, so they go to it, and every on-file check went by the firm:
+    the whole book was booked again under it, filed months included (479 bills became 563 in the browser). One GSTIN
+    files one return, so a bill on file under any firm of the row's firm's GSTIN is on file, a sale's number is used
+    once in a year across them, and a month filed for one is filed for all."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.client.patch(reverse("business-detail", args=[self.firm.pk]), {"name": NEW},
+                                           format="json").status_code, 200)
+        r = self.client.post(reverse("business-list"), {"name": OLD, "gst_number": GSTIN, "state_name": "RAJASTHAN",
+                                                        "address": "Jaipur", "mobile_number": "9876543210"},
+                             format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.twin = Business.objects.get(pk=r.data["id"])
+
+    def test_the_restore_books_nothing_again(self):
+        before = self._book()
+        data = self._restore(self.backup)
+        self.assertEqual((data["created"], data["errors"], data["already_on_file_count"]), (0, [], 6), data)
+        self.assertEqual((self._book(), Invoice.objects.filter(business=self.twin).count()), (before, 0))
+        self.assertIn(f"Invoice K-1 of 10-04-2026: skipped, already on file for {NEW}.", data["already_on_file"])
+        self.assertIn("Invoice J-7: skipped, already on file as J-7 of 12-05-2026 from JAIPUR BULLION.",
+                      data["already_on_file"])
+
+    def test_a_sale_number_used_by_the_other_firm_in_the_year_is_refused(self):
+        data = self._restore([self._row("K-1", date(2026, 8, 10))])
+        self.assertEqual((data["created"], data["errors"]), (0, [(
+            f"Invoice K-1: {NEW} already used this number in the same financial year, on another date. Renumber it "
+            "in the sheet.")]), data)
+
+    def test_a_month_filed_for_the_other_firm_is_locked(self):
+        data = self._restore([self._row("K-9", date(2026, 5, 20))])
+        self.assertEqual((data["created"], data["errors"]), (0, [
+            f"Invoice K-9: its month is filed & locked for {NEW} — unlock on the GST page to import it."]), data)
+
+    def test_another_sale_of_that_date_and_number_names_the_firm_that_holds_it(self):
+        data = self._restore([self._row("K-1", date(2026, 4, 10), customer="RAMESH SONI")])
+        self.assertEqual((data["created"], data["errors"]), (0, [(
+            f"Invoice K-1 of 10-04-2026: {NEW} has another bill K-1 of that date on file, to WALK-IN. Renumber it in "
+            "the sheet.")]), data)
+
+    def test_a_new_bill_still_goes_to_the_firm_it_names(self):
+        data = self._restore([self._row("K-10", date(2026, 8, 10))])
+        self.assertEqual((data["created"], data["errors"]), (1, []), data)
+        self.assertEqual(Invoice.objects.get(invoice_number="K-10").business, self.twin)
 
 
 class SharedGstinRowTest(BaseAPITestCase):

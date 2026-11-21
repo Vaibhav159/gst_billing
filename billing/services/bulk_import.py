@@ -297,11 +297,11 @@ def _bill_gstin(inv_data, row_gstin, customer):
     return copy or clean_gstin(row_gstin) or clean_gstin(customer.gst_number)
 
 
-def _on_file(inv):
+def _on_file(inv, firm):
     """A bill on file as the duplicate checks read it: its party as the bill has it (its record's, for a bill with no
-    copy: B-27), and what it was, for the message."""
+    copy: B-27), its firm's name, and what it was, for the message."""
     party = on_bill(inv)
-    return SimpleNamespace(pk=party.pk, name=party.name, gst_number=party.gst_number,
+    return SimpleNamespace(pk=party.pk, name=party.name, gst_number=party.gst_number, firm=firm,
                            said=f"{inv.invoice_number or '(no number)'} of {_day(inv.invoice_date)} from {party.name}")
 
 
@@ -381,6 +381,15 @@ def _import_rows(request, all_businesses):
     # Every business, locked by the caller (small table, usually <10 rows)
     biz_by_id = {b.pk: b for b in all_businesses}
     biz_by_name = {(b.name or "").lower(): b for b in all_businesses}
+    # The books a bill is on file in: its firm's GSTIN, else the firm. One GSTIN files one return, so a bill on file
+    # under any firm of it is on file, a sale's number is used once a year across them (Rule 46 is per registration),
+    # and a month filed for one is filed for all. By the firm alone, a second firm of a renamed firm's old name and
+    # GSTIN (an old tab's restore, "Warn, then allow", a script, an earlier doubling) took a restore's whole book
+    # again, filed months included: 479 bills became 563 (the scoped re-check's RR-1).
+    books_of = {b.pk: gstin_key(b.gst_number) if has_gstin(gstin_key(b.gst_number)) else b.pk for b in all_businesses}
+    firms_in = {}
+    for b in all_businesses:
+        firms_in.setdefault(books_of[b.pk], []).append(b.pk)
 
     forced_business = None
     if business_id:
@@ -497,36 +506,38 @@ def _import_rows(request, all_businesses):
                                            "party_name", "party_address", "party_gstin", "party_state",
                                            "customer__id", "customer__name", "customer__gst_number"):
             existing_invoice_keys.setdefault(
-                (inv.business_id, str(inv.invoice_number), str(inv.invoice_date),
+                (books_of.get(inv.business_id), str(inv.invoice_number), str(inv.invoice_date),
                  (inv.type_of_invoice or INVOICE_TYPE_OUTWARD).lower()), []
-            ).append(_on_file(inv))
+            ).append(_on_file(inv, biz_by_id[inv.business_id].name if inv.business_id in biz_by_id else ""))
 
     # Outward numbers on file in each FY (the database refuses a second
     # one, uniq_outward_number_per_business_fy). A row reusing one on another
     # date passed the duplicate check and failed the whole batch (M11).
+    # Each with the firm that used it.
     numbers_used = {
-        (inv.business_id, inv.invoice_number, fy_start(inv.invoice_date))
+        (books_of.get(inv.business_id), inv.invoice_number, fy_start(inv.invoice_date)):
+            biz_by_id[inv.business_id].name if inv.business_id in biz_by_id else ""
         for inv in Invoice.objects.filter(
             type_of_invoice=INVOICE_TYPE_OUTWARD, invoice_number__in={k[0] for k in wanted_inv_keys if k[0]},
         ).only("business_id", "invoice_number", "invoice_date")
     }
 
     # Purchases already on file, by the one inward rule (M28), one query per
-    # firm: "SJ-101" from the inward form is this sheet's "SJ/101". Each with
-    # what it was, so a row skipped as a duplicate says which bill it matched.
+    # firm's books: "SJ-101" from the inward form is this sheet's "SJ/101". Each
+    # with what it was, so a row skipped as a duplicate says which bill it matched.
     inward_seen = {}
 
-    def inward_on_file(biz_id):
+    def inward_on_file(books):
         # The supplier as on each bill, as find_duplicate reads it (B-27).
-        if biz_id not in inward_seen:
-            inward_seen[biz_id] = {
+        if books not in inward_seen:
+            inward_seen[books] = {
                 ident: f"{inv.invoice_number} of {_day(inv.invoice_date)} from {inv.party_name}"
-                for inv in Invoice.objects.filter(business_id=biz_id, type_of_invoice=INVOICE_TYPE_INWARD)
+                for inv in Invoice.objects.filter(business_id__in=firms_in[books], type_of_invoice=INVOICE_TYPE_INWARD)
                 .only("invoice_number", "invoice_date", "customer", "party_name", "party_gstin")
-                if (ident := _inward_identity(biz_id, SimpleNamespace(pk=inv.customer_id, gst_number=inv.party_gstin),
+                if (ident := _inward_identity(books, SimpleNamespace(pk=inv.customer_id, gst_number=inv.party_gstin),
                                               inv.invoice_number, inv.invoice_date))
             }
-        return inward_seen[biz_id]
+        return inward_seen[books]
 
     def build_lines(invoice, inv_data):
         """The invoice's lines as LineItem fields, why any can't be booked, and
@@ -871,7 +882,8 @@ def _import_rows(request, all_businesses):
                     # of P2-G3a, I1).
                     bill_name = str(inv_data.get("partyName") or "").strip() or customer_name
                     bill_gstin = _bill_gstin(inv_data, customer_gst, customer)
-                    dup_key = (business.pk, invoice_number, str(invoice_date), type_of_invoice.lower())
+                    books = books_of[business.pk]
+                    dup_key = (books, invoice_number, str(invoice_date), type_of_invoice.lower())
                     filed = existing_invoice_keys.get(dup_key, [])
                     match = next((b for b in filed if _same_party(b, customer, bill_name, bill_gstin)), None)
                     inward_ident = None
@@ -881,8 +893,8 @@ def _import_rows(request, all_businesses):
                         # restore lost the second and its credit (review of P2-G3a, I4). By the GSTIN the bill will
                         # carry, as the bills on file are read.
                         supplier = SimpleNamespace(pk=customer.pk, gst_number=bill_gstin)
-                        inward_ident = _inward_identity(business.pk, supplier, invoice_number, str(invoice_date))
-                        said = inward_on_file(business.pk).get(inward_ident) if inward_ident else None
+                        inward_ident = _inward_identity(books, supplier, invoice_number, str(invoice_date))
+                        said = inward_on_file(books).get(inward_ident) if inward_ident else None
                         if said or match:
                             # A number read as another bill's would otherwise lose its credit without a trace. A bill
                             # with no number is named so: "Invoice : ... as  of" (re-review of P2-G3a's fix round 2, M-2).
@@ -891,13 +903,13 @@ def _import_rows(request, all_businesses):
                             skipped_count += 1
                             continue
                     elif match:
-                        already_on_file.append(f"{bill}: skipped, already on file for {business.name}.")
+                        already_on_file.append(f"{bill}: skipped, already on file for {match.firm}.")
                         skipped_count += 1
                         continue
                     elif filed and invoice_number:
                         # Another party's: a typo, 54 typed as 53, was "already on file", and the sale never booked. A
                         # draft with no number has none to clash.
-                        errors.append(f"{bill}: {business.name} has another bill {invoice_number} of that date "
+                        errors.append(f"{bill}: {filed[0].firm} has another bill {invoice_number} of that date "
                                       f"on file, to {filed[0].name}. Renumber it in the sheet.")
                         skipped_count += 1
                         continue
@@ -926,10 +938,10 @@ def _import_rows(request, all_businesses):
                             errors.append(f"Invoice {invoice_number}: {problem}")
                             skipped_count += 1
                             continue
-                    number_key = (business.pk, invoice_number, fy_start(str(invoice_date)))
+                    number_key = (books, invoice_number, fy_start(str(invoice_date)))
                     if type_of_invoice == INVOICE_TYPE_OUTWARD and invoice_number and number_key in numbers_used:
                         errors.append(
-                            f"Invoice {invoice_number}: {business.name} already used this number in the "
+                            f"Invoice {invoice_number}: {numbers_used[number_key]} already used this number in the "
                             "same financial year, on another date. Renumber it in the sheet."
                         )
                         skipped_count += 1
@@ -942,11 +954,14 @@ def _import_rows(request, all_businesses):
 
                     # Filed-and-locked month: never silently mutate a filed
                     # period from a bulk sheet — surface it as a row error.
-                    if locked_period_or_none(business.pk, str(invoice_date)):
+                    # For any firm of its books.
+                    locked = next(filter(None, (locked_period_or_none(pk, str(invoice_date))
+                                                for pk in firms_in[books])), None)
+                    if locked:
                         skipped_count += 1
                         errors.append(
                             f"Invoice {invoice_number}: its month is filed & locked "
-                            f"for {business.name} — unlock on the GST page to import it."
+                            f"for {biz_by_id[locked.business_id].name} — unlock on the GST page to import it."
                         )
                         continue
 
