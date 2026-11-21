@@ -17,7 +17,7 @@ import api from "@/utils/api";
 import { itemUnits } from "@/utils/mockData";
 import { formatApiError } from "@/utils/apiError";
 import { STATE_CODES, normalizeStateName } from "@/utils/taxRules";
-import { bookedAmount, bookedTaxable, booksIgst, fromAiReading, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, sentLine, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "@/utils/aiImportLine";
+import { bookedAmount, bookedTaxable, booksIgst, fromAiReading, gstinWarning, lineNote, linesWithoutRate, pickProductWords, rateChoice, rateFromChoice, sentLine, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "@/utils/aiImportLine";
 import { counts, isReady, type Patch } from "@/utils/aiBatch";
 import AIBatchTable from "@/components/AIBatchTable";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -391,6 +391,10 @@ export default function AIInvoiceImport() {
     }
     if (linesWithoutRate(entry.extracted.line_items)) {
       updateFile(entry.id, { errorMsg: "Pick a GST rate for every line before creating." });
+      return false;
+    }
+    if (pickProductWords(entry.extracted.line_items)) {
+      updateFile(entry.id, { errorMsg: `${pickProductWords(entry.extracted.line_items)}.` });
       return false;
     }
     // Its own date, never today's (A-18).
@@ -1198,6 +1202,7 @@ function ReviewForm({
   const heads = taxHeads(ex.line_items, entry.type, igst);
   const stored = storedTotal(ex, entry.type);
   const unrated = linesWithoutRate(ex.line_items);
+  const unnamed = pickProductWords(ex.line_items);
   const createWords = entry.interFirm ? "Create sale and purchase"
     : !entry.typeConfirmed ? "Create bill" : entry.type === "outward" ? "Create sale" : "Create purchase";
   // Both sides on a bill between our firms; else the side the type makes ours, once it's known.
@@ -1518,6 +1523,8 @@ function ReviewForm({
       {unrated > 0 && (
         <p className="text-[12px] text-warning">Pick a GST rate for {unrated} line{unrated === 1 ? "" : "s"}</p>
       )}
+      {/* As for a rate: with none, a line added here was booked as "Item" with no HSN (review R4-6). */}
+      {unnamed && <p className="text-[12px] text-warning">{unnamed}</p>}
 
       {/* The bill's figures as they will be stored, beside Create (board 1): taxable, the tax under each head, the
           total, "as the bill shows" when it is the bill's own (review of P2-G1, S2). On a phone Create stays in sight
@@ -1552,7 +1559,7 @@ function ReviewForm({
           <button
             type="button"
             onClick={() => void onCreate()}
-            disabled={entry.creating || busy || !entry.businessOverrideId || unrated > 0 || !entry.typeConfirmed}
+            disabled={entry.creating || busy || !entry.businessOverrideId || unrated > 0 || !!unnamed || !entry.typeConfirmed}
             className="premium-btn-primary w-full md:w-auto !h-[50px] md:!h-11 !px-[22px] !rounded-[14px] md:!rounded-xl !text-[16px] md:!text-sm font-bold disabled:opacity-50"
           >
             {entry.creating && <Loader2 className="w-4 h-4 animate-spin" />}

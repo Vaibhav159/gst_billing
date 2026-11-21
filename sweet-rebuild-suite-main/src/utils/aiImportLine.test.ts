@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FileEntry } from "./aiImportEntry";
 import { workedOut } from "./aiBatch";
-import { bookedAmount, bookedTax, bookedTaxable, booksIgst, fromAiReading, gstinMisread, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "./aiImportLine";
+import { bookedAmount, bookedTax, bookedTaxable, booksIgst, fromAiReading, gstinMisread, gstinWarning, lineNote, linesWithoutProduct, linesWithoutRate, pickProductWords, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "./aiImportLine";
 
 describe("AI import review lines (M19)", () => {
   it("shows a stored rate as its slab, not rounded to one decimal", () => {
@@ -288,5 +288,15 @@ describe("the card's figures to the paisa, as the server books an AI line in Dec
     expect(bookedAmount(li(3, 1.005, 0), "inward")).toBe(3.02);
     // 2.135 g at Rs 5,999 is Rs 12,807.865.
     expect(bookedTaxable(li(2.135, 5999, 0.03))).toBe(12807.87);
+  });
+});
+
+describe("linesWithoutProduct (review R4-6)", () => {
+  it("names each line with no product, one picked or the bill's own name being one", () => {
+    const lines = [{ product_name: "Gold Ornaments 22K" }, { product_name: "" }, { product_name: "Making charges" }, { product_name: " " }];
+    expect(linesWithoutProduct(lines)).toEqual([2, 4]);
+    expect(linesWithoutProduct([])).toEqual([]);
+    expect([pickProductWords(lines), pickProductWords(lines.slice(0, 2)), pickProductWords(lines.slice(0, 1))])
+      .toEqual(["Pick a product for lines 2 and 4", "Pick a product for line 2", ""]);
   });
 });

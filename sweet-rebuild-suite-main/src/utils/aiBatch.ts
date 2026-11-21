@@ -4,7 +4,7 @@
  * "Created 7, 17 failed — Review the failed entries above", its reasons inside 24 cards about 21 screens long.
  */
 import { billFirm, type FileEntry, type LineItem } from "./aiImportEntry";
-import { bookedAmount, bookedTax, gstinMisread, linesWithoutRate, taxDiffers, totalDiffers } from "./aiImportLine";
+import { bookedAmount, bookedTax, gstinMisread, linesWithoutRate, pickProductWords, taxDiffers, totalDiffers } from "./aiImportLine";
 import { percentToRate } from "./gstRate";
 import { formatMoney, round2 } from "./money";
 import { pluralize } from "./utils";
@@ -43,7 +43,7 @@ export function rowState(entry: FileEntry): RowState {
 export function isReady(entry: FileEntry): boolean {
   const ex = entry.extracted;
   return entry.status === "ready" && !entry.creating && !entry.onFile && !!ex && !!billFirm(entry) && entry.typeConfirmed
-    && !!ex.invoice_date && !linesWithoutRate(ex.line_items) && !entry.errorMsg
+    && !!ex.invoice_date && !linesWithoutRate(ex.line_items) && !pickProductWords(ex.line_items) && !entry.errorMsg
     && !taxDiffers(ex, entry.type) && !totalDiffers(ex, entry.type) && !gstinMisread(ex);
 }
 
@@ -93,6 +93,7 @@ export function whatToCheck(entry: FileEntry, warnings: Array<{ title: string }>
   if (!ex.invoice_date) return look(ex.invoice_date_as_read ? `No date: read as "${ex.invoice_date_as_read}"` : "No date read");
   const unrated = linesWithoutRate(ex.line_items);
   if (unrated) return look(`${pluralize(unrated, "line")} ${unrated === 1 ? "has" : "have"} no GST rate`);
+  if (pickProductWords(ex.line_items)) return look(pickProductWords(ex.line_items));
   if (totalDiffers(ex, entry.type)) {
     return look(`Total differs from the bill by ${asPrinted(Math.abs(workedOut(entry) - (Number(ex.total_amount) || 0)))}`);
   }

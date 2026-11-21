@@ -192,6 +192,19 @@ describe("the AI import card (P2-G5a)", () => {
     expect(screen.getByLabelText("Unit")).toHaveValue("ct");
   });
 
+  it("waits for a product on a line added by hand: with none it was booked as \"Item\" with no HSN (review R4-6)", async () => {
+    await readOne();
+    fireEvent.click(screen.getByRole("button", { name: "Add line" }));
+    const added = screen.getByRole("group", { name: "Line 2" });
+    fireEvent.change(within(added).getByLabelText("Rate ₹"), { target: { value: "500" } });
+    fireEvent.change(within(added).getByLabelText("GST rate"), { target: { value: "3" } });
+    expect(screen.getByText("Pick a product for line 2")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Create purchase/ })).toBeDisabled();
+    fireEvent.change(within(added).getByLabelText("Product · from your list"), { target: { value: "Gold Ornaments 22K" } });
+    expect(screen.queryByText("Pick a product for line 2")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Create purchase/ })).toBeEnabled();
+  });
+
   it("says under each line what the product list replaced, or that it's as on the bill (A-16, board 1)", async () => {
     server.post = (url) => Promise.resolve(url === "ai/invoice/process/" ? reading({ line_items: [
       line({ printed_name: "22K Gold Ornaments (916)", hsn_as_read: "7113" }),

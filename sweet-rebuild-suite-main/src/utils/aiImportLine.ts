@@ -37,6 +37,21 @@ export function linesWithoutRate(lines: Pick<Line, "gst_tax_rate">[]): number {
   return lines.filter((li) => li.gst_tax_rate === null || li.gst_tax_rate === undefined).length;
 }
 
+/**
+ * The lines, by number from 1, with no product: one added on the card and given none was booked as "Item" with no HSN,
+ * missed by the product counts and, on a sale, an HSN-less row in GSTR-1's summary (review R4-6).
+ */
+export function linesWithoutProduct(lines: Array<{ product_name?: string | null }>): number[] {
+  return lines.flatMap((li, i) => ((li.product_name || "").trim() ? [] : [i + 1]));
+}
+
+/** "Pick a product for line 2", "… for lines 2 and 3": what Create and Ready wait for, or "". */
+export function pickProductWords(lines: Array<{ product_name?: string | null }>): string {
+  const n = linesWithoutProduct(lines);
+  if (!n.length) return "";
+  return `Pick a product for ${n.length === 1 ? "line" : "lines"} ${n.length === 1 ? n[0] : `${n.slice(0, -1).join(", ")} and ${n.at(-1)}`}`;
+}
+
 /** The slab picker's value for a line: the slab as text, or "" when none was read. */
 export function rateChoice(li: Pick<Line, "gst_tax_rate">): string {
   return li.gst_tax_rate === null || li.gst_tax_rate === undefined ? "" : String(rateToPercent(li.gst_tax_rate));
