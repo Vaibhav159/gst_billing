@@ -363,8 +363,24 @@ describe("generateReportExcel's place of supply and GSTR-1 table (C-16)", () => 
     expect([at(ws, line("2"), 16), at(ws, line("2"), 17)]).toEqual(["Gujarat (24)", "B2CL"]);
     // A counter sale to a Gujarat walk-in, supplied in the shop's State.
     expect([at(ws, line("3"), 16), at(ws, line("3"), 17)]).toEqual(["Rajasthan (08)", "B2CS"]);
-    // A purchase: the supplier's State; no GSTR-1 table.
-    expect([at(ws, line("P-4"), 16), at(ws, line("P-4"), 17) ?? ""]).toEqual(["Maharashtra (27)", ""]);
+    // A purchase: delivered to the shop, so supplied in its State (rerun NEW 9); no GSTR-1 table.
+    expect([at(ws, line("P-4"), 16), at(ws, line("P-4"), 17) ?? ""]).toEqual(["Rajasthan (08)", ""]);
+  });
+
+  // Rerun NEW 9: a purchase's place of supply was its supplier's State. Where the goods are delivered is the shop, so
+  // an IGST purchase from Maharashtra read "Maharashtra (27)" beside IGST, which a CA can read as credit not available.
+  it("gives a purchase the firm's State, or the place it has stored; the supplier's GSTIN stays in its column", async () => {
+    const supplier = { name: "MUMBAI BULLION", address: "", gst_number: "27BBBBB0000B1Z5", state_name: "MAHARASHTRA" };
+    const igst = { subtotal: 1000, totalCGST: 0, totalSGST: 0, totalIGST: 30, isIGST: true,
+      items: [{ productId: "1", productName: "Gold Bar", hsn: "710813", gstRate: 3, qty: 1, rate: 1000, unit: "gms", amount: 1030, cgst: 0, sgst: 0, igst: 30 }] };
+    const invoices = [
+      tInv({ id: "8", invoiceNumber: "P-8", type: "INWARD", party: supplier, ...igst } as Partial<Invoice>),
+      tInv({ id: "9", invoiceNumber: "P-9", type: "INWARD", party: supplier, placeOfSupply: "24", ...igst } as Partial<Invoice>),
+    ];
+    const ws = (await workbookOf(generateReportExcel({ invoices, businesses: firm, customers: tCustomers }))).Sheets["TEST JEWELLERS"];
+    expect([at(ws, rowOf(ws, "P-8"), 4), at(ws, rowOf(ws, "P-8"), 13), at(ws, rowOf(ws, "P-8"), 16)])
+      .toEqual(["27BBBBB0000B1Z5", 30, "Rajasthan (08)"]);
+    expect(at(ws, rowOf(ws, "P-9"), 16)).toBe("Gujarat (24)");
   });
 
   // As classify_b2c files them (review of G6): a walk-in with no State, or one the app doesn't know, on a bill from

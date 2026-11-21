@@ -143,9 +143,15 @@ function writeColHeaders(ws: any, r: number): number {
   return r + 1;
 }
 
-/** "Gujarat (24)": where a sale was supplied, as GSTR-1 files it; a purchase's supplier's State. */
+/**
+ * "Gujarat (24)": where a sale was supplied, as GSTR-1 files it. A purchase is supplied where its goods are delivered,
+ * the shop: the place it stores, else the firm's own State. It gave the supplier's, and an IGST purchase from
+ * Maharashtra read "Maharashtra (27)", which a CA can read as credit not available (rerun NEW 9). The supplier's State
+ * stays in its GSTIN, in the GST Number column.
+ */
 function placeOf(inv: Invoice, party: { gst_number?: string | null; state_name?: string | null } | undefined, firm: Business | undefined) {
-  const code = inv.type === "OUTWARD" ? gstr1Of(inv, party, firm).place : stateInfo(party?.gst_number, party?.state_name).code;
+  const code = inv.type === "OUTWARD" ? gstr1Of(inv, party, firm).place
+    : inv.placeOfSupply || stateInfo(firm?.gst_number, firm?.state_name).code;
   return code ? `${STATE_CODES[code] || code} (${code})` : "-";
 }
 
