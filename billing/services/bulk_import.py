@@ -234,8 +234,14 @@ def _row_date(inv_data):
 
 
 def _row_eway(inv_data):
-    """The row's e-way details as Invoice fields, and what the columns can't hold, if anything. bulk_create runs no
-    checks of its own; a row without them (an Excel sheet) keeps the columns' defaults."""
+    """The row's e-way details as Invoice fields, and what's wrong with them, if anything: what the columns can't hold,
+    then what the e-way form's own save refuses, through its serializer. Stored, a vehicle type or transport mode it
+    doesn't offer, or a mistyped transporter GSTIN, showed in the form as "Regular" or "Road" while it sent the stored
+    value, and its save refused a value the user couldn't see (review of G4, M5). bulk_create runs no checks of its own;
+    a row without them (an Excel sheet) keeps the columns' defaults."""
+    # Here, as the serializers module reads this one's MAX_DISTANCE_KM.
+    from billing.api.serializers import EwayBillSerializer
+
     fields = {}
     for key, name in ROW_EWAY.items():
         value = str(inv_data.get(key) or "").strip()
@@ -255,7 +261,12 @@ def _row_eway(inv_data):
         if km > MAX_DISTANCE_KM:
             return {}, f"Distance (KM) '{distance}' is too large."
         fields["distance_km"] = km
-    return fields, ""
+    # Kept as that save keeps them: a transporter GSTIN in capitals, a placeholder ("NA") as none.
+    checked = EwayBillSerializer(data=fields, partial=True)
+    if not checked.is_valid():
+        name, (said, *_) = next(iter(checked.errors.items()))
+        return {}, f"{capfirst(Invoice._meta.get_field(name).verbose_name)} {said}"
+    return dict(checked.validated_data), ""
 
 
 # The bill's own copy of its party (B-27) by the names the import rows use: a restore sends what the bill kept, which
