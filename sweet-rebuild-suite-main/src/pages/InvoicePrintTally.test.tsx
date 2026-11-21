@@ -260,3 +260,41 @@ describe("the print page on a phone (B-22)", () => {
     ["PDF", "Print", "Share", "WhatsApp"].forEach((name, i) => expect(buttons[i]).toHaveAccessibleName(name));
   });
 });
+
+describe("the words that go with a shared bill (W-18)", () => {
+  // A phone's share sheet got the PDF with its title alone: shared to a WhatsApp chat, the bill arrived with no
+  // message, while WhatsApp itself, and the credit note's Share, send words.
+  const WORDS = "Invoice 31 of 12-10-2026 - ₹1,43,149.00 — Please find the PDF attached.";
+  type Shared = { files: File[]; title: string; text?: string };
+  const withShare = () => {
+    const share = vi.fn((_data: Shared) => Promise.resolve());
+    Object.defineProperty(navigator, "share", { configurable: true, value: share });
+    return share;
+  };
+  afterEach(() => { delete (navigator as unknown as { share?: unknown }).share; });
+
+  it("Share sends the words WhatsApp sends", async () => {
+    const share = withShare();
+    await renderPrint();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Share" })).toBeEnabled());
+    click("Share");
+    await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+    expect(share.mock.calls[0][0]).toEqual(expect.objectContaining({ title: "31", text: WORDS }));
+  });
+
+  it("so does the share sheet that opens after Confirm & Save", async () => {
+    const share = withShare();
+    window.history.pushState({}, "", "/billing/invoice/9/print?share=1");
+    try {
+      render(
+        <BrowserRouter useTransitions={false}>
+          <Routes><Route path="/billing/invoice/:id/print" element={<InvoicePrintTally />} /></Routes>
+        </BrowserRouter>,
+      );
+      await waitFor(() => expect(share).toHaveBeenCalledTimes(1), { timeout: 3000 });
+      expect(share.mock.calls[0][0]).toEqual(expect.objectContaining({ title: "31", text: WORDS }));
+    } finally {
+      window.history.pushState({}, "", "/");
+    }
+  });
+});
