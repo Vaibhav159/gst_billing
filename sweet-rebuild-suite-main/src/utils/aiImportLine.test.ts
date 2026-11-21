@@ -300,3 +300,21 @@ describe("linesWithoutProduct (review R4-6)", () => {
       .toEqual(["Pick a product for lines 2 and 4", "Pick a product for line 2", ""]);
   });
 });
+
+describe("the rupee's edges, as the server keeps them (review R4-9)", () => {
+  // Rs 1,000 at 3%: Rs 30 of tax, Rs 1,030 with it.
+  const lines = [{ quantity: 1, rate: 1000, gst_tax_rate: 0.03 }];
+
+  it("keeps a purchase's printed total exactly Rs 1 from its lines, as the bill shows (ai_import's <= 1, A-40)", () => {
+    expect(storedTotal({ line_items: lines, total_amount: 1031 }, "inward")).toEqual({ total: 1031, roundOff: 1, asShown: true });
+    expect(storedTotal({ line_items: lines, total_amount: 1029 }, "inward")).toEqual({ total: 1029, roundOff: -1, asShown: true });
+    expect(storedTotal({ line_items: lines, total_amount: 1031.01 }, "inward").total).toBe(1030);
+  });
+
+  it("a total or a tax exactly Rs 1 from the bill's doesn't differ; a paisa past it does", () => {
+    expect(totalDiffers({ line_items: lines, total_amount: 1031 }, "inward")).toBe(false);
+    expect(totalDiffers({ line_items: lines, total_amount: 1031.01 }, "inward")).toBe(true);
+    expect(taxDiffers({ line_items: lines, cgst_total: 15.5, sgst_total: 15.5, igst_total: 0 }, "inward")).toBe(false);
+    expect(taxDiffers({ line_items: lines, cgst_total: 15.51, sgst_total: 15.5, igst_total: 0 }, "inward")).toBe(true);
+  });
+});

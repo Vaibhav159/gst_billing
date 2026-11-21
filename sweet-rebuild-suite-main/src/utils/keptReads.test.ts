@@ -90,6 +90,16 @@ describe("the reads kept on this device (A-19)", () => {
     expect([ravi.file.name, ravi.previewUrl]).toEqual(["ravi-1.jpg", "blob:photo-1"]);
   });
 
+  it("a load that finds someone else signed in meanwhile leaves their cards on the device (D-17; review R4-9)", async () => {
+    // Ravi (9) signed in from another tab as Asha's (7) page opened: his card isn't hers, but nor is it hers to delete.
+    leftOnDevice("ravi-1", "9", 1);
+    localStorage.setItem("gst_last_user", "9");
+    const reads = await opened("7");
+    expect(ids(reads)).toEqual([]);
+    expect([...device.cards.keys()]).toEqual(["ravi-1"]);
+    expect([...device.photos.keys()]).toEqual(["ravi-1"]);
+  });
+
   it("gives back no card whose photo is gone, and the others all the same", async () => {
     leftOnDevice("whole", "7", 1);
     leftOnDevice("no-photo", "7", 2);
