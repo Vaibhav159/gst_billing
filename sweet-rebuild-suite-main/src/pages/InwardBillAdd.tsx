@@ -458,8 +458,10 @@ export default function InwardBillAdd() {
 
   return (
     // The page margin every other page has (UX6). A bill is typed here without
-    // a <form>, so the letter shortcuts are off (review of D-20).
-    <div data-shortcuts="off" className={cn("space-y-5 max-w-4xl", isMobile ? "p-4 pb-24" : "p-6 lg:p-8")}>
+    // a <form>, so the letter shortcuts are off (review of D-20). As wide as a
+    // laptop's line needs: in 896 px its product box cut "Gold Ornaments 22K
+    // Hallmarked" at 1280 px (D-08).
+    <div data-shortcuts="off" className={cn("space-y-5 max-w-6xl", isMobile ? "p-4 pb-24" : "p-6 lg:p-8")}>
       <Breadcrumbs items={[{ label: "Inward Bills", href: "/billing/inward-bills" }, { label: "Add" }]} />
       <div className="flex items-center gap-2">
         <Button variant="ghost" size="icon" onClick={() => navigate("/billing/inward-bills")}>
@@ -615,13 +617,15 @@ export default function InwardBillAdd() {
             <div className="space-y-2">
               {/* One card per line on phones. The 5-column desktop grid squeezed
                   HSN, Qty and Rate into ~45px boxes with clipped placeholders —
-                  unusable for typing a rate like 7186.75 on a handset. */}
+                  unusable for typing a rate like 7186.75 on a handset. On a
+                  tablet the product takes its own row, the numbers under it; from
+                  lg one row, the product taking what the numbers leave (D-08). */}
               {lines.map((l, i) => (
                 <div
                   key={i}
-                  className="rounded-xl border p-3 space-y-2 sm:border-0 sm:p-0 sm:space-y-0 sm:grid sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_minmax(0,1.5fr)_minmax(0,1.3fr)_minmax(0,2fr)_minmax(0,1.6fr)_minmax(0,1.5fr)_auto] sm:gap-2 sm:items-center"
+                  className="rounded-xl border p-3 space-y-2 sm:border-0 sm:p-0 sm:space-y-0 sm:grid sm:grid-cols-[minmax(0,1.1fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1.1fr)_minmax(0,1.3fr)_auto] lg:grid-cols-[minmax(0,1fr)_5.5rem_6rem_5rem_6.5rem_5.5rem_7rem_auto] sm:gap-2 sm:items-center"
                 >
-                  <div>
+                  <div className="sm:col-span-full lg:col-span-1">
                     <Label className="text-[11px] text-muted-foreground sm:hidden">Product</Label>
                     <Input placeholder="Product" value={l.product_name} onChange={(e) => setLine(i, { product_name: e.target.value })} />
                   </div>

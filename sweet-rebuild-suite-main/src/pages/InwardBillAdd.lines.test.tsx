@@ -1,6 +1,8 @@
 /**
- * Typing a purchase's lines by hand on Inward Bills (C-43). A line had no Unit box: every line typed in went in grams,
- * a carat of diamonds too, while the bill form offers gms, ct, pcs and the rest.
+ * Typing a purchase's lines by hand on Inward Bills (C-43, D-08). A line had no Unit box: every line typed in went in
+ * grams, a carat of diamonds too, while the bill form offers gms, ct, pcs and the rest. And on a tablet or laptop a
+ * line was one row in a 896 px page: "Gold Ornaments 22K Hallmarked" needs 202 px and had 129 at 768 px, 158 at 1280.
+ * jsdom lays nothing out, so the layout's test checks the classes; the session measures the page in a browser.
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -77,5 +79,30 @@ describe("a purchase's lines typed by hand (C-43)", () => {
     expect(offered(units()[1])).toEqual(["ratti", ...itemUnits]);
     expect(offered(units()[0])).toEqual(itemUnits);
     expect(await save()).toEqual(["ct", "ratti"]);
+  });
+});
+
+describe("a purchase's lines on a tablet and a laptop (D-08)", () => {
+  /** The tracks of a grid class at a breakpoint, e.g. "sm:" for sm:grid-cols-[a_b_c]. */
+  const tracks = (el: Element, at: string) =>
+    Array.from(el.classList).find((c) => c.startsWith(`${at}grid-cols-[`))?.slice(`${at}grid-cols-[`.length, -1).split("_");
+
+  it("puts the product on its own row below lg, the numbers under it, and the whole line in one row from lg", () => {
+    open();
+    fireEvent.click(screen.getByRole("button", { name: /Enter details manually/ }));
+    const product = screen.getByPlaceholderText("Product").parentElement!;
+    const line = product.parentElement!;
+    expect(product).toHaveClass("sm:col-span-full", "lg:col-span-1");
+    // Below lg: HSN, Qty, Unit, Rate, GST, the line's total and its bin under the product; from lg the product first.
+    expect(tracks(line, "sm:")).toHaveLength(7);
+    expect(tracks(line, "lg:")).toHaveLength(8);
+    expect(tracks(line, "lg:")![0]).toBe("minmax(0,1fr)");
+  });
+
+  it("is a wider page, so the product box has room on a laptop", () => {
+    const { container } = open();
+    const page = container.querySelector("[data-shortcuts]")!;
+    expect(page).toHaveClass("max-w-6xl");
+    expect(page).not.toHaveClass("max-w-4xl");
   });
 });
