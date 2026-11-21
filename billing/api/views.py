@@ -3187,6 +3187,19 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                                     setattr(obj, field, value)
                                 obj.save(update_fields=[*kept, "updated_at"])
                     except IntegrityError:
+                        # Its save booked again under its key since the delete (a lost answer retried, W-1): one
+                        # intent is one bill, so it stays deleted, said so with the bill on file. It said "the delete
+                        # was undone before", which wasn't true (the walkthrough re-check's WK-7).
+                        again = model is Invoice and kwargs.get("intent_key") and _bill_for_key(kwargs["intent_key"])
+                        if again:
+                            return Response(
+                                {"error": "already_restored",
+                                 "detail": f"This bill can't come back: its save was booked again as bill "
+                                           f"{again.invoice_number}. Open that bill instead.",
+                                 "existing": {"id": again.pk, "invoice_number": again.invoice_number,
+                                              "invoice_date": str(again.invoice_date)}},
+                                status=status.HTTP_409_CONFLICT,
+                            )
                         # Undone once already (or the number was reused since):
                         # the unique outward-number guard fires. A 409, not a 500.
                         return Response(

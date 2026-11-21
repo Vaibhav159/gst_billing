@@ -126,6 +126,25 @@ class SameKeyTest(IntentTestCase):
         self.assertEqual(again.status_code, 201, again.data)
         self.assertEqual(self._sales(), 1)
 
+    def test_an_undo_of_the_delete_after_the_key_booked_again_says_so(self):
+        # The walkthrough re-check's WK-7: deleted, its save booked again under the key (a lost answer retried), then
+        # the delete undone. One intent is one bill, so the undo is refused; it said "A record with this number
+        # already exists; the delete was undone before", neither of which was true.
+        from billing.models import AuditLog
+
+        first = self._post(intent_key=KEY)
+        self.assertEqual(self.client.delete(reverse("invoice-detail", args=[first.data["id"]])).status_code, 204)
+        again = self._post(intent_key=KEY, number="82")
+        self.assertEqual(again.status_code, 201, again.data)
+        log = AuditLog.objects.filter(action="deleted", entity="invoice", entity_id=first.data["id"]).latest("id")
+        undo = self.client.post(reverse("auditlog-undo", args=[log.pk]))
+        self.assertEqual(undo.status_code, 409, undo.data)
+        self.assertEqual(undo.data["detail"],
+                         "This bill can't come back: its save was booked again as bill 82. Open that bill instead.")
+        self.assertEqual(undo.data["existing"], {"id": again.data["id"], "invoice_number": "82",
+                                                 "invoice_date": "2026-09-14"})
+        self.assertEqual(self._sales(), 1)
+
     def test_the_unique_rule_decides_a_race(self):
         # Two at once: both found no bill for the key, so the second's insert meets the first's key. Its
         # IntegrityError is turned into the lookup and the 200, never a 500 or a second bill.
