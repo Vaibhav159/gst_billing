@@ -54,7 +54,10 @@ export default function DraftsTab({ phone }: { phone: boolean }) {
             <span className="flex items-center justify-between gap-3 pt-1.5 border-t border-border/30 text-[12px]">
               <span className="text-muted-foreground">{d.updated_by_name || d.created_by_name || "Someone"}, {savedAtText(d.updated_at)}</span>
               <span className="flex items-center gap-1">
-                <Link to={`/billing/invoice/add?draft=${d.id}`} aria-label={`Open draft: ${partyOf(d)}`}
+                {/* The draft's key goes with it: its bill is created under it, so the draft opened in two tabs makes
+                    one bill (contract §4). The form takes it from the draft it loads too. */}
+                <Link to={`/billing/invoice/add?draft=${d.id}`} state={d.intent_key ? { intentKey: d.intent_key } : undefined}
+                  aria-label={`Open draft: ${partyOf(d)}`}
                   className="px-3 py-2 rounded-lg text-primary font-semibold hover:bg-primary/10">Open</Link>
                 <button type="button" onClick={() => setDoomed(d)} aria-label={`Delete draft: ${partyOf(d)}`}
                   className="px-3 py-2 rounded-lg text-destructive font-semibold hover:bg-destructive/10">Delete</button>

@@ -20,6 +20,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import api from "@/utils/api";
 import { formatApiError, refusalWords } from "@/utils/apiError";
+import { maybeBooked, newIntentKey } from "@/utils/billIntent";
 import { rateToPercent } from "@/utils/gstRate";
 import { hasGstin } from "@/utils/gstin";
 import { lineShare, type Share } from "@/utils/lineShare";
@@ -32,17 +33,6 @@ import type { CreditNoteOnFile, DjangoBusiness, DjangoInvoice, DjangoLineItem } 
 
 const NUMBER_LIMIT = 16; // Rule 53(1A)
 const thou = (n: string | number | undefined) => Math.round((Number(n) || 0) * 1000);
-
-/** PR 3's `newIntentKey()` (src/utils/billIntent.ts), copied until the move brings it: a UUID, or as random a key of the server's shape. */
-function newIntentKey(): string {
-  const c = (globalThis as { crypto?: Crypto }).crypto;
-  if (typeof c?.randomUUID === "function") return c.randomUUID();
-  if (typeof c?.getRandomValues === "function") {
-    return Array.from(c.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-  }
-  const bits = () => Math.random().toString(36).slice(2, 12);
-  return `${Date.now().toString(36)}-${bits()}-${bits()}`;
-}
 
 /** Why the last Confirm & Save opened no note: a refusal, an answer that never came, or a note on file for these pieces. */
 type Trouble = { kind: "refused" | "lost" | "duplicate"; words: string; existing?: CreditNoteOnFile };
@@ -183,9 +173,9 @@ export default function CreditNoteForm() {
       leave(`/billing/credit-note/${note.id}`);
     } catch (e) {
       const answer = (e as { response?: { status?: number; data?: { error?: unknown; existing?: CreditNoteOnFile } } } | null)?.response;
-      // No answer, or the server's or its proxy's own failure, may have saved it (PR 3's maybeBooked rule): the same
-      // key makes Confirm & Save again safe. A refusal (4xx) saved nothing.
-      const lost = !answer?.status || answer.status >= 500;
+      // No answer, or the server's or its proxy's own failure, may have saved it: the same key makes Confirm & Save
+      // again safe. A refusal (4xx) saved nothing.
+      const lost = maybeBooked(e);
       const duplicate = answer?.status === 409 && answer.data?.error === "duplicate_credit_note";
       const words = lost
         ? "The answer didn't come back, so the note may be saved. Confirm & Save again: it won't be saved twice."
@@ -360,7 +350,8 @@ export default function CreditNoteForm() {
       {reviewing && createPortal(
         <div role="dialog" aria-modal="true" aria-label="Review credit note before saving"
           className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4"
-          onClick={() => !saving && setReviewing(false)}>
+          // Not the second click of a double-click on Review & save, which lands here, as on the bill form (W-20).
+          onClick={(e) => !saving && e.detail < 2 && setReviewing(false)}>
           <div ref={reviewRef} onClick={(e) => e.stopPropagation()}
             className="bg-card border border-border/60 w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl shadow-xl">
             <div className="px-5 py-4 border-b border-border/40 flex items-center justify-between">
