@@ -27,10 +27,14 @@ describe("the Easy home (D-14, A-41)", () => {
     expect(offered()).toEqual([]);
     expect(screen.getByRole("link", { name: "Reports" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /GST Summary/ })).toBeInTheDocument();
+    // With no bills in the year, the empty list pointed a viewer to the Create Invoice card hidden from them (R-2).
+    expect(screen.getByText("No invoices yet")).toBeInTheDocument();
+    expect(screen.queryByText(/Create your first invoice/)).toBeNull();
   });
 
   it("offers an editor every one", () => {
     open("editor");
     expect(offered()).toEqual(writes);
+    expect(screen.getByText("Create your first invoice above")).toBeInTheDocument();
   });
 });
