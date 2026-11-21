@@ -192,7 +192,8 @@ test.describe.serial('A challan part billed, then a credit note on its bill', ()
 
     // The challan: the kept 6 gms billed (linking the bill), the other 4 gms and the chain with the buyer.
     await page.goto(`/billing/challan/${challan.id}`);
-    await expect(page.getByText('Open · 2 of 3 pieces with the buyer')).toBeVisible();
+    // A part-billed piece is still one piece (R2-F11): the bangles, part of them still with the buyer, and the chain.
+    await expect(page.getByText('Open · 2 of 2 pieces with the buyer')).toBeVisible();
     const kept = page.locator('tbody tr', { hasText: '6.000 gms' });
     await expect(kept.getByRole('link', { name: `bill ${bill.invoice_number}` })).toHaveAttribute('href', `/billing/invoice/${bill.id}`);
     await expect(kept).toContainText('Billed:');
@@ -299,7 +300,7 @@ test('a practice bill prints PRACTICE, and the practice page sends nothing but G
   }, src.split('#')[0]);
   // Kerning splits the words into pieces: compared without spaces.
   const text = pdfText(Buffer.from(b64, 'base64')).replace(/\s+/g, '');
-  expect(text).toContain('PRACTICEBILL:NOTATAXINVOICE');
+  expect(text).toContain('PRACTICE·NOTABILL');
   expect(text).toContain('PRACTICE·NOTFORACUSTOMER');
 
   // Only reads went out: every request is a GET, to this app's own origin (its pages and its /api/).

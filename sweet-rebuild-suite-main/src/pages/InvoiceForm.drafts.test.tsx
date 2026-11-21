@@ -25,6 +25,7 @@ const { get, post, patch, create, toast, perm, phone, drafts } = vi.hoisted(() =
       if (path === "invoices/check_duplicate/") return Promise.resolve({ data: { exists: false } });
       if (path === "preferences/") return Promise.resolve({ data: { data: { defaultBusinessId: "1" } } });
       const draft = path.match(/^bill-drafts\/(\d+)\/$/);
+      if (draft && !drafts[draft[1]]) return Promise.reject({ response: { status: 404, data: { detail: "No BillDraft matches the given query." } } });
       if (draft) return Promise.resolve({ data: drafts[draft[1]] });
       return Promise.resolve({ data: [] });
     }),
@@ -353,5 +354,15 @@ describe("a saved draft whose party or firm is gone (R2-F8)", () => {
     drafts["7"] = { ...(drafts["3"] as object), id: 7, business: null, business_name: "" };
     renderNew("/billing/invoice/add?draft=7");
     expect(await screen.findByRole("alert")).toHaveTextContent("The firm this draft was saved for is no longer on file. Pick the firm again.");
+  });
+});
+
+describe("a draft that is gone when it is opened (re-check)", () => {
+  it("says so in the app's words, not Django's", async () => {
+    renderNew("/billing/invoice/add?draft=404");
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Draft not opened",
+      description: "This draft is gone: someone made it into a bill or deleted it. Check the bills first.",
+    })));
   });
 });

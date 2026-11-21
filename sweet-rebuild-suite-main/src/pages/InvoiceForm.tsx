@@ -776,7 +776,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       .then((d) => { if (alive) openServerDraft(d); })
       .catch((err) => {
         logger.error("Failed to open the draft", err);
-        if (alive) toast({ title: "Draft not opened", description: formatApiError(err, "Could not open the draft."), variant: "destructive" });
+        if (alive) toast({ title: "Draft not opened", description: draftLoadWords(err, "Could not open the draft."), variant: "destructive" });
       })
       .finally(() => { if (alive) setIsLoadingInvoice(false); });
     return () => { alive = false; };
@@ -1540,10 +1540,15 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       toast({ title: `Draft not saved ${errorTag(err)}`, description: sourceProblem(err) ?? formatApiError(err, "Could not save the draft."), variant: "destructive", duration: 12000 });
     }
   };
+  // A draft another made into a bill or deleted: said as the server says it on Create, not as Django's 404 (re-check).
+  const draftLoadWords = (err: unknown, fallback: string) =>
+    (err as { response?: { status?: number } })?.response?.status === 404
+      ? "This draft is gone: someone made it into a bill or deleted it. Check the bills first."
+      : formatApiError(err, fallback);
   const reloadDraft = () => {
     if (!serverDraft) return;
     draftsApi.get(serverDraft.id).then(openServerDraft).catch((err) => {
-      toast({ title: "Draft not reloaded", description: formatApiError(err, "Could not reload the draft."), variant: "destructive" });
+      toast({ title: "Draft not reloaded", description: draftLoadWords(err, "Could not reload the draft."), variant: "destructive" });
     });
   };
 
