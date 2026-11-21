@@ -10,7 +10,7 @@ import { findHeader } from "@/utils/importHeaders";
 import { gstStateName, hsnProblem } from "@/utils/taxRules";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
 import { fileText } from "@/utils/csv";
-import { firmOfGstin, hasGstin, sameFirmName, sharedGstinWords, validateGstin } from "@/utils/gstin";
+import { firmOfGstin, hasGstin, neitherOf, sameFirmName, sharedGstinWords, validateGstin } from "@/utils/gstin";
 
 type ImportStep = "upload" | "preview" | "mapping" | "result";
 type ImportEntity = "customers" | "products" | "businesses";
@@ -252,7 +252,7 @@ export default function DataImportWizard({ entity, onComplete }: DataImportWizar
           // book, as the restore's firm step did.
           const { firm: same, sharing } = firmOfGstin(knownFirms, mapped.gst, mapped.name);
           if (same || sharing.length) {
-            const why = !same ? `${sharedGstinWords(mapped.gst, sharing)}, and this row names neither`
+            const why = !same ? `${sharedGstinWords(mapped.gst, sharing)}, and this row names ${neitherOf(sharing)}`
               : sameFirmName(same.name, mapped.name) ? `${mapped.name} is on file already (same GSTIN)`
               : `${mapped.name} is your firm ${same.name} (same GSTIN)`;
             (same ? notes : failures).push(`Row ${idx + 2}: ${why}; nothing added.`);

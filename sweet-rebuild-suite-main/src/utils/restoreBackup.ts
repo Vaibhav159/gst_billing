@@ -14,7 +14,7 @@
 import { mapDjangoInvoice } from "@/hooks/useDataStore";
 import type { AxiosInstance } from "axios";
 import { formatApiError } from "./apiError";
-import { firmOfGstin, sameFirmName, sharedGstinWords } from "./gstin";
+import { firmOfGstin, neitherOf, sameFirmName, sharedGstinWords } from "./gstin";
 import { percentToRate } from "./gstRate";
 import { hsnProblem } from "./taxRules";
 import { hsnWarning } from "./taxWarnings";
@@ -125,8 +125,9 @@ export async function restoreBackup(
       continue;
     }
     if (sharing.length) {
-      report.skipped.push(`${b.name}: ${sharedGstinWords(b.gst_number, sharing)}, and neither is the backup's name, so `
-        + "neither was taken for it.");
+      const none = neitherOf(sharing);
+      report.skipped.push(`${b.name}: ${sharedGstinWords(b.gst_number, sharing)}, and ${none} is the backup's name, so `
+        + `${none === "neither" ? none : "none"} was taken for it.`);
       continue;
     }
     if (b?.name && haveBiz.has(lower(b.name))) firmOf.set(String(b.id), { id: haveBiz.get(lower(b.name)), name: b.name });

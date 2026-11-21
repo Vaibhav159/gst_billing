@@ -80,6 +80,11 @@ export function sameFirmName(a: string | null | undefined, b: string | null | un
   return key(a) === key(b);
 }
 
+/** "neither" of two firms, "none of them" of more, as the server's refusal words them. */
+export function neitherOf(sharing: unknown[]): string {
+  return sharing.length === 2 ? "neither" : "none of them";
+}
+
 /** "two firms have GSTIN … (A, B)", as the server's shared_gstin_words starts a refusal. */
 export function sharedGstinWords(gstin: string | null | undefined, sharing: Array<{ name?: string | null }>): string {
   const count = sharing.length === 2 ? "two" : String(sharing.length);

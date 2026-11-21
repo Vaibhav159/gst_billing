@@ -1,7 +1,7 @@
 import * as XLSX from "xlsx-js-style";
 import { partyKey } from "./billedTo";
 import { fileText } from "./csv";
-import { firmOfGstin, gstinKey, hasGstin } from "./gstin";
+import { firmOfGstin, gstinKey, hasGstin, neitherOf, sharedGstinWords } from "./gstin";
 import { lineItemPercent } from "./gstRate";
 import { todayLocal } from "./localDate";
 import { halveTax, round2 } from "./money";
@@ -555,6 +555,18 @@ export function matchFirm<F extends { id: string | number; name: string; gst_num
   if (exact) return exact;
   const near = firms.filter(f => (f.name || "").toLowerCase().includes(key));
   return near.length === 1 ? near[0] : null;
+}
+
+/**
+ * Why matchFirm found no firm for a sheet whose GSTIN two or more firms share, naming none of them (the audit rerun's
+ * O-1), as the review says it; "" otherwise.
+ */
+export function sharedFirmProblem(firms: Array<{ name?: string | null; gst_number?: string | null }>, name: string,
+                                  gstin: string): string {
+  const { sharing } = firmOfGstin(firms, gstin, name);
+  const words = sharedGstinWords(gstin, sharing);
+  return sharing.length ? `${words[0].toUpperCase()}${words.slice(1)}, and this sheet names ${neitherOf(sharing)}: pick its `
+    + "firm before you upload it." : "";
 }
 
 /** Optional Product master used to resolve HSN + GST rate from Commodity name. */
