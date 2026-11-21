@@ -66,6 +66,8 @@ export interface ExtractResult {
   line_items: ExtractLine[];
   total_amount?: number | null; // the bill's total as printed, to the paisa; null when not read (board 5, I5)
   tax_type: "igst" | "cgst_sgst";
+  // How the bill was paid as read: bank, cash, credit, mixed, or "" when it shows none, as AI import books it (R2-I2).
+  payment_mode?: string;
   warnings: { gstin_mismatch: boolean; duplicate: boolean; extraction_failed: boolean };
   reason?: string; // why a read failed, in plain words (A-29)
   retry?: boolean; // false when reading it again can't help; none said, it may (review of P2-G4, S-5)

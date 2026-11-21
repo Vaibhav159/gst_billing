@@ -44,6 +44,9 @@ const emptyLine: FormLine = {
   product_name: "", hsn_code: "", quantity: "", rate: "", gst_percent: "", unit: "gms",
 };
 
+/** The Payment box's choices, as the server keeps a bill's payment mode. */
+const PAYMENT_MODES = ["bank", "cash", "credit", "mixed"];
+
 export default function InwardBillAdd() {
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -177,6 +180,9 @@ export default function InwardBillAdd() {
     setSupplierAddress(res.supplier.address || "");
     setInvoiceNumber(res.invoice_number || "");
     setInvoiceDate(normalizeDate(res.invoice_date));
+    // How it was paid, as read: a bill with "Cash" circled was saved "Not recorded" here and booked cash through AI
+    // import (R2-I2, A-30's twin). None read, or one the box doesn't offer, leaves the box as it is.
+    if (PAYMENT_MODES.includes(res.payment_mode || "")) setPaymentMode(res.payment_mode!);
     setLines(
       res.line_items.length
         ? res.line_items.map((li) => ({
