@@ -185,6 +185,10 @@ class InwardBillListCreateView(APIView):
         # Before the supplier is resolved, so nothing is made.
         if unweighed := [n for n, (qty, _) in enumerate(figures, start=1) if no_quantity(qty)]:
             return Response({"error": no_quantity_words(unweighed)}, status=status.HTTP_400_BAD_REQUEST)
+        # A negative rate gave negative tax, as W-12's quantity did (its twin). A rate of 0 stays: a free item, no tax.
+        if below := [str(n) for n, (_, price) in enumerate(figures, start=1) if price < 0]:
+            return Response({"error": f"Line {', '.join(below)}: the rate can't be less than 0."},
+                            status=status.HTTP_400_BAD_REQUEST)
         # The bill's printed total, if sent, read as the lines' figures are: "5,73,800" was a 500 (review of P2-G1, S7).
         raw_total = request.data.get("bill_total")
         try:

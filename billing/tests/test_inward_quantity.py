@@ -68,3 +68,25 @@ class InwardQuantityTest(BaseAPITestCase):
         resp = self._create(line("-1,0"))
         self.assertEqual(resp.status_code, 400, resp.data)
         self.assertIn("isn't a number", resp.data["error"])
+
+
+class InwardRateTest(BaseAPITestCase):
+    """W-12's twin: a negative rate gave negative tax, as W-12's quantity did. A rate of 0 is a free item, no tax."""
+
+    _create, _booked = InwardQuantityTest._create, InwardQuantityTest._booked
+
+    def test_a_negative_rate_is_refused_naming_its_line(self):
+        resp = self._create(line("1"), line("2", rate="-100"), line("1", rate="0"), line("3", rate="-0.5"))
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data, {"error": "Line 2, 4: the rate can't be less than 0."})
+        self.assertFalse(self._booked().exists())
+        self.assertFalse(Customer.objects.filter(name="SHREE JEWELS").exists())
+
+    def test_a_rate_of_nought_is_kept_a_free_item_with_no_tax(self):
+        resp = self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": "SHREE JEWELS", "supplier_gstin": "22DDDDD0000D1Z5",
+            "invoice_number": "Q-1", "invoice_date": "2026-05-05",
+            "lines": json.dumps([{**line("2", rate="0"), "gst_tax_rate": "0.03"}, line("1", rate="-0")])})
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(sorted(self._booked().get().lineitem_set.values_list("rate", "amount", "cgst", "sgst", "igst")),
+                         [(Decimal("0"),) * 5] * 2)

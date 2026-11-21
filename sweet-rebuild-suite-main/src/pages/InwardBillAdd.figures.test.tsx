@@ -87,6 +87,24 @@ describe("a quantity of 0 or less (W-12)", () => {
   });
 });
 
+// W-12's twin: a negative rate gave negative tax, as its quantity did; a rate of 0 is a free item, no tax.
+describe("a rate below 0 (W-12's twin)", () => {
+  it("refuses a negative rate before Save, naming the line", async () => {
+    typed(["1", "7622"], ["2", "-100"]);
+    saveBill();
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Check the rate", description: "Line 2: the rate can't be less than 0.", variant: "destructive" })));
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("saves a rate of 0, a free item", async () => {
+    typed(["1", "7622"], ["2", "0"]);
+    saveBill();
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    expect(JSON.parse(String(save.mock.calls[0][0].get("lines")))[1]).toMatchObject({ quantity: "2", rate: "0" });
+  });
+});
+
 /** A row's figure, found by its label. */
 const row = (label: string) => within(screen.getByText(label, { selector: "span" }).parentElement!).getAllByText(/₹|—/)[0].textContent;
 
