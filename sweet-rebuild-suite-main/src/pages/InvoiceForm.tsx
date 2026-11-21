@@ -144,6 +144,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // keeps its number (W-1). A refusal, which booked nothing, clears it.
   const sentAt = useRef<string | null>(null);
   const startBill = () => { intentKey.current = newIntentKey(); sentAt.current = null; };
+  // Whether this form is still on the page: a save answered after the person moved on touches only its own form (W-11).
+  const onPage = useRef(true);
+  useEffect(() => {
+    onPage.current = true;
+    return () => { onPage.current = false; };
+  }, []);
 
   // Line items carry a `_key` for React's reconciler so removing /
   // reordering rows doesn't shuffle DOM nodes (which previously caused
@@ -861,6 +867,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           message: `${invoiceNumber} · ${selectedCust?.name || "Customer"} · ${formatMoney(total)}`,
         });
         const navId = created?.id ? String(created.id) : newId;
+        // The person moved on while it saved (W-11): the toast says so, and the next bill stays as it is.
+        if (!onPage.current) return;
         if (next) {
           startNextBill();
         } else if (isMobile) {
@@ -876,6 +884,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         // have booked it, and the copy keeps saying so.
         if (!maybeBooked(err)) sentAt.current = null;
         toast({ title: `Create Failed ${errorTag(err)}`, description: formatApiError(err, "Create failed."), variant: "destructive", duration: 12000 });
+        // The person moved on (W-11): the toast is all; the copy as sent stays, unless the next bill's is there.
+        if (!onPage.current) return;
         setDirty(true);
         setIsSaving(false); // let user retry the submit after a failure
       }
