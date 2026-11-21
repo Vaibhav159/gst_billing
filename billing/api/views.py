@@ -2972,6 +2972,26 @@ class AIInvoiceCreateView(APIView):
     def post(self, request):
         return create_from_ai(request)
 
+
+class AIInvoiceOnFileView(APIView):
+    """Whether a read bill is on file, as its read says it (bill_on_file), with no read and nothing written. A tab
+    closed mid-Create left its card held on the device, the bill booked, and the page opened again said "Being created
+    in another tab" (walkthrough W-17). The process answers this only with a paid read, and Create by booking; so this
+    one asks. The card's fields as the read's: `invoice_number`, `invoice_date`, `customer_name`,
+    `customer_gst_number`; and `business_id`, `type_of_invoice`, `inter_firm_buyer_business_id`."""
+
+    permission_classes = [RoleBasedPermission]
+
+    def get(self, request):
+        q = request.query_params
+        firm, kind = q.get("business_id", ""), q.get("type_of_invoice")
+        buyer = q.get("inter_firm_buyer_business_id", "")
+        if not (kind in (INVOICE_TYPE_OUTWARD, INVOICE_TYPE_INWARD) and firm.isdigit() and (buyer or "0").isdigit()):
+            return Response({"error": "Send the bill's firm and whether it is a sale or a purchase."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response({"already_on_file": bill_on_file(int(firm), kind, q, int(buyer) if buyer else None)})
+
+
 def _restore_logs(entity, entity_id):
     """The log an undo of a delete writes for the record it restores.
 

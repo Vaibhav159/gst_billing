@@ -70,6 +70,27 @@ const EDITED: Array<keyof FileEntry> = ["extracted", "businessOverrideId", "matc
 /** Whether a bill was edited since `then`: each edit gives it new objects (re-check RC2-1). */
 const changedSince = (then: FileEntry, now: FileEntry) => EDITED.some((key) => then[key] !== now[key]);
 
+/**
+ * The bill on file a card is, as its read would say it (`already_on_file`), with no read and nothing written; null when
+ * none is, or the server can't say. For a card another tab's Create holds (W-17).
+ */
+async function onFileNow(entry: FileEntry, firm: string): Promise<{ id: number; message: string } | null> {
+  const bill = entry.extracted!;
+  try {
+    const res = await api.get<{ already_on_file: { id: number; message: string } | null }>("ai/invoice/on-file/", {
+      params: {
+        business_id: firm, type_of_invoice: entry.type, invoice_number: bill.invoice_number,
+        invoice_date: bill.invoice_date, customer_name: bill.customer_name, customer_gst_number: bill.customer_gst_number,
+        // An inter-firm sale is on file only with its purchase beside it, as Create books them (review of P2-G4, I-1).
+        ...(entry.interFirm && entry.interFirmBuyer ? { inter_firm_buyer_business_id: entry.interFirmBuyer.id } : {}),
+      },
+    });
+    return res.data.already_on_file ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function isAcceptableFile(f: File): boolean {
   if (ACCEPTED_MIME.has(f.type)) return true;
   // Safari often sends no MIME for HEIC — fall back to extension.
@@ -438,6 +459,14 @@ export default function AIInvoiceImport() {
       // created there, it was booked twice (G5b's concern 4). Being created there, it isn't this tab's to send: J-5 put
       // right and created in one tab while the other's run reached it was booked as J-5 and J-55 (re-check RC2-4).
       const claim = await reads.claimCreate(entry.id);
+      // A tab closed mid-Create holds it for 2 minutes, its bill booked: "Being created in another tab" was untrue
+      // (walkthrough W-17). The server says whether it's on file, as its read does; on file, it's done here as Create's
+      // "Already Exists" is.
+      const onFile = claim === "elsewhere" ? await onFileNow(entry, bizId) : null;
+      if (onFile) {
+        updateFile(entry.id, { status: "duplicate", createdInvoiceId: onFile.id, onFile: onFile.message, errorMsg: "" });
+        return "onFile";
+      }
       if (claim !== "claimed") {
         updateFile(entry.id, { errorMsg: claim === "gone" ? "Created or removed in another tab." : "Being created in another tab." });
         return false;

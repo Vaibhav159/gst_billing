@@ -25,7 +25,11 @@ const { data, server, toast } = vi.hoisted(() => ({
 vi.mock("@/hooks/useDataStore", () => ({
   useBusinesses: () => data.businesses, useCustomers: () => data.customers, useProducts: () => data.products,
 }));
-vi.mock("@/utils/api", () => ({ default: { post: (url: string, body?: unknown) => { server.posts.push({ url, body }); return server.post(url, body); } } }));
+vi.mock("@/utils/api", () => ({ default: {
+  post: (url: string, body?: unknown) => { server.posts.push({ url, body }); return server.post(url, body); },
+  // A bill held by another tab's Create is asked after on the server (W-17): here, none is on file yet.
+  get: () => Promise.resolve({ data: { already_on_file: null } }),
+} }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 
