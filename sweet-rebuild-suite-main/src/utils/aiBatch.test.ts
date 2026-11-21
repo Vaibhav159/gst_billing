@@ -63,6 +63,12 @@ describe("what each bill needs (board 3's 'What to check')", () => {
     expect([isReady(b), rowState(b)]).toEqual([false, "check"]);
   });
 
+  it("a line with no product isn't Ready, and says so: it was booked as \"Item\" with no HSN (review R4-6)", () => {
+    const b = bill({}, { line_items: [line(), line({ product_name: "  " })] });
+    expect(whatToCheck(b)).toEqual({ words: "Pick a product for line 2", tint: "amber" });
+    expect(isReady(b)).toBe(false);
+  });
+
   it("asks Sale or Purchase of a bill whose firm was picked but not its type", () => {
     const b = bill({ matchedBusiness: null, typeConfirmed: false });
     expect(whatToCheck(b)).toEqual({ words: "Pick Sale or Purchase", tint: "amber" });
