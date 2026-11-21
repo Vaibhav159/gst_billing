@@ -1047,13 +1047,15 @@ Rules:
             text = re.sub(r"^```(?:json)?\s*", "", text)
             text = re.sub(r"\s*```\s*$", "", text)
         start, end = text.find("{"), text.rfind("}")
+        # The reply's length and where its JSON broke, never its text: it leads with the parties' names and GSTINs,
+        # and 300 characters of it went into the log (the audit rerun's NEW 12).
         if start == -1 or end <= start:
-            logger.warning("No JSON object in the model's reply: %r", text[:300])
+            logger.warning("No JSON object in the model's reply (%d characters)", len(text))
             raise AIInvoiceProcessingError(unreadable)
         try:
             return json.loads(text[start : end + 1])
         except json.JSONDecodeError as e:
-            logger.warning("Invalid JSON from the model (%s): %r", e, text[start : end + 1][:300])
+            logger.warning("Invalid JSON from the model: %s at character %d of %d", e.msg, start + e.pos, len(text))
             raise AIInvoiceProcessingError(unreadable)
 
     @staticmethod
