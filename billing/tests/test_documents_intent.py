@@ -10,14 +10,17 @@ on file, until the person records it anyway (W-3).
 import contextlib
 import re
 import threading
+from decimal import Decimal
+from pathlib import Path
 from unittest import mock, skipUnless
 
 from django.db import connection
-from django.test import TransactionTestCase
+from django.test import SimpleTestCase, TransactionTestCase
 
 from billing.api import documents
+from billing.api import views as api_views
 from billing.api.documents import BillDraftSerializer, ChallanHeaderSerializer, CreditNoteViewSet
-from billing.models import AuditLog, BillDraft, CreditNote, DeliveryChallan, FiledPeriod
+from billing.models import AuditLog, BillDraft, CreditNote, DeliveryChallan, DeliveryChallanLine, FiledPeriod, Invoice
 from billing.tests.test_documents_api import DocumentsSetup, DocumentsTestCase, piece
 
 KEY = "3f2c8a9e-6b1d-4c7e-9a0f-1d2e3c4b5a69"
@@ -408,6 +411,109 @@ class DraftKeyTests(KeyTestCase):
         assert BillDraft.objects.count() == 1
 
 
+# ── The bill's key beside its draft and its challan pieces (POST invoices/) ─
+
+
+class OneKeyRuleTests(SimpleTestCase):
+    def test_the_bills_and_the_documents_creates_share_one_key_rule(self):
+        # The move onto PR 2 left two copies of the key's shape, views.py's and this file's: one rule now, so the
+        # bill's create and the draft or note it comes from can't come to read one key two ways.
+        root = Path(documents.__file__).parents[1]
+        defined = sorted(str(path.relative_to(root)) for path in root.rglob("*.py")
+                         if "tests" not in path.relative_to(root).parts
+                         and re.search(r"^INTENT_KEY\s*=", path.read_text(), re.MULTILINE))
+        assert defined == ["api/documents.py"], defined
+        assert api_views.INTENT_KEY is documents.INTENT_KEY
+
+
+@contextlib.contextmanager
+def first_bill_look_missed():
+    """The bill's key's first look-up finds nothing, as for the second of two sends at once: its insert meets the
+    first's key, and the store's unique rule decides."""
+    real, calls = api_views._bill_for_key, []
+
+    def lookup(key):
+        calls.append(key)
+        return None if len(calls) == 1 else real(key)
+
+    with mock.patch.object(api_views, "_bill_for_key", lookup):
+        yield
+
+
+class BillKeyBesideItsSourcesTests(DocumentsTestCase):
+    """PR 2's key is asked before the bill's draft is used or its challan pieces billed (consume_for_bill, after the
+    insert): a create sent again with its key is the bill on file, not draft_gone or challan_piece_taken. A lost
+    answer sends it again; so does the same draft open in two tabs, which share the draft's key (contract §4)."""
+
+    WORDS = "Already saved: this is bill 212 of 19-11-2026 for Mehta Jewels. Nothing was saved twice."
+
+    def assert_already_booked(self, resp, first):
+        """The 200 of §1.3: the bill on file as its GET gives it, what is filed against it included (its challans)."""
+        assert resp.status_code == 200, resp.data
+        assert (resp.data["already_booked"], resp.data["id"], resp.data["detail"]) == (True, first["id"], self.WORDS)
+        on_file = self.client.get(f"/api/invoices/{first['id']}/").data
+        assert {k: v for k, v in resp.data.items() if k not in ("already_booked", "detail")} == on_file
+        assert Invoice.objects.count() == 1
+
+    def draft(self, **extra):
+        made = self.client.post("/api/bill-drafts/", {
+            "business": self.firm.id, "customer": self.buyer.id, "label": "Mehta Jewels", "invoice_number": "212",
+            "invoice_date": "2026-11-19", "data": {"items": [piece()]}, **extra}, format="json")
+        assert made.status_code == 201, made.data
+        return made.data
+
+    def test_a_bill_from_a_draft_sent_again_with_its_key_is_the_bill_on_file(self):
+        made = self.draft(intent_key=KEY)
+        first = self.bill(intent_key=KEY, draft_id=made["id"])
+        assert first.status_code == 201, first.data
+        assert not BillDraft.objects.exists()
+        # A lost answer sent again; a restored device copy, given the next number.
+        for extra in ({}, {"number": "213"}):
+            self.assert_already_booked(self.bill(intent_key=KEY, draft_id=made["id"], **extra), first.data)
+
+    def test_one_draft_open_in_two_tabs_is_one_bill(self):
+        made = self.draft()  # no key from the page: the draft made its own
+        tabs = [self.as_(user).get(f"/api/bill-drafts/{made['id']}/").data for user in (self.editor, self.admin)]
+        assert tabs[0]["intent_key"] == tabs[1]["intent_key"] == made["intent_key"]
+        first = self.bill(intent_key=tabs[0]["intent_key"], draft_id=tabs[0]["id"])
+        assert first.status_code == 201, first.data
+        second = self.bill(client=self.as_(self.admin), intent_key=tabs[1]["intent_key"], draft_id=tabs[1]["id"])
+        self.assert_already_booked(second, first.data)
+        assert Invoice.objects.get().intent_key == made["intent_key"]
+
+    def billed_pieces(self):
+        return sorted(DeliveryChallanLine.objects.values_list("id", "invoice_id", "quantity", "returned_on"))
+
+    def test_a_bill_for_challan_pieces_sent_again_with_its_key_is_the_bill_on_file(self):
+        chain, bangles = (line["id"] for line in self.challan()["lines"])
+        body = {"lines": [piece(), piece("Gold bangles 22K", "10.400")],
+                "challan_lines": [{"id": chain}, {"id": bangles, "quantity": "10.400"}]}
+        first = self.bill(intent_key=KEY, **body)
+        assert first.status_code == 201, first.data
+        billed = self.billed_pieces()
+        assert [invoice for _, invoice, _, _ in billed].count(first.data["id"]) == 2 and len(billed) == 3
+        for extra in ({}, {"number": "213"}):
+            self.assert_already_booked(self.bill(intent_key=KEY, **body, **extra), first.data)
+        # Billed once: no second split of the bangles, and each piece the first bill's.
+        assert self.billed_pieces() == billed
+
+    def test_the_unique_rule_decides_before_the_draft_or_the_pieces(self):
+        # The second of two at once missed the first's bill at the key's look-up: its insert meets the key, which
+        # comes before its draft or pieces are asked, so it is the bill on file too.
+        made = self.draft(intent_key=KEY)
+        first = self.bill(intent_key=KEY, draft_id=made["id"])
+        with first_bill_look_missed():
+            self.assert_already_booked(self.bill(intent_key=KEY, number="213", draft_id=made["id"]), first.data)
+        Invoice.objects.all().delete()
+        chain = self.challan()["lines"][0]["id"]
+        first = self.bill(intent_key=KEY, challan_lines=[{"id": chain}])
+        assert first.status_code == 201, first.data
+        with first_bill_look_missed():
+            self.assert_already_booked(self.bill(intent_key=KEY, number="213", challan_lines=[{"id": chain}]),
+                                       first.data)
+        assert DeliveryChallanLine.objects.get(pk=chain).invoice_id == first.data["id"]
+
+
 # ── At once, on Postgres ───────────────────────────────────────────────────
 
 
@@ -485,3 +591,42 @@ class AtOnceTests(DocumentsSetup, TransactionTestCase):
         assert answers[1].data["error"] == "duplicate_credit_note"
         assert answers[1].data["existing"]["id"] == answers[0].data["id"]
         assert CreditNote.objects.count() == 1
+
+    def test_a_bill_from_one_draft_sent_twice_at_once_is_one_bill(self):
+        # Both held past the bill's key's first look-up: the second's insert waits on the first's key, never on the
+        # draft, so it is already_booked, not draft_gone. With the next number too (a restored device copy), where
+        # only the key's unique rule can stop it before the draft.
+        for numbers in (("212", "213"), ("212", "212")):
+            Invoice.objects.all().delete()
+            draft = self.as_(self.editor).post("/api/bill-drafts/", {
+                "business": self.firm.id, "customer": self.buyer.id, "label": "Mehta Jewels",
+                "data": {"items": [piece()]}}, format="json").data
+            bodies = [{"business": self.firm.id, "customer": self.buyer.id, "invoice_number": n,
+                       "invoice_date": "2026-11-19", "type_of_invoice": "outward", "line_items": [piece()],
+                       "intent_key": draft["intent_key"], "draft_id": draft["id"]} for n in numbers]
+            answers = self.at_once("/api/invoices/", bodies, api_views, "_bill_for_key")
+            assert [r.status_code for r in answers] == [200, 201], [r.data for r in answers]
+            assert answers[0].data["already_booked"] is True
+            assert answers[0].data["id"] == answers[1].data["id"]
+            assert Invoice.objects.count() == 1
+            assert not BillDraft.objects.exists()
+
+    def test_a_bill_for_challan_pieces_sent_twice_at_once_bills_them_once(self):
+        for numbers in (("212", "213"), ("212", "212")):
+            Invoice.objects.all().delete()
+            DeliveryChallan.objects.all().delete()
+            chain, bangles = (line["id"] for line in self.challan()["lines"])
+            bodies = [{"business": self.firm.id, "customer": self.buyer.id, "invoice_number": n,
+                       "invoice_date": "2026-11-19", "type_of_invoice": "outward", "intent_key": KEY,
+                       "line_items": [piece(), piece("Gold bangles 22K", "10.400")],
+                       "challan_lines": [{"id": chain}, {"id": bangles, "quantity": "10.400"}]} for n in numbers]
+            answers = self.at_once("/api/invoices/", bodies, api_views, "_bill_for_key")
+            assert [r.status_code for r in answers] == [200, 201], [r.data for r in answers]
+            assert answers[0].data["already_booked"] is True
+            bill = answers[1].data["id"]
+            assert answers[0].data["id"] == bill and Invoice.objects.count() == 1
+            # The chain and 10.400 of the bangles billed by the one bill; the rest of the bangles split off once.
+            pieces = list(DeliveryChallanLine.objects.order_by("product_name", "id")
+                          .values_list("product_name", "quantity", "invoice_id"))
+            assert pieces == [("Gold bangles 22K", Decimal("10.400"), bill), ("Gold bangles 22K", Decimal("10.400"), None),
+                              ("Gold chain 22K", Decimal("10.000"), bill)], pieces

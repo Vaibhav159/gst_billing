@@ -503,6 +503,18 @@ class BillLockTests(DocumentsTestCase):
         assert LineItem.objects.filter(invoice_id=self.sale["id"]).count() == 2
         assert Invoice.objects.get(pk=self.sale["id"]).customer_id == self.other.id
 
+    def test_an_edit_form_opened_before_a_note_is_refused_as_locked(self):
+        # W-5's version beside the lock: a note's create writes no bill row, so the bill's version stays as the form
+        # opened it, and the lock, asked first under the bill's row lock, refuses that form's save whatever its version.
+        opened = self.client.get(f"/api/invoices/{self.sale['id']}/").data["updated_at"]
+        self.credit()
+        assert self.client.get(f"/api/invoices/{self.sale['id']}/").data["updated_at"] == opened
+        self.refused(self.client.post(f"/api/invoices/{self.sale['id']}/update_line_items/", {
+            "version": opened, "invoice": {"payment_mode": "cash"},
+            "line_items": [piece("Gold ring 22K", "5.200", local=False)]}, format="json"),
+            "Delete its credit notes first.")
+        assert LineItem.objects.filter(invoice_id=self.sale["id"]).count() == 2
+
     def test_the_line_items_api_writes_nothing_to_it(self):
         self.credit()
         line = {**piece("Silver anklets", "48.000", "90", local=False), "invoice": self.sale["id"]}
