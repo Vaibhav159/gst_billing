@@ -71,4 +71,20 @@ describe("generateStatementPDF's issuer (C-29)", () => {
     generateStatementPDF({ ...opts, firm: null });
     expect(underTheTitle()).toEqual(["All firms"]);
   });
+
+});
+
+describe("generateStatementPDF's text (W-4)", () => {
+  // The breaker walkthrough's W-4: the PDFs' Times fonts have no emoji, so 💍 printed as "=•". Left out, as on the bill's
+  // PDF (src/utils/pdfText.ts); the rest of each name kept.
+  it("leaves emoji out of the customer's, the address's and a firm's names", () => {
+    drawn.length = 0;
+    generateStatementPDF({ ...opts, customerName: "WALK-A 💍 Ring Buyer 😀", customerAddress: "12 Bapu Bazaar 🏠, Udaipur",
+      invoices: [{ ...opts.invoices[0], businessName: "KIRAN 💎 GOLD" }], firm: { name: "KIRAN GOLD HOUSE ✨" } });
+    const texts = drawn.map((d) => d.text).join("\n");
+    expect(texts).not.toMatch(/\p{Extended_Pictographic}/u);
+    expect(texts).toContain("WALK-A Ring Buyer");
+    expect(texts).toContain("12 Bapu Bazaar, Udaipur");
+    expect(texts).toContain("KIRAN GOLD");
+  });
 });

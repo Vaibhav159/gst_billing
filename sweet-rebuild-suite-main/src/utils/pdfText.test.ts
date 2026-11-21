@@ -13,6 +13,10 @@ describe("withoutEmoji", () => {
     expect(withoutEmoji("Ring House 💍")).toBe("Ring House");
     expect(withoutEmoji("Ring💍House")).toBe("RingHouse");
     expect(withoutEmoji("Ring  House 💍💎 Gold")).toBe("Ring  House Gold");
+    // No space is left before punctuation where the emoji stood (an address: "12 Bapu Bazaar 🏠, Udaipur").
+    expect(withoutEmoji("12 Bapu Bazaar 🏠, Udaipur")).toBe("12 Bapu Bazaar, Udaipur");
+    expect(withoutEmoji("Gold Ring 💍.")).toBe("Gold Ring.");
+    expect(withoutEmoji("(Gold 💍) Ring")).toBe("(Gold) Ring");
   });
 
   it("takes whole emoji: joined ones, skin tones, flags, keycaps and the presentation selector", () => {
