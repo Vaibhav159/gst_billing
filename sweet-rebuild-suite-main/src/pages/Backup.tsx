@@ -259,7 +259,9 @@ export default function Backup() {
           <Filter className="w-4 h-4 text-primary" />
           <h3 className="text-[12px] font-display font-semibold text-foreground">Export Filters</h3>
         </div>
-        <div className={cn("grid gap-3", isMobile ? "grid-cols-1" : "grid-cols-2 lg:grid-cols-4")}>
+        {/* From 1024 to 1279 px the date range takes 1.4 shares of the row, so each date shows whole beside its calendar
+            (122 px; equal columns gave it 100: "09/30/202…", audit rerun D-08). From 1280 px equal columns, as before. */}
+        <div className={cn("grid gap-3", isMobile ? "grid-cols-1" : "grid-cols-2 lg:grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.4fr)] xl:grid-cols-4")}>
           <div className="space-y-1">
             <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1"><Building2 className="w-3 h-3" /> Business</label>
             <select value={bizFilter} onChange={(e) => setBizFilter(e.target.value)} className="premium-select w-full text-[12px]">
