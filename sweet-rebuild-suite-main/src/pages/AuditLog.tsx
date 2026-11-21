@@ -86,7 +86,8 @@ function prettyValue(field: string, val: string | null): string {
 
 export default function AuditLog() {
   // Undo is admin-only server-side now (audit C1); don't show a button that 403s.
-  const { canDelete } = usePermission();
+  // A viewer makes no bill, so its empty log offers none (D-14).
+  const { canDelete, canCreate } = usePermission();
   const isMobile = useIsMobile();
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 400);
@@ -320,7 +321,7 @@ export default function AuditLog() {
                 </p>
                 {(search || actionFilter !== "all" || entityFilter !== "all") ? (
                   <button onClick={() => { setSearch(""); setActionFilter("all"); setEntityFilter("all"); }} className="mt-3 text-[12px] text-primary hover:underline font-medium">Clear all filters</button>
-                ) : (
+                ) : canCreate && (
                   <Link to="/billing/invoice/add" className="mt-3 inline-flex items-center gap-1.5 text-[12px] text-primary hover:underline font-medium">
                     Create your first invoice →
                   </Link>
