@@ -314,6 +314,30 @@ class SameReturnTests(CreditNoteKeyTestCase):
             format="json")
         assert resp.status_code == 201, resp.data
 
+    def test_a_restores_body_brings_back_both_of_two_equal_returns(self):
+        # The scoped review's RW-1: a ring of bill 535 back, another a week later, recorded anyway. A restore onto a
+        # book without them posts each note as restoreBackup.ts's restoreCreditNotes does.
+        backed_up = (("CN/2026-27/4", "2026-11-21"), ("CN/2026-27/5", "2026-11-28"))
+        made = [self.note({self.ring: "1.000"}, day=day, note_number=number, override_warnings=n > 0)
+                for n, (number, day) in enumerate(backed_up)]
+        assert [r.status_code for r in made] == [201, 201], [r.data for r in made]
+
+        def restore(**flag):
+            CreditNote.objects.all().delete()
+            return [self.client.post(self.URL, {"invoice": self.sale, "note_date": day, "note_number": number,
+                                                "lines": [{"source_line_id": self.ring, "quantity": "1.000"}], **flag},
+                                     format="json") for number, day in backed_up]
+
+        # Its body before RW-1: the second, on file when the backup was taken, was refused and left out.
+        before = restore()
+        assert [(r.status_code, r.data.get("error")) for r in before] == [(201, None), (409, "duplicate_credit_note")]
+        restored = restore(override_warnings=True)
+        assert [r.status_code for r in restored] == [201, 201], [r.data for r in restored]
+        # Both as they were made: their numbers, dates and money.
+        on_file = [(number, str(day), total) for number, day, total in
+                   CreditNote.objects.order_by("note_date").values_list("note_number", "note_date", "total_amount")]
+        assert on_file == [(r.data["note_number"], r.data["note_date"], Decimal(r.data["total_amount"])) for r in made]
+
 
 class CreditNoteClashWordsTests(CreditNoteKeyTestCase):
     """The credit note's number clash names the note on file (W-8's words, on the notes)."""
@@ -408,6 +432,53 @@ class DraftKeyTests(KeyTestCase):
         first = self.post(intent_key=KEY).data
         with first_looks_missed(1):
             self.assert_already_booked(self.post(intent_key=KEY, label="Mehta Jewels"), first, self.WORDS)
+        assert BillDraft.objects.count() == 1
+
+    # The scoped review's RW-7: a bill booked under the form's key, its answer lost, then Save draft from that form
+    # kept a draft under the key, stale from the start, and its "Save as a new draft" booked the sale again (RW-3).
+    # The draft's create now names the bill and keeps nothing.
+
+    def refusal(self, bill):
+        return {"error": "already_billed",
+                "detail": "Already saved: this is bill 212 of 19-11-2026 for Mehta Jewels. The draft wasn't kept.",
+                "bill": {"id": bill["id"], "invoice_number": "212", "invoice_date": "2026-11-19",
+                         "party": "Mehta Jewels"}}
+
+    def test_a_key_a_bill_is_booked_under_is_a_409_naming_the_bill(self):
+        bill = self.bill(intent_key=KEY)
+        assert bill.status_code == 201, bill.data
+        logged = AuditLog.objects.count()
+        # As sent, with other content, and with a form the draft's own checks would refuse.
+        for extra in ({}, {"label": "Sona Ornaments", "invoice_number": "215"}, {"data": "not a form"}):
+            resp = self.post(intent_key=KEY, **extra)
+            assert (resp.status_code, resp.data) == (409, self.refusal(bill.data)), (extra, resp.data)
+        assert not BillDraft.objects.exists()
+        assert AuditLog.objects.count() == logged
+
+    def test_a_draft_billed_under_its_own_key_is_not_kept_again(self):
+        # RW-3's way once its page sends the gone draft's key: the bill made from the draft carries that key.
+        made = self.post(intent_key=KEY).data
+        bill = self.bill(intent_key=KEY, draft_id=made["id"])
+        assert bill.status_code == 201, bill.data
+        resp = self.post(intent_key=KEY)
+        assert (resp.status_code, resp.data) == (409, self.refusal(bill.data))
+        assert not BillDraft.objects.exists()
+
+    def test_a_key_no_bill_is_booked_under_saves_as_today(self):
+        # Bills on file under another key and under none: neither is this draft's.
+        assert self.bill(intent_key=OTHER_KEY).status_code == 201
+        assert self.bill(number="213").status_code == 201
+        for extra in ({"intent_key": KEY}, {}, {"intent_key": ""}, {"intent_key": None}):
+            resp = self.post(**extra)
+            assert resp.status_code == 201, (extra, resp.data)
+        assert BillDraft.objects.count() == 4
+        assert BillDraft.objects.filter(intent_key=KEY).exists()
+
+    def test_a_draft_on_file_under_the_key_is_still_the_200(self):
+        # The draft's own key is asked first: Save draft sent again is the draft it saved, a bill under the key or not.
+        first = self.post(intent_key=KEY).data
+        assert self.bill(intent_key=KEY).status_code == 201
+        self.assert_already_booked(self.post(intent_key=KEY), first, self.WORDS)
         assert BillDraft.objects.count() == 1
 
 

@@ -102,6 +102,17 @@ function sameParty(a: Party, b: Party) {
   return ga && gb ? ga === gb : spaced(a.name) === spaced(b.name);
 }
 
+/** A note's return as the server's two-tab check matches one (W-3, `_same_return`): its bill, and the set of (bill line,
+ *  quantity back), a line listed twice added up and one with nothing back left out. Quantities by value, to the 0.001. */
+function returnOf(note: SavedCreditNote) {
+  const back = new Map<string, number>();
+  for (const line of note.lines || []) {
+    const thousandths = Math.round(Number(line.quantity) * 1000);
+    if (thousandths) back.set(String(line.source_line_id), (back.get(String(line.source_line_id)) || 0) + thousandths);
+  }
+  return `${note.invoice}|${[...back].map(([line, q]) => `${line}:${q}`).sort().join(",")}`;
+}
+
 /**
  * The backup's credit notes, posted after the bills (C-30). Each finds its bill on file by firm, number, date and the
  * party the backup's copy of it names: by the first three alone, another party's bill of that number and date, beside
@@ -132,7 +143,15 @@ async function restoreCreditNotes(notes: SavedCreditNote[], data: { businesses?:
     return { name: row.partyName || row.customerName || "", gstin: gstinOf(row.partyGstin) || row.customerGST || "" };
   };
   const sorted = [...notes].sort((a, b) => String(a.note_date).localeCompare(String(b.note_date)) || Number(a.id) - Number(b.id));
+  // The returns of the backup's notes before this one, in that order (note date, then the order made).
+  const returnsBefore = new Set<string>();
   for (const note of sorted) {
+    // A second return of the same pieces of a bill was recorded anyway (W-3), so it is again (the scoped review's
+    // RW-1): refused as the first's twin, it was left out. Any other note goes as itself, so one deleted and made again
+    // since the backup is the server's duplicate_credit_note, reported, not credited twice.
+    const pieces = returnOf(note);
+    const recordedAnyway = returnsBefore.has(pieces);
+    returnsBefore.add(pieces);
     const label = `Credit note ${note.note_number} (bill ${note.invoice_number} of ${note.invoice_date})`;
     const backupFirm = backupFirms.get(String(note.business));
     const firmName = backupFirm?.name || note.business_name || "";
@@ -172,7 +191,8 @@ async function restoreCreditNotes(notes: SavedCreditNote[], data: { businesses?:
       continue;
     }
     try {
-      await api.post("credit-notes/", { invoice: found[0].id, note_date: note.note_date, note_number: note.note_number, lines });
+      await api.post("credit-notes/", { invoice: found[0].id, note_date: note.note_date, note_number: note.note_number, lines,
+                                        ...(recordedAnyway ? { override_warnings: true } : {}) });
     } catch (e) {
       const status = (e as { response?: { status?: number } })?.response?.status;
       if (status !== 400 && status !== 409) throw e;

@@ -107,18 +107,29 @@ const saved = {
 /** Bill 208 on file, its party as the bill keeps it (B-27), as invoices/ lists it. */
 const sona = { party_name: "SONA ORNAMENTS", party_gstin: "24AACFS5512M1Z8", customer_name: "SONA ORNAMENTS" };
 
+type NoteOnFile = { invoice?: unknown; note_number?: unknown; lines?: { source_line_id?: unknown; quantity?: unknown }[] };
+
+/** A note's bill and pieces, as the server's two-tab check (W-3) compares them: the set of (bill line, quantity). */
+const piecesOf = (note: NoteOnFile) =>
+  `${note.invoice}|${(note.lines || []).map((l) => `${l.source_line_id}:${Number(l.quantity)}`).sort().join(",")}`;
+
 /** The server after the bulk import: the firm as id 1, bill 208 restored as id 555 with new line rows (902 is the ring). */
 function server(over: { firms?: unknown[]; bills?: unknown[]; notesOnFile?: unknown[]; refuse?: unknown; bulk?: object } = {}) {
   type Body = { invoices?: { invoiceNumber: string; type: string }[] } & Record<string, unknown>;
   const posts: { url: string; body: Body }[] = [];
   const asked: string[] = [];
+  const notesOnFile = over.notesOnFile ?? [{ id: 40, business: 1, note_number: "CN/2026-27/1", note_date: "2026-11-14" }];
+  // What the notes on file credit, as the server's check reads them: the same pieces of a bill again are its 409
+  // duplicate_credit_note, unless the post records it anyway.
+  const credited = new Map((notesOnFile as NoteOnFile[]).filter((n) => n.invoice != null)
+    .map((n): [string, unknown] => [piecesOf(n), n.note_number]));
   const api = {
     get: vi.fn(async (url: string) => {
       asked.push(url);
       const path = url.split("?")[0];
       const q = new URLSearchParams(url.split("?")[1] || "");
       const rows = path === "businesses/" ? over.firms ?? [{ id: 1, name: "LODHA JEWELLERS" }]
-        : path === "credit-notes/" ? over.notesOnFile ?? [{ id: 40, business: 1, note_number: "CN/2026-27/1", note_date: "2026-11-14" }]
+        : path === "credit-notes/" ? notesOnFile
         : path === "invoices/" ? ((over.bills ?? [
           { id: 555, business: 1, invoice_number: "208", invoice_date: "2026-11-12", ...sona, line_items: [{ id: 902 }, { id: 901 }] },
         ]) as { invoice_number: string }[]).filter((b) => b.invoice_number === q.get("invoice_number"))
@@ -128,6 +139,14 @@ function server(over: { firms?: unknown[]; bills?: unknown[]; notesOnFile?: unkn
     post: vi.fn(async (url: string, body: Body) => {
       posts.push({ url, body });
       if (url === "credit-notes/" && over.refuse) throw over.refuse;
+      if (url === "credit-notes/") {
+        const twin = credited.get(piecesOf(body as NoteOnFile));
+        if (twin && body.override_warnings !== true) {
+          throw { response: { status: 409, data: { error: "duplicate_credit_note", detail: `Credit note ${twin} already credits`
+            + " these pieces of bill 208. If this is another return of the same pieces, record it anyway." } } };
+        }
+        credited.set(piecesOf(body as NoteOnFile), body.note_number);
+      }
       return { data: url.includes("bulk-import") ? over.bulk ?? { created: 2, skipped: 0, errors: [] } : { id: posts.length } };
     }),
   };
@@ -141,7 +160,8 @@ describe("restoring a backup's credit notes and challans (C-30)", () => {
     const urls = posts.map((p) => p.url);
     expect(urls.indexOf("credit-notes/")).toBeGreaterThan(urls.indexOf("invoices/bulk-import/"));
     expect(posts.filter((p) => p.url === "credit-notes/").map((p) => p.body)).toEqual([
-      // The ring was the bill's second line, and is the restored bill's second row: 902.
+      // The ring was the bill's second line, and is the restored bill's second row: 902. No equal return before it in the
+      // backup, so not recorded anyway (RW-1).
       { invoice: 555, note_date: "2026-11-20", note_number: "CN/2026-27/2", lines: [{ source_line_id: 902, quantity: "5.200" }] },
     ]);
     const lookup = asked.find((url) => url.startsWith("invoices/") && url.includes("invoice_number=208"))!;
@@ -196,6 +216,56 @@ describe("restoring a backup's credit notes and challans (C-30)", () => {
     expect(report.creditNotes?.created).toBe(0);
     expect(report.creditNotes?.errors).toHaveLength(1);
     expect(report.creditNotes?.errors[0]).toMatch(/^Credit note CN\/2026-27\/2 \(bill 208 of 2026-11-12\): .*Filed month: unlock it first\./);
+  });
+
+  // A ring of bill 208 back: a backup's note as the API saved it.
+  const ring = (id: number, note_number: string, note_date: string, quantity = "1.000") => ({ id, business: 9,
+    business_name: "LODHA JEWELLERS", invoice: 70, invoice_number: "208", invoice_date: "2026-11-12", note_number, note_date,
+    lines: [{ source_line_id: 702, quantity }] });
+  const ringBody = (note_number: string, note_date: string, anyway: boolean) => ({ invoice: 555, note_date, note_number,
+    lines: [{ source_line_id: 902, quantity: "1.000" }], ...(anyway ? { override_warnings: true } : {}) });
+
+  it("brings back both of two equal returns of one bill, the second recorded anyway (the scoped review's RW-1)", async () => {
+    // A ring back on the 20th, another on the 27th: the second was recorded with "Record it anyway" (W-3). Listed out of
+    // order, the second's quantity written another way: the backup's earlier equal return is found by date, then id.
+    const backup = { ...saved, creditNotes: [ring(6, "CN/2026-27/5", "2026-11-27", "1"), ring(5, "CN/2026-27/4", "2026-11-20")] };
+    const second = { ...ringBody("CN/2026-27/5", "2026-11-27", true), lines: [{ source_line_id: 902, quantity: "1" }] };
+
+    // Onto a book without them: both come back, only the second recorded anyway.
+    let { api, posts } = server({ notesOnFile: [] });
+    expect((await restoreBackup(backup, api)).creditNotes).toEqual({ created: 2, alreadyOnFile: 0, errors: [] });
+    expect(posts.filter((p) => p.url === "credit-notes/").map((p) => p.body)).toEqual([
+      ringBody("CN/2026-27/4", "2026-11-20", false), second]);
+
+    // With the first on file: it is left alone, and the second is posted, recorded anyway.
+    ({ api, posts } = server({ notesOnFile: [{ id: 41, business: 1, invoice: 555, note_number: "CN/2026-27/4", note_date: "2026-11-20",
+      lines: [{ source_line_id: 902, quantity: "1.000" }] }] }));
+    expect((await restoreBackup(backup, api)).creditNotes).toEqual({ created: 1, alreadyOnFile: 1, errors: [] });
+    expect(posts.filter((p) => p.url === "credit-notes/").map((p) => p.body)).toEqual([second]);
+  });
+
+  it("doesn't record anyway a note whose equal return is on file only in the live book, made again since (RW-1)", async () => {
+    // CN/2026-27/4 was deleted after the backup and made again as CN/2026-27/9: posted as itself, the server names it a
+    // second return of the same pieces, and it is reported, not credited twice.
+    const { api, posts } = server({ notesOnFile: [{ id: 49, business: 1, invoice: 555, note_number: "CN/2026-27/9",
+      note_date: "2026-11-22", lines: [{ source_line_id: 902, quantity: "1.000" }] }] });
+    const report = await restoreBackup({ ...saved, creditNotes: [ring(5, "CN/2026-27/4", "2026-11-20")] }, api);
+    expect(posts.filter((p) => p.url === "credit-notes/").map((p) => p.body)).toEqual([ringBody("CN/2026-27/4", "2026-11-20", false)]);
+    expect(report.creditNotes).toEqual({ created: 0, alreadyOnFile: 0, errors: [
+      "Credit note CN/2026-27/4 (bill 208 of 2026-11-12): Credit note CN/2026-27/9 already credits these pieces of bill 208."
+      + " If this is another return of the same pieces, record it anyway."] });
+  });
+
+  it("records anyway only a return equal to an earlier one of the same bill", async () => {
+    // Other pieces, or the same pieces of another bill, are no twin: each goes as itself.
+    const other = { ...ring(7, "CN/2026-27/6", "2026-11-28"), lines: [{ source_line_id: 702, quantity: "2.000" }] };
+    const bangle = { ...ring(8, "CN/2026-27/7", "2026-11-29"), invoice: 71, invoice_number: "209", invoice_date: "2026-11-13",
+      lines: [{ source_line_id: 711, quantity: "1.000" }] };
+    const { api, posts } = server({ notesOnFile: [], bills: [
+      { id: 555, business: 1, invoice_number: "208", invoice_date: "2026-11-12", ...sona, line_items: [{ id: 902 }, { id: 901 }] },
+      { id: 556, business: 1, invoice_number: "209", invoice_date: "2026-11-13", ...sona, line_items: [{ id: 911 }] }] });
+    await restoreBackup({ ...saved, creditNotes: [ring(5, "CN/2026-27/4", "2026-11-20"), other, bangle] }, api);
+    expect(posts.filter((p) => p.url === "credit-notes/").map((p) => "override_warnings" in p.body)).toEqual([false, false, false]);
   });
 
   it("names a note whose firm isn't on file", async () => {
