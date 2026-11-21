@@ -351,6 +351,24 @@ class UserChangesWrittenDownTest(TestCase):
         for secret in (new, self.meera.password):
             self.assertNotIn(secret, written)
 
+    def test_an_account_made_here_is_one_entry_with_its_role_and_never_the_password(self):
+        # Review "wave", W3: a staff admin made "temp" an admin, worked under it and turned it off, and nothing said who
+        # made it or that it was given admin.
+        new = "N3w-pass-45678"
+        r = _client(self.boss).post(self.url, {"username": "temp", "password": new, "role": "admin"}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        temp = User.objects.get(username="temp")
+        row = AuditLog.objects.get()
+        self.assertEqual((row.action, row.entity, row.entity_id, row.entity_name, row.user_id, row.details),
+                         ("created", "user", temp.id, "temp", self.boss.id, "Created the account as admin"))
+        written = json.dumps(list(AuditLog.objects.values()), default=str)
+        for secret in (new, temp.password):
+            self.assertNotIn(secret, written)
+        # One refused writes nothing.
+        self.assertEqual(_client(self.boss).post(self.url, {"username": "temp2", "password": "12345678"},
+                                                 format="json").status_code, 400)
+        self.assertEqual(AuditLog.objects.count(), 1)
+
     def test_what_changes_nothing_writes_nothing(self):
         # The role and status sent as they are, and a password refused.
         self.assertEqual(self._patch(role="admin", is_active=True).status_code, 200)

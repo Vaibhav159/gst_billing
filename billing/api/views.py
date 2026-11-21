@@ -3327,12 +3327,17 @@ class UserManagementView(APIView):
         if problem:
             return Response({"error": problem}, status=400)
 
-        user = User.objects.create_user(
-            username=username, password=password, email=email,
-            first_name=first_name, last_name=last_name,
-        )
-        group = Group.objects.get(name=role)
-        user.groups.add(group)
+        # Written down with it, as the changes below are: who made whom, and as what, never the password (review "wave",
+        # W3). A staff admin made an admin, worked under it and turned it off, and nothing said who made it.
+        with transaction.atomic():
+            user = User.objects.create_user(
+                username=username, password=password, email=email,
+                first_name=first_name, last_name=last_name,
+            )
+            group = Group.objects.get(name=role)
+            user.groups.add(group)
+            AuditLog.objects.create(action="created", entity="user", entity_id=user.pk, entity_name=user.username,
+                                    user=request.user, details=f"Created the account as {role}")
 
         return Response({
             "id": user.id,
