@@ -510,10 +510,13 @@ class Invoice(AbstractBaseModel):
         the admin), given the lines' total before: a sale whose lines' money
         moved is rounded again, as the bill form's edit rounds it (B-42;
         review of G8, S1). A purchase, or a sale whose money stayed, keeps the
-        round-off stored. update(), as the line signals write the total."""
+        round-off stored. update(), as the line signals write the total; it moves updated_at, the version a bill
+        form opened, which update() doesn't (W-5)."""
         self.round_off = Invoice.objects.nocache().filter(pk=self.pk).values_list("round_off", flat=True).first() or 0
         self.round_off, self.total_amount = bill_total(self, self.lines_total(), before=before)
-        Invoice.objects.filter(pk=self.pk).update(round_off=self.round_off, total_amount=self.total_amount)
+        self.updated_at = timezone.now()
+        Invoice.objects.filter(pk=self.pk).update(round_off=self.round_off, total_amount=self.total_amount,
+                                                  updated_at=self.updated_at)
         invalidate(Invoice)
 
     def book_lots(self):

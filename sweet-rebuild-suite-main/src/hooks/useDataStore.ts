@@ -560,7 +560,9 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
     return createdInvoice;
   };
 
-  const update = async (id: string | number, updates: Partial<Invoice>) => {
+  // `version`: the bill's updated_at as the form loaded it. The server refuses a bill changed since with a 409, where
+  // the second of two tabs' saves took it whole and the first change was lost (W-5).
+  const update = async (id: string | number, updates: Partial<Invoice>, version?: string) => {
     // Map frontend field names to Django API field names
     const invoiceFields: Record<string, any> = {};
     if (updates.customerId) invoiceFields.customer = updates.customerId;
@@ -576,6 +578,7 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
     // (was 3+s on Neon Singapore, now ~500ms).
     if (updates.items && updates.items.length > 0) {
       const res = await api.post<any>(`invoices/${id}/update_line_items/`, {
+        ...(version ? { version } : {}),
         invoice: invoiceFields,
         line_items: updates.items.map((it: any) => {
           const gstDecimal = lineItemToStoredRate(it);
