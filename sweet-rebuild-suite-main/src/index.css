@@ -388,6 +388,18 @@
     overflow-x: clip;
   }
 
+  /* A pop-up that locks the page (a dialog, a phone sheet, a menu, a select,
+     the Ctrl+K search) sets `overflow: hidden` on body. That made body a
+     scroll container, and the stuck bars jumped away until it closed. Lock
+     the window instead, and leave body as it was. */
+  html:has(> body[data-scroll-locked]) {
+    overflow: hidden;
+  }
+  html body[data-scroll-locked] {
+    overflow-x: clip !important;
+    overflow-y: visible !important;
+  }
+
   h1, h2, h3, h4, h5, h6 {
     font-family: 'Space Grotesk', system-ui, sans-serif;
   }
