@@ -224,6 +224,8 @@ describe("a new sale's place of supply", () => {
   it("gives a purchase none: the supplier's State decides, as before", async () => {
     await renderNew(sale("6"));
     fireEvent.change(screen.getByDisplayValue("Outward (Sales)"), { target: { value: "INWARD" } });
+    // A purchase gets no suggested number: the supplier's is typed (NEW 11 of the audit rerun).
+    fireEvent.change(screen.getByLabelText("Invoice Number"), { target: { value: "DSM/0418" } });
     expect(screen.queryByRole("radio")).toBeNull();
     expect(screen.getByText("GST Type")).toBeInTheDocument();
     expect(screen.queryByText("Place of supply")).toBeNull();

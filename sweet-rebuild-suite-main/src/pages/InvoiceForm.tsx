@@ -224,16 +224,23 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Asks again with nothing else changed: a restored draft's suggestion may be taken.
   const [suggestAgain, setSuggestAgain] = useState(0);
 
-  // Auto-fetch next invoice number when business, type, or date changes
+  // Auto-fetch a sale's next invoice number when business, type, or date changes
   // (create mode only). Passing invoice_date means a back-dated entry gets
   // the correct per-FY prefix (e.g. SGJ/2024-25/108 not SGJ/2025-26/1).
+  // A purchase's number is the supplier's own, typed from their bill (NEW 11 of the audit rerun): none is suggested,
+  // and a sale's suggestion goes at the switch to Inward. A number counted from the firm's other purchases
+  // ("SRT/2026-27/100") was saved as the supplier's unless typed over. A typed number stays.
   useEffect(() => {
-    if (mode !== "create" || !form.businessId) return;
+    if (mode !== "create") return;
+    if (form.type === "INWARD") {
+      setForm((prev) => (numberTyped.current || !prev.invoiceNumber ? prev : { ...prev, invoiceNumber: "" }));
+      return;
+    }
+    if (!form.businessId) return;
     let current = true;
-    const typeParam = form.type === "INWARD" ? "inward" : "outward";
     const params = new URLSearchParams({
       business_id: form.businessId,
-      type_of_invoice: typeParam,
+      type_of_invoice: "outward",
     });
     if (form.date) params.set("invoice_date", form.date);
     api.get<any>(`invoices/next_invoice_number/?${params.toString()}`)
@@ -661,7 +668,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     e.preventDefault();
     if (isSaving) return;
     if (!form.businessId || !form.customerId) { toast({ title: "Missing fields", description: "Select business and customer.", variant: "destructive" }); return; }
-    if (!form.invoiceNumber.trim()) { toast({ title: "Missing invoice number", description: "Enter the invoice number.", variant: "destructive" }); return; }
+    if (!form.invoiceNumber.trim()) {
+      toast(form.type === "INWARD"
+        ? { title: "Missing bill number", description: "Type the supplier's bill number, as printed on their bill.", variant: "destructive" }
+        : { title: "Missing invoice number", description: "Enter the invoice number.", variant: "destructive" });
+      return;
+    }
     if (items.some((it) => !it.productId)) { toast({ title: "Incomplete items", description: "Select a product for all line items.", variant: "destructive" }); return; }
     if (figureProblems.length) { toast({ title: "Check the figures", description: figureProblems[0], variant: "destructive" }); return; }
     setShowReview(true);
@@ -886,7 +898,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 </div>
                 <div className="space-y-1.5">
                   <label htmlFor="invoice-number" className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Invoice Number</label>
-                  <input id="invoice-number" type="text" value={form.invoiceNumber} onChange={(e) => { numberTyped.current = e.target.value.trim() !== ""; set("invoiceNumber", e.target.value); }} className={cn("premium-input", warnings.invoiceNumber && "border-amber-500")} />
+                  <input id="invoice-number" type="text" value={form.invoiceNumber} placeholder={form.type === "INWARD" ? "The supplier's bill number" : undefined} onChange={(e) => { numberTyped.current = e.target.value.trim() !== ""; set("invoiceNumber", e.target.value); }} className={cn("premium-input", warnings.invoiceNumber && "border-amber-500")} />
                   {warnings.invoiceNumber && <p className="text-[10px] text-amber-500 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{warnings.invoiceNumber}</p>}
                 </div>
                 <div className="space-y-1.5">
