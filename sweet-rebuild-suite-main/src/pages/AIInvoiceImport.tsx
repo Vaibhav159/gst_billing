@@ -73,7 +73,7 @@ export default function AIInvoiceImport() {
   // The bills on the page, held while the app is open and kept on this device until each is created or removed:
   // leaving the page lost every read (A-19). They are the person's signed in as the page opened (D-17).
   const [reads] = useState(() => openReads(signedInHere()));
-  const { entries: files, notKept } = useSyncExternalStore(reads.subscribe, reads.snapshot);
+  const { entries: files, notKept, creatingAll: runSize } = useSyncExternalStore(reads.subscribe, reads.snapshot);
   const setFiles = reads.update;
   const filesRef = useRef(files);
   filesRef.current = files;
@@ -121,7 +121,8 @@ export default function AIInvoiceImport() {
   }, [awaitingReview, customersError, refetchCustomers]);
   const [dragOver, setDragOver] = useState(false);
   const [processingAll, setProcessingAll] = useState(false);
-  const [creatingAll, setCreatingAll] = useState(false);
+  // "Create the N ready bills" under way, here or on this page left behind (review R4-1).
+  const creatingAll = runSize > 0;
 
   // The photos' URLs are let go as the page closes, from the bills it has then: the clean-up read the list the page
   // opened with (none), and every URL made since was kept. A bill held for the next visit keeps its own.
@@ -372,9 +373,11 @@ export default function AIInvoiceImport() {
   }, [updateFile, toast]);
 
   // Create one invoice from a ready file. Its own card asks first about a bill for another of our firms, as Add Inward
-  // Bill does, and Create All leaves such a bill to its card (A-12).
-  const createOne = useCallback(async (entry: FileEntry, ask = false): Promise<boolean> => {
-    if (!entry.extracted) return false;
+  // Bill does, and Create All leaves such a bill to its card (A-12). The bill as it stands now, not as a render or a
+  // run's start had it: one removed meanwhile is gone, one put right is sent as put right (review R4-1).
+  const createOne = useCallback(async (picked: FileEntry, ask = false): Promise<boolean> => {
+    const entry = reads.snapshot().entries.find((f) => f.id === picked.id);
+    if (!entry || entry.status !== "ready" || entry.creating || !entry.extracted) return false;
     const bizId = billFirm(entry);
     if (!bizId) {
       updateFile(entry.id, { errorMsg: "Pick a firm before creating." });
@@ -399,7 +402,7 @@ export default function AIInvoiceImport() {
     } finally {
       updateFile(entry.id, { creating: false });
     }
-  }, [updateFile, sendCreate]);
+  }, [reads, updateFile, sendCreate]);
 
   // Two or more bills on a wider screen are one table (board 3, A-32). One bill is its card (board 1); on a phone, many
   // stay cards one under another, with the strip's Create All (board 2).
@@ -415,23 +418,17 @@ export default function AIInvoiceImport() {
     // its card (P2-G5b's ruling 5). Nor one on file when it was read: its number may be misread, and its own Create
     // says whether it is that bill (review of P2-G5a, I-1). Each stays, to be checked and created from its card.
     // Not one whose own Create is under way: sent twice, the later answer won (review of P2-G5a, S-1).
-    const waiting = files.filter((f) => f.status === "ready" && !f.creating);
+    const waiting = reads.snapshot().entries.filter((f) => f.status === "ready" && !f.creating);
     const ready = waiting.filter(isReady);
     const left = waiting.filter((f) => !ready.includes(f));
-    const toCheck = left.length;
-    const onFile = left.some((f) => f.onFile);
-    const needs = left.some((f) => !f.onFile);
-    const why = [needs && `${toCheck === 1 ? "it says" : "each says"} what it needs`,
-      onFile && `${toCheck === 1 ? "it's" : "they're"} on file already`].filter(Boolean).join(", or ");
-    const check = `${pluralize(toCheck, "bill")} left for you to check: ${why}.`;
     if (!ready.length) {
-      if (toCheck) toast({ title: `${pluralize(toCheck, "bill")} left for you to check`, description: [
-        needs && "Check each bill, then create it from its card.",
-        onFile && "Create one on file already from its card only if it's another bill.",
+      if (left.length) toast({ title: `${pluralize(left.length, "bill")} left for you to check`, description: [
+        left.some((f) => !f.onFile) && "Check each bill, then create it from its card.",
+        left.some((f) => f.onFile) && "Create one on file already from its card only if it's another bill.",
       ].filter(Boolean).join(" ") });
       return 0;
     }
-    setCreatingAll(true);
+    reads.setCreatingAll(ready.length);
     // Concurrent — the create endpoint hits our Django backend (no
     // external rate limits to worry about). 4-way concurrency is a fair
     // balance between speed and DB contention on the Customer auto-create
@@ -440,21 +437,42 @@ export default function AIInvoiceImport() {
     const CONCURRENCY = 4;
     let successCount = 0;
     let failCount = 0;
-    const queue = [...ready];
+    // Each bill as it stands at its turn, from the store: a bill removed while it waited was booked all the same and
+    // counted created, and one put right was booked as read (review R4-1). Gone, it's skipped and not counted; changed
+    // so that it isn't ready, it's left to its card with the rest to check.
+    const queue = ready.map((f) => f.id);
     const worker = async () => {
       while (queue.length > 0) {
-        const next = queue.shift();
-        if (next) {
-          const ok = await createOne(next);
-          if (ok) successCount++; else failCount++;
+        const id = queue.shift()!;
+        const now = reads.snapshot().entries.find((f) => f.id === id);
+        if (!now) continue;
+        if (!isReady(now)) {
+          if (now.status === "ready" && !now.creating) left.push(now);
+          continue;
         }
+        const ok = await createOne(now);
+        if (ok) successCount++; else failCount++;
       }
     };
-    await Promise.all(
-      Array.from({ length: Math.min(CONCURRENCY, ready.length) }, worker)
-    );
-    setCreatingAll(false);
-    if (successCount && !failCount) {
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, ready.length) }, worker)
+      );
+    } finally {
+      reads.setCreatingAll(0);
+    }
+    // Those left that are still on the page: one removed meanwhile is no bill to check.
+    const still = new Set(reads.snapshot().entries.map((f) => f.id));
+    const toCheck = left.filter((f) => still.has(f.id)).length;
+    const onFile = left.some((f) => still.has(f.id) && f.onFile);
+    const needs = left.some((f) => still.has(f.id) && !f.onFile);
+    const why = [needs && `${toCheck === 1 ? "it says" : "each says"} what it needs`,
+      onFile && `${toCheck === 1 ? "it's" : "they're"} on file already`].filter(Boolean).join(", or ");
+    const check = `${pluralize(toCheck, "bill")} left for you to check: ${why}.`;
+    if (!successCount && !failCount) {
+      // Every bill skipped: removed, or changed so that it isn't ready.
+      if (toCheck) toast({ title: check });
+    } else if (successCount && !failCount) {
       toast({
         title: `${successCount} invoice${successCount === 1 ? "" : "s"} created`,
         description: toCheck ? check : "Click an invoice number below to view.",
@@ -613,6 +631,7 @@ export default function AIInvoiceImport() {
               businesses={businesses}
               customers={customers}
               creating={creatingAll}
+              startedWith={runSize}
               allKept={allKept}
               card={renderCard}
               onEdit={editFiles}
@@ -996,8 +1015,9 @@ function FileCard({ entry, businesses, customers, products, busy, onRemove, onPr
             View →
           </Link>
         )}
-        {/* Not on a bill done: Create's "Already Exists" is as final as "Created" (review of P2-G5a, M-1). */}
-        {entry.status !== "processing" && entry.status !== "created" && entry.status !== "duplicate" && (
+        {/* Not on a bill done: Create's "Already Exists" is as final as "Created" (review of P2-G5a, M-1). Nor while its
+            Create is under way: removed then, it was booked with nothing left on the page to say so (review R4-1). */}
+        {entry.status !== "processing" && entry.status !== "created" && entry.status !== "duplicate" && !entry.creating && (
           <button
             type="button"
             onClick={onRemove}
@@ -1183,7 +1203,8 @@ function ReviewForm({
   const unitOptions = (unit?: string) => (unit && !itemUnits.includes(unit as never) ? [unit, ...itemUnits] : itemUnits);
 
   return (
-    <div className="p-3 sm:p-4 lg:p-0 space-y-4 min-w-0">
+    // Held while its Create is under way, as its Create is: what it shows is what was sent (review R4-1).
+    <fieldset disabled={entry.creating} className="p-3 sm:p-4 lg:p-0 space-y-4 min-w-0">
       {/* The two sides as read, and which is us (A-04) */}
       <div role="group" aria-label="As read from the bill" className="rounded-2xl border border-border/50 bg-background/40 px-3.5 py-3 space-y-2.5">
         <div className="flex items-center gap-2 flex-wrap">
@@ -1536,7 +1557,7 @@ function ReviewForm({
       {entry.errorMsg && (
         <p className="text-[11px] text-destructive">{entry.errorMsg}</p>
       )}
-    </div>
+    </fieldset>
   );
 }
 
