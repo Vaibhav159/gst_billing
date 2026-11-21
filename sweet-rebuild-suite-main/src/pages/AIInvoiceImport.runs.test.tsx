@@ -171,6 +171,33 @@ describe("a bill's one firm is its card's (review R4-3)", () => {
   });
 });
 
+describe("reads this device can't keep are said in every view (review R4-7)", () => {
+  const notKept = () => toast.mock.calls.filter(([t]) => t.description === "Some reads aren't kept on this device: closing this tab loses them.");
+
+  it("a phone, with no footer, says it once in a toast", async () => {
+    // A WebView with no IndexedDB, or a phone too full for the photo: closing the app loses the reads.
+    localStorage.setItem("gst_last_user", "7");
+    resetKeptReads(null);
+    phone.on = true;
+    const view = page();
+    view.drop(photo("J-1.jpg", 1));
+    await screen.findByRole("button", { name: /^Create purchase/ });
+    view.drop(photo("J-2.jpg", 2));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /^Create purchase/ })).toHaveLength(2));
+    expect(notKept()).toHaveLength(1);
+  });
+
+  it("the table's footer says it, so no toast does", async () => {
+    localStorage.setItem("gst_last_user", "7");
+    resetKeptReads(null);
+    const view = page();
+    view.drop(photo("J-1.jpg", 1), photo("J-2.jpg", 2));
+    await waitFor(() => expect(createReady(2)).toBeEnabled(), { timeout: 5000 });
+    expect(screen.getByText("Some reads aren't kept on this device: closing this tab loses them.")).toBeInTheDocument();
+    expect(notKept()).toHaveLength(0);
+  });
+});
+
 describe("each bill is read once, whichever reader takes it (review R4-2 = R2-I1)", () => {
   /** Reads held until answered, each answer in the order it was sent. */
   let reads: Array<{ name: string; answer: () => void }> = [];
