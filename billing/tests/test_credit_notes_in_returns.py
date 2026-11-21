@@ -3,6 +3,9 @@
 import json
 from decimal import Decimal
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
 from billing.models import CreditNote, Customer, Invoice
 from billing.services.gstr1 import _less_notes
 from billing.tests.test_documents_api import DocumentsTestCase, piece
@@ -368,6 +371,35 @@ class ExportTests(ReturnsTestCase):
         osup = data["gstr3b"]["sup_details"]["osup_det"]
         assert round(osup["txval"], 2) == 149480.0
 
+
+
+class NoteQueriesTests(ReturnsTestCase):
+    """A period's notes cost no query each (the scoped review's RW-6). Since PR 2's WK-3, classify_b2c reads a bill's
+    own lines, and note_table asks it of each note's bill: the portal file and the GST page's export read those lines
+    again for every note."""
+
+    def queries(self, url, params):
+        with CaptureQueriesContext(connection) as seen:
+            response = self.client.get(url, params)
+        assert response.status_code == 200, response.data
+        return len(seen.captured_queries)
+
+    def test_the_portal_file_and_the_export_ask_no_more_for_more_notes(self):
+        calls = {"portal": ("/api/invoices/gstr1-portal-json/", {"business_id": self.firm.id, "month": 11,
+                                                                 "year": 2026}),
+                 "export": ("/api/invoices/gstr_export/", {"business_id": self.firm.id, "start_date": "2026-11-01",
+                                                           "end_date": "2026-11-30"})}
+        # A note on each bill, each table (CDNR, B2CS, CDNUR); then two more on each, other pieces each time.
+        backs = {"b2b": (["1.000", "0"], ["0", "1.000"], ["2.000", "0"]), "b2cs": (["0.500"], ["0.600"], ["0.700"]),
+                 "b2cl": (["1.000"], ["2.000"], ["3.000"])}
+        for bill, back in backs.items():
+            self.note(getattr(self, bill), back[0])
+        three = {name: self.queries(*call) for name, call in calls.items()}
+        for bill, back in backs.items():
+            for more in back[1:]:
+                self.note(getattr(self, bill), more)
+        assert CreditNote.objects.count() == 9
+        assert {name: self.queries(*call) for name, call in calls.items()} == three
 
 def test_negative_liability_carries_to_the_next_month():
     from datetime import date

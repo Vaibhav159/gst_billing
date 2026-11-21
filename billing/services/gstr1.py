@@ -863,9 +863,10 @@ def gstr_export(view, request):
                     f"{inv.invoice_number}: {sply.lower()}-state supply carries {heads} — {_heads_fix(inv)}"
                 )
 
-    # Credit notes in the period (C-30): CDNR, CDNUR, or off the B2CS row.
+    # Credit notes in the period (C-30): CDNR, CDNUR, or off the B2CS row. With their bills' lines, which note_table's
+    # classify_b2c reads (PR 2's WK-3): not a query a note (the scoped review's RW-6).
     cdnr_data, cdnur, note_list = {}, [], []
-    notes = list(notes_for(request))
+    notes = list(notes_for(request).prefetch_related("invoice__lineitem_set"))
     for note in notes:
         table, inter, pos = note_table(note)
         slabs = note_slabs(note)
@@ -1229,8 +1230,10 @@ def gstr1_portal_json(view, request):
     # against a B2CL bill, else taken off the month's B2CS row.
     from billing.models import CreditNote
 
+    # With their bills' lines, as the GST page's export reads them (RW-6).
     notes = list(CreditNote.objects.filter(business=business, note_date__year=year, note_date__month=month)
-                 .select_related("business", "invoice").prefetch_related("lines").order_by("note_date", "id"))
+                 .select_related("business", "invoice").prefetch_related("lines", "invoice__lineitem_set")
+                 .order_by("note_date", "id"))
     cdnr_data, cdnur_data = {}, []
     counts.update(cdnr=0, cdnur=0, b2cs_notes=0)
     for note in notes:

@@ -275,6 +275,17 @@ class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
         key = _intent_key(request, "draft")
         if booked := _booked(self.get_queryset(), key):
             return self._already_booked(booked)
+        # A bill booked under the key (the scoped review's RW-7): its answer was lost, and Save draft from that form
+        # kept a stale draft, whose "Save as a new draft" booked the sale again (RW-3). PR 2's look-up and words; here,
+        # since views.py imports this module.
+        from billing.api.views import _bill_for_key, _bill_words
+
+        if key and (bill := _bill_for_key(key)):
+            return Response({"error": "already_billed", "detail": f"Already saved: this is {_bill_words(bill)}. The "
+                                                                  "draft wasn't kept.",
+                             "bill": {"id": bill.pk, "invoice_number": bill.invoice_number,
+                                      "invoice_date": bill.invoice_date.isoformat(),
+                                      "party": bill.party_name or bill.customer.name}}, status=409)
         try:
             with transaction.atomic():
                 return super().create(request, *args, **kwargs)
