@@ -176,7 +176,8 @@ export default function InvoicePrintTally() {
     try {
       const file = new File([blob], fileName, { type: "application/pdf" });
       if (navigator.share) {
-        await navigator.share({ files: [file], title: inv.invoiceNumber });
+        // With the words WhatsApp sends (W-18): a bill shared to a chat arrived with no message.
+        await navigator.share({ files: [file], title: inv.invoiceNumber, text: invoiceShareText(inv) });
       } else {
         handleDownload(blob);
       }
@@ -200,6 +201,7 @@ export default function InvoicePrintTally() {
               blob={wantAutoShare ? blob : null}
               fileName={fileName}
               title={inv.invoiceNumber}
+              text={invoiceShareText(inv)}
               onDone={() => setSearchParams({}, { replace: true })}
             />
             {!isMobile && (
@@ -282,7 +284,7 @@ function usePdfOf(doc: ReactElement<DocumentProps> | null) {
  * the PDF is made again when the QR code arrives; neither may cancel the share, so its timer lives in a ref and is
  * cleared only when the page closes. The param goes once the sheet has been asked for, so a reload never re-fires.
  */
-function AutoShare({ blob, fileName, title, onDone }: { blob: Blob | null; fileName: string; title: string; onDone: () => void }) {
+function AutoShare({ blob, fileName, title, text, onDone }: { blob: Blob | null; fileName: string; title: string; text: string; onDone: () => void }) {
   const fired = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -291,7 +293,7 @@ function AutoShare({ blob, fileName, title, onDone }: { blob: Blob | null; fileN
     fired.current = true;
     const file = new File([blob], fileName, { type: "application/pdf" });
     timer.current = window.setTimeout(() => {
-      if (navigator.share) navigator.share({ files: [file], title }).catch(() => {});
+      if (navigator.share) navigator.share({ files: [file], title, text }).catch(() => {});
       onDone();
     }, 300);
     // eslint-disable-next-line react-hooks/exhaustive-deps
