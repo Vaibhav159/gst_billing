@@ -50,7 +50,9 @@ function AppLayoutInner() {
       ) : (
         <TopNavbar selectedFY={selectedFY} onFYChange={setSelectedFY} />
       )}
-      <main id="main-content" className={`flex-1 overflow-auto ${isMobile ? "pb-20" : ""}`}>
+      {/* No overflow here: the window scrolls, so the header above and the
+          side columns and save bars inside can stick (`sticky`). */}
+      <main id="main-content" className={`flex-1 ${isMobile ? "pb-20" : ""}`}>
         {/* Keyed by path so a crash on one page doesn't brick every page after
             it — without the key the boundary held its error state across
             navigation and only "Reload App" recovered. */}
