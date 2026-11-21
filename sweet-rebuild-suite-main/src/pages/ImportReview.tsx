@@ -11,7 +11,7 @@ import Breadcrumbs from "@/components/Breadcrumbs";
 import { motion } from "framer-motion";
 import { cn } from "@/utils/utils";
 import { toast } from "@/hooks/use-toast";
-import { isCalendarDate, isImportDate, matchFirm, type ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
+import { isCalendarDate, isImportDate, matchFirm, sharedFirmProblem, type ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
 import { applyRowEdit, fileHeads } from "@/utils/importRowEdit";
@@ -20,7 +20,7 @@ import { importHsnWarning } from "@/utils/taxWarnings";
 import { inwardNumberKey, partyKey } from "@/utils/billedTo";
 import { fyBounds } from "@/utils/localDate";
 import { fyOf } from "@/utils/pdfFileName";
-import { firmOfGstin, hasGstin, sharedGstinWords, validateGstin } from "@/utils/gstin";
+import { hasGstin, validateGstin } from "@/utils/gstin";
 
 interface LocationState {
   parsedInvoices: ImportReadyInvoice[];
@@ -352,11 +352,8 @@ export default function ImportReview() {
       if (!businessMatch) {
         status = "missing_business";
         // Two firms of the GSTIN, neither named so, are no firm's, as the server refuses the row (O-1).
-        const { sharing } = firmOfGstin(businesses, inv.firmGSTIN, inv.firmName);
-        const shared = sharedGstinWords(inv.firmGSTIN, sharing);
-        if (sharing.length) why = `${shared[0].toUpperCase()}${shared.slice(1)}, and this sheet names neither: pick its firm `
-          + "before you upload it.";
-        else if (hasGstin(inv.firmGSTIN)) why = `No firm on file has GSTIN ${inv.firmGSTIN}.`;
+        why = sharedFirmProblem(businesses, inv.firmName, inv.firmGSTIN) || undefined;
+        if (!why && hasGstin(inv.firmGSTIN)) why = `No firm on file has GSTIN ${inv.firmGSTIN}.`;
       }
       // A date it couldn't read went through ticked, and the import was a 500 (A-02).
       else if (!isImportDate(inv.invoice_date)) {

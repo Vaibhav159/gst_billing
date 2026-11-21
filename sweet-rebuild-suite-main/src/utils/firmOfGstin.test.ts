@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { firmOfGstin, gstinKey, sharedGstinWords } from "./gstin";
-import { matchFirm } from "./parseInvoiceExcel";
+import { matchFirm, sharedFirmProblem } from "./parseInvoiceExcel";
 
 // The audit rerun's O-1: a firm from a file is found by its GSTIN first, in capitals with the spaces out; of two firms
 // of one GSTIN, the one the file names exactly, else neither. As the server's firm_of_gstin finds it.
@@ -30,5 +30,13 @@ describe("matchFirm, the Excel and CSV review's firm, as the server's _row_firm 
     expect(matchFirm([head, old, aarav], "KIRAN GOLD HOUSE", GSTIN)).toBe(old);
     expect(matchFirm([head, old, aarav], "KIRAN JEWELLERS", GSTIN)).toBeNull();
     expect(matchFirm([head, aarav], "KIRAN JEWELLERS", "08vrhfa2322d1zi")).toBe(head);
+  });
+
+  it("says why a sheet naming none of them is no firm's", () => {
+    const branch = { id: 11, name: "KIRAN BRANCH", gst_number: GSTIN };
+    expect(sharedFirmProblem([head, old, branch], "KIRAN JEWELLERS", GSTIN)).toBe(`3 firms have GSTIN ${GSTIN} (KIRAN GOLD `
+      + "HOUSE PVT LTD, KIRAN GOLD HOUSE, KIRAN BRANCH), and this sheet names none of them: pick its firm before you upload it.");
+    expect(sharedFirmProblem([head, old], "KIRAN GOLD HOUSE", GSTIN)).toBe("");
+    expect(sharedFirmProblem([head], "KIRAN JEWELLERS", GSTIN)).toBe("");
   });
 });
