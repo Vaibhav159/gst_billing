@@ -140,6 +140,27 @@ export function purchaseLine(
 }
 
 /**
+ * A line the bill reader read as the server books it (billing/services/line_items, source "ai"): its taxable value
+ * quantity × rate to the paisa, half up; its tax that taxable times the rate to the paisa, half up, split as split_tax
+ * splits it, CGST the half rounded up and SGST the rest; its amount the two. In whole numbers, as the server's Decimals:
+ * in floats 0.013 g at ₹6,235, ₹81.055 exactly, showed ₹81.05 where ₹81.06 is booked, 1 gold-like line in 60 a paisa
+ * off (full review of PR 2, R4-4: G8's I5 for the AI card).
+ */
+export function aiLine(
+  qty: string | number, rate: string | number, gstRate: number,
+): { taxable: number; tax: number; cgst: number; sgst: number; amount: number } {
+  const q = typedDecimal(qty), r = typedDecimal(rate);
+  const decimals = q.decimals + r.decimals;
+  const product = q.units * r.units; // at `decimals` places
+  const taxable = decimals >= 2 ? roundedDiv(product, 10n ** BigInt(decimals - 2)) : product * 10n ** BigInt(2 - decimals);
+  // The rate in hundredths of a percent, whole for every slab.
+  const tax = roundedDiv(taxable * BigInt(Math.round(gstRate * 10000)), 10000n);
+  const cgst = roundedDiv(tax, 2n);
+  const rupees = (paise: bigint) => Number(paise) / 100;
+  return { taxable: rupees(taxable), tax: rupees(tax), cgst: rupees(cgst), sgst: rupees(tax - cgst), amount: rupees(taxable + tax) };
+}
+
+/**
  * Split a tax into its CGST and SGST halves without losing or inventing a
  * paisa. Rounding both halves independently makes 16.49 into 8.24 + 8.24.
  * CGST takes the half rounded up, SGST the rest: tax_rules.split_tax on the

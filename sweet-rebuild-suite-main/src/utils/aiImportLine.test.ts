@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { bookedAmount, bookedTax, booksIgst, fromAiReading, gstinMisread, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "./aiImportLine";
+import type { FileEntry } from "./aiImportEntry";
+import { workedOut } from "./aiBatch";
+import { bookedAmount, bookedTax, bookedTaxable, booksIgst, fromAiReading, gstinMisread, gstinWarning, lineNote, linesWithoutRate, rateChoice, rateFromChoice, storedTotal, taxDiffers, taxHeads, totalDiffers, withProduct } from "./aiImportLine";
 
 describe("AI import review lines (M19)", () => {
   it("shows a stored rate as its slab, not rounded to one decimal", () => {
@@ -261,5 +263,30 @@ describe("withProduct: a product picked for a line (A-16; review of P2-G5a, M-9)
   it("a product with no rate or unit of its own leaves those as the bill had them, not as the last pick did", () => {
     expect(fields(withProduct(withProduct(unread, diamonds), { name: "Making charges", hsn: "", gstRate: null, defaultUnit: "" })))
       .toEqual(["", null, ""]);
+  });
+});
+
+describe("the card's figures to the paisa, as the server books an AI line in Decimals (review R4-4)", () => {
+  // In floats 1 gold-like line in 60 showed a taxable a paisa under what Create books (line_items, source "ai":
+  // to_paise(qty x rate), then split_tax of that times the rate).
+  const li = (quantity: number, rate: number, gst_tax_rate: number) => ({ quantity, rate, gst_tax_rate });
+
+  it("0.013 g at Rs 6,235 is Rs 81.055 exactly: Rs 81.06 taxable and Rs 83.49 with its tax, not 81.05 and 83.48", () => {
+    const l = li(0.013, 6235, 0.03);
+    expect([bookedTaxable(l), bookedTax(l, "inward"), bookedAmount(l, "inward")]).toEqual([81.06, 2.43, 83.49]);
+    expect(storedTotal({ line_items: [l], total_amount: 0 }, "inward").total).toBe(83.49);
+    expect(workedOut({ type: "inward", extracted: { line_items: [l] } } as unknown as FileEntry)).toBe(83.49);
+  });
+
+  it("0.107 g at Rs 8,950.90 at 18% is Rs 172.395 of tax exactly: Rs 172.40, CGST 86.20 + SGST 86.20", () => {
+    const l = li(0.107, 8950.9, 0.18);
+    expect(bookedTax(l, "outward")).toBe(172.4);
+    expect(taxHeads([l], "outward", false)).toEqual({ cgst: 86.2, sgst: 86.2, igst: 0 });
+  });
+
+  it("3 at Rs 1.005 is Rs 3.015 exactly: Rs 3.02", () => {
+    expect(bookedAmount(li(3, 1.005, 0), "inward")).toBe(3.02);
+    // 2.135 g at Rs 5,999 is Rs 12,807.865.
+    expect(bookedTaxable(li(2.135, 5999, 0.03))).toBe(12807.87);
   });
 });

@@ -8,7 +8,7 @@
  */
 import { validateGstin } from "./gstin";
 import { aiRateChoice, percentToRate, rateToPercent } from "./gstRate";
-import { halveTax, round2, roundedBill } from "./money";
+import { aiLine, round2, roundedBill } from "./money";
 import { defaultPlaceOfSupply, isIntraState, placeFromHeads, stateCodeOf } from "./taxRules";
 
 type Line = { quantity: number; rate: number; gst_tax_rate: number | null };
@@ -58,16 +58,22 @@ function bookedRate(li: Line, type: "inward" | "outward"): number {
   return percentToRate(li.gst_tax_rate, "fraction");
 }
 
-/** The tax the server will book on a line, in paise, as build_line_items does for AI lines. */
-export function bookedTax(li: Line, type: "inward" | "outward"): number {
-  const net = round2((Number(li.quantity) || 0) * (Number(li.rate) || 0));
-  return round2(net * bookedRate(li, type));
+/** A line as the server books it, in whole paise (money.ts's aiLine): in floats 1 gold-like line in 60 was a paisa off (R4-4). */
+const booked = (li: Pick<Line, "quantity" | "rate"> & Partial<Line>, rate: number) => aiLine(li.quantity ?? 0, li.rate ?? 0, rate);
+
+/** The line's taxable value as the server books it: quantity × rate to the paisa. */
+export function bookedTaxable(li: Pick<Line, "quantity" | "rate">): number {
+  return booked(li, 0).taxable;
 }
 
-/** The amount the server will store: taxable and tax in paise. */
+/** The tax the server will book on a line, to the paisa, as build_line_items does for AI lines. */
+export function bookedTax(li: Line, type: "inward" | "outward"): number {
+  return booked(li, bookedRate(li, type)).tax;
+}
+
+/** The amount the server will store: taxable and tax, each to the paisa. */
 export function bookedAmount(li: Line, type: "inward" | "outward"): number {
-  const net = round2((Number(li.quantity) || 0) * (Number(li.rate) || 0));
-  return round2(net + bookedTax(li, type));
+  return booked(li, bookedRate(li, type)).amount;
 }
 
 /**
@@ -196,13 +202,12 @@ export function storedTotal(
 export function taxHeads(lines: Line[], type: "inward" | "outward", igst: boolean): { cgst: number; sgst: number; igst: number } {
   const heads = { cgst: 0, sgst: 0, igst: 0 };
   for (const li of lines) {
-    const tax = bookedTax(li, type);
+    const line = booked(li, bookedRate(li, type));
     if (igst) {
-      heads.igst += tax;
+      heads.igst += line.tax;
     } else {
-      const half = halveTax(tax);
-      heads.cgst += half.cgst;
-      heads.sgst += half.sgst;
+      heads.cgst += line.cgst;
+      heads.sgst += line.sgst;
     }
   }
   return { cgst: round2(heads.cgst), sgst: round2(heads.sgst), igst: round2(heads.igst) };
