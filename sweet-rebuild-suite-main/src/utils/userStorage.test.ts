@@ -4,7 +4,7 @@
  * notifications or preferences for the next.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearUserStorage, LAST_USER_KEY, USER_KEYS, writeUserKey } from "./userStorage";
+import { clearUserStorage, LAST_USER_KEY, reloadWhenRestored, USER_KEYS, writeUserKey } from "./userStorage";
 
 afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); });
 
@@ -46,5 +46,26 @@ describe("clearUserStorage and the reads kept on this device (D-17)", () => {
     localStorage.setItem(USER_KEYS.settings, "x");
     expect(() => clearUserStorage()).not.toThrow();
     expect(localStorage.getItem(USER_KEYS.settings)).toBeNull();
+  });
+});
+
+describe("reloadWhenRestored (review R4's S-10)", () => {
+  // After logout, Back could bring a page back from the browser's back-forward cache with the last person's bills in
+  // its memory, no login asked: such a page is loaded again, and the app sends it to the login page.
+  const browser = () => Object.assign(new EventTarget(), { location: { reload: vi.fn() } });
+  const shown = (persisted: boolean) => Object.assign(new Event("pageshow"), { persisted });
+
+  it("loads a page again when the browser brings it back from its cache", () => {
+    const win = browser();
+    reloadWhenRestored(win as unknown as Window);
+    win.dispatchEvent(shown(false));
+    expect(win.location.reload).not.toHaveBeenCalled();
+    win.dispatchEvent(shown(true));
+    expect(win.location.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("is set once for the app, as it starts", async () => {
+    const main = await import("../main.tsx?raw");
+    expect(main.default).toMatch(/reloadWhenRestored\(\)/);
   });
 });
