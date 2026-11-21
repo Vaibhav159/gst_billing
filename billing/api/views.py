@@ -71,6 +71,7 @@ from billing.utils import (
     process_product_csv,
 )
 
+from .inward_bills_service import find_duplicate, lock_firms
 from .mixins import AuditLogMixin, ProtectedDeleteMixin
 from .permissions import AdminOnlyPermission, RoleBasedPermission, get_user_role
 from .serializers import (
@@ -1248,6 +1249,24 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
         try:
             with transaction.atomic():
+                bill = serializer.validated_data
+                # One supplier bill, one purchase (walkthrough W-2): this door booked a purchase with no check, so a
+                # lost answer, two tabs or a restored copy booked it again, its credit again. The rule and the lock
+                # are every purchase door's, the firm locked first; override_warnings books it anyway, as on Add
+                # Inward Bill.
+                if bill.get("type_of_invoice") == INVOICE_TYPE_INWARD:
+                    lock_firms([bill["business"].pk])
+                    on_file = find_duplicate(bill["business"], bill["invoice_number"], bill["customer"],
+                                             bill["invoice_date"])
+                    if on_file and str(request.data.get("override_warnings", "")).lower() not in ("true", "1"):
+                        return Response(
+                            {"error": "duplicate",
+                             "detail": f"An inward bill #{bill['invoice_number']} from {bill['customer'].name} "
+                                       f"already exists for {bill['business'].name}.",
+                             "existing": {"id": on_file.pk, "invoice_number": on_file.invoice_number,
+                                          "invoice_date": str(on_file.invoice_date)}},
+                            status=status.HTTP_409_CONFLICT,
+                        )
                 self.perform_create(serializer)  # saves invoice + writes audit log
                 invoice = serializer.instance
 
