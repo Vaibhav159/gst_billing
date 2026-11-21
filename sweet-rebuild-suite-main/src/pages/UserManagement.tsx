@@ -249,7 +249,8 @@ export default function UserManagement() {
     setLoading(false);
   };
 
-  useEffect(() => { fetchUsers(); }, []);
+  // An admin's list (AdminOnlyPermission): anyone else asked first and got a 403 toast under "Access Denied" (D-14).
+  useEffect(() => { if (canManageUsers) fetchUsers(); }, [canManageUsers]);
 
   if (!canManageUsers) {
     return (
