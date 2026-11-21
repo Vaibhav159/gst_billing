@@ -7,7 +7,7 @@
  * "Came back…" marks the unticked pieces still with the buyer. It used the same ticks as Make bill, and marked a
  * part-kept piece back whole.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Check, ChevronLeft, Loader2, Lock, Pencil, Printer, Trash2, Undo2 } from "lucide-react";
@@ -47,6 +47,8 @@ export default function ChallanDetail() {
   const [asking, setAsking] = useState<null | "all" | "rest">(null);
   const [returnedOn, setReturnedOn] = useState(todayLocal());
   const [busy, setBusy] = useState(false);
+  // `busy` is state: a second press before the page drew it got past, and sent the pieces back twice (W-16).
+  const sending = useRef(false);
   const [deleting, setDeleting] = useState(false);
   const today = todayLocal();
 
@@ -85,6 +87,8 @@ export default function ChallanDetail() {
     });
 
   const markBack = async (body: { all?: boolean; line_ids?: number[]; returned_on: string | null }, done: string) => {
+    if (sending.current) return;
+    sending.current = true;
     setBusy(true);
     try {
       const after = await challansApi.returnLines(challan.id, body);
@@ -96,10 +100,13 @@ export default function ChallanDetail() {
     } catch (e) {
       toast({ title: "Couldn't mark the pieces", description: refusalWords(e, "Try again."), variant: "destructive" });
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   };
   const confirmBack = () => {
+    // The dialog's button stays live while the dialog fades out: a second press then ran as "Came back…" (W-16).
+    if (!asking) return;
     const ids = untickedLines.map((l) => l.id);
     const day = formatDate(returnedOn);
     void (asking === "all"
