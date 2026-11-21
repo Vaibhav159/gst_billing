@@ -20,7 +20,9 @@ describe("useInvoices().create, from a draft or a challan", () => {
     post.mockResolvedValue(saved);
     const { result } = renderHook(() => useInvoices(undefined, false));
     await act(() => result.current.create({ ...bill, draftId: 3 }));
-    expect(post).toHaveBeenCalledWith("invoices/", expect.objectContaining({ draft_id: 3, invoice_number: "214" }));
+    // The body; PR 3's create also hands its time limit (W-7).
+    expect(post.mock.calls[0][0]).toBe("invoices/");
+    expect(post.mock.calls[0][1]).toEqual(expect.objectContaining({ draft_id: 3, invoice_number: "214" }));
   });
 
   it("sends the challan pieces it bills, at the quantity kept", async () => {
