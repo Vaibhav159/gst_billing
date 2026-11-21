@@ -190,6 +190,23 @@ describe("the bill's key (CONTRACT.md §1.1)", () => {
     expect(sentKey(0)).toBe("draft-9-0b6f3c1e-1111-4222");
   }, 30000);
 
+  // Review R1-8: the history entry kept the handed key, so a reload or Back handed it to the next bill, whose Save was
+  // then answered with the draft's bill (already_booked) and never saved.
+  it("handed in the history entry, is cleared from it when the save is sent: a reload after Save & next bill gives the next bill its own", async () => {
+    const page = open([{ pathname: ADD, state: { intentKey: "draft-9-0b6f3c1e-1111-4222" } }]);
+    await typeBill();
+    await save("Save & next bill");
+    await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/82"));
+    const kept = page.router.state.location;
+    expect((kept.state as { intentKey?: string } | null)?.intentKey).toBeUndefined();
+    page.unmount();
+    open([{ pathname: kept.pathname, state: kept.state }]);
+    await typeBill();
+    await save();
+    expect(sentKey(1)).not.toBe("draft-9-0b6f3c1e-1111-4222");
+    expect(server.booked).toHaveLength(2);
+  }, 30000);
+
   it("isn't sent with an edit", async () => {
     open(["/billing/invoice/edit/9"]);
     await waitFor(() => expect(screen.getByDisplayValue("U-1")).toBeInTheDocument());
