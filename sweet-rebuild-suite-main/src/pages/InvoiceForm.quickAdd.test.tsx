@@ -60,7 +60,7 @@ describe("InvoiceForm, a customer added with New", () => {
 
     const panel = await screen.findByRole("note", { name: "Tax warnings" });
     expect(within(panel).getByText("The buyer's name and address")).toBeInTheDocument();
-    expect(within(panel).getByText(/add the address and State for Ramesh Kumar in Customers/)).toBeInTheDocument();
+    expect(within(panel).getByText(/then add the address for Ramesh Kumar in Customers/)).toBeInTheDocument();
   });
 
   it("gets all three warnings at ₹2,50,000 in cash, PAN included", async () => {
