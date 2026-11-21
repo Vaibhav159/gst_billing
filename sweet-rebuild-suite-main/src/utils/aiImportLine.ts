@@ -85,7 +85,7 @@ export function linesWithoutProduct(lines: Array<{ product_name?: string | null 
 export function pickProductWords(lines: Array<{ product_name?: string | null }>): string {
   const n = linesWithoutProduct(lines);
   if (!n.length) return "";
-  return `Pick a product for ${n.length === 1 ? "line" : "lines"} ${n.length === 1 ? n[0] : `${n.slice(0, -1).join(", ")} and ${n.at(-1)}`}`;
+  return `Pick a product for ${n.length === 1 ? "line" : "lines"} ${n.length === 1 ? n[0] : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`}`;
 }
 
 /** The slab picker's value for a line: the slab as text, or "" when none was read. */
