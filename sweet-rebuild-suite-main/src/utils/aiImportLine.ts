@@ -9,7 +9,7 @@
 import { validateGstin } from "./gstin";
 import { aiRateChoice, percentToRate, rateToPercent } from "./gstRate";
 import { aiLine, round2, roundedBill } from "./money";
-import { defaultPlaceOfSupply, isIntraState, placeFromHeads, stateCodeOf } from "./taxRules";
+import { defaultPlaceOfSupply, isIntraState, placeFromHeads, stateCodeOf, workedOutPlace } from "./taxRules";
 
 type Line = { quantity: number; rate: number; gst_tax_rate: number | null };
 
@@ -231,7 +231,9 @@ export function taxHeads(lines: Line[], type: "inward" | "outward", igst: boolea
 /**
  * Whether the server books this bill's tax as IGST (tax_rules.supply_interstate). A sale goes by its place of supply:
  * the one its own heads give, else the one it prints, else where the goods were handed over (create_from_ai's order);
- * a purchase by its supplier's State against the firm's, each by its GSTIN, else its State. Unknown is local.
+ * a purchase by its supplier's State against the firm's, each by its GSTIN, else its State. Unknown is local. A sale's
+ * place worked out as 99 is none, the parties deciding, as the server stores it (the place-99 ruling): checked at the
+ * chain's end.
  */
 export function booksIgst(
   type: "inward" | "outward",
@@ -242,9 +244,10 @@ export function booksIgst(
   const firmCode = stateCodeOf(firm.gst_number, firm.state_name);
   const partyCode = stateCodeOf(ex.customer_gst_number, ex.customer_state_name);
   if (type === "outward") {
-    const place = placeFromHeads([{ cgst: ex.cgst_total || 0, sgst: ex.sgst_total || 0, igst: ex.igst_total || 0 }], firmCode, partyCode)
+    const place = workedOutPlace(
+      placeFromHeads([{ cgst: ex.cgst_total || 0, sgst: ex.sgst_total || 0, igst: ex.igst_total || 0 }], firmCode, partyCode)
       || (ex.place_of_supply || "")
-      || defaultPlaceOfSupply(ex.customer_gst_number, partyCode, firmCode);
+      || defaultPlaceOfSupply(ex.customer_gst_number, partyCode, firmCode));
     if (place) return !!firmCode && place !== firmCode;
   }
   return !isIntraState(ex.customer_gst_number, firm.gst_number, ex.customer_state_name, firm.state_name);

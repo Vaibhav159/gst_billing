@@ -122,6 +122,16 @@ export function defaultPlaceOfSupply(buyerGstin: string | null | undefined, buye
 }
 
 /**
+ * A place of supply the app works out (from a bill's heads, a GSTIN or a State) as the server stores it: one that isn't a
+ * State's GST code, the Centre's 99 above all, is none, and the parties decide. Mirrors tax_rules.worked_out_place (the
+ * place-99 ruling, full review of PR 2): apply it to the end of a chain, never inside it, or an IGST bill's 99 falls back
+ * to the counter's place and CGST + SGST.
+ */
+export function workedOutPlace(code: string): string {
+  return code && (!STATE_CODES[code] || code === "99") ? "" : code;
+}
+
+/**
  * The place of supply a sale's own heads give (review of B-05), or "". A bill that charged CGST + SGST was supplied in
  * the firm's State; one that charged IGST, in the buyer's, when it is known and another. Both, neither or an unknown
  * State give none. Mirrors tax_rules.place_from_heads.

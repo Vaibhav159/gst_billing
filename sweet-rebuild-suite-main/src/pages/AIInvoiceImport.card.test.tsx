@@ -275,6 +275,14 @@ describe("the AI import card (P2-G5a)", () => {
     expect(within(first).queryByText(/^bill shows/)).toBeNull();
   });
 
+  it("offers no 'Centre Jurisdiction (99)' as a party's State: no place goods are supplied in (the place-99 ruling)", async () => {
+    await readOne();
+    const states = [...(screen.getByLabelText("State") as HTMLSelectElement).options].map((o) => o.text);
+    expect(states).not.toContain("Centre Jurisdiction (99)");
+    expect(states).toContain("Other Territory (97)");
+    expect(states).toContain("Rajasthan (08)");
+  });
+
   it("sends the State picked (A-30)", async () => {
     await readOne();
     fireEvent.change(screen.getByLabelText("State"), { target: { value: "GUJARAT" } });
