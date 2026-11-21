@@ -695,7 +695,8 @@ export default function ImportReview() {
                 const inv = v.invoice;
                 const isSelected = selectedInvoices.has(idx);
                 const canSelect = v.status === "ready" || v.status === "missing_customer";
-                const hsn = importHsnWarning(inv);
+                // None on a duplicate's row, struck through and not imported (HSN review, HSN-5).
+                const hsn = v.status === "duplicate" ? "" : importHsnWarning(inv);
 
                 return (
                   <tr key={idx} className={cn(
