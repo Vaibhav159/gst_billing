@@ -47,7 +47,6 @@ const bill = {
 };
 
 const LOST = "The answer didn't come back, so the note may be saved. Confirm & Save again: it won't be saved twice.";
-const NOT_ON_IT = "If you changed anything since, it isn't on it: check it there.";
 const ON_FILE = "Credit note CN/2026-27/3 of 21-11-2026 already credits these pieces of bill 208. If this is another return of the same pieces, record it anyway.";
 const duplicate = {
   reject: { response: { status: 409, data: { error: "duplicate_credit_note", detail: ON_FILE, existing: { id: 3, note_number: "CN/2026-27/3", note_date: "2026-11-21" } } } },
@@ -121,22 +120,27 @@ describe("the credit-note form, one note per intent (W-3)", () => {
 
   it("opens the note on file, in the server's words, when the key was booked already", async () => {
     const words = "Already saved: this is credit note CN/2026-27/5 of 21-11-2026 on bill 208 for Sona Ornaments. Nothing was saved twice.";
-    server.answers = [{ data: { id: 5, note_number: "CN/2026-27/5", already_booked: true, detail: words } }];
+    // The note as the server answers it, holding what the form sent (CHECK-2's 10.4).
+    server.answers = [{ data: { id: 5, note_number: "CN/2026-27/5", note_date: "2026-11-21", total_amount: "140245.00",
+      lines: [{ id: 51, source_line_id: 501, quantity: "18.400" }], already_booked: true, detail: words } }];
     const { router } = renderForm();
     press(await review(), /Confirm & Save/);
     await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/5"));
-    // As first sent: a change made since isn't on it, which is said (review RW-4).
-    expect(toast).toHaveBeenCalledWith({ title: "Credit note already saved", description: `${words} ${NOT_ON_IT}`, duration: 12000 });
+    // It holds what the form sent (CHECK-2's 10.4): every field the form holds is compared, so no "isn't on it".
+    expect(toast).toHaveBeenCalledWith({ title: "Credit note already saved", description: words, duration: 12000 });
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Credit note saved" }));
   });
 
-  // The scoped review's RW-4: a quantity changed after a lost answer, then Confirm & Save again, opened the note as first
-  // sent, in silence.
-  it("says a change made after a lost answer isn't on the note on file, which opens", async () => {
+  // The scoped review's RW-4, then CHECK-2's 10.4: a quantity changed after a lost answer, then Confirm & Save again,
+  // opened the note as first sent and dropped the change ("If you changed anything since, it isn't on it"). The note on
+  // file is this form's own first save: it is named beside what the form holds, the form stays as typed, and Confirm &
+  // Save is off for this key. The fields one by one, and the way to a new note: CreditNoteForm.onFile.test.tsx.
+  it("keeps a change made after a lost answer: the note on file is named, the form stays as typed, and Save is off", async () => {
     const words = "Already saved: this is credit note CN/2026-27/3 of 21-11-2026 on bill 208 for Sona Ornaments. Nothing was saved twice.";
     server.answers = [
       { reject: { response: { status: 502, data: "<html><title>502 Bad Gateway</title></html>" } } },
-      { data: { id: 3, note_number: "CN/2026-27/3", already_booked: true, detail: words } },
+      { data: { id: 3, note_number: "CN/2026-27/3", note_date: "2026-11-21", total_amount: "140245.00",
+        lines: [{ id: 31, source_line_id: 501, quantity: "18.400" }], already_booked: true, detail: words } },
     ];
     const { router } = renderForm();
     const sheet = await review();
@@ -146,11 +150,22 @@ describe("the credit-note form, one note per intent (W-3)", () => {
     fireEvent.click(within(sheet).getAllByRole("button", { name: "Go back" }).at(-1)!);
     fireEvent.change(screen.getByRole("textbox", { name: "Came back, Gold necklace 22K" }), { target: { value: "9.2" } });
     fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
-    press(await screen.findByRole("dialog", { name: "Review credit note before saving" }), /Confirm & Save/);
-    await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/3"));
+    const again = await screen.findByRole("dialog", { name: "Review credit note before saving" });
+    press(again, /Confirm & Save/);
+    // ₹B is the form's total as the review shows it: 9.2 g of the necklace, ₹70,122.40, to the rupee.
+    const onFile = "Credit note CN/2026-27/3 of 21-11-2026, ₹1,40,245.00, is on file from this form's first save. This form holds 21-11-2026, ₹70,122.00, which isn't on it. A note isn't edited: to correct it, delete CN/2026-27/3 on its page, then save this as a new note.";
+    const alert = await within(again).findByText(/from this form's first save/);
+    expect(alert).toHaveTextContent(onFile);
+    expect(within(again).getByText("Credited").nextSibling).toHaveTextContent("₹70,122.00");
     expect(server.posts.map((p) => p.body.lines)).toEqual([[{ source_line_id: 501, quantity: "18.400" }], [{ source_line_id: 501, quantity: "9.200" }]]);
     expect(keys()[1]).toBe(keys()[0]);
-    expect(toast).toHaveBeenLastCalledWith({ title: "Credit note already saved", description: `${words} ${NOT_ON_IT}`, duration: 12000 });
+    expect(toast).toHaveBeenLastCalledWith({ title: "Credit note not saved: CN/2026-27/3 is on file", description: onFile, variant: "destructive" });
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Credit note already saved" }));
+    // Nothing dropped: the page stays, with the weights as typed, and Confirm & Save is off.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(router.state.location.pathname).toBe("/billing/invoice/208/credit-note");
+    expect(within(again).getByRole("button", { name: /Confirm & Save/ })).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "Came back, Gold necklace 22K" })).toHaveValue("9.2");
   });
 
   it("names a note on file for these pieces, and records it again only on Record it anyway, with the same key", async () => {
