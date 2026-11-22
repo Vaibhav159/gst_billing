@@ -225,7 +225,8 @@ describe("fix 1: a form opened from a saved draft, answered with a bill under th
     expect(copy().fromChallan).toEqual(CHALLAN_SOURCE);
   }, 30000);
 
-  it("answered after the form was left, keeps the challan and not the draft in the copy it writes (RV-6)", async () => {
+  // The scoped review's FV-1: off the page, the copy keeps the draft too; the Create after Restore settles it.
+  it("answered after the form was left, keeps the challan and the draft in the copy it writes (RV-6, FV-1)", async () => {
     // A draft saved from a challan's bill: both come back with it.
     server.drafts["5"] = draft(5, { fromChallan: CHALLAN_SOURCE });
     server.answer = "held";
@@ -242,7 +243,7 @@ describe("fix 1: a form opened from a saved draft, answered with a bill under th
     expect(copy().intentKey).not.toBe(KEY_D);
     expect(copy().sentAt).toBeNull();
     expect(copy().fromChallan).toEqual(CHALLAN_SOURCE);
-    expect(copy()).not.toHaveProperty("serverDraft");
+    expect(copy()).toEqual(expect.objectContaining({ serverDraft: expect.objectContaining({ id: 5 }) }));
   }, 30000);
 });
 

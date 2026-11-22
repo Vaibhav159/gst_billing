@@ -361,14 +361,17 @@ describe("Save as a new draft, on the notice of a draft another tab billed (revi
     fireEvent.click(inB.getByRole("button", { name: "Save as a new draft" }));
     expect(await inB.findByText(`Landed on ${DRAFTS}`)).toBeInTheDocument();
     expect(postKeys()).toEqual([DRAFT_KEY_3]);
-    // Later, someone opens the new draft (8): its key is bill 401's, so it is said to be that bill and isn't put on the
-    // form (the re-walk's RW-4), and no second bill is made.
+    // Later, someone opens the new draft (8): its key is bill 401's, but it holds tab B's change (₹62,830.00, the bill
+    // ₹61,800.00), so it isn't that bill's sale (the scoped review's FV-1) and opens as a draft. Its Create is answered
+    // with bill 401 and asked about first (keyTaken): no second bill is made without a word.
     const later = within(open([`${ADD}?draft=8`]).container);
-    expect(await later.findByText("This draft is already bill KGH/2026-27/22 of 16-11-2026 for LOCAL BUYER: it was made into that bill, so it's gone from Drafts."))
-      .toBeInTheDocument();
-    expect(later.getByRole("link", { name: "Open bill KGH/2026-27/22" })).toHaveAttribute("href", "/billing/invoice/401");
-    expect(later.queryByText(/Draft saved by/)).toBeNull();
-    expect(create.mock.calls.map((c) => c[0].intentKey)).toEqual([DRAFT_KEY_3]);
+    await opened("Kiran", later);
+    expect(later.queryByText(/This draft is already/)).toBeNull();
+    await waitFor(() => expect(later.getByDisplayValue("KGH/2026-27/22")).toBeInTheDocument());
+    fireEvent.click(later.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    expect(await screen.findByText(/^Not saved yet: bill KGH\/2026-27\/22 of 16-11-2026 for LOCAL BUYER, ₹61,800\.00, was saved earlier/)).toBeInTheDocument();
+    expect(create.mock.calls.map((c) => c[0].intentKey)).toEqual([DRAFT_KEY_3, DRAFT_KEY_3]);
     expect(server.bills).toHaveLength(1);
   }, 30000);
 });
@@ -400,9 +403,15 @@ describe("Save draft under a key a bill is on file under (review RW-7)", () => {
   }, 30000);
 
   // A number only suggested isn't a change made since (PR 3's ruling on the re-walk's RW-1): the bill's other date is.
-  it("says the change made since isn't on the bill, when the form no longer holds what is on file", async () => {
+  // From a form whose own Create went unanswered (the scoped review's FV-2): the bill under its key may be its own.
+  it("after its own Create went unanswered, says the change made since isn't on the bill, when the form no longer holds what is on file", async () => {
     open();
     await fillBill();
+    create.mockRejectedValueOnce({ response: { status: 502, data: "<html><title>502 Bad Gateway</title></html>" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    expect(await screen.findByText("It isn't on file yet. Save it again when ready: it can't be saved twice.")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
     post.mockRejectedValueOnce(refusal({ id: 81, invoice_number: "KGH/2026-27/21", invoice_date: "2026-11-16" }));
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(await screen.findByText("Landed on /billing/invoice/81")).toBeInTheDocument();

@@ -107,7 +107,7 @@ afterEach(() => {
 const SENT = "gst_challan_sent";
 const BILL_COPY = "gst_invoice_draft";
 const NEW = "/billing/challan/new";
-const NOT_ON_FILE = "A challan sent from here got no answer, and it isn't on file. Restore puts it back to send again: it won't be saved twice.";
+const NOT_ON_FILE = "A challan sent from here got no answer, and it isn't on file yet. Restore puts it back to send again: it won't be saved twice.";
 const UNCHECKED = "A challan sent from here got no answer. It couldn't be checked just now. Create challan checks first, so it can't be saved twice.";
 const renderNew = () => renderAt(NEW, <InvoiceForm mode="create" kind="challan" />);
 const numberBox = () => screen.getByLabelText("Challan no.") as HTMLInputElement;
