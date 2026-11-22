@@ -297,8 +297,9 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
       await savedUnheard();
       type(field("Invoice #"), "P-16");
       fireEvent.click(saveButton());
-      await waitFor(() => expect(toasted("Another bill on this form")).toBeTruthy());
-      expect(toasted("Another bill on this form")).toMatchObject({ description: ANOTHER, duration: Infinity });
+      expect(await screen.findByText("Another bill on this form")).toBeInTheDocument();
+      expect(screen.getByText(ANOTHER)).toBeInTheDocument();
+      expect(toasted("Another bill on this form")).toBeUndefined();
       expect(toasted("Already saved")).toBeUndefined();
       // Kept: nothing left the page, nothing typed went.
       expect(screen.queryByText("The bill on file")).toBeNull();
@@ -318,8 +319,7 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
     await savedUnheard();
     type(field("Invoice #"), "P-16");
     fireEvent.click(saveButton());
-    await waitFor(() => expect(toasted("Another bill on this form")).toBeTruthy());
-    render(toasted("Another bill on this form")!.action);
+    expect(await screen.findByText("Another bill on this form")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     expect(await screen.findByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Leave Page" }));
@@ -338,8 +338,21 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
     await savedUnheard();
     change();
     fireEvent.click(saveButton());
-    await waitFor(() => expect(toasted("Another bill on this form")).toBeTruthy());
+    expect(await screen.findByText("Another bill on this form")).toBeInTheDocument();
     expect(screen.queryByText("The bill on file")).toBeNull();
+  });
+
+  it("a lost answer that comes after the page was left is said in a toast, as no button is left to sit over (RF-6)", async () => {
+    let fail: (e: unknown) => void = () => {};
+    save.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const { unmount } = opened();
+    typed();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    unmount();
+    fail(BAD_GATEWAY);
+    await waitFor(() => expect(toasted("The server's answer was lost (502)")).toEqual(
+      { title: "The server's answer was lost (502)", description: MAY_BE_SAVED, duration: Infinity }));
   });
 
   it("the lost answer's words stay until the next Save, or until the page is left", async () => {
