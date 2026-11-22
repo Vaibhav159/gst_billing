@@ -6,6 +6,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { renderAt, renderRoutes } from "@/test/renderRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
+import { deviceCopies, deviceCopy } from "@/test/deviceCopies";
 
 const { get, create, server } = vi.hoisted(() => {
   // hold: the next number's answers wait in `pending` until released, as on a slow line.
@@ -163,7 +164,9 @@ describe("Save & next bill (B-21)", () => {
     line("10", "6000");
     fireEvent.change(numberBox(), { target: { value: "110" } });
     await saveAndNext(1);
-    expect(localStorage.getItem("gst_invoice_draft")).toBeNull();
+    // The saved bill's copy goes with it; the old copy, offered and passed over, stays on the device to be offered again,
+    // as each bill has a copy of its own (the save key's root fix).
+    expect(deviceCopies()).toEqual([expect.objectContaining({ form: expect.objectContaining({ invoiceNumber: "99" }) })]);
     expect(screen.queryByText(/You have an unsaved draft/)).toBeNull();
   }, 60000);
 });
@@ -285,7 +288,7 @@ describe("Save & next after a Duplicate (B-21)", () => {
     pick("Customer: Search Customer", "LOCAL BUYER");
     typeKeys(numberBox(), "111");
     fireEvent(window, new Event("pagehide"));
-    expect(JSON.parse(localStorage.getItem("gst_invoice_draft")!).form).toEqual(expect.objectContaining({ customerId: "5", invoiceNumber: "111" }));
+    expect(deviceCopy().form).toEqual(expect.objectContaining({ customerId: "5", invoiceNumber: "111" }));
     const state = first.router.state.location.state;
     first.unmount();
     renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, { pathname: "/billing/invoice/add", state });

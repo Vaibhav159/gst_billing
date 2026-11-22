@@ -106,8 +106,10 @@ describe("a Save whose answer was lost (RW-3)", () => {
     typed();
     fireEvent.click(saveButton());
     // Until it is closed (RWC-1): the person moving on to the next bill still has it.
-    await waitFor(() => expect(toasted("The server's answer was lost (502)")).toEqual(
-      { title: "The server's answer was lost (502)", description: MAY_BE_SAVED, duration: Infinity }));
+    // On the page, just above the Save button it names, not in a toast over it (the final check's CK-3).
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(MAY_BE_SAVED);
+    expect(toasted("The server's answer was lost (502)")).toBeFalsy();
     expect(said()).not.toMatch(/check the fields|Could not save/);
     // Nothing to record anyway: the same Save, ready.
     expect(saveButton()).toHaveTextContent("Save inward bill");
@@ -123,14 +125,32 @@ describe("a Save whose answer was lost (RW-3)", () => {
     expect(save).toHaveBeenCalledTimes(2);
   });
 
+  it("its words sit on the page just above the Save button they name, never over it, until closed or the next Save (the final check's CK-3)", async () => {
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockRejectedValueOnce(BAD_GATEWAY);
+    opened();
+    typed();
+    fireEvent.click(saveButton());
+    const words = (await screen.findByText("The server's answer was lost (502)")).closest("[role=status]") as HTMLElement;
+    // In the page, before the Save button: a toast (bottom right on a laptop) sat over the button it named.
+    expect(words.compareDocumentPosition(saveButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(toasted("The server's answer was lost (502)")).toBeFalsy();
+    fireEvent.click(within(words).getByRole("button", { name: "Close" }));
+    expect(screen.queryByText("The server's answer was lost (502)")).toBeNull();
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
   it("no answer at all says the same", async () => {
     save.mockRejectedValueOnce(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }))
       .mockResolvedValueOnce(ON_FILE);
     opened();
     typed();
     fireEvent.click(saveButton());
-    await waitFor(() => expect(toasted("No answer from the server")).toEqual(
-      { title: "No answer from the server", description: MAY_BE_SAVED, duration: Infinity }));
+    // On the page, just above the Save button it names, not in a toast over it (the final check's CK-3).
+    expect(await screen.findByText("No answer from the server")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(MAY_BE_SAVED);
+    expect(toasted("No answer from the server")).toBeFalsy();
     expect(said()).not.toMatch(/check the fields/);
     fireEvent.click(saveButton());
     expect(await screen.findByText("The bill on file")).toBeInTheDocument();
@@ -143,7 +163,7 @@ describe("a Save whose answer was lost (RW-3)", () => {
     opened();
     typed();
     fireEvent.click(saveButton());
-    await waitFor(() => expect(toasted("The server's answer was lost (502)")).toBeTruthy());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
     type(dateBox(), "2026-10-21");
     fireEvent.click(saveButton());
     expect(await screen.findByText("The bill on file")).toBeInTheDocument();
@@ -163,7 +183,7 @@ describe("a Save whose answer was lost (RW-3)", () => {
       const { unmount } = opened();
       typed();
       fireEvent.click(saveButton());
-      await waitFor(() => expect(toasted("The server's answer was lost (502)")).toBeTruthy());
+      expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
       change();
       fireEvent.click(saveButton());
       expect(await screen.findByText("The bill on file")).toBeInTheDocument();
@@ -223,7 +243,7 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
     const view = opened();
     typed();
     fireEvent.click(saveButton());
-    await waitFor(() => expect(toasted("The server's answer was lost (502)")).toBeTruthy());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
     return view;
   }
 
@@ -323,17 +343,16 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
   });
 
   it("the lost answer's words stay until the next Save, or until the page is left", async () => {
-    const closed = vi.fn();
-    toast.mockImplementation(() => ({ dismiss: closed }));
-    save.mockRejectedValueOnce(BAD_GATEWAY).mockRejectedValueOnce(BAD_GATEWAY);
+    // The next Save's own answer is held, so its saving can be seen.
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockReturnValueOnce(new Promise(() => {}));
     const { unmount } = await savedUnheard();
-    expect(closed).not.toHaveBeenCalled();
+    // On the page (CK-3), not a toast: still there as the person goes on.
+    expect(screen.getByText("The server's answer was lost (502)")).toBeInTheDocument();
     fireEvent.click(saveButton());
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-    expect(closed).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText("The server's answer was lost (502)")).toBeNull();
     unmount();
-    expect(closed).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("The server's answer was lost (502)")).toBeNull();
   });
 });
 

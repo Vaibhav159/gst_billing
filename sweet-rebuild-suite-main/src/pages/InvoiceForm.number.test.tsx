@@ -10,6 +10,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderAt } from "@/test/renderRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
+import { deviceCopy } from "@/test/deviceCopies";
 
 const { get, create, update, server, firms, customers, products, phone, toast } = vi.hoisted(() => {
   // The next number for KIRAN, and how long the server takes to answer for each firm.
@@ -194,9 +195,9 @@ describe("restoring a draft", () => {
     renderCreate();
     await waitFor(() => expect(numberBox()).toHaveValue(SUGGESTED));
     fireEvent.change(numberBox(), { target: { value: "P-47" } });
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(deviceCopy()).toBeNull();
     window.dispatchEvent(new Event("pagehide"));
-    const draft = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "null");
+    const draft = deviceCopy();
     expect(draft?.form?.invoiceNumber).toBe("P-47");
     expect(draft?.numberTyped).toBe(true);
   });
@@ -392,7 +393,7 @@ describe("Save & next bill (B-21)", () => {
     await fillSeptemberBill();
     // The draft the tab keeps of the bill being typed.
     fireEvent(window, new Event("pagehide"));
-    expect(localStorage.getItem(DRAFT_KEY)).not.toBeNull();
+    expect(deviceCopy()).not.toBeNull();
     // The next number on file once 110 is saved.
     create.mockImplementationOnce(async () => { server.kiranNext = 23; return { id: 10 }; });
     await saveAndNext();
@@ -410,7 +411,7 @@ describe("Save & next bill (B-21)", () => {
     expect(screen.getByRole("button", { name: "Product, line 1: Search Product" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Quantity, line 1" })).toHaveValue("");
     expect(screen.queryByRole("textbox", { name: "Quantity, line 2" })).toBeNull();
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(deviceCopy()).toBeNull();
   });
 
   it("keeps a paper number typed for the next bill before the suggestion comes (B-01)", async () => {
