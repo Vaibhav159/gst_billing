@@ -13,9 +13,9 @@ import json
 import re
 import uuid
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Count, Exists, Func, IntegerField, OuterRef, Q, Sum
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -57,6 +57,14 @@ class Conflict(APIException):
 
 class Locked(Conflict):
     """The lock's 409 (C1, I1), its lists as sent: ids stay numbers."""
+
+    def __init__(self, data):
+        super().__init__()
+        self.detail = data
+
+
+class DraftChanged(Conflict):
+    """draft_changed (the root fix's S5), as sent: its ids, version and totals stay what they are."""
 
     def __init__(self, data):
         super().__init__()
@@ -253,6 +261,32 @@ DRAFT_GONE = {"error": "draft_gone",
               "detail": "This draft is gone: someone made it into a bill or deleted it. Check the bills first."}
 
 
+def key_lock(key):
+    """One key, one lock, for the rest of the transaction (the root fix's S2): a Save draft and a Create of one key at
+    the same moment look and write one after the other, so they end as one bill and no draft, in either order. Postgres
+    only: SQLite takes one writer at a time anyway."""
+    if key and connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", [key])
+
+
+def draft_changed(draft):
+    """A draft saved since the form that sends it opened it, or since its own Save draft (the root fix's S5): who and
+    when, and what it holds now, so the page can show it beside what the form holds (DR-4). Nothing is saved over it and
+    no bill is made from the older typing."""
+    when = timezone.localtime(draft.updated_at).strftime("%-I:%M %p, %-d %b").replace("AM", "am").replace("PM", "pm")
+    who = _who(draft.updated_by) or "Someone"
+    return {
+        "error": "draft_changed",
+        "detail": f"{who} saved this draft at {when}, after it was opened here.",
+        "version": draft.version,
+        "draft": {"id": draft.pk, "version": draft.version, "label": draft.label, "customer": draft.customer_id,
+                  "invoice_date": draft.invoice_date.isoformat() if draft.invoice_date else None,
+                  "total": f"{draft.total:.2f}", "updated_by_name": who,
+                  "updated_at": draft.updated_at.isoformat()},
+    }
+
+
 class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
     """Bills saved part-made by the Save draft button, shared by the shop.
     A save sends the version it opened: one made over someone else's is a 409."""
@@ -265,7 +299,13 @@ class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         if self.action == "list":
-            return super().get_queryset().defer("data").annotate(item_count=ItemCount("data"))
+            qs = super().get_queryset().defer("data").annotate(item_count=ItemCount("data"))
+            # A device copy whose Save draft went unanswered is looked up by its key (the root fix's P5, DR-13): exact,
+            # and a key of another shape finds none.
+            if "intent_key" in self.request.query_params:
+                key = self.request.query_params["intent_key"]
+                qs = qs.filter(intent_key=key) if INTENT_KEY.fullmatch(key) else qs.none()
+            return qs
         return super().get_queryset()
 
     def get_serializer_class(self):
@@ -273,31 +313,32 @@ class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         key = _intent_key(request, "draft")
-        # A bill booked under the key (the scoped review's RW-7): its answer was lost, and Save draft from that form
-        # kept a stale draft, whose "Save as a new draft" booked the sale again (RW-3). PR 2's look-up and words; here,
-        # since views.py imports this module. Asked first (the re-walk's RW-4): the bill took the draft under its key,
-        # and one a race left goes now, so the intent is one bill and no draft.
+        # PR 2's look-up and words; here, since views.py imports this module.
         from billing.api.views import _bill_for_key, _bill_words
 
-        if key and (bill := _bill_for_key(key)):
-            drop_drafts_under(bill, request.user)
-            # Its party and total too (FV-2): two sales can share a key, and the page asks, as at Create, whether this
-            # bill is what the form holds.
-            return Response({"error": "already_billed", "detail": f"Already saved: this is {_bill_words(bill)}. The "
-                                                                  "draft wasn't kept.",
-                             "bill": {"id": bill.pk, "invoice_number": bill.invoice_number,
-                                      "invoice_date": bill.invoice_date.isoformat(),
-                                      "party": bill.party_name or bill.customer.name,
-                                      "customer": bill.customer_id, "total_amount": f"{bill.total_amount:.2f}"}},
-                            status=409)
-        # One intent, one draft (W-9): Save draft sent again after a lost answer gets the draft it saved.
-        if booked := _booked(self.get_queryset(), key):
-            return self._already_booked(booked)
         try:
             with transaction.atomic():
+                # Under the key's lock (S2): a Create of this key at the same moment is either done (its bill seen
+                # here) or waits for this draft (and takes it with its bill).
+                key_lock(key)
+                # A bill under the key is this draft's sale (the root fix's rule: one key, one intent; the scoped
+                # review's RW-7, the re-walk's RW-4): the draft isn't kept, and one left under the key goes (a net).
+                if key and (bill := _bill_for_key(key)):
+                    drop_drafts_under(bill, request.user)
+                    return Response({"error": "already_billed", "detail": f"Already saved: this is {_bill_words(bill)}. "
+                                                                          "The draft wasn't kept.",
+                                     "bill": {"id": bill.pk, "invoice_number": bill.invoice_number,
+                                              "invoice_date": bill.invoice_date.isoformat(),
+                                              "party": bill.party_name or bill.customer.name,
+                                              "customer": bill.customer_id,
+                                              "total_amount": f"{bill.total_amount:.2f}"}}, status=409)
+                # One intent, one draft (W-9): Save draft sent again after a lost answer gets the draft on file, with its
+                # version; the page saves over it only at version 1, its own lost create (S4).
+                if booked := _booked(self.get_queryset(), key):
+                    return self._already_booked(booked)
                 return super().create(request, *args, **kwargs)
         except IntegrityError:
-            # Two sends of one intent at once: the other saved it, and its key stopped this one.
+            # Two sends of one intent at once (SQLite, or no key lock): the other saved it, and its key stopped this one.
             if booked := _booked(self.get_queryset(), key):
                 return self._already_booked(booked)
             raise
@@ -323,24 +364,22 @@ class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
             if current is None:
                 raise Conflict(DRAFT_GONE)
             if str(sent) != str(current.version):
-                when = timezone.localtime(current.updated_at).strftime("%-I:%M %p, %-d %b").replace("AM", "am").replace("PM", "pm")
-                raise Conflict({
-                    "error": "draft_changed",
-                    "detail": f"{_who(current.updated_by) or 'Someone'} changed this draft at {when}. "
-                              "Reload it, or save yours as a new draft.",
-                    "version": current.version,
-                })
+                raise DraftChanged(draft_changed(current))
             serializer.validated_data.update(updated_by=self.request.user, version=current.version + 1)
             super().perform_update(serializer)
 
 
-def use_draft(draft_id):
+def use_draft(draft_id, version=None):
     """The draft a bill was made from goes, in the bill's transaction. One
     already gone was billed or deleted by someone else: stop, so a draft is
-    never billed twice."""
-    draft = BillDraft.objects.select_for_update().filter(pk=_id(draft_id, "draft_id")).first()
+    never billed twice. One saved since the form opened it (the root fix's
+    S3) is a draft_changed: the newer save never goes without a word. No
+    version sent (a tab from before): as before."""
+    draft = BillDraft.objects.select_for_update().select_related("updated_by").filter(pk=_id(draft_id, "draft_id")).first()
     if draft is None:
         raise Conflict(DRAFT_GONE)
+    if version not in (None, "") and str(version) != str(draft.version):
+        raise DraftChanged(draft_changed(draft))
     draft.delete()
 
 
@@ -703,33 +742,18 @@ def relink_challan_lines(invoice, pieces):
     DeliveryChallanLine.objects.filter(id__in=ids).update(invoice=invoice, updated_at=timezone.now())
 
 
-def _paise(amount):
-    return Decimal(amount or 0).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-
-def is_draft_of(draft, bill):
-    """Whether a draft saved under a bill's key is that bill's sale (the scoped review's FV-1): its party, its date and
-    its total to the paisa are the bill's, and its number too when it was typed. Two sales can share a key: tab 2
-    restores tab 1's unsent typing and makes another sale of it (PR 3's RW-1 keeps a restored copy's key), and a draft
-    of the one is no draft of the other. The page asks the same (billIntent.ts `differsFromFile`; the draft's total is
-    the form's, as the bill's is)."""
-    typed = isinstance(draft.data, dict) and draft.data.get("numberTyped") is True
-    return (draft.customer_id == bill.customer_id and draft.invoice_date == bill.invoice_date
-            and _paise(draft.total) == _paise(bill.total_amount)
-            and (not typed or (draft.invoice_number or "").strip() == bill.invoice_number))
-
-
-def drop_drafts_under(bill, user=None):
-    """The drafts saved under a bill's key that are its sale go with it (the re-walk's RW-4): one intent, one record.
-    Save draft's answer lost, the form never knew the draft's id and Create sent none; the draft stayed in Drafts, and
-    billed again it was answered with the bill already made, and a sale typed into it was booked nowhere. Another sale's
-    draft under the key stays (FV-1): it is opened as a draft, and its bill is asked about at Create (`keyTaken`). Each
-    removal is in the Audit log, as the page's own Delete is."""
+def drop_drafts_under(bill, user=None, at_create=False):
+    """Every draft saved under a bill's key goes with it (the re-walk's RW-4; the root fix's D3 and S1): one key is one
+    intent, so its drafts are the bill's sale. Save draft's answer lost, the form never knew the draft's id and Create
+    sent none; the draft stayed in Drafts and was billed again. Each removal is in the Audit log, as the page's own
+    Delete is. At a Create that doesn't name the draft (`at_create`), a draft saved since its first save (version 2 or
+    more: someone opened it from Drafts and saved a change) isn't the owner's own lost save: the Create is a
+    draft_changed, nothing booked (DR-5)."""
     if not bill.intent_key:
         return
-    for draft in BillDraft.objects.filter(intent_key=bill.intent_key):
-        if not is_draft_of(draft, bill):
-            continue
+    for draft in BillDraft.objects.select_for_update().select_related("updated_by").filter(intent_key=bill.intent_key):
+        if at_create and draft.version > 1:
+            raise DraftChanged(draft_changed(draft))
         name, pk = str(draft), draft.pk
         snapshot = {f.name: (None if (v := getattr(draft, f.attname)) is None else str(v)) for f in draft._meta.concrete_fields}
         draft.delete()
@@ -740,12 +764,14 @@ def drop_drafts_under(bill, user=None):
 
 
 def consume_for_bill(data, invoice, user=None):
-    """What a new bill was made from, settled in its transaction: the draft
-    it was finished from goes, any other of its sale saved under its key
-    too, and the challan pieces it bills are marked."""
+    """What a new bill was made from, settled in its transaction, under its
+    key's lock (S2): the draft it was finished from goes, at the version it
+    was opened at (S3), any other draft under its key too (S1), and the
+    challan pieces it bills are marked."""
+    key_lock(invoice.intent_key)
     if data.get("draft_id"):
-        use_draft(data["draft_id"])
-    drop_drafts_under(invoice, user)
+        use_draft(data["draft_id"], data.get("draft_version"))
+    drop_drafts_under(invoice, user, at_create=True)
     if data.get("challan_lines"):
         bill_challan_lines(invoice, data["challan_lines"])
 
