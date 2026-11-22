@@ -525,3 +525,59 @@ describe("DR2-11: Save draft holds the form's copy until it ends", () => {
     expect(Object.values(server.drafts).map((d) => d.intent_key)).toEqual([KEY_O]);
   }, 30000);
 });
+
+// CHECK-2's scoped review (notes/features/check2fix/REVIEW.md): D4's fixes.
+describe("CHECK-2's review: D4", () => {
+  it("FC-6 (a guard since PR 3's CF-5): D4 after a second press is named with C2-8's words in another tab, not \"being saved\"", async () => {
+    const a = await draftTab();
+    billedElsewhere(KEY_D);
+    server.lookupFails = 1;
+    await createIn(a.t, "lost after");
+    await screen.findByText(/couldn't be checked just now/);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Save" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    await notice(a.t, D4_ROHIT_SENT);
+    const second = open();
+    const t = within(second.container);
+    expect(await t.findByText("A bill for LOCAL BUYER, ₹61,800.00, is open in another tab, where it isn't saved: its draft was already made into bill KGH/2026-27/80. Finish it in that tab.")).toBeInTheDocument();
+    expect(t.queryByText(/being saved/)).toBeNull();
+  }, 30000);
+
+  it("FC-7: a draft's form's copy restored as D4 drops the draft gone with bill N: no \"Create makes the bill\" beside D4, and the copy without it", async () => {
+    localStorage.setItem("gst_invoice_draft:seed", JSON.stringify({ ...SALE, intentKey: KEY_D, sentAt: null, total: 61800, savedAt: "2026-11-18T10:09:00Z",
+      serverDraft: { id: 4, version: 2, by: "Kiran", at: "2026-11-18T10:10:00Z" } }));
+    billedElsewhere(KEY_D);
+    const page = open();
+    const t = within(page.container);
+    const offer = await t.findByText(/^Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800\.00\. This draft was already made into bill KGH\/2026-27\/80/);
+    fireEvent.click(within(offer.closest("[role=alert]") as HTMLElement).getByRole("button", { name: /Restore/ }));
+    await notice(t, D4_ROHIT);
+    expect(t.queryByText(/Draft saved by/)).toBeNull();
+    expect(createButton(t)).toBeDisabled();
+    expect(deviceCopy().serverDraft).toBeUndefined();
+    expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_D, draftKey: KEY_D }));
+    // Still the draft's form: closed and offered again, in D4's words.
+    hide();
+    page.unmount();
+    const next = open();
+    expect(await within(next.container).findByText(/^Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800\.00\. This draft was already made into bill KGH\/2026-27\/80/)).toBeInTheDocument();
+  }, 30000);
+
+  it("FC-8: a D4 copy whose draft was also deleted: no Save as a new draft beside D4, and nothing moves the key or drops bill N's mark", async () => {
+    localStorage.setItem("gst_invoice_draft:seed", JSON.stringify({ ...SALE, intentKey: KEY_D, draftKey: KEY_D, draftDeleted: true, sentAt: null, total: 61800,
+      savedAt: "2026-11-18T10:09:00Z" }));
+    billedElsewhere(KEY_D);
+    const page = open();
+    const t = within(page.container);
+    const offer = await t.findByText(/^Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800\.00\. This draft was already made into bill KGH\/2026-27\/80/);
+    fireEvent.click(within(offer.closest("[role=alert]") as HTMLElement).getByRole("button", { name: /Restore/ }));
+    await notice(t, D4_ROHIT);
+    expect(t.queryByRole("button", { name: "Save as a new draft" })).toBeNull();
+    expect(t.queryByText(/deleted from Drafts/)).toBeNull();
+    expect(saveDraftButton(t)).toBeDisabled();
+    hide();
+    expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_D, onFile: expect.objectContaining({ number: "KGH/2026-27/80" }) }));
+    expect(deviceCopy().draftDeleted).toBeUndefined();
+    expect(post).not.toHaveBeenCalled();
+  }, 30000);
+});

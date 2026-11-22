@@ -10,14 +10,16 @@
  * the drafts under it whose party, date and total (and number, when typed) are the bill's. The 409's bill names its
  * customer and total too.
  */
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
 
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string; customer: number | null;
   invoice_date: string | null; total: string; invoice_number: string; data?: Record<string, unknown> };
-type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number };
+type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number;
+  business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
 type Sent = { intentKey?: string; draftId?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
 type How = "now" | "502";
 
@@ -53,8 +55,16 @@ const { get, post, patch, del, create, toast, server } = vi.hoisted(() => {
       if (path === "invoices/next_invoice_number/") return Promise.resolve({ data: { next_invoice_number: `KGH/2026-27/${22 + server.bills.length}` } });
       if (path === "invoices/check_duplicate/") return Promise.resolve({ data: { exists: false } });
       if (path === "invoices/" && q.has("intent_key")) {
+        // The list's row: no lines (the bill's own page has them).
         const row = server.billsByKey[q.get("intent_key")!];
-        return Promise.resolve({ data: { count: row ? 1 : 0, results: row ? [row] : [] } });
+        const listed = row ? (({ line_items: _lines, ...rest }) => rest)(row) : undefined;
+        return Promise.resolve({ data: { count: row ? 1 : 0, results: listed ? [listed] : [] } });
+      }
+      // The bill's own page, whole, read before a draft is said to be that bill (CHECK-2's review, FC-11).
+      const own = /^invoices\/(\d+)\/$/.exec(path);
+      if (own) {
+        const row = server.bills.find((b) => String(b.id) === own[1]);
+        return row ? Promise.resolve({ data: clone(row) }) : Promise.reject(Object.assign(new Error("Not found"), { response: { status: 404 } }));
       }
       if (path === "preferences/") return Promise.resolve({ data: { data: { defaultBusinessId: "1" } } });
       const one = path.match(/^bill-drafts\/(\d+)\/$/);
@@ -168,21 +178,26 @@ const draftOf = (id: number, extra: Partial<Draft> = {}): Draft => ({
 // Sale B's draft: ROHIT VERMA, 2 g (₹12,360).
 const saleB = (id: number): Draft => draftOf(id, { customer: 13, label: "ROHIT VERMA", total: "12360.00",
   data: { ...SALE_A, form: { ...SALE_A.form, customerId: "13" }, items: [{ ...SALE_A.items[0], qty: "2" }] } });
+// Whole, as the server keeps it: sale A (CHECK-2's DR2-2; the review's FC-11 reads it before removing a draft).
 const BILL_A: Row = { id: 401, invoice_number: "KGH/2026-27/22", invoice_date: "2026-11-16", party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER",
-  total_amount: "61800.00", customer: 5 };
+  total_amount: "61800.00", customer: 5, business: 1, type_of_invoice: "outward", payment_mode: "", place_of_supply: "08", is_igst_applicable: false,
+  line_items: [{ quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] };
 const onFile = (bill: Row, key = KEY) => { server.bills.push(bill); server.billsByKey[key] = bill; };
 const BILLED_A = "This draft was already made into bill KGH/2026-27/22: LOCAL BUYER, 16-11-2026, ₹61,800.00. It's gone from Drafts.";
 
-// Changed by the root fix (P2, D3): a bill under a draft's key is that draft's bill, whatever it holds. The narrowing
-// (`isDraftOf`) went with the guess; the typed-number case went with it, being the same rule.
-describe("FV-1, the opening check: a draft under a billed key is that bill (the root fix's P2: no narrowing)", () => {
-  it("(v) another party's draft under the bill's key is that bill too: said in D4's words, and removed", async () => {
+// Changed by the root fix (P2, D3): a bill under a draft's key was that draft's bill, whatever it held. Changed again by
+// CHECK-2's review (FC-11): it is that bill only when it holds the draft's typing, its lines read; else the draft opens
+// as its form with D4's notice, both named, and stays in Drafts.
+describe("FV-1, the opening check: a draft under a billed key is that bill only when the bill holds it (P2; FC-11)", () => {
+  it("(v) another party's draft under the bill's key: opened with D4's notice, both named, and not removed", async () => {
     onFile(BILL_A);
     server.drafts["9"] = saleB(9);
     open([`${ADD}?draft=9`]);
-    expect(await screen.findByText(BILLED_A)).toBeInTheDocument();
-    await waitFor(() => expect(del).toHaveBeenCalledWith("bill-drafts/9/"));
-    expect(screen.queryByText(/Draft saved by/)).toBeNull();
+    expect(await screen.findByText((_, el) => el?.getAttribute("role") === "alert"
+      && /^This draft was already made into bill KGH\/2026-27\/22: LOCAL BUYER, 16-11-2026, ₹61,800\.00\. This form holds ROHIT VERMA, 16-11-2026, ₹12,360\.00\./.test(el.textContent ?? ""))).toBeInTheDocument();
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    expect(del).not.toHaveBeenCalled();
+    expect(server.drafts["9"]).toBeDefined();
   }, 30000);
 
   it("(control) the same sale's draft under its bill's key is still that bill, and the page removes it", async () => {

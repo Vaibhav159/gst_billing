@@ -367,3 +367,82 @@ describe("F1-5 (10.5): a draft opened over typing the device refuses to keep", (
     expect(sent(0).draftId).toBeUndefined();
   }, 30000);
 });
+
+// CHECK-2's scoped review (notes/features/check2fix/REVIEW.md): the drafts' fixes.
+describe("CHECK-2's review: drafts", () => {
+  /** Draft 4 open on a form, deleted meanwhile; its Save draft says so (P1). */
+  async function deletedOn(scope: ReturnType<typeof within>) {
+    fireEvent.click(scope.getAllByRole("button", { name: /^Save draft$/ })[0]);
+    return scope.findByText("This draft was deleted from Drafts. Save as a new draft keeps your typing.");
+  }
+  const draftTab = async () => {
+    const page = open([{ pathname: ADD, search: "?draft=4", state: { intentKey: KEY_D } }]);
+    const t = within(page.container);
+    await waitFor(() => expect(t.getByText(/Draft saved by/)).toHaveTextContent("Draft saved by Kiran,"));
+    await waitFor(() => expect(t.getByDisplayValue("KGH/2026-27/22")).toBeInTheDocument());
+    return { page, t };
+  };
+
+  it("FC-10: deleted in two places, one keeps it as a new draft and the other Creates: both on K-d, and the Create is told of the draft, nothing booked", async () => {
+    server.drafts["4"] = draft(4);
+    const a = await draftTab();
+    const b = await draftTab();
+    delete server.drafts["4"];
+    const goneA = await deletedOn(a.t);
+    fireEvent.click(within(goneA.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Save as a new draft" }));
+    expect(await a.t.findByText("On the list")).toBeInTheDocument();
+    // B: Create finds the draft gone (draft_gone): deleted, the form on K-d; Create again meets A's new draft there.
+    fireEvent.click(b.t.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    await b.t.findByText("This draft was deleted from Drafts. Save as a new draft keeps your typing.");
+    fireEvent.click(b.t.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    expect(await b.t.findByText(/^Asha saved a draft under this bill's save key at 10:30 am, 22 Nov: LOCAL BUYER, 16-11-2026, ₹61,800\.00\./)).toBeInTheDocument();
+    expect(create.mock.calls.map((c) => [(c[0] as Sent).intentKey, (c[0] as Sent).draftId, (c[0] as Sent).draftOwn]))
+      .toEqual([[KEY_D, 4, undefined], [`${KEY_D}-d`, undefined, false]]);
+    expect(server.bills).toEqual([]);
+    expect(Object.values(server.drafts).map((d) => d.intent_key)).toEqual([`${KEY_D}-d`]);
+  }, 30000);
+
+  it("FC-10: while a send under the deleted draft's key is unanswered, Save as a new draft is off and the form stays on the key", async () => {
+    server.drafts["4"] = draft(4);
+    const { t } = await draftTab();
+    delete server.drafts["4"];
+    // A Create that never reached an answer: it may be the bill.
+    create.mockRejectedValueOnce(Object.assign(new Error("timeout of 45000ms exceeded"), { code: "ECONNABORTED" }));
+    fireEvent.click(t.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    await screen.findByText("It isn't on file yet. Save it again when ready: it can't be saved twice.");
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    const gone = await deletedOn(t);
+    const keep = within(gone.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Save as a new draft" });
+    expect(keep).toBeDisabled();
+    fireEvent.click(keep);
+    expect(post).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_D, sentAt: expect.any(String) }));
+  }, 30000);
+
+  it("FC-9: a draft opened over typing when only the device's storage refuses it (kept in this tab only): not opened, as F1-5", async () => {
+    server.drafts["4"] = draft(4);
+    const page = await typedOwnerForm();
+    window.dispatchEvent(new Event("pagehide"));
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name: string, value: string) {
+      if (this === window.localStorage && name.startsWith("gst_invoice_draft:")) throw new DOMException("full", "QuotaExceededError");
+      return setItem.call(this, name, value);
+    });
+    try {
+      await act(() => page.router.navigate(`${ADD}?draft=4`));
+      expect(await screen.findByText("This device's storage is full: save or discard this bill first, or open the draft in a new tab.")).toBeInTheDocument();
+      expect(screen.queryByText(/Draft saved by/)).toBeNull();
+      expect(screen.getByRole("textbox", { name: "Quantity, line 1" })).toHaveValue("5");
+      // No copy of the typing left in a slot no form holds, in this tab's storage.
+      const inTab: string[] = [];
+      for (let i = 0; i < sessionStorage.length; i++) if (sessionStorage.key(i)!.startsWith("gst_invoice_draft:")) inTab.push(sessionStorage.key(i)!);
+      expect(inTab).toEqual([]);
+    } finally {
+      full.mockRestore();
+    }
+  }, 30000);
+});
