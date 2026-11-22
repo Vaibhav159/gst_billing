@@ -60,6 +60,9 @@ export default function CreditNoteForm() {
   const [date, setDate] = useState(todayLocal());
   const [number, setNumber] = useState("");
   const typed = useRef(false);
+  // The next number asked again for the review (the re-walk's RW-6), and which ask is the latest.
+  const [asking, setAsking] = useState(false);
+  const askTurn = useRef(0);
   const [back, setBack] = useState<Record<number, string>>({});
   const [reviewing, setReviewing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -156,6 +159,19 @@ export default function CreditNoteForm() {
     );
   }
 
+  // The number the note will get, asked again as the review opens, and after a refusal it stays open on (the re-walk's
+  // RW-6): another tab may have taken the one read when the form opened, and the review named that tab's note. "The
+  // next number" until the answer comes; a typed one stands.
+  const askNumber = () => {
+    if (typed.current || !business || !date) return;
+    const turn = ++askTurn.current;
+    setAsking(true);
+    creditNotesApi.nextNumber(business, date)
+      .then((n) => { if (turn === askTurn.current && !typed.current) setNumber(n); })
+      .catch(() => {})
+      .finally(() => { if (turn === askTurn.current) setAsking(false); });
+  };
+
   const save = async () => {
     if (saving) return;
     // "Record it anyway": the person's own press, on the server naming a note that credits these pieces (W-3, two tabs).
@@ -187,6 +203,8 @@ export default function CreditNoteForm() {
       toast(lost
         ? { title: "Credit note may be saved", description: words }
         : { title: "Credit note not saved", description: words, variant: "destructive" });
+      // Refused, nothing was saved: the next save is numbered afresh. Lost, the number asked may be this note's own.
+      if (!lost) askNumber();
       setSaving(false);
     }
   };
@@ -323,7 +341,7 @@ export default function CreditNoteForm() {
       </div>
       <div className="flex gap-2">
         <Link to={billUrl} className="premium-btn-ghost flex-1 text-[13px]">Cancel</Link>
-        <button type="button" onClick={() => { setTrouble(null); setReviewing(true); }} disabled={!ready}
+        <button type="button" onClick={() => { setTrouble(null); setReviewing(true); askNumber(); }} disabled={!ready}
           className="premium-btn-primary flex-1 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed">Review &amp; save</button>
       </div>
     </div>
@@ -360,7 +378,7 @@ export default function CreditNoteForm() {
             <div className="px-5 py-4 border-b border-border/40 flex items-center justify-between">
               <div>
                 <h2 className="text-[15px] font-display font-bold">Review &amp; confirm</h2>
-                <p className="text-[11px] text-muted-foreground">Credit note · {number || "the next number"} · {party} · against bill {inv.invoice_number}</p>
+                <p className="text-[11px] text-muted-foreground">Credit note · {(!asking && number) || "the next number"} · {party} · against bill {inv.invoice_number}</p>
               </div>
               <button onClick={() => setReviewing(false)} disabled={saving} aria-label="Go back" className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/50"><X className="w-4 h-4" /></button>
             </div>
