@@ -190,6 +190,8 @@ const sent = (call: number) => create.mock.calls[call][0] as Sent;
 const createButton = () => screen.getAllByRole("button", { name: /Create Invoice/ })[0];
 const saveDraftButton = () => screen.getAllByRole("button", { name: /^Save draft$/ })[0];
 const opened = () => waitFor(() => expect(screen.getByText(/Draft saved by/)).toHaveTextContent("Draft saved by Kiran,"));
+/** D4: §1's notice in D4's words (CHECK-2's fixes, the features' 10.1), found by its words. */
+const d4 = (words: RegExp) => screen.findByText((_, el) => el?.getAttribute("role") === "alert" && words.test(el.textContent ?? ""));
 async function save() {
   const calls = create.mock.calls.length;
   fireEvent.click(createButton());
@@ -220,10 +222,11 @@ describe("D4: a form opened from a draft already billed (CK-2 A 8, 26, 32; B 25;
     await openDraft4();
     billedElsewhere(KEY_D);
     await save();
-    const words = await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\./);
-    const notice = words.closest("[role=alert]") as HTMLElement;
+    const notice = await d4(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\./);
     expect(notice).toHaveTextContent("This form holds LOCAL BUYER, 16-11-2026, ₹61,800.00. Nothing here was saved.");
-    expect(notice).toHaveTextContent("If it is another sale, type it as a new bill. If it is bill KGH/2026-27/80's sale, make the change on bill KGH/2026-27/80.");
+    // §1's ways (CHECK-2's fixes, DR2-4): another sale is saved as a new bill from here, not typed again (C2-7).
+    expect(notice).toHaveTextContent("If it is another sale, save it as a new bill. If it is bill KGH/2026-27/80's sale, open bill KGH/2026-27/80 and make the change there.");
+    expect(within(notice).getByRole("button", { name: "Save as a new bill" })).toBeInTheDocument();
     const openBill = within(notice).getByRole("link", { name: "Open bill KGH/2026-27/80" });
     expect(openBill).toHaveAttribute("href", "/billing/invoice/390");
     expect(openBill).toHaveAttribute("target", "_blank");
@@ -242,10 +245,11 @@ describe("D4: a form opened from a draft already billed (CK-2 A 8, 26, 32; B 25;
     billedElsewhere(KEY_D, { party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", customer: 5, total_amount: "61800.00" });
     fireEvent.change(rate(), { target: { value: "6200" } });
     await save();
-    const words = await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: LOCAL BUYER, 16-11-2026, ₹61,800\.00\./);
-    const notice = words.closest("[role=alert]") as HTMLElement;
+    const notice = await d4(/^This draft was already made into bill KGH\/2026-27\/80: LOCAL BUYER, 16-11-2026, ₹61,800\.00\./);
     expect(notice).toHaveTextContent("This form holds LOCAL BUYER, 16-11-2026, ₹63,860.00. Nothing here was saved.");
-    expect(notice).toHaveTextContent("If it is bill KGH/2026-27/80's sale, make the change on bill KGH/2026-27/80. If it is another sale, type it as a new bill.");
+    // DR2-4: Open bill N is the only button; another sale is the link under it.
+    expect(notice).toHaveTextContent("If it is the same sale, open bill KGH/2026-27/80 and make the change there.");
+    expect(within(notice).queryByRole("button", { name: "Save as a new bill" })).toBeNull();
     expect(createButton()).toBeDisabled();
   }, 30000);
 
@@ -257,7 +261,7 @@ describe("D4: a form opened from a draft already billed (CK-2 A 8, 26, 32; B 25;
     await waitFor(() => expect(rate()).toHaveValue("6000"));
     billedElsewhere(KEY_D);
     fireEvent.click(saveDraftButton());
-    expect(await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA/)).toBeInTheDocument();
+    expect(await d4(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA/)).toBeInTheDocument();
     expect(post.mock.calls.at(-1)![1]).toEqual(expect.objectContaining({ intent_key: KEY_D }));
     expect(screen.queryByRole("button", { name: "Save as a new draft" })).toBeNull();
     expect(saveDraftButton()).toBeDisabled();
@@ -272,7 +276,7 @@ describe("D4: a form opened from a draft already billed (CK-2 A 8, 26, 32; B 25;
     await act(() => page.router.navigate("/billing/invoice/list"));
     await act(async () => { give(); });
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill not saved",
-      description: expect.stringMatching(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. This form holds LOCAL BUYER/) })));
+      description: expect.stringMatching(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. The typing here \(LOCAL BUYER/) })));
     expect(server.bills).toHaveLength(1);
   }, 30000);
 });
@@ -282,19 +286,26 @@ describe("D4: a form opened from a draft already billed (CK-2 A 8, 26, 32; B 25;
 describe("D4 on opening: a draft's form's copy whose key has a bill that isn't what it holds", () => {
   // The review's RF-1: seeded as a Create leaves it, marked sent (this test seeded `sentAt: null`, a copy D4 through
   // Create never left). Sent or not, it is offered in D4's words and kept.
-  it("sent, is offered in D4's words, with Open bill N, Restore and Discard, and kept; Restore, then Create, is D4 again", async () => {
+  // CHECK-2's C2-7 (the features' 10.2): Restore brought back typing that could never be saved, Create refused again
+  // by D4. It now comes back with D4's notice up and Save off, its key kept, and Save as a new bill is its way.
+  it("sent, is offered in D4's words, with Open bill N, Restore and Discard, and kept; Restore brings D4's notice up, Save off, the key kept", async () => {
     localStorage.setItem("gst_invoice_draft", JSON.stringify({ ...SALE, intentKey: KEY_D, draftKey: KEY_D, sentAt: "2026-11-22T05:00:00Z", total: 61800, savedAt: "2026-11-22T05:00:00Z" }));
     billedElsewhere(KEY_D);
     open();
-    const words = await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. Typing kept on this device holds LOCAL BUYER, 16-11-2026, ₹61,800\.00\. Nothing here was saved\. If it is another sale, type it as a new bill\./);
+    const words = await screen.findByText("Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800.00. This draft was already made into bill KGH/2026-27/80: ROHIT VERMA, 16-11-2026, ₹2,997.00.");
     const offer = words.closest("[role=alert]") as HTMLElement;
     expect(within(offer).getByRole("link", { name: "Open bill KGH/2026-27/80" })).toHaveAttribute("target", "_blank");
+    expect(within(offer).getByRole("button", { name: "Discard" })).toBeInTheDocument();
     expect(screen.queryByText(/on file as first saved|Already saved/)).toBeNull();
     expect(deviceCopies()).toHaveLength(1);
     fireEvent.click(within(offer).getByRole("button", { name: /Restore/ }));
     await waitFor(() => expect(rate()).toHaveValue("6000"));
-    await save();
-    expect(await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. This form holds/)).toBeInTheDocument();
+    // Its send went unanswered (it is marked sent): bill N may be its own first send (DR2-3).
+    const notice = await d4(/^Bill KGH\/2026-27\/80 is on file under this draft's save key: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. This form holds LOCAL BUYER, 16-11-2026, ₹61,800\.00, which isn't on bill KGH\/2026-27\/80\./);
+    expect(within(notice).getByRole("button", { name: "Save as a new bill" })).toBeInTheDocument();
+    expect(createButton()).toBeDisabled();
+    expect(saveDraftButton()).toBeDisabled();
+    expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_D }));
     expect(server.bills).toHaveLength(1);
   }, 30000);
 });
@@ -421,7 +432,7 @@ describe("P1: the opened draft gone, looked up first", () => {
     billedElsewhere(KEY_D);
     fireEvent.change(rate(), { target: { value: "6100" } });
     fireEvent.click(saveDraftButton());
-    expect(await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\./)).toBeInTheDocument();
+    expect(await d4(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\./)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save as a new draft" })).toBeNull();
     expect(post).not.toHaveBeenCalled();
     expect(saveDraftButton()).toBeDisabled();
@@ -433,7 +444,7 @@ describe("P1: the opened draft gone, looked up first", () => {
     billedElsewhere(KEY_D);
     create.mockImplementationOnce(() => Promise.reject({ response: { status: 409, data: { error: "draft_gone", detail: "This draft is gone: someone made it into a bill or deleted it. Check the bills first." } } }));
     await save();
-    expect(await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\./)).toBeInTheDocument();
+    expect(await d4(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\./)).toBeInTheDocument();
     expect(screen.queryByText(/deleted from Drafts/)).toBeNull();
     expect(createButton()).toBeDisabled();
   }, 30000);
@@ -563,11 +574,12 @@ describe("the review's fixes", () => {
     const page = await openDraft4();
     billedElsewhere(KEY_D);
     await save();
-    await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80/);
-    expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_D, sentAt: null, draftKey: KEY_D, billedAs: "KGH/2026-27/80" }));
+    await d4(/^This draft was already made into bill KGH\/2026-27\/80/);
+    // The bill it met kept with it (§1's `onFile`, CHECK-2's fixes 10.2), in place of `billedAs`.
+    expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_D, sentAt: null, draftKey: KEY_D, onFile: expect.objectContaining({ number: "KGH/2026-27/80" }) }));
     page.unmount();
     open();
-    expect(await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. Typing kept on this device holds LOCAL BUYER/)).toBeInTheDocument();
+    expect(await screen.findByText("Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800.00. This draft was already made into bill KGH/2026-27/80: ROHIT VERMA, 16-11-2026, ₹2,997.00.")).toBeInTheDocument();
     expect(screen.queryByText(/on file as first saved|Already saved/)).toBeNull();
     expect(deviceCopies()).toHaveLength(1);
   }, 30000);
@@ -586,7 +598,7 @@ describe("the review's fixes", () => {
   it("RF-2 (a): the owner's Create after its lost Save draft, the draft billed elsewhere: D4, not the net", async () => {
     await lostSaveDraftThenBilled();
     await save();
-    expect(await screen.findByText(BILLED_O)).toBeInTheDocument();
+    expect(await d4(BILLED_O)).toBeInTheDocument();
     expect(screen.queryByText(/^Not saved: /)).toBeNull();
     expect(createButton()).toBeDisabled();
     expect(saveDraftButton()).toBeDisabled();
@@ -595,7 +607,7 @@ describe("the review's fixes", () => {
   it("RF-2 (b): its Save draft again, answered already_billed: D4, the form kept, not left for the bill", async () => {
     await lostSaveDraftThenBilled();
     fireEvent.click(saveDraftButton());
-    expect(await screen.findByText(BILLED_O)).toBeInTheDocument();
+    expect(await d4(BILLED_O)).toBeInTheDocument();
     expect(screen.queryByText(/^On the list/)).toBeNull();
     expect(rate()).toHaveValue("6000");
   }, 30000);
@@ -605,7 +617,7 @@ describe("the review's fixes", () => {
     window.dispatchEvent(new Event("pagehide"));
     page.unmount();
     open();
-    expect(await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: LOCAL BUYER, 16-11-2026, ₹31,930\.00\. Typing kept on this device holds/)).toBeInTheDocument();
+    expect(await screen.findByText("Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹30,900.00. This draft was already made into bill KGH/2026-27/80: LOCAL BUYER, 16-11-2026, ₹31,930.00.")).toBeInTheDocument();
     expect(screen.queryByText(/Already saved/)).toBeNull();
     expect(deviceCopies()).toHaveLength(1);
   }, 30000);
@@ -644,14 +656,17 @@ describe("the review's fixes", () => {
     expect(kept?.items[0]).toEqual(expect.objectContaining({ qty: "5", rate: "6000" }));
   }, 30000);
 
-  it("RF-7: the New bill tab D4 opens is told to type it there, not to finish it in the stopped tab", async () => {
+  // CHECK-2's C2-8 (the features' 10.2): "type it here" dropped D4's "if it is another sale", and followed, bill N's
+  // corrected sale was billed again. D4's own New bill went with it; Save as a new bill is on D4's notice.
+  it("RF-7, C2-8: Add bill while a D4 tab is open names it and its bill, and says to finish it in that tab; no \"type it here\"", async () => {
     await openDraft4();
     billedElsewhere(KEY_D);
     await save();
-    await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80/);
+    await d4(/^This draft was already made into bill KGH\/2026-27\/80/);
+    expect(screen.queryByRole("link", { name: "New bill" })).toBeNull();
     const second = open();
-    expect(await within(second.container).findByText(/is open in another tab and can't be saved there: type it here\./)).toBeInTheDocument();
-    expect(within(second.container).queryByText(/Once that tab is closed/)).toBeNull();
+    expect(await within(second.container).findByText("A bill for LOCAL BUYER, ₹61,800.00, is open in another tab, where it isn't saved: its draft was already made into bill KGH/2026-27/80. Finish it in that tab.")).toBeInTheDocument();
+    expect(within(second.container).queryByText(/type it here|Once that tab is closed/)).toBeNull();
   }, 30000);
 
   it("RF-8: P5's words name both when the typing changed after the lost Save draft", async () => {

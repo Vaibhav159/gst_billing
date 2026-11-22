@@ -13,6 +13,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt } from "@/test/renderRoutes";
 import { clearUserStorage, LAST_USER_KEY } from "@/utils/userStorage";
+import { heldCopies } from "@/utils/billCopies";
 import InvoiceForm from "./InvoiceForm";
 
 type Body = Record<string, unknown> & { intent_key?: string; challan_number: string; challan_date: string; note?: string; lines?: Array<Record<string, unknown>> };
@@ -314,6 +315,24 @@ describe("10.4: the challan on file under the key isn't what was sent", () => {
     expect(screen.getByRole("textbox", { name: "Quantity, line 1" })).toHaveValue("12");
     expect(screen.getByRole("button", { name: /Create challan/ })).toBeDisabled();
     expect(onlyCopy()).toEqual(expect.objectContaining({ onFile: expect.objectContaining({ id: 31 }) }));
+    expect(server.challans).toHaveLength(1);
+  }, 30000);
+});
+
+// DR2-11 (the features' 10.8): the challan's create goes through the bill form's in-flight hold. Back while it was sent
+// let its slot go at once, so another tab's New delivery challan could restore it while the create was still on its way.
+describe("DR2-11: a new challan's create holds its copy until it ends", () => {
+  it("the form gone while its create is on its way: its slot stays held until the answer, which then drops it", async () => {
+    const first = renderNew();
+    await typeChallan(first.container);
+    await send("held", first.container);
+    const [slot] = Object.keys(sentCopies());
+    first.unmount();
+    // Still held: another tab's New delivery challan names it, not offers it (P4).
+    expect(await heldCopies()).toContain(slot);
+    await give();
+    await waitFor(() => expect(sentCopies()).toEqual({}));
+    await waitFor(async () => expect(await heldCopies()).not.toContain(slot));
     expect(server.challans).toHaveLength(1);
   }, 30000);
 });

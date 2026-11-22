@@ -158,6 +158,8 @@ const sent = (call: number) => create.mock.calls[call][0] as Sent;
 const opened = () => waitFor(() => expect(screen.getByText(/Draft saved by/)).toHaveTextContent("Draft saved by Kiran,"));
 // The root fix's D4: the draft already made into that bill, both records named, nothing saved.
 const BILLED_HERE = /^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. This form holds LOCAL BUYER, /;
+// D4, §1's notice in D4's words (CHECK-2's fixes, the features' 10.1), found by its words.
+const billedHere = () => screen.findByText((_, el) => el?.getAttribute("role") === "alert" && BILLED_HERE.test(el.textContent ?? ""));
 async function save() {
   const calls = create.mock.calls.length;
   fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
@@ -194,7 +196,7 @@ describe("fix 1: a form opened from a saved draft, answered with a bill under th
     await draftBilledElsewhere();
     await save();
     expect(sent(0)).toEqual(expect.objectContaining({ intentKey: KEY_D, draftId: 4 }));
-    expect(await screen.findByText(BILLED_HERE)).toBeInTheDocument();
+    expect(await billedHere()).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Confirm & Save" })).toBeNull();
     expect(screen.getAllByRole("button", { name: /Create Invoice/ })[0]).toBeDisabled();
     expect(create).toHaveBeenCalledTimes(1);
@@ -237,7 +239,7 @@ describe("fix 3: a draft opened in a form whose Create under another key went un
     billedElsewhere(KEY_D);
     await save();
     expect(sent(1).intentKey).toBe(KEY_D);
-    expect(await screen.findByText(BILLED_HERE)).toBeInTheDocument();
+    expect(await billedHere()).toBeInTheDocument();
     expect(screen.queryByText(/Landed on/)).toBeNull();
   }, 30000);
 
