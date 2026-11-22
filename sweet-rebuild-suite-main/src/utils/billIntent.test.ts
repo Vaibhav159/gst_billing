@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { billOnFile, BODY_FIELDS, UNIT_ALIASES, dropDeviceCopy, heldFromBody, holdsTyping, isIntentKey, isSending, keyBeside, LINE_FIELDS, linesDiffer, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whatDiffers, whileSending, withLines } from "./billIntent";
+import { billOnFile, BODY_FIELDS, derivedKey, UNIT_ALIASES, dropDeviceCopy, heldFromBody, holdsTyping, isIntentKey, isSending, keyBeside, LINE_FIELDS, linesDiffer, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whatDiffers, whileSending, withLines } from "./billIntent";
 import { invoiceCreateBody, type InvoiceToSend } from "./invoiceBody";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
@@ -37,6 +37,24 @@ describe("the key a bill carries (contract §1.1, §1.2)", () => {
     expect(isIntentKey("short")).toBe(false);
     expect(isIntentKey("a b c d e f g h")).toBe(false);
     expect(isIntentKey("x".repeat(65))).toBe(false);
+  });
+});
+
+describe("the key a choice gives (CHECK-2's fixes, 10.3)", () => {
+  it("is derived from the old key and the choice, so two places making one choice meet on one key", () => {
+    const key = newIntentKey();
+    expect(derivedKey(key, "n")).toBe(`${key}-n`);
+    expect(derivedKey(key, "n")).toBe(derivedKey(key, "n"));
+    expect(derivedKey(key, "d")).toBe(`${key}-d`);
+    expect(derivedKey(derivedKey(key, "n"), "n")).toBe(`${key}-n-n`);
+    expect(isIntentKey(derivedKey(key, "n"))).toBe(true);
+  });
+
+  it("is a new key once the derived one would pass the server's 64 characters", () => {
+    const long = `${"a".repeat(62)}-n`;
+    const next = derivedKey(long, "n");
+    expect(isIntentKey(next)).toBe(true);
+    expect(next.startsWith(long)).toBe(false);
   });
 });
 
