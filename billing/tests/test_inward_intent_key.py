@@ -13,7 +13,8 @@ import threading
 from unittest import mock, skipUnless
 
 from django.contrib.auth.models import Group, User
-from django.db import connection
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError, connection
 from django.test import TransactionTestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
@@ -29,6 +30,8 @@ ALREADY = "Already saved: this is bill SJ-101 of 14-09-2026 for Test Customer. N
 
 LINE = {"product_name": "Gold", "hsn_code": "7108", "quantity": "1", "rate": "10000", "gst_tax_rate": "0.03",
         "unit": "gms"}
+# A supplier with no GSTIN gives no credit, so its line is 0% (C1b).
+FREE = json.dumps([{**LINE, "gst_tax_rate": "0"}])
 
 
 class InwardKeyTestCase(BaseAPITestCase):
@@ -127,12 +130,44 @@ class SameKeyTest(InwardKeyTestCase):
             return None if len(calls) <= 2 else real(key)
 
         with mock.patch.object(inward_bills, "_bill_for_key", missed_twice):
-            resp = self._post(intent_key=KEY, supplier_name="SHREE JEWELS", supplier_gstin="",
-                              lines=json.dumps([{**LINE, "gst_tax_rate": "0"}]))
+            resp = self._post(intent_key=KEY, supplier_name="SHREE JEWELS", supplier_gstin="", lines=FREE)
         self._assert_already_booked(resp, first)
         self.assertEqual(len(calls), 3)
         self.assertFalse(Customer.objects.filter(name="SHREE JEWELS").exists())
         self.assertEqual(self._booked(), 1)
+
+    def test_a_supplier_the_keys_other_send_added_is_that_sends_bill(self):
+        # The re-check's RWC-2: two at once for two firms, the supplier new to both. The second's supplier meets the
+        # first's unique name, and it said "A different customer is already named 'SHREE JEWELS'", which wasn't so.
+        # Its IntegrityError, under a savepoint, is the key's bill too.
+        import billing.api.inward_bills as inward_bills
+
+        first = self._post(intent_key=KEY)
+        real, calls = inward_bills._bill_for_key, []
+
+        def missed_twice(key):
+            calls.append(key)
+            return None if len(calls) <= 2 else real(key)
+
+        with mock.patch.object(inward_bills, "_bill_for_key", missed_twice), \
+                mock.patch.object(inward_bills.InwardBillListCreateView, "_resolve_supplier",
+                                  side_effect=IntegrityError("duplicate key value violates unique constraint")):
+            resp = self._post(intent_key=KEY, supplier_name="SHREE JEWELS", supplier_gstin="", lines=FREE)
+        self._assert_already_booked(resp, first)
+        self.assertEqual((len(calls), self._booked()), (3, 1))
+
+    def test_a_supplier_name_taken_with_no_bill_for_the_key_is_as_before(self):
+        import billing.api.inward_bills as inward_bills
+
+        with mock.patch.object(inward_bills.InwardBillListCreateView, "_resolve_supplier",
+                               side_effect=IntegrityError("duplicate key value violates unique constraint")):
+            for key in (KEY, None):
+                resp = self._post(supplier_name="SHREE JEWELS", supplier_gstin="", lines=FREE,
+                                  **({"intent_key": key} if key else {}))
+                self.assertEqual((resp.status_code, resp.data["error"]), (400, "supplier_name_conflict"), key)
+                self.assertEqual(resp.data["detail"],
+                                 "A different customer is already named 'SHREE JEWELS'. Adjust the name.")
+        self.assertEqual(self._booked(), 0)
 
 
 class NoKeyTest(InwardKeyTestCase):
@@ -163,6 +198,12 @@ class MalformedKeyTest(InwardKeyTestCase):
             self.assertEqual(resp.status_code, 400, (key, resp.data))
             self.assertEqual(resp.data, {"error": MALFORMED}, key)
         self.assertEqual((self._booked(), Customer.objects.count()), (0, suppliers))
+
+    def test_a_key_sent_as_a_file_is_the_400(self):
+        # The re-check's RWC-3: this door's data holds its files too, and a key sent as one was a 500 (TypeError).
+        resp = self._post(intent_key=SimpleUploadedFile("k.txt", b"abcd1234-efgh", content_type="text/plain"))
+        self.assertEqual((resp.status_code, resp.data), (400, {"error": MALFORMED}))
+        self.assertEqual(self._booked(), 0)
 
     def test_the_shape_is_the_bill_forms(self):
         for n, key in enumerate(("abcd1234", "A-b-C-d-1-2", "x" * 64, KEY.upper())):
@@ -228,7 +269,7 @@ class SameKeyAtOnceTest(TransactionTestCase):
         self.user = User.objects.create_user(username="editor_rw3", password="pw")
         self.user.groups.add(Group.objects.get_or_create(name="editor")[0])
 
-    def _twice_at_once(self, firms):
+    def _twice_at_once(self, firms, supplier=("JAIPUR BULLION", "08AACCJ1234B1Z1"), rate="0.03"):
         import billing.api.inward_bills as inward_bills
 
         answers = []
@@ -238,9 +279,9 @@ class SameKeyAtOnceTest(TransactionTestCase):
             client.force_authenticate(self.user)
             try:
                 answers.append(client.post(reverse("inward-bill-list"), {
-                    "business_id": firm.id, "supplier_name": "JAIPUR BULLION", "supplier_gstin": "08AACCJ1234B1Z1",
+                    "business_id": firm.id, "supplier_name": supplier[0], "supplier_gstin": supplier[1],
                     "invoice_number": "J-9", "invoice_date": "2026-09-02", "intent_key": KEY,
-                    "lines": json.dumps([LINE])}).status_code)
+                    "lines": json.dumps([{**LINE, "gst_tax_rate": rate}])}).status_code)
             finally:
                 connection.close()
 
@@ -260,3 +301,9 @@ class SameKeyAtOnceTest(TransactionTestCase):
     def test_one_key_at_once_for_two_firms_is_one_bill(self):
         # The firm changed after a lost answer, both sends on their way: two locks, so the unique rule decides.
         self._twice_at_once([self.firm, self.other_firm])
+
+    def test_one_key_at_once_for_two_firms_with_a_new_supplier_is_one_bill(self):
+        # RWC-2: both add the supplier, and the second meets the first's name when the first commits: that is the
+        # key's bill, not "A different customer is already named".
+        self._twice_at_once([self.firm, self.other_firm], supplier=("SHREE JEWELS", ""), rate="0")
+        self.assertEqual(Customer.objects.filter(name="SHREE JEWELS").count(), 1)

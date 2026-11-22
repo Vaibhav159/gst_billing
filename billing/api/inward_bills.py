@@ -123,7 +123,8 @@ class InwardBillListCreateView(APIView):
         # page's key for it, as the bill form's (§1.2: "" is no key), and a key on file is its bill, whatever else this
         # send carries: before the firm is resolved.
         key = request.data.get("intent_key") or None
-        if key is not None and not INTENT_KEY.fullmatch(key):
+        # This door's data holds its files too: a key sent as one was a 500 (the re-check's RWC-3).
+        if key is not None and not (isinstance(key, str) and INTENT_KEY.fullmatch(key)):
             return Response({"error": INTENT_KEY_PROBLEM}, status=status.HTTP_400_BAD_REQUEST)
         if key and (booked := _bill_for_key(key)):
             return self._already_booked(booked)
@@ -245,11 +246,18 @@ class InwardBillListCreateView(APIView):
         if problem:
             return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            supplier, added = self._resolve_supplier(business, supplier_gstin, supplier_name, request.data)
+            # Under a savepoint: one key sent at once for two firms, each adding the supplier, and the second meets the
+            # first's name once the first is booked (the re-check's RWC-2). That is the key's bill, as at the create.
+            with transaction.atomic():
+                supplier, added = self._resolve_supplier(business, supplier_gstin, supplier_name, request.data)
         except SupplierGstinConflict as conflict:
             return Response({"error": "supplier_gstin_conflict", "detail": str(conflict)},
                             status=status.HTTP_400_BAD_REQUEST)
         except IntegrityError:
+            if key and (booked := _bill_for_key(key)):
+                answer = self._already_booked(booked)
+                transaction.set_rollback(True)
+                return answer
             return Response(
                 {"error": "supplier_name_conflict", "detail":
                  f"A different customer is already named '{supplier_name}'. Adjust the name."},
