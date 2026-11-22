@@ -234,6 +234,23 @@ describe("a challan saved during a refresh (the re-walk's RW-2, row 42)", () => 
     await expectEmpty();
   }, 30000);
 
+  // The root fix's P4: the copy is its sender's while that tab is open (PR 3's owner lock, gst-bill-copy:<copyId>).
+  it("isn't offered in a second tab while the tab that sent it is still open; once that tab is closed, it is", async () => {
+    const first = renderNew();
+    await reviewChallan();
+    // Saved, its answer lost (a 502): the copy stays, and the tab that sent it is still open.
+    await send("502");
+    const second = renderNew();
+    await act(() => new Promise((r) => setTimeout(r, 150)));
+    expect(server.lookups).toEqual([]);
+    expect(within(second.container).queryByText(/^Already saved: challan|A challan sent from here/)).toBeNull();
+    expect(sentCopy()).toEqual(expect.objectContaining({ copyId: expect.any(String) }));
+    second.unmount();
+    await refresh(first);
+    renderNew();
+    expect(await screen.findByText(/^Already saved: challan DC\/2026-27\/15 of /)).toBeInTheDocument();
+  }, 30000);
+
   it("not checked (offline, a 5xx): the same banner, in words that say so; Restore brings it back under its key", async () => {
     const page = renderNew();
     await reviewChallan();

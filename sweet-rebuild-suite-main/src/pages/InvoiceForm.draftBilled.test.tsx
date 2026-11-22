@@ -51,7 +51,10 @@ const { get, patch, remove, create, toast, server } = vi.hoisted(() => {
       const draft = server.drafts[url.match(/^bill-drafts\/(\d+)\/$/)![1]];
       if (!draft) return Promise.reject({ response: { status: 404, data: {} } });
       if (String(body.version) !== String(draft.version)) {
-        return Promise.reject({ response: { status: 409, data: { error: "draft_changed", detail: "Raju changed this draft at 3:52 pm, 18 Nov. Reload it, or save yours as a new draft." } } });
+        // As the server says it since the root fix (S5): who, and the draft as it is now.
+        return Promise.reject({ response: { status: 409, data: { error: "draft_changed", detail: "Raju saved this draft at 3:52 pm, 18 Nov, after it was opened here.", version: draft.version,
+          draft: { id: draft.id, version: draft.version, label: draft.label, customer: draft.customer, invoice_date: draft.invoice_date, total: draft.total,
+            updated_by_name: "Raju", updated_at: "2026-11-18T10:22:00Z" } } } });
       }
       Object.assign(draft, clone(body), { version: draft.version + 1 });
       return Promise.resolve({ data: clone(draft) });
@@ -117,8 +120,9 @@ afterEach(() => {
 const ADD = "/billing/invoice/add";
 const LIST = "/billing/invoice/list";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const BILLED = "This draft is already bill 96 of 08-11-2026 for REWALK-Buyer One: it was made into that bill, so it's gone from Drafts.";
-const BILLED_LEFT = "This draft is already bill 96 of 08-11-2026 for REWALK-Buyer One: it was made into that bill. Delete it from Drafts.";
+// In D4's words (the root fix's P2): the bill named with its party, date and total.
+const BILLED = "This draft was already made into bill 96: REWALK-Buyer One, 08-11-2026, ₹61,800.00. It's gone from Drafts.";
+const BILLED_LEFT = "This draft was already made into bill 96: REWALK-Buyer One, 08-11-2026, ₹61,800.00. Delete it from Drafts.";
 // The Drafts tab hands the draft's key in the history entry's state, as its link does.
 const open = (state: unknown = { intentKey: KEY }) => renderRoutes([{ path: ADD, element: <InvoiceForm mode="create" /> }],
   [{ pathname: ADD, search: "?draft=7", state } as never]);
@@ -187,7 +191,7 @@ describe("a draft whose key a bill is on file under, opened (the re-walk's RW-4,
     await settle();
     expect(get.mock.calls.map((c) => c[0])).not.toContain("bill-drafts/7/");
     expect(screen.queryByText(/Draft saved by/)).toBeNull();
-    expect(screen.queryByText(/This draft is already/)).toBeNull();
+    expect(screen.queryByText(/This draft was already made into/)).toBeNull();
   }, 30000);
 
   it("gone from Drafts already (a 404 for its delete): said as gone", async () => {
@@ -217,12 +221,12 @@ describe("a draft whose key a bill is on file under, opened (the re-walk's RW-4,
     Object.assign(server.drafts["7"], { version: 3, updated_by_name: "Raju" });
     fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-    expect(await screen.findByText(/Raju changed this draft/)).toBeInTheDocument();
+    expect(await screen.findByText(/Raju saved this draft/)).toBeInTheDocument();
     server.bills.push(BILL_96);
     server.billsByKey[KEY] = BILL_96;
     fireEvent.click(screen.getByRole("button", { name: "Reload it" }));
     expect(await screen.findByText(BILLED)).toBeInTheDocument();
-    expect(screen.queryByText(/Raju changed this draft/)).toBeNull();
+    expect(screen.queryByText(/Raju saved this draft/)).toBeNull();
     expect(screen.queryByText(/Draft saved by/)).toBeNull();
     expect(screen.getByRole("button", { name: "Customer: Search Customer" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("");
@@ -254,7 +258,7 @@ describe("a draft with no bill under its key, opened (RW-4)", () => {
     expect(server.lookups).toEqual([KEY]);
     expect(screen.getByRole("button", { name: "Customer: LOCAL BUYER" })).toBeInTheDocument();
     expect(remove).not.toHaveBeenCalled();
-    expect(screen.queryByText(/This draft is already/)).toBeNull();
+    expect(screen.queryByText(/This draft was already made into/)).toBeNull();
   }, 30000);
 
   it("saved before drafts had keys, isn't looked up, and opens as today", async () => {

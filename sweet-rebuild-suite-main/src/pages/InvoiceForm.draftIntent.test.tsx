@@ -224,28 +224,6 @@ describe("Save draft on a new bill, once per intent (W-9)", () => {
     expect(postKeys()[1]).toBe(postKeys()[0]);
   }, 30000);
 
-  it("as a new draft, after someone changed the opened one, is another intent: a key of its own, not the draft's, kept for its second send", async () => {
-    server.drafts["3"] = draft(3);
-    open([`${ADD}?draft=3`]);
-    await opened("Kiran");
-    // Raju saves it meanwhile.
-    Object.assign(server.drafts["3"], { version: 3, updated_by_name: "Raju" });
-    await saveDraft(1);
-    expect(await screen.findByText(/Raju changed this draft/)).toBeInTheDocument();
-    server.answers = ["502"];
-    await saveDraft(2, "Save as a new draft");
-    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description: UNHEARD }));
-    await saveDraft(4, "Save as a new draft");
-    expect(await screen.findByText(`Landed on ${DRAFTS}`)).toBeInTheDocument();
-    const [first, second] = postKeys();
-    expect(first).toMatch(UUID);
-    expect(first).not.toBe(DRAFT_KEY_3);
-    expect(second).toBe(first);
-    // Raju's draft as he saved it, and this one beside it, once.
-    expect(Object.keys(server.drafts)).toEqual(["3", "8"]);
-    expect(server.drafts["3"]).toEqual(expect.objectContaining({ version: 3, intent_key: DRAFT_KEY_3 }));
-  }, 30000);
-
   // W-11: a Save draft answered after the person moved on forgot the next draft in that bill's device copy.
   it("answered with the draft gone after the person moved on to another draft, leaves that draft in its device copy", async () => {
     server.drafts["3"] = draft(3);
@@ -312,7 +290,8 @@ describe("a bill made from a saved draft carries the draft's key (contract §4)"
     expect(create.mock.calls[0][0].intentKey).toMatch(UUID);
   }, 30000);
 
-  it("opened in two tabs, makes one bill: the second tab's Create is answered with it, and opens it", async () => {
+  // The root fix's D4: the second tab is told its draft was already made into that bill, and stays; nothing books it.
+  it("opened in two tabs, makes one bill: the second tab's Create is answered with it, in D4's words, and stays", async () => {
     server.drafts["3"] = draft(3);
     const tabA = open([`${ADD}?draft=3`]);
     const tabB = open([`${ADD}?draft=3`]);
@@ -326,17 +305,15 @@ describe("a bill made from a saved draft carries the draft's key (contract §4)"
     expect(await inA.findByText(`Landed on ${LIST}`)).toBeInTheDocument();
     fireEvent.click(inB.getAllByRole("button", { name: /Create Invoice/ })[0]);
     fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
-    expect(await inB.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(await inB.findByText("This draft was already made into bill KGH/2026-27/22: LOCAL BUYER, 16-11-2026, ₹61,800.00. Nothing here was saved.")).toBeInTheDocument();
+    expect(inB.getByRole("link", { name: "Open bill KGH/2026-27/22" })).toHaveAttribute("href", "/billing/invoice/401");
     expect(create.mock.calls.map((c) => c[0].intentKey)).toEqual([DRAFT_KEY_3, DRAFT_KEY_3]);
     expect(server.bills).toHaveLength(1);
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({
-      title: "Bill KGH/2026-27/22 is on file", description: "Already saved: this is bill KGH/2026-27/22 of 16-11-2026 for LOCAL BUYER. Nothing was saved twice.",
-    }));
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Create Failed/) }));
   }, 30000);
 });
 
-/** Draft 3 open in tabs A and B; A bills it (bill 401, under the draft's key); B, still typing, saves it: gone. */
+/** Draft 3 open in tabs A and B; A bills it (bill 401, under the draft's key); B, still typing, saves it: gone, its key looked up (P1). */
 async function goneInTabB() {
   server.drafts["3"] = draft(3);
   const tabA = open([`${ADD}?draft=3`]);
@@ -350,30 +327,22 @@ async function goneInTabB() {
   expect(await inA.findByText(`Landed on ${LIST}`)).toBeInTheDocument();
   fireEvent.change(inB.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
   fireEvent.click(inB.getByRole("button", { name: "Save draft" }));
-  expect(await inB.findByText(/This draft is gone/)).toBeInTheDocument();
+  expect(await inB.findByText(/^This draft was already made into bill KGH\/2026-27\/22: LOCAL BUYER, 16-11-2026, ₹61,800\.00\./)).toBeInTheDocument();
   return inB;
 }
 
 // The scoped review's RW-3: the gone notice's Save as a new draft sent a key of its own, and the new draft's bill booked
-// the sale a second time (bills 401 and 402).
-describe("Save as a new draft, on the notice of a draft another tab billed (review RW-3)", () => {
-  it("sends the bill's own key, not a fresh one, so billing the new draft is answered with the bill already made", async () => {
+// the sale a second time (bills 401 and 402). Under the root fix (P1, CK-2 A 25, S-6) the key is looked up first: a
+// bill under it is D4's, with no Save as a new draft, and Create and Save draft are off for the key.
+describe("a draft another tab billed, then Save draft (review RW-3; the root fix's P1)", () => {
+  it("is D4: both records, nothing saved, no Save as a new draft; one bill, no draft", async () => {
     const inB = await goneInTabB();
-    fireEvent.click(inB.getByRole("button", { name: "Save as a new draft" }));
-    expect(await inB.findByText(`Landed on ${DRAFTS}`)).toBeInTheDocument();
-    expect(postKeys()).toEqual([DRAFT_KEY_3]);
-    // Later, someone opens the new draft (8): its key is bill 401's, but it holds tab B's change (₹62,830.00, the bill
-    // ₹61,800.00), so it isn't that bill's sale (the scoped review's FV-1) and opens as a draft. Its Create is answered
-    // with bill 401 and asked about first (keyTaken): no second bill is made without a word.
-    const later = within(open([`${ADD}?draft=8`]).container);
-    await opened("Kiran", later);
-    expect(later.queryByText(/This draft is already/)).toBeNull();
-    await waitFor(() => expect(later.getByDisplayValue("KGH/2026-27/22")).toBeInTheDocument());
-    fireEvent.click(later.getAllByRole("button", { name: /Create Invoice/ })[0]);
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
-    expect(await screen.findByText(/^Not saved yet: bill KGH\/2026-27\/22 of 16-11-2026 for LOCAL BUYER, ₹61,800\.00, was saved earlier/)).toBeInTheDocument();
-    expect(create.mock.calls.map((c) => c[0].intentKey)).toEqual([DRAFT_KEY_3, DRAFT_KEY_3]);
+    expect(inB.getByText(/This form holds LOCAL BUYER, 16-11-2026, ₹62,830\.00\. Nothing here was saved\./)).toBeInTheDocument();
+    expect(inB.queryByRole("button", { name: "Save as a new draft" })).toBeNull();
+    expect(inB.getByRole("button", { name: "Save draft" })).toBeDisabled();
+    expect(postKeys()).toEqual([]);
     expect(server.bills).toHaveLength(1);
+    expect(server.drafts).toEqual({});
   }, 30000);
 });
 
@@ -432,14 +401,5 @@ describe("Save draft under a key a bill is on file under (review RW-7)", () => {
     expect(toast).toHaveBeenLastCalledWith({ title: "Bill KGH/2026-27/21 is on file", description: answer.response.data.detail });
   }, 30000);
 
-  it("on the notice of a draft another tab billed, Save as a new draft opens that bill", async () => {
-    const inB = await goneInTabB();
-    const answer = refusal({ id: 401, invoice_number: "KGH/2026-27/22", invoice_date: "2026-11-16" });
-    post.mockRejectedValueOnce(answer);
-    fireEvent.click(inB.getByRole("button", { name: "Save as a new draft" }));
-    expect(await inB.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
-    expect(postKeys()).toEqual([DRAFT_KEY_3]);
-    expect(toast).toHaveBeenLastCalledWith({ title: "Bill KGH/2026-27/22 is on file", description: answer.response.data.detail });
-    expect(server.drafts).toEqual({});
-  }, 30000);
+
 });
