@@ -37,7 +37,7 @@ import { todayLocal, invoiceDateWarning, fyBounds } from "@/utils/localDate";
 import { round2, formatMoney, formatRate, billTotal, formatRoundOff, roundOffLabel } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
 import { KEPT_ON_SIGNOUT, LAST_USER_KEY, signedInHere } from "@/utils/userStorage";
-import { billOnFile, billWords, dayWords, holdsTyping, isIntentKey, isSending, keyBeside, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending, withLines, type BillHeld, type BillOnFile } from "@/utils/billIntent";
+import { billOnFile, billWords, dayWords, holdsTyping, whatDiffers, isIntentKey, isSending, keyBeside, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending, withLines, type BillHeld, type BillOnFile } from "@/utils/billIntent";
 import { aliveAgo, ALIVE_FOR_MS, clearAlive, copyFreed, dismissedHere, dismissHere, heldCopies, holdCopy, locksHere, markAlive, newCopyId, OLD_SLOT, readCopies, readCopy, removeCopy, takeCopy, writeCopy } from "@/utils/billCopies";
 import { usePermission } from "@/hooks/usePermission";
 import { phoneDigits } from "@/utils/phone";
@@ -80,7 +80,10 @@ const heldOf = (form: DeviceCopy["form"] = {}, items: DeviceCopy["items"] = [], 
     lines: items.map((it) => ({ qty: lineQty(it as DraftLine), rate: lineRate(it as DraftLine), gstRate: typeof it.gstRate === "number" ? it.gstRate : NaN })),
   };
 };
-const heldIn = (copy: DeviceCopy): BillHeld => heldOf(copy.form, copy.items, typeof copy.total === "number" ? copy.total : undefined);
+const heldIn = (copy: DeviceCopy): BillHeld => ({
+  ...heldOf(copy.form, copy.items, typeof copy.total === "number" ? copy.total : undefined),
+  party: typeof copy.partyName === "string" ? copy.partyName : undefined,
+});
 // A copy's number is set against its bill's when it was sent with it, or typed (RV-1): a suggested one isn't a change.
 const byNumberOf = (copy: DeviceCopy) => !!copy.sentAt || copy.numberTyped === true;
 
@@ -95,7 +98,7 @@ type SaveTrouble =
   | { kind: "numberTaken"; words: string; existing?: BillOnFile }
   | { kind: "noAnswer"; words: string; checking: boolean }
   | { kind: "notOnFile" }
-  | { kind: "underKey"; bill: BillOnFile; own: boolean };
+  | { kind: "underKey"; bill: BillOnFile; own: boolean; unread?: boolean };
 
 // When, as the shop reads it: "3:05 pm, 22 Nov", in India's time.
 const whenWords = (iso: unknown) => {
@@ -111,7 +114,10 @@ type OfferKind = "unsent" | "notOnFile" | "unchecked" | "differs";
 // Save was sent isn't "an unsaved draft", and not on file yet is all the page knows (review R1-2).
 const offerWords = (kind: OfferKind, who: string, copy: DeviceCopy, bill?: BillOnFile) => {
   const total = typeof copy.total === "number" ? `, ${formatMoney(copy.total)},` : "";
-  if (kind === "differs" && bill) return `${who}${total} typed here isn't what is on file under its save key: ${billWords(bill)}. Restore it to compare, or discard it.`;
+  if (kind === "differs" && bill) {
+    const differs = whatDiffers(bill, heldIn(copy), byNumberOf(copy));
+    return `${who}${total} typed here isn't what is on file under its save key: ${billWords(bill)}.${differs.length ? ` What differs: ${differs.join("; ")}.` : ""} Restore it to compare, or discard it.`;
+  }
   if (kind === "notOnFile") return `${who}${total} was sent to be saved at ${whenWords(copy.sentAt)} and isn't on file yet. Restore it to save it? Saving it again can't book it twice.`;
   if (kind === "unchecked") return `${who}${total} was sent to be saved at ${whenWords(copy.sentAt)}. It couldn't be checked just now. Restore it? Saving checks first, so it can't be saved twice.`;
   const when = whenWords(copy.savedAt);
@@ -455,7 +461,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const [offerTail, setOfferTail] = useState("");
   // A bill being typed in another tab of this browser, whose copy that tab holds: named, not offered (DESIGN.md §2.4),
   // as being saved there while its send is on its way (CHECK-2's fixes, DESIGN.md §3.1, §9b DR2-8).
-  const [typedElsewhere, setTypedElsewhere] = useState<{ who: string; total?: number; saving: boolean; unheard: boolean } | null>(null);
+  const [typedElsewhere, setTypedElsewhere] = useState<{ who: string; total?: number; saving: boolean; unheard: boolean; stopped?: string } | null>(null);
   // Where this form's copy last landed: on the device, in this tab only (storage full, C2-5), or nowhere (DESIGN.md §5).
   const [copyWhere, setCopyWhere] = useState<"device" | "tab" | null | undefined>(undefined);
   // Main's copy, kept back while it is fresh: said, so its typing isn't typed again meanwhile (RF-11).
@@ -508,7 +514,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     const where = writeCopy(copyId.current, value);
     setCopyWhere(where);
     if (where && (signedOut.current || signedInHere() !== draftOwner.current)) {
-      try { sessionStorage.setItem(KEPT_ON_SIGNOUT, "1"); } catch { /* blocked */ }
+      // Kept only in this tab (the device full): the sign-in page says so (the code review's CF-11 a).
+      try { sessionStorage.setItem(KEPT_ON_SIGNOUT, where === "tab" ? "tab" : "1"); } catch { /* blocked */ }
     }
     return where;
   };
@@ -543,7 +550,6 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       document.removeEventListener("visibilitychange", onShow);
       if (inFlight.current === 0) letGo();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
   // A request of this form's has ended and its answer been handled: the hold goes if the form has gone (§3.1).
   const startSend = () => {
@@ -598,9 +604,11 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       }
       const busy = mine.filter((c) => busyNow(c.slot) && !ownSends.includes(c)).sort(newest)[0];
       if (busy) {
-        const sending = !!busy.copy.sentAt && !busy.copy.unheardAt;
+        // Stopped there by a bill under its key isn't "being saved" (the code review's CF-5).
+        const stopped = busy.copy.onFile?.number;
+        const sending = !!busy.copy.sentAt && !busy.copy.unheardAt && !stopped;
         setTypedElsewhere({ who: whoOf(busy.copy), total: typeof busy.copy.total === "number" ? busy.copy.total : undefined,
-          saving: sending, unheard: !!busy.copy.sentAt && !!busy.copy.unheardAt });
+          saving: sending, unheard: !!busy.copy.sentAt && !!busy.copy.unheardAt && !stopped, stopped });
         // Looked at again once its form lets it go (DR2-8).
         if (locks) copyFreed(busy.slot, stop.signal).then(() => { if (alive) setRecheck((n) => n + 1); }, () => {});
       }
@@ -622,7 +630,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
             // Without Web Locks: restored in another tab, or its form's mark gone stale (DR2-1, §4).
             !locks && draft.restoredAt ? `It was restored in another tab at ${whenWords(draft.restoredAt)}: if that tab is still open, finish it there.`
               : !locks && aliveAgo(chosen.slot) !== null ? "If the tab that typed it is still open, finish it there." : "",
-            free.length - n > 1 ? `${free.length - n - 1} more on this device, offered after this one.` : "",
+            free.length - n > 1 ? `${free.length - n - 1} more to look at after this one.` : "",
           ].filter(Boolean).join(" "));
           setDraftOffer(kind);
         };
@@ -639,10 +647,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           if (!alive) return;
           if (!found) { offer(sentOne ? "notOnFile" : "unsent"); return; }
           let bill: BillOnFile | null = null;
-          try { bill = await withLines(found); } catch { /* unread: not shown to hold it */ }
+          try { bill = await withLines(found); } catch { /* unread: not known either way */ }
           if (!alive) return;
-          if (bill && holdsTyping(bill, heldIn(draft), byNumberOf(draft))) { showOnFile(bill, chosen.slot); continue; }
-          offer("differs", bill ?? found);
+          // Its bill couldn't be read to compare: neither said to hold it nor not (the code review's CF-3).
+          if (!bill) { offer(sentOne ? "unchecked" : "unsent"); return; }
+          if (holdsTyping(bill, heldIn(draft), byNumberOf(draft))) { showOnFile(bill, chosen.slot); continue; }
+          offer("differs", bill);
           return;
         } catch {
           // Offline: offered back all the same, as a save sent again with its key can't book it twice. A copy met as not
@@ -659,10 +669,15 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   }, [mode, duplicateFrom, recheck]);
 
   // This form's copy as it stands, with its marks.
-  const copyNow = () => deviceCopy(form, items, numberTyped.current, intentKey.current, sentAt.current, held.current.total ?? 0, {
-    owner: draftOwner.current, partyName: selectedCustomer?.name || undefined, unheardAt: unheardAt.current || undefined,
-    onFile: onFileMark.current || undefined, newBeside: newBeside.current || undefined,
-  });
+  // From the latest render, whenever it is called (the code review's CF-2, CF-6): Restore and a slow look-up wrote the
+  // form as it was when they began.
+  const copyNow = () => {
+    const l = live.current;
+    return deviceCopy(l.form, l.items, numberTyped.current, intentKey.current, sentAt.current, l.total, {
+      owner: draftOwner.current, partyName: l.party || undefined, unheardAt: unheardAt.current || undefined,
+      onFile: onFileMark.current || undefined, newBeside: newBeside.current || undefined,
+    });
+  };
 
   // Auto-save draft when dirty (debounced), and at once when the tab is
   // closed or reloaded: the last 2 seconds of typing used to miss the draft.
@@ -679,7 +694,6 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       window.removeEventListener("pagehide", write);
       document.removeEventListener("visibilitychange", onHide);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form, items, dirty, mode]);
 
   // The form going (Leave, Cancel, the menu, a sign-out's redirect) writes its copy, and so does hearing that the person
@@ -741,14 +755,18 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
             bill = undefined;
           } else {
             let full: BillOnFile | null = null;
-            try { full = await withLines(found); } catch { /* unread: not shown to hold it */ }
+            try { full = await withLines(found); } catch { /* unread: not known either way (CF-3) */ }
             if (!onPage.current) return;
-            if (full && holdsTyping(full, heldIn(draft), byNumberOf(draft))) {
+            if (!full) {
+              offer = draft.sentAt ? "unchecked" : "unsent";
+              bill = undefined;
+            } else if (holdsTyping(full, heldIn(draft), byNumberOf(draft))) {
               showOnFile(full, chosen.slot);
               return;
+            } else {
+              offer = "differs";
+              bill = full;
             }
-            offer = "differs";
-            bill = full ?? found;
           }
         } catch {
           if (!onPage.current) return;
@@ -760,7 +778,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       // Typing this form had of its own, as it is now, stays on the device as a copy of its own, offered later
       // (DESIGN.md §2.3; the root fix's review, RF-5). If the device refuses it, nothing is restored over it.
       const formerSlot = copyId.current;
-      const ownTyping = dirty || !!readCopy(formerSlot);
+      const ownTyping = live.current.dirty || !!readCopy(formerSlot);
       if (ownTyping && !writeCopy(formerSlot, copyNow())) {
         toast({ title: "Not restored", description: "This device's storage is full: restoring here would lose this form's own typing." });
         return;
@@ -820,7 +838,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       copyEnded.current = false;
       keepCopy(JSON.stringify({ ...draft, owner: draftOwner.current, intentKey: intentKey.current, sentAt: sentAt.current,
         onFile: onFileMark.current || undefined, restoredAt: undefined, restoredBy: undefined, savedAt: now }));
-      if (offer === "differs" && bill) setSaveTrouble({ kind: "underKey", bill, own: wasSent });
+      // The restored copy's own trouble, and only its (the code review's CF-1): a notice left from this form's typing named
+      // another bill and kept Save off.
+      setSaveTrouble(offer === "differs" && bill ? { kind: "underKey", bill, own: wasSent } : null);
       setDirty(true);
       toast(offer === "differs"
         ? { title: "Bill restored", description: "It isn't what is on file under its save key: both are named on the form." }
@@ -989,6 +1009,11 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // from that copy. A customer picked instead is copied as they are now, so the form reads their record.
   const billedBuyer = billParty && billParty.customerId === String(form.customerId) ? billParty.party : undefined;
   const selectedCustomer = billedTo({ party: billedBuyer }, localCustomers.find((c) => String(c.id) === String(form.customerId)));
+  // The form as this render holds it, for what runs later: Restore after its look-ups, a slow look-up's answer, a write
+  // at unmount (the code review's CF-2, CF-6).
+  const live = useRef({ form, items, dirty, total, party: "" });
+  live.current = { form, items, dirty, total, party: selectedCustomer?.name || "" };
+  held.current = { ...held.current, party: selectedCustomer?.name || undefined };
   // Rule 46(f), Sec 269ST and Rule 114B. They only warn: the bill may already be written in the paper book.
   const taxNotes = taxWarnings({
     type: form.type, subtotal, total, paymentMode: form.paymentMode, customer: selectedCustomer,
@@ -1098,10 +1123,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // fixes, DESIGN.md §5, §9b DR2-13 d). Where the copy is kept, the dialog says so (C2-9).
   const fateUnknown = isSaving || saveTrouble?.kind === "noAnswer";
   const askOverReview = mode === "create" && fateUnknown && copyWhere === null;
+  const hasTyping = !!(form.businessId || form.customerId || items.some((it) => typedNumber(it.rate) > 0));
   const { blocker, leave } = useUnsavedChanges(dirty || askOverReview);
   const leaveWords = askOverReview ? "This bill may already be saved, and isn't kept on this device. Leave anyway?"
-    : mode === "create" && copyWhere === "device" ? "This bill is kept on this device: Add bill offers it back."
-      : mode === "create" && copyWhere === "tab" ? "This bill is kept in this tab: Add bill here offers it back."
+    // Only for typing Add bill would offer: a firm, a buyer or a rate (CF-11 d).
+    : mode === "create" && copyWhere === "device" && hasTyping ? "This bill is kept on this device: Add bill offers it back."
+      : mode === "create" && copyWhere === "tab" && hasTyping ? "This bill is kept in this tab: Add bill here offers it back."
         : undefined;
   // Where Save and Cancel go: the Invoices list, or for an edit opened from a purchase's own page that page (C-24,
   // review S-6), where both landed on the list. Not once a save has made it a sale, which that page doesn't show.
@@ -1235,7 +1262,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Whether a bill on file is for this form's party on this form's date: likely this sale, so its way is the main one (DR2-4).
   const sameParties = (bill: BillOnFile) => bill.customer === String(form.customerId) && bill.date === form.date;
   // The typing as named beside a bill on file: "LOCAL BUYER, 14-09-2026, ₹62,830.00".
-  const typingWords = () => `${selectedCustomer?.name || "no buyer"}, ${dayWords(form.date)}, ${formatMoney(total)}`;
+  const typingWords = () => {
+    const l = live.current;
+    return `${l.party || "no buyer"}, ${dayWords(l.form.date)}, ${formatMoney(l.total)}`;
+  };
 
   // A bill met under this form's key, however the page learnt it (an already_booked answer, the look-up after no answer,
   // Check if saved): the one rule (CHECK-2's fixes, DESIGN.md §1, §9b). It holds what this form holds, so the typing is on
@@ -1247,9 +1277,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     let bill = found;
     let read = !!found.lines;
     if (!read) {
-      try { bill = await withLines(found); read = true; } catch { /* unread: not shown to hold it */ }
+      try { bill = await withLines(found); read = true; } catch { /* unread: not known either way */ }
     }
-    const here = onPage.current && intentKey.current === key;
+    // An answer for a key this form no longer holds (another bill restored over it since) touches nothing of this
+    // form's: that typing's copy keeps its key and sent mark, and the next Add bill looks it up (the code review's CF-7 a).
+    if (intentKey.current !== key) return;
+    const here = onPage.current;
     if (read && holdsTyping(bill, held.current, numberTyped.current)) {
       dropOwnCopy(key);
       copyEnded.current = true;
@@ -1260,20 +1293,31 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     // Bill N may be this form's own first send when a send of it went unanswered here, or a sent copy was restored (DR2-3):
     // not this send, which is what met it.
     const own = unheardHere.current;
-    onFileMark.current = bill;
+    // Its lines couldn't be read: neither said to hold the typing nor not (CF-3). Kept as it is, Save off, and a way to
+    // look again; no mark, so the next Add bill looks it up afresh.
+    if (read) onFileMark.current = bill;
     if (here) {
       keepCopy(copyNow());
-      setSaveTrouble({ kind: "underKey", bill, own });
+      setSaveTrouble({ kind: "underKey", bill, own, unread: !read });
       setDirty(true);
       setIsSaving(false);
       return;
     }
-    // Off the page: this form still holds its copy (§3.1), so the copy is written with the bill named before it is let go,
-    // and Add bill offers it back, with locks or without (§4).
-    if (intentKey.current === key) writeCopy(copyId.current, copyNow());
-    toast({ title: "Bill not saved", duration: Infinity, variant: "destructive", description: own
-      ? `Bill ${bill.number} is on file under the save key of a bill typed here: ${billWords(bill)}. The typing (${typingWords()}) isn't on it. Add bill offers it back.`
-      : `Not saved: ${billWords(bill)} is on file under the save key of a bill typed here, and isn't it: ${typingWords()}. Nothing was saved. Add bill offers that typing back.` });
+    // Off the page: this form still holds its copy (§3.1), so the copy is written before it is let go; if it no longer
+    // does, only while no form has restored it since (CF-7 b). Said as it landed (CF-11 d).
+    const write = () => writeCopy(copyId.current, copyNow());
+    let landed: "device" | "tab" | null = null;
+    if (hold.current?.copyId === copyId.current) landed = write();
+    else {
+      const release = await takeCopy(copyId.current);
+      if (release) { landed = write(); release(); }
+    }
+    const back = landed ? " Add bill offers it back." : "";
+    toast({ title: "Bill not saved", duration: Infinity, variant: "destructive", description: !read
+      ? `Bill ${bill.number} is on file under the save key of a bill typed here, and couldn't be read just now to compare it with that typing (${typingWords()}).${landed ? " Add bill looks at it again." : ""}`
+      : own
+        ? `Bill ${bill.number} is on file under the save key of a bill typed here: ${billWords(bill)}. The typing (${typingWords()}) isn't on it.${back}`
+        : `Not saved: ${billWords(bill)} is on file under the save key of a bill typed here, and isn't it: ${typingWords()}. Nothing was saved.${back}` });
   };
 
   // "It's another sale": a new key, derived from this one so two places choosing it meet again (the features' 10.3), and
@@ -1517,6 +1561,15 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     }
   };
 
+  // The notice for a bill under this key that isn't this one (DESIGN.md §1): above Create on the form, and on the review
+  // (the code review's CF-10).
+  const underKeyNotice = saveTrouble?.kind === "underKey" ? (
+    <BillUnderKeyNotice trouble={saveTrouble} holds={typingWords()} sameParties={sameParties(saveTrouble.bill)}
+      differs={saveTrouble.unread ? [] : whatDiffers(saveTrouble.bill, held.current, numberTyped.current)}
+      onNewBill={saveAsNewBill} onCheck={() => void billUnderKey(saveTrouble.bill, intentKey.current)}
+      what={form.type === "INWARD" ? "purchase" : "sale"} tall={isMobile} />
+  ) : null;
+
   const changedNote = changedSince && (
     <div role="alert" aria-label={changedSince.label} className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2.5 text-[12px] text-warning">
       <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1558,7 +1611,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         // Not offered: another live tab of this browser holds it (DESIGN.md §2.4), and is saving it (§3.1, DR2-8).
         <p role="status" className="text-[12px] text-muted-foreground">
           {typedElsewhere.who}{typedElsewhere.total !== undefined ? `, ${formatMoney(typedElsewhere.total)},` : ""}{" "}
-          {typedElsewhere.saving ? "is being saved in another tab of this browser."
+          {typedElsewhere.stopped ? `is open in another tab, where it isn't saved: bill ${typedElsewhere.stopped} is on file under its save key. Finish it in that tab.`
+            : typedElsewhere.saving ? "is being saved in another tab of this browser."
             : typedElsewhere.unheard ? "is open in another tab, where its save got no answer: finish it there."
               : "is open in another tab of this browser. Once that tab is closed, Add bill offers it here."}
         </p>
@@ -1573,7 +1627,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         // Kept in this tab's own storage (CHECK-2's C2-5, DESIGN.md §5).
         <p role="status" className="text-[12px] text-warning">This device&apos;s storage is full: this bill is kept in this tab only (a refresh keeps it), not if the tab is closed.</p>
       )}
-      {saveTrouble?.kind === "underKey" && !showReview && <BillUnderKeyNotice trouble={saveTrouble} holds={typingWords()} sameParties={sameParties(saveTrouble.bill)} onNewBill={saveAsNewBill} tall={isMobile} />}
+      
       {changedNote}
 
       <div className="flex items-center gap-3">
@@ -1869,6 +1923,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
             {/* Actions - desktop only */}
             {!isMobile && (
               <div className="elevated-card rounded-2xl p-5 space-y-3">
+                {!showReview && underKeyNotice}
                 <button type="submit" disabled={isSaving} className="premium-btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed">
                   <Save className="w-4 h-4" />
                   {isSaving ? (mode === "create" ? "Creating…" : "Updating…") : (mode === "create" ? "Create Invoice" : "Update Invoice")}
@@ -1882,6 +1937,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         {/* Mobile fixed bottom actions, at <body>: the page root animates in
             with a transform, which made it the bar's containing block (UX4).
             The submit button joins the form by id from there. */}
+        {/* On a phone, at the form's end, just above the bar's Create (CF-10). */}
+        {isMobile && !showReview && underKeyNotice}
         {isMobile && createPortal(
           <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
             <div className="flex items-center gap-2">
@@ -2014,7 +2071,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
               </p>
             )}
             {saveTrouble?.kind === "underKey" && (
-              <div className="mx-5 mt-4"><BillUnderKeyNotice trouble={saveTrouble} holds={typingWords()} sameParties={sameParties(saveTrouble.bill)} onNewBill={saveAsNewBill} tall={isMobile} /></div>
+              <div className="mx-5 mt-4">{underKeyNotice}</div>
             )}
             {saveTrouble?.kind === "noAnswer" && (
               <div role="status" className="mx-5 mt-4 rounded-lg border border-warning/40 bg-warning/10 p-3 text-[12px] text-warning space-y-1.5">
@@ -2096,10 +2153,11 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
  * form's. For the same party and date, likely this sale: Open bill N, and "another sale" a link beneath it; else both
  * ways side by side. The new-bill way closes the review, so a second bill takes Create and Confirm & Save after it.
  */
-function BillUnderKeyNotice({ trouble, holds, sameParties, onNewBill, tall }: {
-  trouble: { bill: BillOnFile; own: boolean }; holds: string; sameParties: boolean; onNewBill: () => void; tall: boolean;
+function BillUnderKeyNotice({ trouble, holds, sameParties, differs, onNewBill, onCheck, what, tall }: {
+  trouble: { bill: BillOnFile; own: boolean; unread?: boolean }; holds: string; sameParties: boolean; differs: string[];
+  onNewBill: () => void; onCheck: () => void; what: "sale" | "purchase"; tall: boolean;
 }) {
-  const { bill, own } = trouble;
+  const { bill, own, unread } = trouble;
   const total = bill.total !== undefined ? `, ${formatMoney(Number(bill.total))}` : "";
   const open = (
     // In a tab of its own: the bill typed here stays on screen.
@@ -2107,30 +2165,46 @@ function BillUnderKeyNotice({ trouble, holds, sameParties, onNewBill, tall }: {
       Open bill {bill.number}
     </Link>
   );
+  // What differs, named with both sides (the code review's CF-4): a difference outside the party, date and total read as
+  // none.
+  const differ = differs.length ? ` What differs: ${differs.join("; ")}.` : "";
   return (
     <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12px] flex gap-2">
       <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" aria-hidden="true" />
       <div className="space-y-2">
-        {own ? (
-          <p><span className="font-semibold">Bill {bill.number} is on file under this bill&apos;s save key:</span> {bill.party}, {dayWords(bill.date)}{total}. This form holds {holds}, which isn&apos;t on bill {bill.number}.</p>
-        ) : (
-          <p><span className="font-semibold">Not saved: another bill is under this bill&apos;s save key.</span> On file: bill {bill.number} of {dayWords(bill.date)} for {bill.party}{total}. This form holds {holds}. Nothing here was saved.</p>
-        )}
-        {sameParties ? (
+        {unread ? (
+          // Its lines couldn't be read: not known to hold this form's typing or not (the code review's CF-3).
           <>
-            <p>If it is the same sale, open bill {bill.number} and make the change there.</p>
-            <div>{open}</div>
-            <button type="button" onClick={onNewBill} className={cn("text-left underline text-muted-foreground hover:text-foreground", tall && "min-h-11")}>
-              Not bill {bill.number}&apos;s sale ({bill.party}{total})? Save this as a new bill
-            </button>
+            <p><span className="font-semibold">Bill {bill.number} is on file under this bill&apos;s save key:</span> {bill.party}, {dayWords(bill.date)}{total}. It couldn&apos;t be read just now to compare it with this form ({holds}).</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={onCheck} className={cn("premium-btn-outline px-3 text-[12px]", tall ? "h-11" : "h-8")}>Check again</button>
+              {open}
+            </div>
           </>
         ) : (
           <>
-            <p>If it is another sale, save it as a new bill. If it is bill {bill.number}&apos;s sale, open bill {bill.number} and make the change there.</p>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={onNewBill} className={cn("premium-btn-outline px-3 text-[12px]", tall ? "h-11" : "h-8")}>Save as a new bill</button>
-              {open}
-            </div>
+            {own ? (
+              <p><span className="font-semibold">Bill {bill.number} is on file under this bill&apos;s save key:</span> {bill.party}, {dayWords(bill.date)}{total}. This form holds {holds}, which isn&apos;t on bill {bill.number}.{differ}</p>
+            ) : (
+              <p><span className="font-semibold">Not saved: another bill is under this bill&apos;s save key.</span> On file: bill {bill.number} of {dayWords(bill.date)} for {bill.party}{total}. This form holds {holds}. Nothing here was saved.{differ}</p>
+            )}
+            {sameParties ? (
+              <>
+                <p>If it is the same {what}, open bill {bill.number} and make the change there.</p>
+                <div>{open}</div>
+                <button type="button" onClick={onNewBill} className={cn("text-left underline text-muted-foreground hover:text-foreground", tall && "min-h-11")}>
+                  Not bill {bill.number}&apos;s {what} ({bill.party}{total})? Save this as a new bill
+                </button>
+              </>
+            ) : (
+              <>
+                <p>If it is another {what}, save it as a new bill. If it is bill {bill.number}&apos;s {what}, open bill {bill.number} and make the change there.</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={onNewBill} className={cn("premium-btn-outline px-3 text-[12px]", tall ? "h-11" : "h-8")}>Save as a new bill</button>
+                  {open}
+                </div>
+              </>
+            )}
           </>
         )}
       </div>

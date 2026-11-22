@@ -10,13 +10,20 @@ import { KEPT_ON_SIGNOUT } from "@/utils/userStorage";
 /** What the sign-in page says when the bill form kept its bill as the person was signed out (DR2-10). */
 const KEPT_WORDS = "You were signed out. The bill being typed here is kept on this device, or saved: sign in again, and Add "
   + "bill says which.";
+/** And when the device was full, so its copy is in this tab's own storage, which closing the tab loses (CF-11 a). */
+const KEPT_IN_TAB_WORDS = "You were signed out. The bill being typed here is kept in this tab only: sign in again here, and Add "
+  + "bill says which.";
 
-/** Whether the bill form marked this tab as it kept its bill at a sign-out (DR2-10). Storage blocked: no mark. */
-function keptOnSignout(): boolean {
+/**
+ * The words for the bill form's mark that it kept its bill at a sign-out (DR2-10), or "" with no mark: "tab" when the copy
+ * landed only in this tab's storage, any other mark the device's. Storage blocked: no mark.
+ */
+function keptOnSignout(): string {
   try {
-    return sessionStorage.getItem(KEPT_ON_SIGNOUT) !== null;
+    const mark = sessionStorage.getItem(KEPT_ON_SIGNOUT);
+    return mark === null ? "" : mark === "tab" ? KEPT_IN_TAB_WORDS : KEPT_WORDS;
   } catch {
-    return false;
+    return "";
   }
 }
 
@@ -52,9 +59,9 @@ export default function LoginPage() {
   // Work there that wasn't saved (W-10): a new bill's copy on this device is offered back on its page; other changes
   // aren't kept.
   // The bill form's own word that its bill was kept, or saved, says more than the address can (DR2-10).
-  const unsaved = kept ? KEPT_WORDS : query.get("unsaved") !== "1" ? ""
+  const unsaved = kept || (query.get("unsaved") !== "1" ? ""
     : back === "/billing/invoice/add" ? "You were signed out, so the bill wasn't saved. Sign in, and it's still here."
-    : "You were signed out, so your changes weren't saved. Sign in and make them again.";
+    : "You were signed out, so your changes weren't saved. Sign in and make them again.");
 
   // Already signed in (opened /login, or Back to it): go on, in its place. navigate() while rendering did nothing, and
   // left a blank page (D-18).

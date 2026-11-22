@@ -178,7 +178,8 @@ describe("a Save whose answer was lost (RW-3)", () => {
     fireEvent.click(saveButton());
     expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
     expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
-    expect(screen.getByRole("status")).toHaveTextContent(withoutChange("₹78,506.60"));
+    // The date, which decides the credit's month, named: not "This form holds ₹78,506.60", the same total (CF-4).
+    expect(screen.getByRole("status")).toHaveTextContent(withoutChange("This form's date, 21-10-2026, isn't on it."));
     // Kept: nothing left the page, the change is still on it, and no toast said otherwise.
     expect(screen.queryByText("The bill on file")).toBeNull();
     expect(dateBox()).toHaveValue("2026-10-21");
@@ -190,9 +191,9 @@ describe("a Save whose answer was lost (RW-3)", () => {
   });
 
   it("the total and the firm are such a change too, and a form as on file isn't", async () => {
-    for (const [change, holds] of [
-      [() => type(screen.getByPlaceholderText("Rate"), "7623"), "₹78,516.90"],
-      [() => pickFirm("AARAV JEWELLERS"), "₹78,506.60"],
+    for (const [change, differs] of [
+      [() => type(screen.getByPlaceholderText("Rate"), "7623"), "This form's total, ₹78,516.90, and its lines aren't on it."],
+      [() => pickFirm("AARAV JEWELLERS"), "This form's firm, AARAV JEWELLERS, isn't on it."],
       [() => type(field("Supplier name"), "Jaipur Bullion"), null],
     ] as const) {
       toast.mockClear();
@@ -203,9 +204,9 @@ describe("a Save whose answer was lost (RW-3)", () => {
       expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
       change();
       fireEvent.click(saveButton());
-      if (holds) {
+      if (differs) {
         expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
-        expect(screen.getByRole("status")).toHaveTextContent(withoutChange(holds));
+        expect(screen.getByRole("status")).toHaveTextContent(withoutChange(differs));
         expect(saveButton()).toBeDisabled();
         expect(toasted("Already saved")).toBeUndefined();
       } else {
@@ -404,9 +405,9 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
 });
 
 const WITHOUT_CHANGE = "Already saved, without the change";
-/** DR2-7's words, the form holding `total`. */
-const withoutChange = (total: string) => "Bill #P-15 of 20-10-2026 from JAIPUR BULLION is on file from this page's "
-  + `earlier Save: ₹78,506.60. This form holds ${total}, which isn't on it. Open the bill to make the change there.`;
+/** DR2-7's words, naming what isn't on the bill on file (the review's CF-4): "This form's date, 21-10-2026, isn't on it." */
+const withoutChange = (differs: string) => "Bill #P-15 of 20-10-2026 from JAIPUR BULLION is on file from this page's "
+  + `earlier Save: ₹78,506.60. ${differs} Open the bill to make the change there.`;
 const qtyBox = (n: number) => screen.getAllByPlaceholderText("Qty")[n];
 const rateBox = (n: number) => screen.getAllByPlaceholderText("Rate")[n];
 const gstBox = (n: number) => screen.getAllByLabelText("GST rate")[n];
@@ -515,6 +516,27 @@ describe("a change made since the lost answer, met by the bill on file (CHECK-2'
     expect(screen.queryByText(WITHOUT_CHANGE)).toBeNull();
   });
 
+  // The review's CF-4: each field that isn't on the bill is named, so a change that keeps the total reads as one.
+  it.each([
+    ["several at once, in one sentence", () => {
+      type(dateBox(), "2026-10-21");
+      type(rateBox(0), "7623");
+    }, ON_FILE, "This form's date, 21-10-2026, its total, ₹78,516.90, and its lines aren't on it."],
+    // The same bill to the RWC-1 check (case aside), but not as the server keeps it.
+    ["the number in other letters", () => type(field("Invoice #"), "p-15"), ON_FILE, "This form's number, p-15, isn't on it."],
+    // Saved first with no GSTIN, which was added since: the same supplier by name, but its credit needs the GSTIN.
+    ["the supplier's GSTIN, added since", () => {}, { ...ON_FILE, supplier: { ...ON_FILE.supplier, gst_number: null } },
+      "This form's supplier's GSTIN, 08BBBBB0000B1Z5, isn't on it."],
+    // More than the server's rupee from the lines, it saves as no total: the figure typed is what the form holds.
+    ["a printed total past the rupee", () => type(screen.getByLabelText("Total as printed on the bill"), "80000"), ON_FILE,
+      "This form's total as printed, ₹80,000.00, isn't on it."],
+  ])("names what isn't on the bill: %s", async (_what, change, onFile, differs) => {
+    await changedAndSavedAgain(change, onFile);
+    expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(withoutChange(differs));
+    expect(saveButton()).toBeDisabled();
+  });
+
   // The bill form's DR2-2, its twin here: the bill holds the typing only when its lines do, as a set (holdsTyping's way).
   it.each([
     ["another quantity and rate at the same total", () => {
@@ -545,6 +567,9 @@ describe("a change made since the lost answer, met by the bill on file (CHECK-2'
   ])("%s: the lines aren't the form's, so the page stays", async (_what, change, onFile) => {
     await changedAndSavedAgain(change, onFile);
     expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
+    // At the same total, the lines are what is named, and only they (CF-4).
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /earlier Save: ₹[\d,]+\.\d\d\. This form's lines aren't on it\. Open the bill to make the change there\./);
     expect(screen.queryByText("The bill on file")).toBeNull();
     expect(saveButton()).toBeDisabled();
     expect(toasted("Already saved")).toBeUndefined();

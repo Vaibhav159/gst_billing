@@ -137,3 +137,87 @@ test('a Logout in another tab: the bill being typed is kept, and the sign-in pag
   expect(kept).toBe(1);
   await context.close();
 });
+
+// CHECK-2's fixes (DESIGN.md §1, §9b DR2-2; the review's CF-9): a bill on file is "Already saved" only when it holds the
+// typing (the firm, kind, date, buyer, number, payment, place of supply, tax heads, total and lines). The unit tests show
+// that only against hand-built rows; this meets the real server's answer. The create reaches the server and is booked,
+// and its answer is lost on the way back, as a proxy's 502 page.
+test('a sale booked but its answer lost (502): said, looked up, "Already saved", the bill opened, and booked once', async ({ page }) => {
+  await page.goto('/billing/invoice/add');
+  await pickOption(page, /Search Business/, 'TEST JEWELLERS');
+  await pickOption(page, /Search Customer/, 'TEST CUSTOMER');
+  await pickOption(page, /Search Product/, 'Gold Ornaments');
+  await page.getByRole('textbox', { name: 'Quantity, line 1' }).fill('1');
+  await page.getByRole('textbox', { name: 'Rate, line 1' }).fill('6510');
+  let creates = 0;
+  let key = null;
+  await page.route('**/api/invoices/', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    creates += 1;
+    key = route.request().postDataJSON()?.intent_key ?? null;
+    // Booked by the real server; the answer, lost.
+    await route.fetch();
+    return route.fulfill({ status: 502, contentType: 'text/html', body: 'Bad Gateway' });
+  });
+  // The key's look-up held until the lost answer's words are seen, as they are said only until it answers.
+  let lookUp;
+  const looked = new Promise((r) => { lookUp = r; });
+  await page.route(/\/api\/invoices\/\?(.*&)?intent_key=/, async (route) => {
+    await looked;
+    return route.continue();
+  });
+  await page.getByRole('button', { name: /Create Invoice/ }).first().click();
+  await page.getByRole('button', { name: 'Confirm & Save' }).click();
+  await expect(page.getByText(/The server's answer was lost \(502\)/).first()).toBeVisible();
+  expect(key).toMatch(/^[A-Za-z0-9-]{8,64}$/);
+  lookUp();
+  // Looked up by its key at once; Check if saved only if that look-up couldn't be had.
+  const saved = page.getByText(/Already saved: bill .+ of \d\d-\d\d-\d{4} for TEST CUSTOMER\./).first();
+  const check = page.getByRole('button', { name: 'Check if saved' });
+  await expect(saved.or(check)).toBeVisible();
+  if (await check.isVisible()) await check.click();
+  await expect(saved).toBeVisible();
+  // Not "isn't on bill N": the server's own answer holds what was typed.
+  await expect(page.getByText(/under this bill's save key/)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/billing\/invoice\/\d+$/);
+  // One create sent, and one bill on file under its key.
+  expect(creates).toBe(1);
+  const onFile = await page.evaluate(async (k) => {
+    const res = await fetch(`/api/invoices/?intent_key=${encodeURIComponent(k)}`,
+      { headers: { Authorization: `Bearer ${localStorage.getItem('gst_access_token')}` } });
+    const data = await res.json();
+    return Array.isArray(data) ? data.length : data.count;
+  }, key);
+  expect(onFile).toBe(1);
+});
+
+// CHECK-2's DR2-1 (DESIGN.md §9b) without Web Locks: a duplicated tab starts with a copy of its tab's sessionStorage. It
+// mustn't take that tab's typing as its own: the first tab is still typing it, under one key. It names it, and offers
+// nothing. The duplicate is made here as the browser makes one: tab 1's sessionStorage set in before the app loads.
+test('without Web Locks, a duplicated tab names the first tab\'s bill and offers nothing', async ({ browser }) => {
+  const context = await browser.newContext({ storageState: 'auth-state.json' });
+  await context.addInitScript(() => { Object.defineProperty(Navigator.prototype, 'locks', { get: () => undefined, configurable: true }); });
+  const tab1 = await context.newPage();
+  await tab1.goto('/billing/invoice/add');
+  await pickOption(tab1, /Search Business/, 'TEST JEWELLERS');
+  await pickOption(tab1, /Search Customer/, 'TEST CUSTOMER');
+  await pickOption(tab1, /Search Product/, 'Gold Ornaments');
+  await tab1.getByRole('textbox', { name: 'Quantity, line 1' }).fill('2');
+  await tab1.getByRole('textbox', { name: 'Rate, line 1' }).fill('6520');
+  // Long enough for its copy to be written, and well inside its live mark's 15 s.
+  await tab1.waitForTimeout(2600);
+  const session = await tab1.evaluate(() => JSON.stringify(Object.entries(sessionStorage)));
+
+  const tab2 = await context.newPage();
+  await tab2.addInitScript((entries) => {
+    for (const [name, value] of JSON.parse(entries)) sessionStorage.setItem(name, value);
+  }, session);
+  await tab2.goto('/billing/invoice/add');
+  await expect(tab2.getByText(/^A bill for TEST CUSTOMER, ₹[\d,]+\.\d\d, is open in another tab of this browser\./)).toBeVisible();
+  await expect(tab2.getByRole('button', { name: /Restore/ })).toHaveCount(0);
+  await expect(tab2.getByText(OFFER)).toHaveCount(0);
+  // Its own form is empty: tab 1's typing stays tab 1's.
+  await expect(tab2.getByRole('textbox', { name: 'Rate, line 1' })).toHaveValue('');
+  await expect(tab1.getByRole('textbox', { name: 'Rate, line 1' })).toHaveValue('6520');
+  await context.close();
+});

@@ -126,6 +126,23 @@ describe("the slots", () => {
     }
   });
 
+  // The code review's CF-8: the fall-back removed the older copy before it knew the new one would land.
+  it("keep the older copy when no store takes the new one", () => {
+    localStorage.setItem("gst_invoice_draft:c13", JSON.stringify({ v: "older", sentAt: "2026-11-22T10:00:00Z" }));
+    // Full for the new copy, which is larger: the older one, put back, fits where it was.
+    const real = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (v.includes("newer")) throw new DOMException("full", "QuotaExceededError");
+      return real.call(this, k, v);
+    });
+    try {
+      expect(writeCopy("c13", JSON.stringify({ v: "newer" }))).toBeNull();
+    } finally {
+      full.mockRestore();
+    }
+    expect(readCopy("c13")).toEqual(expect.objectContaining({ v: "older" }));
+  });
+
   it("found in both stores (a write cut between them), the newer stands and the other goes", () => {
     localStorage.setItem("gst_invoice_draft:c11", JSON.stringify({ savedAt: "2026-11-22T10:00:00Z", v: "older" }));
     sessionStorage.setItem("gst_invoice_draft:c11", JSON.stringify({ savedAt: "2026-11-22T10:05:00Z", v: "newer" }));
