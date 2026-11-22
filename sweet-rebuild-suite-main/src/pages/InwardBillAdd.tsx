@@ -342,12 +342,13 @@ export default function InwardBillAdd() {
     setLines((ls) => ls.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
   }
 
-  // Whether the purchase on file isn't what the form holds: its firm, number, date, supplier (by GSTIN when the form
-  // has one, as the server finds it) or total, to the paisa; and, where the answer carries its lines, the lines as a set,
-  // as sent: each line's quantity to 3 places, its rate to the paisa and its GST rate (CHECK-2's DR2-7, the bill form's
-  // DR2-2 here, compared as its holdsTyping compares them: the server's lines come in no set order). A line's figure
-  // either side lacks isn't shown to match, so it differs.
-  function differsFromForm(bill: InwardBillSaved) {
+  // What of the form the purchase on file doesn't hold, none when it holds it all: its firm, supplier (by GSTIN when the
+  // form has one, as the server finds it), number, date or total, to the paisa; and, where the answer carries its lines,
+  // the lines as a set, as sent: each line's quantity to 3 places, its rate to the paisa and its GST rate (CHECK-2's
+  // DR2-7, the bill form's DR2-2 here, compared as its holdsTyping compares them: the server's lines come in no set
+  // order). A line's figure either side lacks isn't shown to match, so it differs. Named each, as the words say each
+  // (the review's CF-4): a date-only change read "This form holds ₹B", the same total.
+  function differsFromForm(bill: InwardBillSaved): Difference[] {
     const paise = (n: number | string) => Math.round(Number(n) * 100);
     const spaceless = (s: string | null | undefined) => (s || "").replace(/\s/g, "").toUpperCase();
     const supplierDiffers = hasGstin(supplierGstin)
@@ -359,9 +360,32 @@ export default function InwardBillAdd() {
     // Each side's own fresh list, sorted in place: a key holds no comma.
     const linesDiffer = Array.isArray(bill.line_items) && (theirs.length !== ours.length
       || theirs.includes(null) || ours.includes(null) || theirs.sort().join() !== ours.sort().join());
-    return String(bill.business) !== business || bill.invoice_number !== invoiceNumber.trim()
-      || bill.invoice_date !== invoiceDate || supplierDiffers
-      || savedTotal === null || paise(bill.total_amount) !== paise(savedTotal) || linesDiffer;
+    const differs: Record<Difference, boolean> = {
+      firm: String(bill.business) !== business,
+      supplier: supplierDiffers,
+      number: bill.invoice_number !== invoiceNumber.trim(),
+      date: bill.invoice_date !== invoiceDate,
+      total: savedTotal === null || paise(bill.total_amount) !== paise(savedTotal),
+      lines: linesDiffer,
+    };
+    return DIFFERENCES.filter((d) => differs[d]);
+  }
+
+  // "This form's date, 21-10-2026, isn't on it.", or several in one sentence: "This form's date, 21-10-2026, its total,
+  // ₹78,516.90, and its lines aren't on it." Each as the form holds it; the lines, last, by name only.
+  function notOnItWords(differs: Difference[]): string {
+    const named: Record<Difference, string> = {
+      firm: `firm, ${firm?.name || "the one picked"},`,
+      supplier: hasGstin(supplierGstin) ? `supplier's GSTIN, ${supplierGstin.trim()},` : `supplier, ${supplierName.trim() || "none"},`,
+      number: `number, ${invoiceNumber.trim()},`,
+      date: `date, ${dayWords(invoiceDate)},`,
+      // A printed total past the rupee saves as nothing: the total as typed is what the form holds then.
+      total: savedTotal !== null ? `total, ${formatMoney(savedTotal)},`
+        : `total as printed, ${printedFigure !== null ? formatMoney(printedFigure) : printedText.trim()},`,
+      lines: "lines",
+    };
+    const parts = differs.map((d, i) => `${i === 0 ? "This form's" : i === differs.length - 1 ? "and its" : "its"} ${named[d]}`);
+    return `${parts.join(" ")} ${differs.length > 1 || differs[0] === "lines" ? "aren't" : "isn't"} on it.`;
   }
 
   async function save(override = false) {
@@ -448,16 +472,16 @@ export default function InwardBillAdd() {
       if (bill.already_booked) {
         // Saved by an earlier Save of this purchase, whose answer was lost: nothing was booked now. The server keeps it
         // as first sent, so a change made since (its date, total, lines or firm) isn't on it.
-        const changed = differsFromForm(bill);
+        const differs = differsFromForm(bill);
+        const changed = differs.length > 0;
         if (changed && mounted.current) {
           // The page stays with the change, which leaving for the bill dropped (CHECK-2's DR2-7). The same supplier bill
           // is never another purchase (W-2), so no new key: it is corrected on the bill, and Save is off for this key.
           setUnheard({
             title: "Already saved, without the change",
             words: `Bill #${bill.invoice_number} of ${dayWords(bill.invoice_date)} from ${bill.supplier?.name || "its supplier"} `
-              + `is on file from this page's earlier Save: ${formatMoney(Number(bill.total_amount))}. This form holds `
-              // A printed total past the rupee saves as nothing: the lines' total is what the form holds then.
-              + `${formatMoney(savedTotal ?? computed.total)}, which isn't on it. Open the bill to make the change there.`,
+              + `is on file from this page's earlier Save: ${formatMoney(Number(bill.total_amount))}. ${notOnItWords(differs)} `
+              + "Open the bill to make the change there.",
             open: `/billing/inward-bills/${bill.id}`,
             newTab: true,
             key,
@@ -891,6 +915,10 @@ function lineKey(quantity: unknown, rate: unknown, gstFraction: unknown): string
 function figureText(n: number | null): string {
   return n === null ? "" : new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
 }
+
+/** What of the form a purchase on file may not hold (DR2-7, CF-4), in the order its words name them: the lines last. */
+const DIFFERENCES = ["firm", "supplier", "number", "date", "total", "lines"] as const;
+type Difference = (typeof DIFFERENCES)[number];
 
 /** What tells one supplier bill from another on this page: its supplier's GSTIN and name, and its number. */
 interface BillId { gstin: string; name: string; number: string }

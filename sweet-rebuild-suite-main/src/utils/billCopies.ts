@@ -99,7 +99,10 @@ export function writeCopy(copyId: string, value: string): "device" | "tab" | nul
     return "device" as const;
   };
   try { return onDevice(); } catch { /* full: below */ }
-  // Its older version on the device makes room, and the device is tried once more.
+  // Its older version on the device makes room, and the device is tried once more. Put back if nowhere takes the new
+  // one: the older copy is kept rather than none (the code review's CF-8).
+  let older: string | null = null;
+  try { older = local().getItem(name); } catch { /* blocked */ }
   try {
     local().removeItem(name);
     return onDevice();
@@ -108,6 +111,7 @@ export function writeCopy(copyId: string, value: string): "device" | "tab" | nul
     tab().setItem(name, value);
     return "tab";
   } catch {
+    if (older !== null) quietly(() => local().setItem(name, older!));
     return null;
   }
 }

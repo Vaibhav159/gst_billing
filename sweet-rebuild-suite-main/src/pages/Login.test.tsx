@@ -138,6 +138,8 @@ describe("the sign-in page after a session ended (W-10)", () => {
 describe("the sign-in page after a sign-out kept the bill being typed (DR2-10)", () => {
   const KEPT = "You were signed out. The bill being typed here is kept on this device, or saved: sign in again, and Add "
     + "bill says which.";
+  const KEPT_IN_TAB = "You were signed out. The bill being typed here is kept in this tab only: sign in again here, and Add "
+    + "bill says which.";
 
   it.each([
     ["the plain address, as a sign-out sends it", "/login"],
@@ -165,6 +167,28 @@ describe("the sign-in page after a sign-out kept the bill being typed (DR2-10)",
     expect(screen.getAllByRole("status")).toHaveLength(1);
     await signIn();
     expect(await screen.findByText("Landed on /billing/invoice/add")).toBeInTheDocument();
+  });
+
+  // The review's CF-11(a): with the device full, the bill form keeps its copy in this tab's own storage, which closing the
+  // tab loses. It marks the tab "tab" then, and the words say where it is.
+  it("says the bill is kept in this tab only when the form kept it there, and only the once", async () => {
+    sessionStorage.setItem(KEPT_ON_SIGNOUT, "tab");
+    const { unmount } = renderRoutes(routes, ["/login?next=%2Fbilling%2Finvoice%2Fadd&unsaved=1"]);
+    const words = await screen.findByRole("status");
+    expect(words).toHaveTextContent(KEPT_IN_TAB);
+    expect(words).not.toHaveTextContent("kept on this device");
+    expect(words).toHaveClass("text-warning", "bg-warning/10");
+    expect(sessionStorage.getItem(KEPT_ON_SIGNOUT)).toBeNull();
+    unmount();
+    renderRoutes(routes, ["/login"]);
+    await screen.findByLabelText("Username");
+    expect(screen.queryByText(KEPT_IN_TAB)).toBeNull();
+  });
+
+  it("keeps today's words for any other mark", async () => {
+    sessionStorage.setItem(KEPT_ON_SIGNOUT, "yes");
+    renderRoutes(routes, ["/login"]);
+    expect(await screen.findByRole("status")).toHaveTextContent(KEPT);
   });
 
   it("says nothing of it with no mark, and the words for unsaved work stay as they are", async () => {

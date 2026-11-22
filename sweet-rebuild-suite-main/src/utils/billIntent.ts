@@ -75,32 +75,48 @@ export function onFileWords(bill: BillOnFile): string {
  * the save sends it ("" for a purchase), and each line's figures.
  */
 export type BillHeld = {
-  number: string; date: string; customerId: string; total?: number;
+  number: string; date: string; customerId: string; total?: number; party?: string;
   business?: string; type?: string; paymentMode?: string; placeOfSupply?: string; igst?: boolean; lines?: BillLine[];
 };
 
 /**
- * Whether the bill on file holds what the form or its copy holds (CHECK-2's fixes, DESIGN.md §1, §9b DR2-2): only then is
- * the typing on that bill, and only then may it be dropped. The firm, the kind, the date, the customer, the payment, the
- * place of supply and the tax heads, the total to the paisa, and the lines (quantity, rate, GST rate) as a set; the
- * number too unless `byNumber` is false (a number only suggested, RV-1). A field either side lacks isn't shown to match,
- * so the bill doesn't hold it: nothing is dropped on a guess.
+ * What differs between the bill on file and what the form or its copy holds (CHECK-2's fixes, DESIGN.md §1, §9b DR2-2;
+ * the code review's CF-4), each said with both sides where they can be: the firm, the kind, the date, the customer, the
+ * payment, the place of supply and the tax heads, the total to the paisa, and the lines (quantity, rate, GST rate) as a
+ * set; the number too unless `byNumber` is false (a number only suggested, RV-1). A field either side lacks isn't shown
+ * to match, so it is named: nothing is dropped on a guess.
  */
-export function holdsTyping(bill: BillOnFile, held: BillHeld, byNumber = true): boolean {
+export function whatDiffers(bill: BillOnFile, held: BillHeld, byNumber = true): string[] {
   const paise = (n: string | number) => Math.round(Number(n) * 100);
   const same = <T,>(a: T | undefined, b: T | undefined) => a !== undefined && b !== undefined && a === b;
   const mode = (m: string | undefined) => (m === undefined ? undefined : m.trim().toLowerCase());
+  const said = (v: string | undefined) => (v === undefined ? "not known" : v || "not recorded");
+  const heads = (igst: boolean | undefined) => (igst === undefined ? "not known" : igst ? "IGST" : "CGST + SGST");
   const key = (l: BillLine) => `${Math.round(l.qty * 1000)}|${paise(l.rate)}|${Math.round(l.gstRate * 100)}`;
-  if (byNumber && bill.number !== held.number.trim()) return false;
-  if (bill.date !== held.date || !same(bill.customer, String(held.customerId)) || !same(bill.business, held.business)) return false;
-  if (!same(bill.type, held.type?.toLowerCase()) || !same(mode(bill.paymentMode), mode(held.paymentMode))) return false;
-  if (!same(bill.placeOfSupply, held.placeOfSupply) || !same(bill.igst, held.igst)) return false;
-  if (bill.total === undefined || held.total === undefined || paise(bill.total) !== paise(held.total)) return false;
-  if (!bill.lines || !held.lines || bill.lines.length !== held.lines.length) return false;
-  const theirs = bill.lines.map(key).sort();
-  const ours = held.lines.map(key).sort();
-  return theirs.every((k, i) => k === ours[i]);
+  const out: string[] = [];
+  if (byNumber && bill.number !== held.number.trim()) out.push(`the number (${bill.number} on file, ${held.number.trim() || "none"} here)`);
+  if (bill.date !== held.date) out.push(`the date (${dayWords(bill.date)} on file, ${dayWords(held.date)} here)`);
+  if (!same(bill.customer, String(held.customerId))) out.push(held.party ? `the buyer (${bill.party || "not known"} on file, ${held.party} here)` : "the buyer");
+  if (!same(bill.business, held.business)) out.push("the firm");
+  if (!same(bill.type, held.type?.toLowerCase())) out.push("the kind of bill");
+  if (!same(mode(bill.paymentMode), mode(held.paymentMode))) out.push(`the payment (${said(mode(bill.paymentMode))} on file, ${said(mode(held.paymentMode))} here)`);
+  if (!same(bill.placeOfSupply, held.placeOfSupply)) out.push("the place of supply");
+  if (!same(bill.igst, held.igst)) out.push(`the tax heads (${heads(bill.igst)} on file, ${heads(held.igst)} here)`);
+  if (bill.total === undefined || held.total === undefined || paise(bill.total) !== paise(held.total)) {
+    out.push(`the total (${bill.total === undefined ? "not known" : formatMoney(Number(bill.total))} on file, ${held.total === undefined ? "not kept" : formatMoney(held.total)} here)`);
+  }
+  if (!bill.lines || !held.lines) out.push("the lines (not known)");
+  else if (bill.lines.length !== held.lines.length) out.push(`the lines (${bill.lines.length} on file, ${held.lines.length} here)`);
+  else {
+    const theirs = bill.lines.map(key).sort();
+    const ours = held.lines.map(key).sort();
+    if (!theirs.every((k, i) => k === ours[i])) out.push("a line's quantity, rate or GST rate");
+  }
+  return out;
 }
+
+/** Whether the bill on file holds all of what the form or its copy holds: only then may the typing be dropped (§1). */
+export const holdsTyping = (bill: BillOnFile, held: BillHeld, byNumber = true) => whatDiffers(bill, held, byNumber).length === 0;
 
 /** The bill whole, with its lines, as its own page has it: the look-up's row carries none (DR2-2). Throws when it can't be had. */
 export async function withLines(bill: BillOnFile): Promise<BillOnFile> {

@@ -29,6 +29,9 @@ const { get, create, update, server, toast, device } = vi.hoisted(() => {
     answer: "now" as "now" | "never" | "late" | "lost before",
     lookupFails: false,
     lookups: [] as string[],
+    // A look-up held until the test lets it through, and the bill's own page failing to read (the code review's CF-2, CF-3).
+    gate: null as null | Promise<void>,
+    readFails: false,
     // The real create's one number a year per firm (409 duplicate_invoice_number), when on.
     unique: false,
     // A create held until the test answers it with `held()`.
@@ -68,15 +71,18 @@ const { get, create, update, server, toast, device } = vi.hoisted(() => {
     if (path === "invoices/" && q.has("intent_key")) {
       const key = q.get("intent_key")!;
       server.lookups.push(key);
-      if (server.lookupFails) return Promise.reject(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
-      const row = server.byKey[key];
-      // The list's row: no lines (the bill's own page has them).
-      const listed = row ? (({ line_items: _lines, ...rest }) => rest)(row) : undefined;
-      return Promise.resolve({ data: { count: row ? 1 : 0, results: listed ? [listed] : [] } });
+      const reply = () => {
+        if (server.lookupFails) return Promise.reject(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
+        const row = server.byKey[key];
+        // The list's row: no lines (the bill's own page has them).
+        const listed = row ? (({ line_items: _lines, ...rest }) => rest)(row) : undefined;
+        return Promise.resolve({ data: { count: row ? 1 : 0, results: listed ? [listed] : [] } });
+      };
+      return server.gate ? server.gate.then(reply) : reply();
     }
     const own = /^invoices\/(\d+)\/$/.exec(path);
     if (own && own[1] !== "9") {
-      if (server.lookupFails) return Promise.reject(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
+      if (server.lookupFails || server.readFails) return Promise.reject(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
       const row = server.booked.find((b) => String(b.id) === own[1]);
       return row ? Promise.resolve({ data: row }) : Promise.reject(Object.assign(new Error("Not found"), { response: { status: 404 } }));
     }
@@ -136,7 +142,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   sessionStorage.clear();
-  Object.assign(server, { next: 81, booked: [], byKey: {}, answer: "now", lookupFails: false, lookups: [], hanging: [], unique: false, hold: false, held: null });
+  Object.assign(server, { next: 81, booked: [], byKey: {}, answer: "now", lookupFails: false, lookups: [], hanging: [], unique: false, hold: false, held: null, gate: null, readFails: false });
   Object.assign(device, { phone: false, mode: "expert" });
   create.mockClear(); get.mockClear(); update.mockClear(); toast.mockClear();
 });
@@ -472,8 +478,10 @@ describe("W-1: a device copy changed after its save went unanswered", () => {
     server.answer = "now";
     server.lookupFails = false;
     open();
+    // What differs is named with both sides (the code review's CF-4).
     expect(await screen.findByText("A bill for LOCAL BUYER, ₹62,830.00, typed here isn't what is on file under its save key: "
-      + "bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER, ₹61,800.00. Restore it to compare, or discard it.")).toBeInTheDocument();
+      + "bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER, ₹61,800.00. What differs: the total (₹61,800.00 on file, ₹62,830.00 here); "
+      + "a line's quantity, rate or GST rate. Restore it to compare, or discard it.")).toBeInTheDocument();
     expect(deviceCopy()).toEqual(expect.objectContaining({ total: 62830 }));
     fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
     const said = await notice();
@@ -760,7 +768,7 @@ describe("the save key's root fix: the copies on the device (the review's RF-4, 
     left("seed-sent", { intentKey: "seed-key-sent", sentAt: "2026-11-22T09:00:00.000Z", savedAt: "2026-11-22T09:00:00.000Z" });
     open();
     expect(await screen.findByText("A bill for LOCAL BUYER, ₹61,800.00, was sent to be saved at 2:30 pm, 22 Nov and isn't on file yet. "
-      + "Restore it to save it? Saving it again can't book it twice. 1 more on this device, offered after this one.")).toBeInTheDocument();
+      + "Restore it to save it? Saving it again can't book it twice. 1 more to look at after this one.")).toBeInTheDocument();
   }, 30000);
 
   it("one on file is said so and goes, and the next copy is offered after it (RF-4)", async () => {
@@ -1006,8 +1014,7 @@ describe("a bill under this form's key that isn't what it holds", () => {
     expect(copy()).toEqual(expect.objectContaining({ intentKey: HANDED, onFile: expect.objectContaining({ number: "KGH/2026-27/80" }) }));
     page.unmount();
     open();
-    expect(await screen.findByText("A bill for LOCAL BUYER, ₹61,800.00, typed here isn't what is on file under its save key: "
-      + "bill KGH/2026-27/80 of 14-09-2026 for ROHIT VERMA, ₹2,997.00. Restore it to compare, or discard it.")).toBeInTheDocument();
+    expect(await screen.findByText(/^A bill for LOCAL BUYER, ₹61,800\.00, typed here isn't what is on file under its save key: bill KGH\/2026-27\/80 of 14-09-2026 for ROHIT VERMA, ₹2,997\.00\. What differs: .*the buyer \(ROHIT VERMA on file, LOCAL BUYER here\).* Restore it to compare, or discard it\.$/)).toBeInTheDocument();
     expect(server.booked).toHaveLength(1);
   }, 30000);
 
@@ -1103,7 +1110,7 @@ describe("a bill under this form's key that isn't what it holds", () => {
     await act(async () => { server.held!(); });
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill not saved",
       description: "Not saved: bill KGH/2026-27/80 of 14-09-2026 for ROHIT VERMA, ₹2,997.00 is on file under the save key of a bill typed here, and isn't it: "
-        + "LOCAL BUYER, 14-09-2026, ₹61,800.00. Nothing was saved. Add bill offers that typing back." })));
+        + "LOCAL BUYER, 14-09-2026, ₹61,800.00. Nothing was saved. Add bill offers it back." })));
     expect(server.booked).toHaveLength(1);
     expect(copy()).toEqual(expect.objectContaining({ intentKey: HANDED, onFile: expect.objectContaining({ number: "KGH/2026-27/80" }) }));
     page.unmount();
@@ -1237,5 +1244,191 @@ describe("the leave dialog's words (CHECK-2's C2-9)", () => {
     hide();
     act(() => { void page.router.navigate(-1); });
     expect(await screen.findByText("This bill is kept on this device: Add bill offers it back.")).toBeInTheDocument();
+  }, 30000);
+});
+
+// The code review of CHECK-2's fixes (notes/pr3/check2fix/REVIEW.md): each test fails without its fix.
+describe("the code review's findings (CF-1 to CF-11)", () => {
+  const HANDED = "draft-9-0b6f3c1e-1111-4222";
+  const rohit = () => onFile(HANDED, { id: 390, invoice_number: "KGH/2026-27/80", party_name: "ROHIT VERMA", customer_name: "ROHIT VERMA",
+    total_amount: "2997.00", customer: 13, line_items: [{ quantity: "30.000", rate: "97.000", gst_tax_rate: "0.0300" }] });
+  const left = (slot: string, extra: Record<string, unknown>) => localStorage.setItem(`gst_invoice_draft:${slot}`, JSON.stringify({
+    form: { businessId: "1", customerId: "5", invoiceNumber: "KGH/2026-27/77", date: "2026-09-14", type: "OUTWARD", paymentMode: "", isIGST: false, placeOfSupply: "08" },
+    items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "1", rate: "10000", unit: "gms" }],
+    numberTyped: true, total: 10300, sentAt: null, savedAt: new Date().toISOString(), ...extra,
+  }));
+  const gated = () => { let open = () => {}; server.gate = new Promise<void>((r) => { open = r; }); return () => { server.gate = null; open(); }; };
+
+  it("CF-1: Restore of another bill after this form was stopped clears the notice: Save is on for the restored bill", async () => {
+    rohit();
+    left("seed-x", { intentKey: "seed-key-x" });
+    open([{ pathname: ADD, state: { intentKey: HANDED } }]);
+    await screen.findByText(UNSENT);
+    await typeBill();
+    await save();
+    await notice();
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("10000"));
+    expect(screen.queryByText(/under this bill's save key/)).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    expect(await screen.findByRole("button", { name: "Confirm & Save" })).not.toBeDisabled();
+  }, 30000);
+
+  it("CF-2: typing done while Restore looks the copy up is kept, in this form's own copy", async () => {
+    left("seed-sent", { intentKey: "seed-key-sent", sentAt: "2026-11-22T09:00:00.000Z" });
+    open();
+    await screen.findByText(SENT);
+    const letThrough = gated();
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    // Typed, and not yet written: before its autosave, while the look-up is still out.
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "7777" } });
+    await act(async () => { letThrough(); });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill restored" })));
+    expect(deviceCopies().some((c) => c.items?.[0]?.rate === "7777")).toBe(true);
+  }, 30000);
+
+  it("CF-3: a bill whose own page can't be read isn't said to differ: named, Save off, and Check again decides", async () => {
+    open();
+    await typeBill();
+    server.answer = "late";
+    server.readFails = true;
+    await save();
+    const said = await notice();
+    expect(said).toHaveTextContent("It couldn't be read just now to compare it with this form (LOCAL BUYER, 14-09-2026, ₹61,800.00).");
+    expect(within(said).queryByRole("button", { name: /Save this as a new bill|Save as a new bill/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Confirm & Save" })).toBeDisabled();
+    server.readFails = false;
+    fireEvent.click(within(said).getByRole("button", { name: "Check again" }));
+    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
+  it("CF-4: a difference outside the party, date and total is named with both sides", async () => {
+    open();
+    await typeBill();
+    server.answer = "late";
+    server.lookupFails = true;
+    await save();
+    await screen.findByText(/couldn't be checked just now/);
+    server.lookupFails = false;
+    server.answer = "now";
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.change(screen.getByLabelText("Payment"), { target: { value: "credit" } });
+    await save();
+    expect(await notice()).toHaveTextContent("What differs: the payment (not recorded on file, credit here).");
+  }, 30000);
+
+  it("CF-5: a copy another tab holds, stopped there by a bill under its key, isn't said to be being saved", async () => {
+    left("seed-stopped", { intentKey: "seed-key-stopped", sentAt: new Date().toISOString(),
+      onFile: { id: "390", number: "KGH/2026-27/80", date: "2026-09-14", party: "ROHIT VERMA" } });
+    holdCopy("seed-stopped");
+    open();
+    expect(await screen.findByText("A bill for LOCAL BUYER, ₹10,300.00, is open in another tab, where it isn't saved: bill KGH/2026-27/80 is on file under its save key. Finish it in that tab.")).toBeInTheDocument();
+  }, 30000);
+
+  it("CF-7 a: an answer for a key the form no longer holds touches nothing of the bill restored since", async () => {
+    left("seed-x", { intentKey: "seed-key-x" });
+    open();
+    await screen.findByText(UNSENT);
+    await typeBill();
+    server.answer = "late";
+    const letThrough = gated();
+    await save();
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("10000"));
+    await act(async () => { letThrough(); });
+    await settle();
+    expect(screen.queryByText(/Landed on/)).toBeNull();
+    expect(screen.queryByText(/under this bill's save key/)).toBeNull();
+    hide();
+    expect(deviceCopies().find((c) => c.intentKey === "seed-key-x")).toEqual(expect.not.objectContaining({ onFile: expect.anything() }));
+  }, 30000);
+
+  it("§3.2: a form left at once, before its autosave, writes its copy as it goes", async () => {
+    const page = open();
+    await typeBill();
+    page.unmount();
+    expect(deviceCopy()).toEqual(expect.objectContaining({ total: 61800 }));
+  }, 30000);
+
+  it("DR2-13 a: once a bill holding the typing is found, the form going writes nothing back", async () => {
+    const page = open();
+    await typeBill();
+    server.answer = "late";
+    await save();
+    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    page.unmount();
+    expect(deviceCopies()).toEqual([]);
+  }, 30000);
+
+  it("§5, DR2-13 d: leaving while a save's fate is unknown and nothing is kept asks, in words that say so", async () => {
+    const page = open(["/billing/invoice/list", ADD], 1);
+    await typeBill();
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+    try {
+      hide();
+      server.answer = "never";
+      await save();
+      act(() => { void page.router.navigate(-1); });
+      expect(await screen.findByText("This bill may already be saved, and isn't kept on this device. Leave anyway?")).toBeInTheDocument();
+    } finally {
+      full.mockRestore();
+    }
+  }, 30000);
+
+  it("DR2-13 h: a bill made a new bill beside bill N and left unsaved says so when offered", async () => {
+    rohit();
+    const page = open([{ pathname: ADD, state: { intentKey: HANDED } }]);
+    await typeBill();
+    await save();
+    fireEvent.click(within(await notice()).getByRole("button", { name: "Save as a new bill" }));
+    hide();
+    page.unmount();
+    open();
+    expect(await screen.findByText(/wasn't saved\. It was to be a new bill beside bill KGH\/2026-27\/80\. Restore it\?$/)).toBeInTheDocument();
+  }, 30000);
+
+  it("DR2-13 g: an offer names the party kept with the copy, past the customers loaded", async () => {
+    left("seed-far", { intentKey: "seed-key-far", form: { businessId: "1", customerId: "99", invoiceNumber: "", date: "2026-09-14", type: "OUTWARD" }, partyName: "SHAH TRADERS" });
+    open();
+    expect(await screen.findByText(/^A bill for SHAH TRADERS, ₹10,300\.00, typed at /)).toBeInTheDocument();
+  }, 30000);
+
+  it("DR2-13 c: a copy met as not its bill's is offered so when the look-up can't be had", async () => {
+    left("seed-marked", { intentKey: "seed-key-marked", sentAt: new Date().toISOString(),
+      onFile: { id: "390", number: "KGH/2026-27/80", date: "2026-09-14", party: "ROHIT VERMA", total: "2997.00" } });
+    server.lookupFails = true;
+    open();
+    expect(await screen.findByText(/typed here isn't what is on file under its save key: bill KGH\/2026-27\/80 of 14-09-2026 for ROHIT VERMA, ₹2,997\.00\./)).toBeInTheDocument();
+  }, 30000);
+
+  it("CF-10: on the form, the notice sits with Create, not at the top of the page", async () => {
+    rohit();
+    open([{ pathname: ADD, state: { intentKey: HANDED } }]);
+    await typeBill();
+    await save();
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    const create = screen.getAllByRole("button", { name: /Create Invoice/ })[0];
+    expect(within(create.parentElement!).getByRole("alert")).toHaveTextContent(/under this bill's save key/);
+  }, 30000);
+
+  it("CF-11 a: kept only in this tab (the device full), the sign-in page is told so", async () => {
+    localStorage.setItem("gst_last_user", "7");
+    const real = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (this === localStorage && k.startsWith("gst_invoice_draft")) throw new DOMException("full", "QuotaExceededError");
+      return real.call(this, k, v);
+    });
+    try {
+      open();
+      await typeBill();
+      localStorage.removeItem("gst_last_user");
+      act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "gst_last_user", newValue: null })); });
+      expect(sessionStorage.getItem("gst_kept_on_signout")).toBe("tab");
+    } finally {
+      full.mockRestore();
+    }
   }, 30000);
 });
