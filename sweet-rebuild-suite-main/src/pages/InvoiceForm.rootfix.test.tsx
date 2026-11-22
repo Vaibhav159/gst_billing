@@ -277,9 +277,11 @@ describe("D4: a form opened from a draft already billed (CK-2 A 8, 26, 32; B 25;
 
 // A D4'd form closed, then Add bill: its copy isn't dropped as "on file as first saved" (PR 3's words for the key's own
 // form), which lost the typing D4 kept on screen and told the person to edit the other sale's bill (DR-4).
-describe("D4 on opening: a draft's form's copy, never sent, whose key has a bill that isn't what it holds", () => {
-  it("is offered in D4's words, with Open bill N, Restore and Discard, and kept; Restore, then Create, is D4 again", async () => {
-    localStorage.setItem("gst_invoice_draft", JSON.stringify({ ...SALE, intentKey: KEY_D, draftKey: KEY_D, sentAt: null, total: 61800, savedAt: "2026-11-18T10:09:00Z" }));
+describe("D4 on opening: a draft's form's copy whose key has a bill that isn't what it holds", () => {
+  // The review's RF-1: seeded as a Create leaves it, marked sent (this test seeded `sentAt: null`, a copy D4 through
+  // Create never left). Sent or not, it is offered in D4's words and kept.
+  it("sent, is offered in D4's words, with Open bill N, Restore and Discard, and kept; Restore, then Create, is D4 again", async () => {
+    localStorage.setItem("gst_invoice_draft", JSON.stringify({ ...SALE, intentKey: KEY_D, draftKey: KEY_D, sentAt: "2026-11-22T05:00:00Z", total: 61800, savedAt: "2026-11-22T05:00:00Z" }));
     billedElsewhere(KEY_D);
     open();
     const words = await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. Typing kept on this device holds LOCAL BUYER, 16-11-2026, ₹61,800\.00\. Nothing here was saved\. If it is another sale, type it as a new bill\./);
@@ -529,5 +531,119 @@ describe("D1: a draft opened over other typing on a mounted form", () => {
     page.unmount();
     open();
     expect(await screen.findByText(/more on this device|You have an unsaved draft/)).toBeInTheDocument();
+  }, 30000);
+});
+
+// The scoped review's findings (notes/features/rootfix/REVIEW.md), each in its scenario.
+describe("the review's fixes", () => {
+  it("RF-1: D4 through Create, then a reload: the copy is never sent and kept, and the next Add bill offers it in D4's words", async () => {
+    const page = await openDraft4();
+    billedElsewhere(KEY_D);
+    await save();
+    await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80/);
+    expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_D, sentAt: null, draftKey: KEY_D, billedAs: "KGH/2026-27/80" }));
+    page.unmount();
+    open();
+    expect(await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. Typing kept on this device holds LOCAL BUYER/)).toBeInTheDocument();
+    expect(screen.queryByText(/on file as first saved|Already saved/)).toBeNull();
+    expect(deviceCopies()).toHaveLength(1);
+  }, 30000);
+
+  /** The owner form whose Save draft went unanswered (the draft made, v1), and then a colleague billed that draft, corrected. */
+  async function lostSaveDraftThenBilled() {
+    const page = await typedOwnerForm();
+    server.answer = "lost after";
+    fireEvent.click(saveDraftButton());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft may be saved" })));
+    billedElsewhere(KEY_O, { party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", customer: 5, total_amount: "31930.00" });
+    return page;
+  }
+  const BILLED_O = /^This draft was already made into bill KGH\/2026-27\/80: LOCAL BUYER, 16-11-2026, ₹31,930\.00\./;
+
+  it("RF-2 (a): the owner's Create after its lost Save draft, the draft billed elsewhere: D4, not the net", async () => {
+    await lostSaveDraftThenBilled();
+    await save();
+    expect(await screen.findByText(BILLED_O)).toBeInTheDocument();
+    expect(screen.queryByText(/^Not saved: /)).toBeNull();
+    expect(createButton()).toBeDisabled();
+    expect(saveDraftButton()).toBeDisabled();
+  }, 30000);
+
+  it("RF-2 (b): its Save draft again, answered already_billed: D4, the form kept, not left for the bill", async () => {
+    await lostSaveDraftThenBilled();
+    fireEvent.click(saveDraftButton());
+    expect(await screen.findByText(BILLED_O)).toBeInTheDocument();
+    expect(screen.queryByText(/^On the list/)).toBeNull();
+    expect(rate()).toHaveValue("6000");
+  }, 30000);
+
+  it("RF-2 (c): the tab closed after the lost Save draft: the next Add bill offers its copy in D4's words, kept", async () => {
+    const page = await lostSaveDraftThenBilled();
+    window.dispatchEvent(new Event("pagehide"));
+    page.unmount();
+    open();
+    expect(await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: LOCAL BUYER, 16-11-2026, ₹31,930\.00\. Typing kept on this device holds/)).toBeInTheDocument();
+    expect(screen.queryByText(/Already saved/)).toBeNull();
+    expect(deviceCopies()).toHaveLength(1);
+  }, 30000);
+
+  it("RF-2: the one net met, Save draft is off too", async () => {
+    await typedOwnerForm();
+    billedElsewhere(KEY_O);
+    await save();
+    expect(await screen.findByText(/^Not saved: bill KGH\/2026-27\/80/)).toBeInTheDocument();
+    expect(saveDraftButton()).toBeDisabled();
+  }, 30000);
+
+  it("RF-4: a draft deleted while open, restored later from its copy: Save draft keeps it under a new key", async () => {
+    localStorage.setItem("gst_invoice_draft", JSON.stringify({ ...SALE, intentKey: KEY_D, draftKey: KEY_D, draftDeleted: true, sentAt: null, total: 61800, savedAt: "2026-11-22T05:00:00Z" }));
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+    expect(await screen.findByText("This draft was deleted from Drafts. Save as a new draft keeps your typing.")).toBeInTheDocument();
+    fireEvent.click(saveDraftButton());
+    expect(await screen.findByText("On the list")).toBeInTheDocument();
+    expect(post.mock.calls[0][1].intent_key).toMatch(UUID);
+    expect(post.mock.calls[0][1].intent_key).not.toBe(KEY_D);
+  }, 30000);
+
+  it("RF-6: a billed draft opened over other typing on a mounted form leaves that typing's copy on the device", async () => {
+    server.drafts["4"] = draft(4);
+    billedElsewhere(KEY_D);
+    server.drafts["4"] = draft(4);
+    const page = await typedOwnerForm();
+    window.dispatchEvent(new Event("pagehide"));
+    await act(() => page.router.navigate(`${ADD}?draft=4`));
+    await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80/);
+    pick("Customer: Search Customer", "ROHIT VERMA");
+    window.dispatchEvent(new Event("pagehide"));
+    const kept = deviceCopies().find((c) => c.intentKey === KEY_O);
+    expect(kept?.items[0]).toEqual(expect.objectContaining({ qty: "5", rate: "6000" }));
+  }, 30000);
+
+  it("RF-7: the New bill tab D4 opens is told to type it there, not to finish it in the stopped tab", async () => {
+    await openDraft4();
+    billedElsewhere(KEY_D);
+    await save();
+    await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80/);
+    const second = open();
+    expect(await within(second.container).findByText(/is open in another tab and can't be saved there: type it here\./)).toBeInTheDocument();
+    expect(within(second.container).queryByText(/Once that tab is closed/)).toBeNull();
+  }, 30000);
+
+  it("RF-8: P5's words name both when the typing changed after the lost Save draft", async () => {
+    server.drafts["9"] = draft(9, { intent_key: KEY_O, version: 1 });
+    localStorage.setItem("gst_invoice_draft", JSON.stringify({ ...SALE, items: [{ ...SALE.items[0], qty: "5" }], intentKey: KEY_O, sentAt: null, total: 30900, savedAt: "2026-11-18T10:20:00Z" }));
+    open();
+    expect(await screen.findByText("The draft for LOCAL BUYER, ₹61,800.00, saved at 3:40 pm, 18 Nov, is in Drafts. This typing holds LOCAL BUYER, 16-11-2026, ₹30,900.00.")).toBeInTheDocument();
+    expect(screen.queryByText(/^This typing is in Drafts/)).toBeNull();
+  }, 30000);
+
+  it("RF-9: S4's save over its own lost create, refused 404 (the draft deleted between): P1, not the plain toast", async () => {
+    server.drafts["9"] = draft(9, { intent_key: KEY_O, version: 1 });
+    await typedOwnerForm();
+    patch.mockImplementationOnce(async () => { delete server.drafts["9"]; throw { response: { status: 404, data: { detail: "No BillDraft matches the given query." } } }; });
+    fireEvent.click(saveDraftButton());
+    expect(await screen.findByText("This draft was deleted from Drafts. Save as a new draft keeps your typing.")).toBeInTheDocument();
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Draft not saved/) }));
   }, 30000);
 });

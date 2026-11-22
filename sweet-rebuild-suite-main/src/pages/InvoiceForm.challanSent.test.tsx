@@ -230,7 +230,8 @@ describe("a challan saved during a refresh (the re-walk's RW-2, row 42)", () => 
     expect(await screen.findByText(NOT_ON_FILE)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(screen.queryByText(NOT_ON_FILE)).toBeNull();
-    expect(sentCopy()).toBeNull();
+    // After the sender's lock (the review's RF-5), a moment later.
+    await waitFor(() => expect(sentCopy()).toBeNull());
     await expectEmpty();
   }, 30000);
 
@@ -249,6 +250,41 @@ describe("a challan saved during a refresh (the re-walk's RW-2, row 42)", () => 
     await refresh(first);
     renderNew();
     expect(await screen.findByText(/^Already saved: challan DC\/2026-27\/15 of /)).toBeInTheDocument();
+  }, 30000);
+
+  // The scoped review's RF-3: two tabs offered one copy; the second's Restore, on its stale offer, would put one key
+  // on two forms. It reads the copy again after the lock, and finds the first tab's name on it.
+  it("offered in two tabs: the second Restore finds it taken by the first, and says so; one form holds the key", async () => {
+    const page = renderNew();
+    await reviewChallan();
+    await send("lost before");
+    await refresh(page);
+    const b = renderNew();
+    const c = renderNew();
+    await waitFor(() => expect(screen.getAllByText(NOT_ON_FILE)).toHaveLength(2));
+    fireEvent.click(within(b.container).getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(within(b.container).queryByText(NOT_ON_FILE)).toBeNull());
+    const named = sentCopy().copyId;
+    fireEvent.click(within(c.container).getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Not restored" })));
+    expect(within(c.container).getByRole("button", { name: "Customer: Search Customer" })).toBeInTheDocument();
+    expect(sentCopy().copyId).toBe(named);
+  }, 30000);
+
+  // RF-5: the second tab's Discard, on its stale offer, removed the copy the first tab had restored.
+  it("offered in two tabs, restored in one: the other's Discard leaves that tab's copy", async () => {
+    const page = renderNew();
+    await reviewChallan();
+    await send("lost before");
+    await refresh(page);
+    const b = renderNew();
+    const c = renderNew();
+    await waitFor(() => expect(screen.getAllByText(NOT_ON_FILE)).toHaveLength(2));
+    fireEvent.click(within(b.container).getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(within(b.container).queryByText(NOT_ON_FILE)).toBeNull());
+    fireEvent.click(within(c.container).getByRole("button", { name: "Discard" }));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(sentCopy()).toEqual(expect.objectContaining({ intentKey: keys()[0] }));
   }, 30000);
 
   it("not checked (offline, a 5xx): the same banner, in words that say so; Restore brings it back under its key", async () => {
