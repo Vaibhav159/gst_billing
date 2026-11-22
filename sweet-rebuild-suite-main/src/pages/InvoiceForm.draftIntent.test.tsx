@@ -399,16 +399,27 @@ describe("Save draft under a key a bill is on file under (review RW-7)", () => {
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Draft/) }));
   }, 30000);
 
+  // A number only suggested isn't a change made since (PR 3's ruling on the re-walk's RW-1): the bill's other date is.
   it("says the change made since isn't on the bill, when the form no longer holds what is on file", async () => {
     open();
     await fillBill();
-    post.mockRejectedValueOnce(refusal({ id: 81, invoice_number: "KGH/2026-27/21", invoice_date: todayLocal() }));
+    post.mockRejectedValueOnce(refusal({ id: 81, invoice_number: "KGH/2026-27/21", invoice_date: "2026-11-16" }));
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(await screen.findByText("Landed on /billing/invoice/81")).toBeInTheDocument();
     expect(toast).toHaveBeenLastCalledWith({
       title: "Bill KGH/2026-27/21 is on file", duration: Infinity,
-      description: `Bill KGH/2026-27/21 is on file as first saved: dated ${todayLocal().split("-").reverse().join("-")} for LOCAL BUYER. The change made since isn't on it: open the bill and edit it.`,
+      description: "Bill KGH/2026-27/21 is on file as first saved: dated 16-11-2026 for LOCAL BUYER. The change made since isn't on it: open the bill and edit it.",
     });
+  }, 30000);
+
+  it("a number only suggested, the other bill's, isn't a change made since: the server's words", async () => {
+    open();
+    await fillBill();
+    const answer = refusal({ id: 81, invoice_number: "KGH/2026-27/21", invoice_date: todayLocal() });
+    post.mockRejectedValueOnce(answer);
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(await screen.findByText("Landed on /billing/invoice/81")).toBeInTheDocument();
+    expect(toast).toHaveBeenLastCalledWith({ title: "Bill KGH/2026-27/21 is on file", description: answer.response.data.detail });
   }, 30000);
 
   it("on the notice of a draft another tab billed, Save as a new draft opens that bill", async () => {
