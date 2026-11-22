@@ -13,7 +13,11 @@ import CreditNoteForm from "./CreditNoteForm";
 
 type Answer = { data: unknown } | { reject: unknown };
 const { server, toast } = vi.hoisted(() => ({
-  server: { posts: [] as Array<Record<string, unknown>>, answers: [] as Answer[], numbers: [] as string[], asked: 0 },
+  server: {
+    posts: [] as Array<Record<string, unknown>>, answers: [] as Answer[], numbers: [] as string[], asked: 0,
+    // The review's FC-2: the link looks the note up first. Gone (a 404) unless a test says otherwise.
+    looked: [] as string[], lookups: [] as Answer[],
+  },
   toast: vi.fn(),
 }));
 
@@ -27,6 +31,11 @@ vi.mock("@/utils/api", () => ({
         return Promise.resolve({ data: { next_number: server.numbers.shift() ?? "CN/2026-27/4" } });
       }
       if (url.startsWith("credit-notes/?")) return Promise.resolve({ data: { count: 0, next: null, previous: null, results: [] } });
+      if (/^credit-notes\/\d+\/$/.test(url)) {
+        server.looked.push(url);
+        const answer = server.lookups.shift() ?? { reject: { response: { status: 404, data: { detail: "No CreditNote matches the given query." } } } };
+        return "reject" in answer ? Promise.reject(answer.reject) : Promise.resolve(answer);
+      }
       return Promise.resolve({ data: {} });
     },
     post: (_url: string, body: Record<string, unknown>) => {
@@ -61,7 +70,7 @@ const NOTE: Record<string, unknown> = { id: 3, note_number: "CN/2026-27/3", note
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-21T10:00:00+05:30") });
-  Object.assign(server, { posts: [], answers: [], numbers: ["CN/2026-27/3", "CN/2026-27/3"], asked: 0 });
+  Object.assign(server, { posts: [], answers: [], numbers: ["CN/2026-27/3", "CN/2026-27/3"], asked: 0, looked: [], lookups: [] });
   toast.mockClear();
 });
 afterEach(() => vi.useRealTimers());
@@ -174,6 +183,8 @@ describe("a credit note resent and answered with the note on file (CHECK-2's 10.
     await within(sheet).findByText(FIRST_SAVE);
     press(sheet, "Save this as a new note");
     await waitFor(() => expect(sheetOf()).toBeNull());
+    // CN looked up first: gone (a 404), so the key moves (the review's FC-2).
+    expect(server.looked).toEqual(["credit-notes/3/"]);
     await new Promise((r) => setTimeout(r, 30));
     expect(server.posts).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
@@ -213,5 +224,110 @@ describe("a credit note resent and answered with the note on file (CHECK-2's 10.
     press(await screen.findByRole("dialog", { name: "Review credit note before saving" }), /Confirm & Save/);
     await waitFor(() => expect(server.posts).toHaveLength(3));
     expect(server.posts[2].note_number).toBe("CN-18");
+  });
+});
+
+/** Review & save, then Confirm & Save on the sheet it opens; the sheet. */
+async function reviewAndConfirm() {
+  fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
+  const sheet = await screen.findByRole("dialog", { name: "Review credit note before saving" });
+  press(sheet, /Confirm & Save/);
+  return sheet;
+}
+const goBack = async (sheet: HTMLElement) => {
+  fireEvent.click(within(sheet).getAllByRole("button", { name: "Go back" }).at(-1)!);
+  await waitFor(() => expect(sheetOf()).toBeNull());
+};
+
+// The scoped review's FC-2: under K-n a changed weight is a new return to the server (its pieces' rule matches the same
+// quantities only), so pressed with CN still on file, the return was credited twice. The link now asks first.
+describe("Save this as a new note looks CN up first (the review's FC-2)", () => {
+  it("CN still on file: says so, and the key and the form stay as they are", async () => {
+    server.lookups = [{ data: NOTE }];
+    const { router, sheet } = await resend({ ...NOTE, note_date: "2026-11-20" });
+    await within(sheet).findByText(FIRST_SAVE);
+    press(sheet, "Save this as a new note");
+    expect(await within(sheet).findByText("Credit note CN/2026-27/3 is still on file: delete it on its page first.")).toBeInTheDocument();
+    expect(server.looked).toEqual(["credit-notes/3/"]);
+    expect(sheetOf()).toBe(sheet);
+    expect(within(sheet).getByText(FIRST_SAVE)).toBeInTheDocument();
+    expect(within(sheet).getByRole("button", { name: /Confirm & Save/ })).toBeDisabled();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(server.posts).toHaveLength(2);
+    // Deleted on its page now: the link again, and the key moves once, from the form's own.
+    press(sheet, "Save this as a new note");
+    await waitFor(() => expect(sheetOf()).toBeNull());
+    await reviewAndConfirm();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/4"));
+    expect(server.posts[2].intent_key).toBe(`${server.posts[0].intent_key}-n`);
+  });
+
+  it("not checked: says so, and the key stays; trying again works", async () => {
+    server.lookups = [{ reject: { message: "Network Error" } }];
+    const { router, sheet } = await resend({ ...NOTE, note_date: "2026-11-20" });
+    await within(sheet).findByText(FIRST_SAVE);
+    press(sheet, "Save this as a new note");
+    expect(await within(sheet).findByText("It couldn't be checked just now: try again.")).toBeInTheDocument();
+    expect(sheetOf()).toBe(sheet);
+    expect(within(sheet).getByRole("button", { name: /Confirm & Save/ })).toBeDisabled();
+    press(sheet, "Save this as a new note");
+    await waitFor(() => expect(sheetOf()).toBeNull());
+    await reviewAndConfirm();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/4"));
+    expect(server.looked).toHaveLength(2);
+    expect(server.posts[2].intent_key).toBe(`${server.posts[0].intent_key}-n`);
+  });
+
+  it("two presses before the answer move the key once", async () => {
+    const { router, sheet } = await resend({ ...NOTE, note_date: "2026-11-20" });
+    await within(sheet).findByText(FIRST_SAVE);
+    press(sheet, "Save this as a new note");
+    press(sheet, "Save this as a new note");
+    await waitFor(() => expect(sheetOf()).toBeNull());
+    expect(server.looked).toHaveLength(2);
+    await reviewAndConfirm();
+    await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/4"));
+    expect(server.posts[2].intent_key).toBe(`${server.posts[0].intent_key}-n`);
+  });
+});
+
+// The scoped review's FC-14: the notice and Save off stayed after the weights were put back to what CN holds, and
+// "which isn't on it" was then untrue. They follow what the form holds now.
+describe("the note on file's notice follows what the form holds (the review's FC-14)", () => {
+  // CN on file credits 9.2 g; the resend held 18.4 g.
+  const HALF = { ...NOTE, total_amount: "70122.00", lines: [{ ...LINE, quantity: "9.200", amount: "70122.400" }] };
+  const weigh = (value: string) => fireEvent.change(screen.getByRole("textbox", { name: "Came back, Gold necklace 22K" }), { target: { value } });
+
+  it("put back to CN's weight: the notice and Save off clear, and Confirm & Save opens CN, already saved", async () => {
+    const { router, sheet } = await resend(HALF);
+    await within(sheet).findByText(FIRST_SAVE);
+    await goBack(sheet);
+    weigh("9.2");
+    fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
+    const again = await screen.findByRole("dialog", { name: "Review credit note before saving" });
+    expect(within(again).queryByRole("alert")).toBeNull();
+    const confirm = within(again).getByRole("button", { name: /Confirm & Save/ });
+    expect(confirm).toBeEnabled();
+    server.answers = [{ data: { ...HALF, already_booked: true, detail: DETAIL } }];
+    fireEvent.click(confirm);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/3"));
+    expect(server.posts).toHaveLength(3);
+    expect(server.posts[2].intent_key).toBe(server.posts[0].intent_key);
+    expect(server.posts[2].lines).toEqual([{ source_line_id: 501, quantity: "9.200" }]);
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Credit note already saved", description: DETAIL }));
+  });
+
+  it("changed away from it again: the notice and Save off are back", async () => {
+    const { sheet } = await resend(HALF);
+    await within(sheet).findByText(FIRST_SAVE);
+    await goBack(sheet);
+    weigh("9.2");
+    fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
+    await goBack(await screen.findByRole("dialog", { name: "Review credit note before saving" }));
+    weigh("9.3");
+    fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
+    const again = await screen.findByRole("dialog", { name: "Review credit note before saving" });
+    expect(within(again).getByRole("alert")).toHaveTextContent(FIRST_SAVE);
+    expect(within(again).getByRole("button", { name: /Confirm & Save/ })).toBeDisabled();
   });
 });
