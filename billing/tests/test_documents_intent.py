@@ -130,6 +130,26 @@ class ChallanKeyTests(KeyTestCase):
         assert DeliveryChallan.objects.count() == 1
 
 
+    def test_the_page_finds_a_challan_by_its_key(self):
+        # The re-walk's RW-2: a challan sent during a refresh was typed again and saved again. The page looks the key
+        # it sent up when the form opens again.
+        made = self.post(intent_key=KEY).data
+        self.post(number="DC/2026-27/15", intent_key=OTHER_KEY)
+        self.post(number="DC/2026-27/16")
+        found = self.client.get(self.URL, {"intent_key": KEY}).data["results"]
+        assert [c["id"] for c in found] == [made["id"]]
+        assert found[0]["challan_number"] == "DC/2026-27/14"
+
+    def test_a_key_with_no_challan_or_a_malformed_one_finds_nothing(self):
+        self.post(intent_key=KEY)
+        self.post(number="DC/2026-27/15")
+        for key in ("8c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f", " ", "short", "a" * 65, "../../etc/passwd", "%"):
+            resp = self.client.get(self.URL, {"intent_key": key})
+            assert (resp.status_code, resp.data["results"]) == (200, []), key
+        # No filter: every challan, as before.
+        assert len(self.client.get(self.URL).data["results"]) == 2
+
+
 class ChallanClashWordsTests(DocumentsTestCase):
     """W-8's challan part: the number clash names the challan on file, as the sale's names its bill."""
 
@@ -474,12 +494,17 @@ class DraftKeyTests(KeyTestCase):
         assert BillDraft.objects.count() == 4
         assert BillDraft.objects.filter(intent_key=KEY).exists()
 
-    def test_a_draft_on_file_under_the_key_is_still_the_200(self):
-        # The draft's own key is asked first: Save draft sent again is the draft it saved, a bill under the key or not.
-        first = self.post(intent_key=KEY).data
-        assert self.bill(intent_key=KEY).status_code == 201
-        self.assert_already_booked(self.post(intent_key=KEY), first, self.WORDS)
-        assert BillDraft.objects.count() == 1
+    def test_a_bill_under_the_key_is_asked_first_and_takes_a_draft_left_under_it(self):
+        # The re-walk's RW-4: the bill made under the key took the draft saved under it, and Save draft sent again is
+        # that bill's 409. A draft a race left under it (a Save draft and a Create at once) goes then.
+        self.post(intent_key=KEY)
+        bill = self.bill(intent_key=KEY)
+        assert bill.status_code == 201, bill.data
+        assert not BillDraft.objects.exists()
+        BillDraft.objects.create(business=self.firm, label="Anita Sharma", data={}, intent_key=KEY)
+        again = self.post(intent_key=KEY)
+        assert (again.status_code, again.data) == (409, self.refusal(bill.data)), again.data
+        assert not BillDraft.objects.exists()
 
 
 # ── The bill's key beside its draft and its challan pieces (POST invoices/) ─
@@ -583,6 +608,74 @@ class BillKeyBesideItsSourcesTests(DocumentsTestCase):
             self.assert_already_booked(self.bill(intent_key=KEY, number="213", challan_lines=[{"id": chain}]),
                                        first.data)
         assert DeliveryChallanLine.objects.get(pk=chain).invoice_id == first.data["id"]
+
+
+
+class BillTakesItsDraftTests(DocumentsTestCase):
+    """A bill made under a key takes the draft saved under it (the re-walk's RW-4): Save draft's answer was lost, so the
+    form never knew the draft's id, and Create sent none. The draft stayed in Drafts, and billing it later opened the
+    bill already made with "a change made since"; a sale typed into it was booked nowhere."""
+
+    def draft(self, **extra):
+        made = self.client.post("/api/bill-drafts/", {
+            "business": self.firm.id, "customer": self.buyer.id, "label": "Mehta Jewels", "invoice_number": "",
+            "invoice_date": "2026-11-19", "data": {"items": [piece()]}, **extra}, format="json")
+        assert made.status_code == 201, made.data
+        return made.data
+
+    def test_a_bill_under_a_drafts_key_takes_the_draft_with_it(self):
+        # Save draft (its answer lost), then Create Invoice: the bill is sent with the key, and no draft_id.
+        self.draft(intent_key=KEY)
+        other = self.draft(intent_key=OTHER_KEY)
+        made = self.bill(intent_key=KEY)
+        assert made.status_code == 201, made.data
+        assert list(BillDraft.objects.values_list("id", flat=True)) == [other["id"]]
+        assert [d["id"] for d in self.client.get("/api/bill-drafts/").data] == [other["id"]]
+
+    def test_with_its_draft_id_too_both_go(self):
+        # A bill finished from one draft, under the key of another draft of the same sale (a Save as a new draft
+        # whose answer was lost): the draft it was sent and the draft under its key.
+        opened = self.draft(intent_key=OTHER_KEY)
+        self.draft(intent_key=KEY)
+        made = self.bill(intent_key=KEY, draft_id=opened["id"])
+        assert made.status_code == 201, made.data
+        assert not BillDraft.objects.exists()
+
+    def test_a_draft_left_under_a_billed_key_goes_at_the_next_send(self):
+        # A draft left by a race the server can't see (a Save draft and a Create of one key at once), or from before:
+        # billing it is answered with the bill on file, and the draft goes with that answer.
+        first = self.bill(intent_key=KEY)
+        assert first.status_code == 201, first.data
+        left = BillDraft.objects.create(business=self.firm, customer=self.buyer, label="Mehta Jewels",
+                                        data={"items": [piece()]}, intent_key=KEY)
+        again = self.bill(intent_key=KEY, number="213", draft_id=left.id)
+        assert (again.status_code, again.data["already_booked"], again.data["id"]) == (200, True, first.data["id"])
+        assert not BillDraft.objects.exists()
+        assert Invoice.objects.count() == 1
+
+    def test_the_unique_rules_answer_takes_it_too(self):
+        # The second of two sends at once missed the first's bill at the look-up; its insert met the key.
+        first = self.bill(intent_key=KEY)
+        BillDraft.objects.create(business=self.firm, label="Mehta Jewels", data={}, intent_key=KEY)
+        with first_bill_look_missed():
+            again = self.bill(intent_key=KEY, number="213")
+        assert (again.status_code, again.data["id"]) == (200, first.data["id"]), again.data
+        assert not BillDraft.objects.exists()
+
+    def test_a_bill_with_no_key_or_another_key_leaves_the_drafts(self):
+        self.draft(intent_key=KEY)
+        for number, extra in (("212", {}), ("213", {"intent_key": ""}), ("214", {"intent_key": OTHER_KEY})):
+            made = self.bill(number=number, **extra)
+            assert made.status_code == 201, made.data
+        assert list(BillDraft.objects.values_list("intent_key", flat=True)) == [KEY]
+
+    def test_a_refused_bill_leaves_the_draft(self):
+        # Nothing booked, nothing taken: a bill refused (its number another bill's) under the draft's key.
+        self.bill(number="212")
+        self.draft(intent_key=KEY)
+        refused = self.bill(number="212", intent_key=KEY)
+        assert refused.status_code == 409, refused.data
+        assert list(BillDraft.objects.values_list("intent_key", flat=True)) == [KEY]
 
 
 # ── At once, on Postgres ───────────────────────────────────────────────────

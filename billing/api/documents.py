@@ -271,21 +271,23 @@ class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
         return BillDraftListSerializer if self.action == "list" else BillDraftSerializer
 
     def create(self, request, *args, **kwargs):
-        # One intent, one draft (W-9): Save draft sent again after a lost answer gets the draft it saved.
         key = _intent_key(request, "draft")
-        if booked := _booked(self.get_queryset(), key):
-            return self._already_booked(booked)
         # A bill booked under the key (the scoped review's RW-7): its answer was lost, and Save draft from that form
         # kept a stale draft, whose "Save as a new draft" booked the sale again (RW-3). PR 2's look-up and words; here,
-        # since views.py imports this module.
+        # since views.py imports this module. Asked first (the re-walk's RW-4): the bill took the draft under its key,
+        # and one a race left goes now, so the intent is one bill and no draft.
         from billing.api.views import _bill_for_key, _bill_words
 
         if key and (bill := _bill_for_key(key)):
+            drop_drafts_under(key)
             return Response({"error": "already_billed", "detail": f"Already saved: this is {_bill_words(bill)}. The "
                                                                   "draft wasn't kept.",
                              "bill": {"id": bill.pk, "invoice_number": bill.invoice_number,
                                       "invoice_date": bill.invoice_date.isoformat(),
                                       "party": bill.party_name or bill.customer.name}}, status=409)
+        # One intent, one draft (W-9): Save draft sent again after a lost answer gets the draft it saved.
+        if booked := _booked(self.get_queryset(), key):
+            return self._already_booked(booked)
         try:
             with transaction.atomic():
                 return super().create(request, *args, **kwargs)
@@ -475,6 +477,11 @@ class DeliveryChallanViewSet(AuditLogMixin, viewsets.ModelViewSet):
         if p.get("search"):
             term = p["search"].strip()
             qs = qs.filter(Q(challan_number__icontains=term) | Q(party_name__icontains=term))
+        if "intent_key" in p:
+            # The page's look-up of a challan it sent and heard no answer to (the re-walk's RW-2), as PR 2's for bills
+            # (contract §6): the exact key; a malformed one finds nothing. Challans are outside CACHEOPS.
+            key = p["intent_key"]
+            qs = qs.filter(intent_key=key) if INTENT_KEY.fullmatch(key) else qs.none()
         open_line = DeliveryChallanLine.objects.filter(challan=OuterRef("pk"), invoice__isnull=True, returned_on__isnull=True)
         if p.get("status") == "open":
             qs = qs.filter(Exists(open_line))
@@ -691,11 +698,21 @@ def relink_challan_lines(invoice, pieces):
     DeliveryChallanLine.objects.filter(id__in=ids).update(invoice=invoice, updated_at=timezone.now())
 
 
+def drop_drafts_under(key):
+    """The drafts saved under a bill's key go with the bill (the re-walk's RW-4): one intent, one record. Save draft's
+    answer lost, the form never knew the draft's id and Create sent none; the draft stayed in Drafts, and billed again
+    it was answered with the bill already made, and a sale typed into it was booked nowhere."""
+    if key:
+        BillDraft.objects.filter(intent_key=key).delete()
+
+
 def consume_for_bill(data, invoice):
     """What a new bill was made from, settled in its transaction: the draft
-    it was finished from goes, and the challan pieces it bills are marked."""
+    it was finished from goes, any other saved under its key too, and the
+    challan pieces it bills are marked."""
     if data.get("draft_id"):
         use_draft(data["draft_id"])
+    drop_drafts_under(invoice.intent_key)
     if data.get("challan_lines"):
         bill_challan_lines(invoice, data["challan_lines"])
 
