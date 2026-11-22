@@ -9,6 +9,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
+import { deviceCopy } from "@/test/deviceCopies";
 
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string };
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number };
@@ -147,7 +148,7 @@ const open = (entries: Entry[] = [ADD], index?: number) => renderRoutes([{ path:
 const numberBox = () => screen.getByLabelText("Invoice Number") as HTMLInputElement;
 const rate = () => screen.getByRole("textbox", { name: "Rate, line 1" });
 const pick = (picker: string, text: string) => { fireEvent.click(screen.getByRole("button", { name: picker })); fireEvent.click(screen.getByText(text)); };
-const copy = () => JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "null");
+const copy = () => deviceCopy();
 const sent = (call: number) => create.mock.calls[call][0] as Sent;
 /** The opened draft's notice, naming who saved it last. */
 const opened = () => waitFor(() => expect(screen.getByText(/Draft saved by/)).toHaveTextContent("Draft saved by Kiran,"));

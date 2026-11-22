@@ -11,6 +11,7 @@ import { Link } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt, renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
+import { deviceCopy } from "@/test/deviceCopies";
 
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number };
 type Sent = { intentKey?: string; draftId?: number; challanLines?: unknown[]; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
@@ -122,7 +123,7 @@ const DRAFT = "gst_invoice_draft";
 const DRAFT_KEY_3 = "0b6f3c1e-3333-4333-8333-333333333333";
 const numberBox = () => screen.getByLabelText("Invoice Number") as HTMLInputElement;
 const pick = (picker: string, text: string) => { fireEvent.click(screen.getByRole("button", { name: picker })); fireEvent.click(screen.getByText(text)); };
-const copy = () => JSON.parse(localStorage.getItem(DRAFT) ?? "null");
+const copy = () => deviceCopy();
 const sentKey = (call: number) => (create.mock.calls[call][0] as Sent).intentKey;
 const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
 /** The page's requests still on their way, ended with it, as a reload or a closed tab ends them. */
@@ -206,7 +207,7 @@ describe.each(kinds)("$kind", ({ entry, ready, source, kept, key }) => {
     expect(create.mock.calls[1][0]).toEqual(expect.objectContaining(source));
     expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
     expect(server.booked).toHaveLength(1);
-    expect(localStorage.getItem(DRAFT)).toBeNull();
+    expect(deviceCopy()).toBeNull();
   }, 30000);
 
   // The scoped review's RW-2: a reload keeps the history entry, and the entry still held the challan's pieces or
@@ -241,7 +242,7 @@ describe.each(kinds)("$kind", ({ entry, ready, source, kept, key }) => {
     expect(get.mock.calls.map((c) => String(c[0])).filter((url) => /^(delivery-challans|bill-drafts)\//.test(url))).toEqual([]);
     expect(screen.queryByText(/Billing 2 pieces from challan|Draft saved by/)).toBeNull();
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Draft not opened" }));
-    expect(localStorage.getItem(DRAFT)).toBeNull();
+    expect(deviceCopy()).toBeNull();
     expect(entry).toEqual(plainEntry);
   }, 30000);
 

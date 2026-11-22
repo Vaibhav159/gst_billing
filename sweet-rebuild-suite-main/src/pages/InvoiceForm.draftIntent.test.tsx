@@ -12,6 +12,7 @@ import { renderRoutes } from "@/test/renderRoutes";
 import DraftsTab from "@/components/documents/DraftsTab";
 import { todayLocal } from "@/utils/localDate";
 import InvoiceForm from "./InvoiceForm";
+import { deviceCopy } from "@/test/deviceCopies";
 
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string };
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number };
@@ -156,7 +157,7 @@ async function fillBill() {
   fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "10" } });
   fireEvent.change(rate(), { target: { value: "6000" } });
 }
-const copy = () => JSON.parse(localStorage.getItem("gst_invoice_draft") ?? "null");
+const copy = () => deviceCopy();
 /** The opened draft's notice, naming who saved it last (the name is in bold, a node of its own). */
 const opened = (who: string, scope: Pick<typeof screen, "getByText"> = screen) =>
   waitFor(() => expect(scope.getByText(/Draft saved by/)).toHaveTextContent(`Draft saved by ${who},`));
@@ -397,7 +398,7 @@ describe("Save draft under a key a bill is on file under (review RW-7)", () => {
     expect(await screen.findByText("Landed on /billing/invoice/81")).toBeInTheDocument();
     expect(postKeys()).toEqual([key]);
     expect(toast).toHaveBeenLastCalledWith({ title: "Bill KGH/2026-27/22 is on file", description: answer.response.data.detail });
-    expect(localStorage.getItem("gst_invoice_draft")).toBeNull();
+    expect(deviceCopy()).toBeNull();
     expect(server.drafts).toEqual({});
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Draft/) }));
   }, 30000);
