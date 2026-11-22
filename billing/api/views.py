@@ -43,6 +43,7 @@ from billing.api.documents import (
     bill_has_notes,
     bill_locked,
     consume_for_bill,
+    drop_drafts_under,
     move_party_documents,
     relink_challan_lines,
 )
@@ -1559,7 +1560,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         return Response(out.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def _already_booked(self, bill):
-        """The bill on file for a key sent again, as GET invoices/<id>/ gives it: nothing is booked twice."""
+        """The bill on file for a key sent again, as GET invoices/<id>/ gives it: nothing is booked twice. A draft
+        still saved under its key goes (the re-walk's RW-4): a race left it, or a time before the bill took it."""
+        drop_drafts_under(bill.intent_key)
         return Response({**self._on_file(bill), "already_booked": True, "detail": _already_saved(bill)})
 
     def perform_update(self, serializer):
