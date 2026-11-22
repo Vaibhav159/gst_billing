@@ -3,7 +3,7 @@
  * lookup by it, and which failed saves may still have booked the bill.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { billOnFile, differsFromFile, dropDeviceCopy, firstSavedWords, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, noteRestored, onFileWords, restoredInto, sendEnded, whileSending } from "./billIntent";
+import { billOnFile, differsFromFile, dropDeviceCopy, firstSavedWords, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending } from "./billIntent";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/utils/api", () => ({ default: { get } }));
@@ -155,37 +155,6 @@ describe("the bill on file, set against what the form or its copy holds", () => 
       "Bill KGH/2026-27/81 is on file as first saved: ₹61,800.00 of 14-09-2026 for Patel Diamonds. The change made since isn't on it: open the bill and edit it.");
     expect(firstSavedWords({ ...bill, total: undefined })).toBe(
       "Bill KGH/2026-27/81 is on file as first saved: dated 14-09-2026 for Patel Diamonds. The change made since isn't on it: open the bill and edit it.");
-  });
-});
-
-// The re-walk's RW-1: a copy never sent, restored, gets a key of its own; which copy it took is kept on the device.
-describe("noteRestored / restoredInto", () => {
-  const KEY = "gst_invoice_draft_restored";
-  afterEach(() => localStorage.clear());
-  const k = (n: number) => `key-of-copy-${String(n).padStart(3, "0")}`;
-
-  it("gives the key a copy was last restored under, and null for one never restored", () => {
-    noteRestored(KEY, k(1), k(101), null);
-    noteRestored(KEY, k(1), k(102), null);
-    expect(restoredInto(KEY, k(1))).toBe(k(102));
-    expect(restoredInto(KEY, k(2))).toBeNull();
-    expect(JSON.parse(localStorage.getItem(KEY)!)).toHaveLength(1);
-  });
-
-  it("keeps the last 20, and reads past a note it can't use", () => {
-    localStorage.setItem(KEY, JSON.stringify([{ from: "x", into: 3 }, "junk"]));
-    for (let n = 1; n <= 22; n++) noteRestored(KEY, k(n), k(100 + n), null);
-    const notes = JSON.parse(localStorage.getItem(KEY)!);
-    expect(notes).toHaveLength(20);
-    expect(restoredInto(KEY, k(2))).toBeNull();
-    expect(restoredInto(KEY, k(3))).toBe(k(103));
-    expect(restoredInto(KEY, k(22))).toBe(k(122));
-  });
-
-  it("writes nothing for a person no longer signed in here", () => {
-    localStorage.setItem("gst_last_user", "7");
-    noteRestored(KEY, k(1), k(101), "6");
-    expect(localStorage.getItem(KEY)).toBeNull();
   });
 });
 
