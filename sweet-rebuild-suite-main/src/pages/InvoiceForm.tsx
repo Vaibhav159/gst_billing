@@ -37,7 +37,7 @@ import { todayLocal, invoiceDateWarning, fyBounds } from "@/utils/localDate";
 import { round2, formatMoney, formatRate, billTotal, formatRoundOff, roundOffLabel } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
 import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
-import { billOnFile, differsFromFile, dropDeviceCopy, firstSavedWords, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending, type BillHeld, type BillOnFile } from "@/utils/billIntent";
+import { billOnFile, dayWords, differsFromFile, dropDeviceCopy, firstSavedWords, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, noteRestored, onFileWords, restoredInto, sendEnded, whileSending, type BillHeld, type BillOnFile } from "@/utils/billIntent";
 import { usePermission } from "@/hooks/usePermission";
 import { phoneDigits } from "@/utils/phone";
 
@@ -74,7 +74,9 @@ type SaveTrouble =
   | { kind: "duplicate"; words: string; existing?: { id: string; number: string } }
   | { kind: "numberTaken"; words: string; existing?: BillOnFile }
   | { kind: "noAnswer"; words: string; checking: boolean }
-  | { kind: "notOnFile" };
+  | { kind: "notOnFile" }
+  // A first save answered with a bill on file under its key that isn't its sale (the re-walk's RW-1): nothing was saved.
+  | { kind: "keyTaken"; bill: BillOnFile };
 
 // What the banner says of a device copy found on opening (W-1): a bill whose Save was sent isn't "an unsaved draft".
 // Not on file yet, which is all the page knows: the server may still be booking it (review R1-2).
@@ -402,6 +404,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   };
 
   const DRAFT_KEY = USER_KEYS.draft;
+  const RESTORED_KEY = USER_KEYS.draftRestored;
   // Whose draft this is: once someone else signs in from another tab, or this person signs out there, a hidden or
   // closing tab no longer writes it over theirs (review of G7).
   const draftOwner = useRef(signedInHere());
@@ -448,8 +451,19 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     // the bill may be being booked (review R1-2).
     sendEnded(key)
       .then(() => (alive ? lookUpIntent(key) : null))
-      .then((bill) => {
+      .then(async (found) => {
+        let bill = found;
         if (!alive) return;
+        if (!sent) {
+          // Restored in another tab, it was booked there under a key of its own (the re-walk's RW-1), and this copy was
+          // written again by the tab it came from: that bill, by the key it was restored under (review R1-5).
+          const into = bill ? null : restoredInto(RESTORED_KEY, key);
+          if (into) bill = await lookUpIntent(into);
+          if (!alive) return;
+          // Shown as saved only when the bill is this copy's sale: another sale's bill isn't it (RW-1), and the copy is
+          // offered. A suggested number isn't compared: a copy never sent is suggested one afresh.
+          if (bill && differsFromFile(bill, heldIn(draft), draft.numberTyped !== false)) bill = null;
+        }
         if (!bill) { setDraftOffer(sent ? "notOnFile" : "unsent"); return; }
         showOnFile(bill, draft, key);
       })
@@ -522,8 +536,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           // A line saved before H17 carries only its product id: fill it from the catalog.
           setItems(draft.items.map((it: any) => draftFromSaved({ ...it, _key: it._key || newItemKey() }, allProducts) as DraftLine));
         }
-        // Its own key back. A copy saved before keys gets one, and counts as never sent.
-        intentKey.current = isIntentKey(key) ? key : newIntentKey();
+        // A sent bill's own key back (W-1): its second save is the same intent. A copy never sent gets a key of its own
+        // (the re-walk's RW-1): the tab it came from may still be typing that bill under its key, and a second sale
+        // made here from it was booked under that key, and the first tab's answered with it. Which copy it took is
+        // noted (review R1-5). A copy saved before keys gets one too, and counts as never sent.
+        intentKey.current = isIntentKey(key) && sent ? key : newIntentKey();
+        if (isIntentKey(key) && !sent) noteRestored(RESTORED_KEY, key, intentKey.current, draftOwner.current);
         sentAt.current = isIntentKey(key) && sent ? String(draft.sentAt) : null;
         setDirty(true);
         toast(offer === "notOnFile"
@@ -909,6 +927,24 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     leave(`/billing/invoice/${bill.id}`);
   };
 
+  // A first save answered with another sale's bill on file under its key (the re-walk's RW-1): this bill wasn't saved.
+  // Here, it stays on the review with the words and a key of its own, its copy written under it, and the number
+  // suggested afresh if it was the suggested one the other bill took. Gone from the page (W-11), the next bill's copy
+  // stays as it is, and the toast says this one wasn't saved.
+  const keyTaken = (bill: BillOnFile) => {
+    startBill();
+    if (!onPage.current) {
+      toast({ title: "Bill not saved", duration: Infinity, variant: "destructive",
+        description: `Bill ${bill.number} of ${dayWords(bill.date)} for ${bill.party} was already saved under this bill's save, and it isn't this bill. This bill wasn't saved: type it again.` });
+      return;
+    }
+    writeUserKey(DRAFT_KEY, deviceCopy(form, items, numberTyped.current, intentKey.current, null, total), draftOwner.current);
+    if (!numberTyped.current && bill.number === form.invoiceNumber.trim()) setSuggestAgain((n) => n + 1);
+    setSaveTrouble({ kind: "keyTaken", bill });
+    setDirty(true);
+    setIsSaving(false);
+  };
+
   // Whether a save with no answer became a bill, by its key (W-7; contract §6): it ends in the bill on file, or the form
   // back, ready to save. A resend under the same key is as safe; the check needs no write.
   const checkSaved = async (key: string) => {
@@ -962,6 +998,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
 
     if (mode === "create") {
       const key = intentKey.current;
+      // This form's first send of its key: none sent before from here, nor a sent bill restored (the re-walk's RW-1).
+      const firstSend = sentAt.current === null;
       // Recorded anyway: the person chose it, on the server's refusal (W-2).
       const override = saveTrouble?.kind === "duplicate";
       setSaveTrouble(null);
@@ -1002,9 +1040,18 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         // On file, however the answer came: the copy goes, if it is still this bill's.
         dropDeviceCopy(DRAFT_KEY, key);
         if (created?.already_booked) {
+          const bill = billOnFile(created);
+          // A form that never sent its own save isn't dropped for a bill that isn't its sale (the re-walk's RW-1, ruled
+          // 22 Nov): another customer, date or total, or a typed number. It was booked under this key from elsewhere (a
+          // shared key: a saved draft's, a tab from before RW-1). Nothing was saved; the form and its copy stay, under a
+          // key of their own, and the next Confirm & Save books it.
+          if (firstSend && differsFromFile(bill, held.current, numberTyped.current)) {
+            keyTaken(bill);
+            return;
+          }
           // The server had this key's bill already (a second send of one intent): nothing was made, and the bill on file
           // opens, as the contract has it, whichever save was pressed and on a phone too.
-          billIsOnFile(billOnFile(created), key, created.detail);
+          billIsOnFile(bill, key, created.detail);
           return;
         }
         toast(next ? { title: `Bill ${invoiceNumber} saved` } : { title: "Invoice Created", description: `${invoiceNumber} — ${formatMoney(total)}` });
@@ -1587,6 +1634,19 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
               <p role="note" className="mx-5 mt-4 text-[12px] text-amber-500 flex items-start gap-1.5">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />{warnings.invoiceNumber}
               </p>
+            )}
+            {saveTrouble?.kind === "keyTaken" && (
+              <div role="alert" className="mx-5 mt-4 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-[12px] flex gap-2">
+                <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="space-y-1">
+                  <p>Not saved: bill {saveTrouble.bill.number} of {dayWords(saveTrouble.bill.date)} for {saveTrouble.bill.party} was already saved under this bill&apos;s save, from another tab or a saved draft, and it isn&apos;t this bill.</p>
+                  <p className="text-muted-foreground">This bill is still here. Confirm &amp; Save books it as a bill of its own.</p>
+                  {/* In a tab of its own: the bill typed here stays as it is. */}
+                  <Link to={`/billing/invoice/${saveTrouble.bill.id}`} target="_blank" rel="noopener" className="font-semibold text-primary hover:underline">
+                    Open bill {saveTrouble.bill.number}
+                  </Link>
+                </div>
+              </div>
             )}
             {saveTrouble?.kind === "noAnswer" && (
               <div role="status" className="mx-5 mt-4 rounded-lg border border-warning/40 bg-warning/10 p-3 text-[12px] text-warning space-y-1.5">
