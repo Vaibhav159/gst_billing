@@ -8,16 +8,8 @@ import api from "@/utils/api";
 import { formatMoney } from "@/utils/money";
 import { writeUserKey } from "@/utils/userStorage";
 
-/** A new bill's key: a UUID, or as random a key of the server's shape where the address isn't https. */
-export function newIntentKey(): string {
-  const c = (globalThis as { crypto?: Crypto }).crypto;
-  if (typeof c?.randomUUID === "function") return c.randomUUID();
-  if (typeof c?.getRandomValues === "function") {
-    return Array.from(c.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-  }
-  const bits = () => Math.random().toString(36).slice(2, 12);
-  return `${Date.now().toString(36)}-${bits()}-${bits()}`;
-}
+/** A new bill's key: one function for the bill form and Add Inward Bill (PR 2's src/utils/intentKey.ts). */
+export { newIntentKey } from "@/utils/intentKey";
 
 /** The server's shape for a key (contract §1.2): 8 to 64 letters, digits and dashes. */
 export const isIntentKey = (key: unknown): key is string => typeof key === "string" && /^[A-Za-z0-9-]{8,64}$/.test(key);

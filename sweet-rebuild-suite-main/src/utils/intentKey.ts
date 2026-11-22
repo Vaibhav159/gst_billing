@@ -3,8 +3,7 @@
  * RW-3; the contract is notes/pr2/walk-fixes/CONTRACT.md §7): the server books a key once, and answers a second send
  * with the purchase on file (`already_booked`).
  *
- * PR 3's src/utils/billIntent.ts has its twin, the bill form's newIntentKey, copied here as it is: once both have
- * landed, one can import the other.
+ * The bill form's src/utils/billIntent.ts takes its newIntentKey from here too.
  */
 
 /** A new bill's key: a UUID, or as random a key of the server's shape where the address isn't https. */
