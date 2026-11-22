@@ -17,6 +17,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import { deviceCopies, deviceCopy } from "@/test/deviceCopies";
+import { heldCopies } from "@/utils/billCopies";
 import InvoiceForm from "./InvoiceForm";
 
 type Line = { quantity: string; rate: string; gst_tax_rate: string };
@@ -360,14 +361,16 @@ describe("10.1: a draft's form meets a bill under its key through §1's rule, at
     await act(() => page.router.navigate(LIST));
     await act(async () => { server.held.splice(0).forEach((give) => give()); });
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill not saved",
-      description: "This draft was already made into bill KGH/2026-27/80: ROHIT VERMA, 16-11-2026, ₹2,997.30. The typing here (LOCAL BUYER, 16-11-2026, ₹61,800.00) isn't on it. Nothing was saved. Add bill offers that typing back." })));
+      description: "This draft was already made into bill KGH/2026-27/80: ROHIT VERMA, 16-11-2026, ₹2,997.30. The typing here (LOCAL BUYER, 16-11-2026, ₹61,800.00) isn't on it. Nothing was saved. Add bill offers it back." })));
     expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_D, draftKey: KEY_D, onFile: expect.objectContaining({ number: "KGH/2026-27/80" }) }));
     expect(server.bills).toHaveLength(1);
   }, 30000);
 });
 
 describe("10.2: D4's offer and Restore (C2-7)", () => {
-  const OFFER = "Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800.00. This draft was already made into bill KGH/2026-27/80: ROHIT VERMA, 16-11-2026, ₹2,997.30.";
+  // What differs named with both sides, as §1's own offer names it (PR 3's code review, CF-4).
+  const OFFER = "Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800.00. This draft was already made into bill KGH/2026-27/80: ROHIT VERMA, 16-11-2026, ₹2,997.30."
+    + " What differs: the buyer (ROHIT VERMA on file, LOCAL BUYER here); the total (₹2,997.30 on file, ₹61,800.00 here); a line's quantity, rate or GST rate.";
 
   it("the D4 tab closed, then Add bill, Restore, Save as a new bill, Create, Confirm & Save: the other sale booked under K-n, one bill each", async () => {
     const tab = await draftTab();
@@ -488,8 +491,10 @@ describe("10.7: a draft's key on three forms", () => {
   }, 30000);
 });
 
+// Save draft is kept as on its way by its key (whileSending), as a bill's create is (R1-2, DR2-8): Back, then Add bill in
+// this tab, waits for it rather than naming the typing as open in another tab.
 describe("DR2-11: Save draft holds the form's copy until it ends", () => {
-  it("Back while \"Saving draft…\": another Add bill names the typing, not offers it; the answer then drops the copy", async () => {
+  it("Back while \"Saving draft…\": the copy stays held; Add bill in this tab waits for it, and the answer then drops the copy", async () => {
     server.draftHeld = true;
     const page = open([{ pathname: ADD, state: { intentKey: KEY_O } }]);
     const t = within(page.container);
@@ -504,13 +509,19 @@ describe("DR2-11: Save draft holds the form's copy until it ends", () => {
     expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_O }));
     fireEvent.click(saveDraftButton(t));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    const slot = Object.keys({ ...localStorage }).find((k) => k.startsWith("gst_invoice_draft:"))!.slice("gst_invoice_draft:".length);
     page.unmount();
+    // Held while the draft is on its way: another tab names it, not offers it (§3.1).
+    expect(await heldCopies()).toContain(slot);
     const next = open();
     const n = within(next.container);
-    expect(await n.findByText("A bill for LOCAL BUYER, ₹30,900.00, is open in another tab of this browser. Once that tab is closed, Add bill offers it here.")).toBeInTheDocument();
-    expect(n.queryByRole("button", { name: /Restore/ })).toBeNull();
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    // This tab's own: waited for, not named as another tab's, nor offered.
+    expect(n.queryByText(/open in another tab|wasn't saved/)).toBeNull();
     await act(async () => { server.held.splice(0).forEach((give) => give()); });
     await waitFor(() => expect(deviceCopies()).toEqual([]));
+    await waitFor(async () => expect(await heldCopies()).not.toContain(slot));
+    expect(n.queryByRole("button", { name: /Restore/ })).toBeNull();
     expect(Object.values(server.drafts).map((d) => d.intent_key)).toEqual([KEY_O]);
   }, 30000);
 });

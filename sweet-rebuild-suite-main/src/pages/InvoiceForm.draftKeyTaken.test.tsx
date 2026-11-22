@@ -12,8 +12,11 @@ import InvoiceForm from "./InvoiceForm";
 import { deviceCopy } from "@/test/deviceCopies";
 
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string };
-type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number };
-type Sent = { intentKey?: string; draftId?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
+type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number;
+  business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
+type Sent = { intentKey?: string; draftId?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string;
+  businessId?: string; type?: string; paymentMode?: string; placeOfSupply?: string; isIGST?: boolean; items?: { qty: number; rate: number; gstRate: number }[] };
 
 const { get, patch, create, toast, server } = vi.hoisted(() => {
   const server = {
@@ -43,8 +46,12 @@ const { get, patch, create, toast, server } = vi.hoisted(() => {
     }
     if (sent.draftId) delete server.drafts[sent.draftId];
     dropUnder(sent.intentKey);
-    const row = { id: 401 + server.bills.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER",
-      customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId) };
+    // As the server stores it, whole (CHECK-2's fixes, DR2-2).
+    const row: Row = { id: 401 + server.bills.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER",
+      customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId),
+      business: Number(sent.businessId), type_of_invoice: String(sent.type ?? "OUTWARD").toLowerCase(), payment_mode: sent.paymentMode ?? "",
+      place_of_supply: sent.placeOfSupply ?? "", is_igst_applicable: !!sent.isIGST,
+      line_items: (sent.items ?? []).map((it) => ({ quantity: Number(it.qty).toFixed(3), rate: Number(it.rate).toFixed(3), gst_tax_rate: (it.gstRate / 100).toFixed(4) })) };
     server.bills.push(row);
     if (sent.intentKey) server.billsByKey[sent.intentKey] = row;
     return row;
@@ -66,6 +73,12 @@ const { get, patch, create, toast, server } = vi.hoisted(() => {
       if (path === "invoices/" && q.has("intent_key")) {
         const row = server.billsByKey[q.get("intent_key")!];
         return Promise.resolve({ data: { count: row ? 1 : 0, results: row ? [row] : [] } });
+      }
+      // The bill's own page, with its lines, read before a bill on file is said to hold the typing (CHECK-2's DR2-2, CF-3).
+      const own = /^invoices\/(\d+)\/$/.exec(path);
+      if (own) {
+        const row = server.bills.find((b) => String(b.id) === own[1]);
+        return row ? Promise.resolve({ data: clone(row) }) : Promise.reject(Object.assign(new Error("Not found"), { response: { status: 404 } }));
       }
       if (path === "preferences/") return Promise.resolve({ data: { data: { defaultBusinessId: "1" } } });
       if (path === "delivery-challans/12/") return Promise.resolve({ data: clone(challan) });
@@ -127,8 +140,10 @@ const draft = (id: number, data: Record<string, unknown> = {}): Draft => ({
 });
 /** Another sale booked under `key` elsewhere (a second tab made the draft into it): its bill, and the drafts under the key gone. */
 const billedElsewhere = (key: string) => {
-  const row = { id: 390, invoice_number: "KGH/2026-27/80", invoice_date: "2026-11-16", party_name: "ROHIT VERMA", customer_name: "ROHIT VERMA",
-    total_amount: "2997.00", customer: 13 };
+  // Whole, as the server keeps it (CHECK-2's fixes, DR2-2): its own page is read before it is said to hold the typing.
+  const row: Row = { id: 390, invoice_number: "KGH/2026-27/80", invoice_date: "2026-11-16", party_name: "ROHIT VERMA", customer_name: "ROHIT VERMA",
+    total_amount: "2997.00", customer: 13, business: 1, type_of_invoice: "outward", payment_mode: "", place_of_supply: "08", is_igst_applicable: false,
+    line_items: [{ quantity: "1.000", rate: "2910.000", gst_tax_rate: "0.0300" }] };
   server.bills.push(row);
   server.billsByKey[key] = row;
   for (const [id, d] of Object.entries(server.drafts)) if (d.intent_key === key) delete server.drafts[id];

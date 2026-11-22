@@ -21,8 +21,11 @@ type Draft = Record<string, unknown> & {
   id: number; version: number; intent_key: string | null; label: string; customer: number | null; invoice_date: string | null; total: string;
   updated_by_name: string; updated_at: string;
 };
-type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number };
-type Sent = { intentKey?: string; draftId?: number; draftVersion?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
+type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number;
+  business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
+type Sent = { intentKey?: string; draftId?: number; draftVersion?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string;
+  businessId?: string; type?: string; paymentMode?: string; placeOfSupply?: string; isIGST?: boolean; items?: { qty: number; rate: number; gstRate: number }[] };
 type Body = Record<string, unknown> & { intent_key?: string; version?: number; total?: string; customer?: number | null };
 
 const { get, post, patch, del, create, toast, server } = vi.hoisted(() => {
@@ -60,8 +63,12 @@ const { get, post, patch, del, create, toast, server } = vi.hoisted(() => {
     // S1 at a Create: a draft under the key at version 2 or more was saved since by someone who opened it (DR-5).
     for (const d of Object.values(server.drafts)) if (d.intent_key === key && d.version > 1) throw changed(d);
     for (const [id, d] of Object.entries(server.drafts)) if (d.intent_key === key) delete server.drafts[id];
-    const row = { id: 401 + server.bills.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER",
-      customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId) };
+    // As the server stores it, whole (CHECK-2's fixes, DR2-2).
+    const row: Row = { id: 401 + server.bills.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER",
+      customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId),
+      business: Number(sent.businessId), type_of_invoice: String(sent.type ?? "OUTWARD").toLowerCase(), payment_mode: sent.paymentMode ?? "",
+      place_of_supply: sent.placeOfSupply ?? "", is_igst_applicable: !!sent.isIGST,
+      line_items: (sent.items ?? []).map((it) => ({ quantity: Number(it.qty).toFixed(3), rate: Number(it.rate).toFixed(3), gst_tax_rate: (it.gstRate / 100).toFixed(4) })) };
     server.bills.push(row);
     server.billsByKey[key] = row;
     return row;
@@ -88,6 +95,12 @@ const { get, post, patch, del, create, toast, server } = vi.hoisted(() => {
       }
       if (path === "bill-drafts/" && q.has("intent_key")) {
         return Promise.resolve({ data: Object.values(server.drafts).filter((d) => d.intent_key === q.get("intent_key")).map((d) => clone(d)) });
+      }
+      // The bill's own page, with its lines, read before a bill on file is said to hold the typing (CHECK-2's DR2-2, CF-3).
+      const own = /^invoices\/(\d+)\/$/.exec(path);
+      if (own) {
+        const row = server.bills.find((b) => String(b.id) === own[1]);
+        return row ? Promise.resolve({ data: clone(row) }) : Promise.reject(Object.assign(new Error("Not found"), { response: { status: 404 } }));
       }
       if (path === "preferences/") return Promise.resolve({ data: { data: { defaultBusinessId: "1" } } });
       const one = path.match(/^bill-drafts\/(\d+)\/$/);
@@ -158,8 +171,10 @@ const draft = (id: number, over: Partial<Draft> = {}): Draft => ({
 });
 /** A bill booked under `key` somewhere else, its drafts gone with it: another party's (ROHIT VERMA, ₹2,997) or `over`. */
 const billedElsewhere = (key: string, over: Partial<Row> = {}) => {
-  const row = { id: 390, invoice_number: "KGH/2026-27/80", invoice_date: "2026-11-16", party_name: "ROHIT VERMA", customer_name: "ROHIT VERMA",
-    total_amount: "2997.00", customer: 13, ...over };
+  // Whole, as the server keeps it (CHECK-2's fixes, DR2-2): its own page is read before it is said to hold the typing.
+  const row: Row = { id: 390, invoice_number: "KGH/2026-27/80", invoice_date: "2026-11-16", party_name: "ROHIT VERMA", customer_name: "ROHIT VERMA",
+    total_amount: "2997.00", customer: 13, business: 1, type_of_invoice: "outward", payment_mode: "", place_of_supply: "08", is_igst_applicable: false,
+    line_items: [{ quantity: "1.000", rate: "2910.000", gst_tax_rate: "0.0300" }], ...over };
   server.bills.push(row);
   server.billsByKey[key] = row;
   for (const [id, d] of Object.entries(server.drafts)) if (d.intent_key === key) delete server.drafts[id];
@@ -292,7 +307,8 @@ describe("D4 on opening: a draft's form's copy whose key has a bill that isn't w
     localStorage.setItem("gst_invoice_draft", JSON.stringify({ ...SALE, intentKey: KEY_D, draftKey: KEY_D, sentAt: "2026-11-22T05:00:00Z", total: 61800, savedAt: "2026-11-22T05:00:00Z" }));
     billedElsewhere(KEY_D);
     open();
-    const words = await screen.findByText("Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800.00. This draft was already made into bill KGH/2026-27/80: ROHIT VERMA, 16-11-2026, ₹2,997.00.");
+    // What differs is named too (PR 3's code review, CF-4).
+    const words = await screen.findByText(/^Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800\.00\. This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. What differs: /);
     const offer = words.closest("[role=alert]") as HTMLElement;
     expect(within(offer).getByRole("link", { name: "Open bill KGH/2026-27/80" })).toHaveAttribute("target", "_blank");
     expect(within(offer).getByRole("button", { name: "Discard" })).toBeInTheDocument();
@@ -564,7 +580,7 @@ describe("D1: a draft opened over other typing on a mounted form", () => {
     expect(deviceCopies().find((c) => c.intentKey === KEY_O)!.items[0]).toEqual(expect.objectContaining({ qty: "5", rate: "6000" }));
     page.unmount();
     open();
-    expect(await screen.findByText(/more on this device|You have an unsaved draft/)).toBeInTheDocument();
+    expect(await screen.findByText(/more to look at after this one|wasn't saved\. Restore it\?/)).toBeInTheDocument();
   }, 30000);
 });
 
@@ -579,7 +595,7 @@ describe("the review's fixes", () => {
     expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_D, sentAt: null, draftKey: KEY_D, onFile: expect.objectContaining({ number: "KGH/2026-27/80" }) }));
     page.unmount();
     open();
-    expect(await screen.findByText("Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800.00. This draft was already made into bill KGH/2026-27/80: ROHIT VERMA, 16-11-2026, ₹2,997.00.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800\.00\. This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. What differs: /)).toBeInTheDocument();
     expect(screen.queryByText(/on file as first saved|Already saved/)).toBeNull();
     expect(deviceCopies()).toHaveLength(1);
   }, 30000);
@@ -617,7 +633,7 @@ describe("the review's fixes", () => {
     window.dispatchEvent(new Event("pagehide"));
     page.unmount();
     open();
-    expect(await screen.findByText("Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹30,900.00. This draft was already made into bill KGH/2026-27/80: LOCAL BUYER, 16-11-2026, ₹31,930.00.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹30,900\.00\. This draft was already made into bill KGH\/2026-27\/80: LOCAL BUYER, 16-11-2026, ₹31,930\.00\. What differs: .*the total \(₹31,930\.00 on file, ₹30,900\.00 here\)/)).toBeInTheDocument();
     expect(screen.queryByText(/Already saved/)).toBeNull();
     expect(deviceCopies()).toHaveLength(1);
   }, 30000);
