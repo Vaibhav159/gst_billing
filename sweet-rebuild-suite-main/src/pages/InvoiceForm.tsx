@@ -92,7 +92,7 @@ const DRAFT_OFFER_WORDS: Record<"unsent" | "notOnFile" | "unchecked", string> = 
 
 // The one net's words (DESIGN.md §3): what is on file, and that nothing here was or will be saved under this key.
 const notThisBillWords = (bill: BillOnFile) =>
-  `Not saved: ${billWords(bill)}, is on file under this bill's save key, and it isn't what this form holds. Nothing here was saved, and nothing will be under this key. Open it to check it. To bill this sale, start a new bill.`;
+  `Not saved: ${billWords(bill)}, is on file under this bill's save key, and it isn't what this form holds. Nothing here was saved, and Save is off on this form. Open it to check it. If this is another sale, close this tab: Add bill then offers this typing back, to save as a new bill.`;
 
 // Each line is two rows, as Inward Bill's lines on a tablet (B-06 + D-01, NEW 4; board 1 (a), approved 21 Nov): #, the
 // whole product, GST% and the bin on top; Qty, Unit, Rate, Amount and Tax under them, with their heads. The board kept
@@ -1035,11 +1035,24 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // The one net kept (DESIGN.md §3): a save answered with a bill under its key that isn't what this form holds, from a
   // form that never sent the key. No known path reaches it. Nothing is booked, now or later under this key: the form
   // stays as it is, Save is off, and the words name the bill on file and say to start a new bill for this sale.
+  // The typing it stopped is kept, as RV-6 kept it (the root fix's review, RF-1): a copy under a key of its own, never
+  // sent, so nothing goes under the other bill's key and Add bill offers it back once this tab is closed.
   const notThisBill = (bill: BillOnFile) => {
+    const typing = (key: string) => deviceCopy(form, items, numberTyped.current, key, null, total);
     if (!onPage.current) {
-      toast({ title: "Bill not saved", duration: Infinity, variant: "destructive", description: notThisBillWords(bill) });
+      void takeCopy(copyId.current).then((release) => {
+        const kept = !!release && writeCopy(copyId.current, typing(newIntentKey()), draftOwner.current);
+        release?.();
+        toast({ title: "Bill not saved", duration: Infinity, variant: "destructive",
+          description: kept ? `${notThisBillWords(bill)} Add bill offers it back now.` : notThisBillWords(bill) });
+      });
       return;
     }
+    // This form's key from here is a new one, never sent: its copy is written under it, and leaving asks first. Save
+    // stays off on this form, so nothing is booked from it.
+    startBill();
+    keepCopy(typing(intentKey.current));
+    setDirty(true);
     setSaveTrouble({ kind: "notThisBill", bill });
     setIsSaving(false);
   };
@@ -1175,8 +1188,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       } catch (err: any) {
         // A refusal booked nothing: the copy is no longer a sent bill's. No answer, or the server's own failure, may
         // have booked it, and the copy keeps saying so.
+        // A refusal after a send that may have booked keeps the copy's sent mark (the root fix's review, RF-2): the bill
+        // may be on file under this key, and the next Add bill must ask, not offer it as never sent.
         if (maybeBooked(err)) mayBeBookedHere.current = true;
-        else sentAt.current = null;
+        else if (!mayBeBookedHere.current) sentAt.current = null;
         // A purchase for a supplier bill on file (W-2): said as Add Inward Bill says it, and on the review with its one
         // way on. Nothing was booked.
         const refusal = err?.response?.status === 409 && err.response.data?.error === "duplicate" ? err.response.data : null;
@@ -1748,12 +1763,11 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="space-y-1">
                   <p>{notThisBillWords(saveTrouble.bill)}</p>
-                  {/* Each in a tab of its own: the bill typed here stays on screen to copy from. */}
+                  {/* In a tab of its own: the bill typed here stays on screen. */}
                   <div className="flex gap-3">
                     <Link to={`/billing/invoice/${saveTrouble.bill.id}`} target="_blank" rel="noopener" className="font-semibold text-primary hover:underline">
                       Open bill {saveTrouble.bill.number}
                     </Link>
-                    <Link to="/billing/invoice/add" target="_blank" rel="noopener" className="font-semibold text-primary hover:underline">New bill</Link>
                   </div>
                 </div>
               </div>

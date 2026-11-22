@@ -718,17 +718,16 @@ describe("the one net kept: a bill under this form's key that isn't what it hold
   const HANDED = "draft-9-0b6f3c1e-1111-4222";
   const rohit = (number = "KGH/2026-27/80") => ({ id: 390, invoice_number: number, invoice_date: "2026-09-14", party_name: "ROHIT VERMA",
     customer_name: "ROHIT VERMA", total_amount: "2997.00", customer: 13 });
-  const NET = "Not saved: bill KGH/2026-27/80 of 14-09-2026 for ROHIT VERMA, ₹2,997.00, is on file under this bill's save key, and it isn't what this form holds. Nothing here was saved, and nothing will be under this key. Open it to check it. To bill this sale, start a new bill.";
+  const NET = "Not saved: bill KGH/2026-27/80 of 14-09-2026 for ROHIT VERMA, ₹2,997.00, is on file under this bill's save key, and it isn't what this form holds. Nothing here was saved, and Save is off on this form. Open it to check it. If this is another sale, close this tab: Add bill then offers this typing back, to save as a new bill.";
 
-  it("books nothing, names the bill with Open and New bill, and keeps Save off for the key, the review reopened too", async () => {
+  it("books nothing, names the bill with Open, keeps Save off on the form, the review reopened too; the typing is kept under a key of its own, offered back once the tab is closed (RF-1)", async () => {
     server.byKey[HANDED] = rohit();
-    open([{ pathname: ADD, state: { intentKey: HANDED } }]);
+    const page = open([{ pathname: ADD, state: { intentKey: HANDED } }]);
     await typeBill();
     await save();
     expect(sentKey(0)).toBe(HANDED);
     expect(await screen.findByText(NET)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open bill KGH/2026-27/80" })).toHaveAttribute("href", "/billing/invoice/390");
-    expect(screen.getByRole("link", { name: "New bill" })).toHaveAttribute("target", "_blank");
     expect(screen.getByRole("button", { name: /Confirm & Save/ })).toBeDisabled();
     expect(screen.queryByText(/Landed on/)).toBeNull();
     fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
@@ -736,6 +735,13 @@ describe("the one net kept: a bill under this form's key that isn't what it hold
     expect(await screen.findByText(NET)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Confirm & Save/ })).toBeDisabled();
     expect(create).toHaveBeenCalledTimes(1);
+    expect(server.booked).toHaveLength(0);
+    // The stopped sale's typing: under a key of its own, never sent; offered back once this tab is closed.
+    expect(copy()).toEqual(expect.objectContaining({ sentAt: null }));
+    expect(copy().intentKey).not.toBe(HANDED);
+    page.unmount();
+    open();
+    expect(await screen.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
     expect(server.booked).toHaveLength(0);
   }, 30000);
 
@@ -760,6 +766,53 @@ describe("the one net kept: a bill under this form's key that isn't what it hold
     expect(server.booked).toHaveLength(1);
   }, 30000);
 
+  it("a refusal (a 429) after an unheard save keeps the copy sent: closed, the next Add bill says the bill is on file as first saved, the change not on it (RF-2)", async () => {
+    const page = open();
+    await typeBill();
+    server.answer = "late";
+    server.lookupFails = true;
+    await save();
+    expect(await screen.findByText(/couldn't be checked just now/)).toBeInTheDocument();
+    server.answer = "now";
+    create.mockRejectedValueOnce({ response: { status: 429, data: { detail: "Request was throttled." } } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    hide();
+    expect(copy()).toEqual(expect.objectContaining({ sentAt: expect.any(String) }));
+    page.unmount();
+    server.lookupFails = false;
+    open();
+    expect(await screen.findByText(/^Bill KGH\/2026-27\/81 is on file as first saved: ₹61,800\.00 of 14-09-2026 for LOCAL BUYER\. The change made since isn't on it/)).toBeInTheDocument();
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
+  it("a refusal after an unheard save, then the look-up can't be had: the copy comes back as sent, and its save opens the bill on file, booked once (RF-2)", async () => {
+    const page = open();
+    await typeBill();
+    server.answer = "late";
+    server.lookupFails = true;
+    await save();
+    expect(await screen.findByText(/couldn't be checked just now/)).toBeInTheDocument();
+    server.answer = "now";
+    create.mockRejectedValueOnce({ response: { status: 429, data: { detail: "Request was throttled." } } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Save" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    hide();
+    page.unmount();
+    open();
+    expect(await screen.findByText(/A bill was being saved when this page closed\. It couldn't be checked just now/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill restored" })));
+    server.lookupFails = false;
+    await save();
+    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(screen.queryByText(/^Not saved:/)).toBeNull();
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
   it("answered after the form was left: the toast says so in the net's words, and nothing is booked", async () => {
     server.byKey[HANDED] = rohit();
     server.hold = true;
@@ -769,7 +822,13 @@ describe("the one net kept: a bill under this form's key that isn't what it hold
     await act(() => page.router.navigate(-1));
     expect(screen.getByText("Landed on /elsewhere")).toBeInTheDocument();
     await act(async () => { server.held!(); });
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill not saved", description: NET })));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill not saved", description: `${NET} Add bill offers it back now.` })));
     expect(server.booked).toHaveLength(0);
+    // Kept under a key of its own (RF-1), so the next Add bill offers it.
+    expect(copy()).toEqual(expect.objectContaining({ sentAt: null }));
+    expect(copy().intentKey).not.toBe(HANDED);
+    page.unmount();
+    open();
+    expect(await screen.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
   }, 30000);
 });
