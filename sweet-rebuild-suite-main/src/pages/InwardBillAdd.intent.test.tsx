@@ -12,7 +12,8 @@
  *
  * The re-check's RWC-1: after a lost answer, another bill's photo read onto the page went under the first's key, was
  * answered as the first, and was never booked; the words then said to edit the first into it. Another bill read is
- * another purchase, and another bill typed over the first is kept, with a new key.
+ * another purchase, with a new key. Another number or supplier typed over the first is kept, and asked about: most
+ * likely the first corrected, which as its own purchase was one supplier bill booked twice (CHECK-3's C3-2).
  *
  * CHECK-2's DR2-7: a change made since the lost answer (its date, total, firm or lines) was said not to be on the bill on
  * file, and the page left for that bill, the change gone with it. The page now stays with the change and names the bill,
@@ -22,6 +23,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import InwardBillAdd from "./InwardBillAdd";
 import { renderRoutes } from "@/test/renderRoutes";
+import { formatMoney } from "@/utils/money";
 
 const { extract, save, toast } = vi.hoisted(() => ({
   extract: vi.fn(),
@@ -63,9 +65,10 @@ const LINE = {
   id: 31, product_name: "", hsn_code: "", quantity: "10.000", rate: "7622.000", gst_tax_rate: "0.0300",
   cgst: "1143.300", sgst: "1143.300", igst: "0.000", amount: "78506.600", unit: "gms",
 };
-/** The purchase typed below, as on file with its line: 10 g at ₹7,622 and 3%, CGST and SGST, ₹78,506.60. */
+/** The purchase typed below, as on file with its line: 10 g at ₹7,622 and 3%, CGST and SGST, ₹78,506.60, its payment
+ * not recorded (the server's blank: CHECK-3's C3-1 compares it). */
 const ON_FILE = {
-  id: 9, invoice_number: "P-15", invoice_date: "2026-10-20", total_amount: "78506.60", business: 1,
+  id: 9, invoice_number: "P-15", invoice_date: "2026-10-20", total_amount: "78506.60", payment_mode: "", business: 1,
   supplier: { id: 4, name: "JAIPUR BULLION", gst_number: "08BBBBB0000B1Z5" }, already_booked: true, detail: ALREADY,
   line_items: [LINE],
 };
@@ -192,7 +195,8 @@ describe("a Save whose answer was lost (RW-3)", () => {
 
   it("the total and the firm are such a change too, and a form as on file isn't", async () => {
     for (const [change, differs] of [
-      [() => type(screen.getByPlaceholderText("Rate"), "7623"), "This form's total, ₹78,516.90, and its lines aren't on it."],
+      [() => type(screen.getByPlaceholderText("Rate"), "7623"),
+        "This form's total, ₹78,516.90, and its lines aren't on it: the line's rate (₹7,622.00 on file, ₹7,623.00 here)."],
       [() => pickFirm("AARAV JEWELLERS"), "This form's firm, AARAV JEWELLERS, isn't on it."],
       [() => type(field("Supplier name"), "Jaipur Bullion"), null],
     ] as const) {
@@ -259,8 +263,12 @@ function pickPhoto(container: HTMLElement) {
   fireEvent.change(container.querySelector('input[type="file"]')!,
     { target: { files: [new File(["jpeg"], "bill.jpg", { type: "image/jpeg" })] } });
 }
-const ANOTHER = "Bill P-15 of 20-10-2026 from JAIPUR BULLION was saved by this page's earlier Save. This form now holds "
-  + "another bill, which isn't saved. Save again records it as its own purchase, or open that bill to correct it instead.";
+/** C3-2's words for P-16 typed over P-15 after a lost answer: both named, what differs, that bill the main way. */
+const CORRECTED = "Is this the bill on file, corrected?";
+const ASKED = "Bill #P-15 of 20-10-2026 from JAIPUR BULLION is on file from this page's earlier Save: ₹78,506.60. This form "
+  + "holds bill #P-16 of 20-10-2026 from JAIPUR BULLION, ₹78,506.60, which isn't saved. This form's number, P-16, isn't "
+  + "on it. If it is that purchase corrected, open that bill and make the change there.";
+const anotherPurchase = () => screen.getByRole("button", { name: /Save as another purchase/ });
 
 describe("another bill on the page after a lost answer (RWC-1)", () => {
   /** A purchase typed and saved, its answer a proxy's 502 page. */
@@ -287,7 +295,9 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
   });
 
   it("the same bill's photo read again keeps the key", async () => {
-    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE);
+    // On file as the photo reads it: its product and HSN are compared (CHECK-3's C3-1).
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(
+      { ...ON_FILE, line_items: [{ ...LINE, product_name: "Gold Bar 999", hsn_code: "7108" }] });
     extract.mockResolvedValueOnce(SAME_READ);
     const { container } = await savedUnheard();
     pickPhoto(container);
@@ -316,39 +326,43 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
     expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
   });
 
-  it("another number typed over it: the page stays with the typing, says so, and Save again is its own purchase",
+  it("another number typed over it: the page stays with the typing, asks (C3-2), and Save as another purchase is its own",
     async () => {
       save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE).mockResolvedValueOnce({ id: 13, invoice_number: "P-16" });
       await savedUnheard();
       type(field("Invoice #"), "P-16");
       fireEvent.click(saveButton());
-      expect(await screen.findByText("Another bill on this form")).toBeInTheDocument();
-      expect(screen.getByText(ANOTHER)).toBeInTheDocument();
-      expect(toasted("Another bill on this form")).toBeUndefined();
+      expect(await screen.findByText(CORRECTED)).toBeInTheDocument();
+      expect(screen.getByText(ASKED)).toBeInTheDocument();
+      expect(toasted(CORRECTED)).toBeUndefined();
       expect(toasted("Already saved")).toBeUndefined();
       // Kept: nothing left the page, nothing typed went.
       expect(screen.queryByText("The bill on file")).toBeNull();
       expect(field("Invoice #")).toHaveValue("P-16");
       expect(screen.getByPlaceholderText("Rate")).toHaveValue("7622");
+      // Not booked on the page's own guess: Save is off under that key until another purchase is chosen.
+      expect(saveButton()).toBeDisabled();
+      fireEvent.click(anotherPurchase());
+      expect(saveButton()).toBeEnabled();
       expect(saveButton()).toHaveTextContent("Save inward bill");
       fireEvent.click(saveButton());
       expect(await screen.findByText("The bill on file")).toBeInTheDocument();
       expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
-      expect(sent(2).get("intent_key")).toMatch(/^[A-Za-z0-9-]{8,64}$/);
-      expect(sent(2).get("intent_key")).not.toBe(sent(0).get("intent_key"));
+      // The key beside the first (billIntent's keyBeside), so the same choice made twice meets again.
+      expect(sent(2).get("intent_key")).toBe(`${sent(0).get("intent_key")}-n`);
       expect(sent(2).get("override_warnings")).toBeNull();
     });
 
-  it("its Open asks before the typing is left, then opens the bill on file", async () => {
+  it("its Open that bill opens the bill in a new tab, the typing kept here", async () => {
     save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE);
     await savedUnheard();
     type(field("Invoice #"), "P-16");
     fireEvent.click(saveButton());
-    expect(await screen.findByText("Another bill on this form")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
-    expect(await screen.findByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Leave Page" }));
-    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    const words = (await screen.findByText(CORRECTED)).closest("[role=status]") as HTMLElement;
+    const open = within(words).getByRole("link", { name: /^Open that bill/ });
+    expect(open).toHaveAttribute("href", "/billing/inward-bills/9");
+    expect(open).toHaveAttribute("target", "_blank");
+    expect(within(words).queryByRole("button", { name: /^Open/ })).toBeNull();
   });
 
   it.each([
@@ -358,13 +372,15 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
       type(screen.getByLabelText("GST rate"), "0");
       type(field("Supplier name"), "SHREE JEWELS");
     }],
-  ])("%s typed over it is another bill too", async (_what, change) => {
+  ])("%s typed over it is asked about too (C3-2)", async (_what, change) => {
     save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE);
     await savedUnheard();
     change();
     fireEvent.click(saveButton());
-    expect(await screen.findByText("Another bill on this form")).toBeInTheDocument();
+    expect(await screen.findByText(CORRECTED)).toBeInTheDocument();
     expect(screen.queryByText("The bill on file")).toBeNull();
+    expect(saveButton()).toBeDisabled();
+    expect(anotherPurchase()).toBeInTheDocument();
   });
 
   it("a refusal as a duplicate is said in the page's own box, headed Possible duplicate, not in a toast over Save (RF-6)", async () => {
@@ -406,8 +422,8 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
 
 const WITHOUT_CHANGE = "Already saved, without the change";
 /** DR2-7's words, naming what isn't on the bill on file (the review's CF-4): "This form's date, 21-10-2026, isn't on it." */
-const withoutChange = (differs: string) => "Bill #P-15 of 20-10-2026 from JAIPUR BULLION is on file from this page's "
-  + `earlier Save: ₹78,506.60. ${differs} Open the bill to make the change there.`;
+const withoutChange = (differs: string, total = "₹78,506.60") => "Bill #P-15 of 20-10-2026 from JAIPUR BULLION is on file "
+  + `from this page's earlier Save: ${total}. ${differs} Open the bill to make the change there.`;
 const qtyBox = (n: number) => screen.getAllByPlaceholderText("Qty")[n];
 const rateBox = (n: number) => screen.getAllByPlaceholderText("Rate")[n];
 const gstBox = (n: number) => screen.getAllByLabelText("GST rate")[n];
@@ -473,7 +489,7 @@ describe("a change made since the lost answer, met by the bill on file (CHECK-2'
     expect(toasted("Inward bill saved")).toBeTruthy();
   });
 
-  it("another bill typed by hand over it: Save is on again, and is its own purchase, as RWC-1's", async () => {
+  it("another bill typed by hand over it: Save is on again, and is asked about, as C3-2's", async () => {
     await changedAndSavedAgain(() => type(dateBox(), "2026-10-21"));
     await screen.findByText(WITHOUT_CHANGE);
     type(field("Invoice #"), "P-16");
@@ -485,17 +501,17 @@ describe("a change made since the lost answer, met by the bill on file (CHECK-2'
     expect(screen.getByText(WITHOUT_CHANGE)).toBeInTheDocument();
     expect(saveButton()).toBeDisabled();
     type(field("Invoice #"), "P-16");
-    // Under the same key the server answers with P-15, which is another bill: today's RWC-1 branch gives a new key.
+    // Under the same key the server answers with P-15, which has another number: asked, not booked (C3-2).
     save.mockResolvedValueOnce(ON_FILE).mockResolvedValueOnce({ id: 13, invoice_number: "P-16" });
     fireEvent.click(saveButton());
-    expect(await screen.findByText("Another bill on this form")).toBeInTheDocument();
+    expect(await screen.findByText(CORRECTED)).toBeInTheDocument();
     expect(sent(2).get("intent_key")).toBe(sent(0).get("intent_key"));
-    expect(saveButton()).toBeEnabled();
+    expect(saveButton()).toBeDisabled();
+    fireEvent.click(anotherPurchase());
     fireEvent.click(saveButton());
     expect(await screen.findByText("The bill on file")).toBeInTheDocument();
     expect(sent(3).get("invoice_number")).toBe("P-16");
-    expect(sent(3).get("intent_key")).toMatch(/^[A-Za-z0-9-]{8,64}$/);
-    expect(sent(3).get("intent_key")).not.toBe(sent(0).get("intent_key"));
+    expect(sent(3).get("intent_key")).toBe(`${sent(0).get("intent_key")}-n`);
     expect(toasted("Inward bill saved")).toBeTruthy();
   });
 
@@ -521,7 +537,8 @@ describe("a change made since the lost answer, met by the bill on file (CHECK-2'
     ["several at once, in one sentence", () => {
       type(dateBox(), "2026-10-21");
       type(rateBox(0), "7623");
-    }, ON_FILE, "This form's date, 21-10-2026, its total, ₹78,516.90, and its lines aren't on it."],
+    }, ON_FILE, "This form's date, 21-10-2026, its total, ₹78,516.90, and its lines aren't on it: the line's rate "
+      + "(₹7,622.00 on file, ₹7,623.00 here)."],
     // The same bill to the RWC-1 check (case aside), but not as the server keeps it.
     ["the number in other letters", () => type(field("Invoice #"), "p-15"), ON_FILE, "This form's number, p-15, isn't on it."],
     // Saved first with no GSTIN, which was added since: the same supplier by name, but its credit needs the GSTIN.
@@ -537,19 +554,20 @@ describe("a change made since the lost answer, met by the bill on file (CHECK-2'
     expect(saveButton()).toBeDisabled();
   });
 
-  // The bill form's DR2-2, its twin here: the bill holds the typing only when its lines do, as a set (holdsTyping's way).
+  // The bill form's DR2-2, its twin here: the bill holds the typing only when its lines do, as a set (holdsTyping's way),
+  // and what of them differs is said in linesDiffer's words (CHECK-3's C3-1).
   it.each([
     ["another quantity and rate at the same total", () => {
       type(qtyBox(0), "20");
       type(rateBox(0), "3811");
-    }, ON_FILE],
+    }, ON_FILE, "the line's quantity (10 on file, 20 here); the line's rate (₹7,622.00 on file, ₹3,811.00 here)"],
     ["another line count at the same total", () => {
       type(qtyBox(0), "5");
       fireEvent.click(screen.getByRole("button", { name: /Add line/ }));
       type(qtyBox(1), "5");
       type(rateBox(1), "7622");
       type(gstBox(1), "3");
-    }, ON_FILE],
+    }, ON_FILE, "the lines (1 on file, 2 here)"],
     // 10 x 3811 at 3% and 5 x 7622 at 0% typed; on file, the 3% on the other line: the same total, other credit.
     ["the GST rate on another line, at the same total", () => {
       type(rateBox(0), "3811");
@@ -560,16 +578,21 @@ describe("a change made since the lost answer, met by the bill on file (CHECK-2'
     }, { ...ON_FILE, total_amount: "77363.30", line_items: [
       { ...LINE, rate: "3811.000", gst_tax_rate: "0.0000" },
       { ...LINE, id: 32, quantity: "5.000", gst_tax_rate: "0.0300" },
-    ] }],
-    ["a line's rate missing from the answer", () => {}, { ...ON_FILE, line_items: [{ ...LINE, rate: null }] }],
-    ["a line's GST rate missing from the answer", () => {}, { ...ON_FILE, line_items: [{ ...LINE, gst_tax_rate: undefined }] }],
-    ["a line's quantity missing from the answer", () => {}, { ...ON_FILE, line_items: [{ ...LINE, quantity: "" }] }],
-  ])("%s: the lines aren't the form's, so the page stays", async (_what, change, onFile) => {
+    ] }, "the lines' figures (the same figures, on other lines)"],
+    ["a line's rate missing from the answer", () => {}, { ...ON_FILE, line_items: [{ ...LINE, rate: null }] },
+      "a line's figures (not known)"],
+    ["a line's GST rate missing from the answer", () => {}, { ...ON_FILE, line_items: [{ ...LINE, gst_tax_rate: undefined }] },
+      "a line's figures (not known)"],
+    ["a line's quantity missing from the answer", () => {}, { ...ON_FILE, line_items: [{ ...LINE, quantity: "" }] },
+      "a line's figures (not known)"],
+    // Can't be compared counts as different (CHECK-3's brief): before C3-1 an answer without lines was let pass.
+    ["an answer without lines", () => {}, { ...ON_FILE, line_items: undefined }, "the lines (not known)"],
+  ])("%s: the lines aren't the form's, so the page stays", async (_what, change, onFile, differ) => {
     await changedAndSavedAgain(change, onFile);
     expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
     // At the same total, the lines are what is named, and only they (CF-4).
-    expect(screen.getByRole("status")).toHaveTextContent(
-      /earlier Save: ₹[\d,]+\.\d\d\. This form's lines aren't on it\. Open the bill to make the change there\./);
+    const total = formatMoney(Number((onFile as typeof ON_FILE).total_amount));
+    expect(screen.getByRole("status")).toHaveTextContent(withoutChange(`This form's lines aren't on it: ${differ}.`, total));
     expect(screen.queryByText("The bill on file")).toBeNull();
     expect(saveButton()).toBeDisabled();
     expect(toasted("Already saved")).toBeUndefined();
@@ -580,7 +603,6 @@ describe("a change made since the lost answer, met by the bill on file (CHECK-2'
       type(qtyBox(0), "10.000");
       type(rateBox(0), "7622.00");
     }, ON_FILE],
-    ["an answer without lines, by today's checks", () => {}, { ...ON_FILE, line_items: undefined }],
     // The server's lines come in no set order (LineItem has none): the same lines another way round are the same bill.
     ["the same lines in another order", () => {
       type(qtyBox(0), "5");

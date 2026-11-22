@@ -9,6 +9,7 @@ import { rateToPercent, lineItemToStoredRate, percentToRate } from "@/utils/gstR
 import { fyBounds, fyMonthBounds } from "@/utils/localDate";
 import { halveTax, lineTaxable, round2 } from "@/utils/money";
 import { SAVE_TIME_LIMIT_MS } from "@/utils/billIntent";
+import { invoiceCreateBody, type InvoiceToSend } from "@/utils/invoiceBody";
 // Re-exported: several pages import { Invoice } from this module because it
 // is where the invoice hooks live.
 export type { Invoice, Product };
@@ -514,44 +515,11 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
    * `intentKey` is the bill's key (walkthrough W-1; CONTRACT.md §1): every create of one bill sends the same, and the
    * server books it once. `overrideWarnings` records a purchase the server called a duplicate (W-2).
    */
-  const create = async (data: Partial<Invoice> & { intentKey?: string; overrideWarnings?: boolean }) => {
+  const create = async (data: InvoiceToSend) => {
     // Single-round-trip create: invoice fields + line items in one POST.
     // Backend (InvoiceViewSet.create) bulk-creates the items + sets the
     // total in the same transaction.
-    const apiPayload: Record<string, any> = {};
-    if (data.intentKey) apiPayload.intent_key = data.intentKey;
-    if (data.overrideWarnings) apiPayload.override_warnings = true;
-
-    if (data.customerId) apiPayload.customer = data.customerId;
-    if (data.businessId) apiPayload.business = data.businessId;
-    if (data.invoiceNumber) apiPayload.invoice_number = data.invoiceNumber;
-    if (data.invoice_date) apiPayload.invoice_date = data.invoice_date;
-    if (data.type) apiPayload.type_of_invoice = data.type.toLowerCase();
-    if (data.paymentMode !== undefined) apiPayload.payment_mode = data.paymentMode;
-    if (data.placeOfSupply !== undefined) apiPayload.place_of_supply = data.placeOfSupply;
-    if (data.total !== undefined) apiPayload.total_amount = data.total;
-
-    if (data.items && data.items.length > 0) {
-      apiPayload.line_items = data.items.map((it: any) => {
-        // gstRate is percent (3), gst_tax_rate is the stored fraction (0.03).
-        // Resolve by which key is present, not by magnitude — the magnitude
-        // test stored 0.25% as 25% and 1% as 100%.
-        const gstDecimal = lineItemToStoredRate(it);
-        return {
-          product_name: it.productName || it.product_name || "",
-          hsn_code: it.hsn || it.hsn_code || "",
-          gst_tax_rate: gstDecimal,
-          // As typed (W-13): a 0 went as 1, and the server refused the line in words about figures nobody typed.
-          quantity: it.qty ?? it.quantity ?? 1,
-          rate: it.rate || 0,
-          unit: it.unit || "pcs",
-          cgst: it.cgst || 0,
-          sgst: it.sgst || 0,
-          igst: it.igst || 0,
-          amount: it.amount || 0,
-        };
-      });
-    }
+    const apiPayload = invoiceCreateBody(data);
 
     // Its own time limit (W-7), not every request's: a save never answered showed "Saving…" for good.
     const res = await api.post<any>("invoices/", apiPayload, { timeout: SAVE_TIME_LIMIT_MS });

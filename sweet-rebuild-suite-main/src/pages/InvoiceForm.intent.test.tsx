@@ -11,8 +11,9 @@ import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
 import { deviceCopies, deviceCopy } from "@/test/deviceCopies";
 import { holdCopy } from "@/utils/billCopies";
+import { invoiceCreateBody } from "@/utils/invoiceBody";
 
-type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Line = { quantity: string; rate: string; gst_tax_rate: string; product_name?: string; hsn_code?: string; unit?: string };
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount?: string; customer?: number;
   business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
 type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string; overrideWarnings?: boolean; total: number; customerId: string;
@@ -39,11 +40,20 @@ const { get, create, update, server, toast, device } = vi.hoisted(() => {
     held: null as null | (() => void),
     // The requests a page left unanswered: a reload ends them, as it ends the page that sent them.
     hanging: [] as Array<() => void>,
+    // The real create's body (utils/invoiceBody.ts), set once the modules load.
+    bodyOf: null as null | ((sent: Sent) => Record<string, unknown>),
   };
   const unanswered = () => new Promise((_, reject) => {
     server.hanging.push(() => reject(Object.assign(new Error("Request aborted"), { code: "ECONNABORTED" })));
   });
   const words = (row: Row) => `bill ${row.invoice_number} of ${row.invoice_date.split("-").reverse().join("-")} for ${row.party_name}`;
+  // Each line from the create's own body, as the server keeps it (services/line_items.py): a name cut at 255, a blank one
+  // "Item", the HSN as sent, the unit as sent, the figures to 3 places and the GST rate to 4 (CHECK-3's C3-1).
+  const lines = (sent: Sent): Line[] => ((server.bodyOf?.(sent)?.line_items ?? []) as Record<string, unknown>[]).map((l) => ({
+    product_name: Array.from(String(l.product_name ?? "")).slice(0, 255).join("") || "Item", hsn_code: String(l.hsn_code || ""),
+    unit: String(l.unit ?? "").trim(), quantity: Number(l.quantity).toFixed(3), rate: Number(l.rate).toFixed(3),
+    gst_tax_rate: Number(l.gst_tax_rate).toFixed(4),
+  }));
   const book = (sent: Sent) => {
     const had = sent.intentKey ? server.byKey[sent.intentKey] : undefined;
     if (had) return { ...had, already_booked: true, detail: `Already saved: this is ${words(had)}. Nothing was saved twice.` };
@@ -59,7 +69,7 @@ const { get, create, update, server, toast, device } = vi.hoisted(() => {
       party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId),
       business: Number(sent.businessId), type_of_invoice: String(sent.type ?? "OUTWARD").toLowerCase(), payment_mode: sent.paymentMode ?? "",
       place_of_supply: sent.placeOfSupply ?? "", is_igst_applicable: !!sent.isIGST,
-      line_items: (sent.items ?? []).map((it) => ({ quantity: Number(it.qty).toFixed(3), rate: Number(it.rate).toFixed(3), gst_tax_rate: (it.gstRate / 100).toFixed(4) })) };
+      line_items: lines(sent) };
     server.booked.push(row);
     if (sent.intentKey) server.byKey[sent.intentKey] = row;
     server.next += 1;
@@ -123,7 +133,9 @@ vi.mock("@/hooks/useDataStore", () => ({
   useInvoices: () => ({ create, update }),
   useBusinesses: () => ({ items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" }] }),
   useCustomers: () => ({ items: [{ id: "5", name: "LOCAL BUYER", gst_number: "", state_name: "RAJASTHAN" }] }),
-  useProducts: () => ({ items: [{ id: "7", name: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, defaultUnit: "gms" }] }),
+  useProducts: () => ({ items: [{ id: "7", name: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, defaultUnit: "gms" },
+    { id: "8", name: "Gold Ornaments 18K", hsn: "711319", gstRate: 3, defaultUnit: "gms" },
+    { id: "9", name: "Silver Utensils", hsn: "711411", gstRate: 3, defaultUnit: "gms" }] }),
   generateId: (prefix: string) => `${prefix}1`,
   mapDjangoInvoice: (inv: unknown) => inv,
 }));
@@ -131,6 +143,8 @@ vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn() } }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => device.phone }));
 vi.mock("@/contexts/MobileModeContext", () => ({ useMobileMode: () => ({ mobileMode: device.mode, setMobileMode: vi.fn() }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
+
+server.bodyOf = invoiceCreateBody as (sent: Sent) => Record<string, unknown>;
 
 const DRAFT_KEY = "gst_invoice_draft";
 // The offer's words, naming the bill (CHECK-2's fixes, DESIGN.md §7): one never sent, and one whose Save was sent.
@@ -178,7 +192,8 @@ const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
 const onFile = (key: string, over: Partial<Row> = {}) => {
   const row: Row = { id: 401 + server.booked.length, invoice_number: "KGH/2026-27/81", invoice_date: "2026-09-14", party_name: "LOCAL BUYER",
     customer_name: "LOCAL BUYER", total_amount: "61800.00", customer: 5, business: 1, type_of_invoice: "outward", payment_mode: "",
-    place_of_supply: "08", is_igst_applicable: false, line_items: [{ quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }], ...over };
+    place_of_supply: "08", is_igst_applicable: false, line_items: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", unit: "gms", quantity: "10.000",
+      rate: "6000.000", gst_tax_rate: "0.0300" }], ...over };
   server.booked.push(row);
   server.byKey[key] = row;
   return row;
@@ -481,7 +496,7 @@ describe("W-1: a device copy changed after its save went unanswered", () => {
     // What differs is named with both sides (the code review's CF-4).
     expect(await screen.findByText("A bill for LOCAL BUYER, ₹62,830.00, typed here isn't what is on file under its save key: "
       + "bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER, ₹61,800.00. What differs: the total (₹61,800.00 on file, ₹62,830.00 here); "
-      + "a line's quantity, rate or GST rate. Restore it to compare, or discard it.")).toBeInTheDocument();
+      + "the line's rate (₹6,000.00 on file, ₹6,100.00 here). Restore it to compare, or discard it.")).toBeInTheDocument();
     expect(deviceCopy()).toEqual(expect.objectContaining({ total: 62830 }));
     fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
     const said = await notice();
@@ -530,6 +545,85 @@ describe("W-1: a device copy changed after its save went unanswered", () => {
     open();
     expect(await screen.findByText(/typed here isn't what is on file under its save key/)).toBeInTheDocument();
     expect(screen.queryByText(/^Already saved/)).toBeNull();
+  }, 30000);
+});
+
+// CHECK-3's C3-1 (A prod, prod2, unit, prodc; B P3): after a lost answer, a correction to only a line's product, its
+// purity, its HSN or its unit was "Already saved … Nothing was saved twice.", the copy dropped and the bill left as it
+// was. What the form holds is what its create sends, every field of it, so these are named and kept.
+describe("CHECK-3's C3-1: a correction to a line's product, purity, HSN or unit after a lost answer", () => {
+  const lostThenCorrected = async (correct: () => void) => {
+    const page = open();
+    await typeBill();
+    server.answer = "late";
+    server.lookupFails = true;
+    await save();
+    await screen.findByText(/couldn't be checked just now/);
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    correct();
+    server.answer = "now";
+    server.lookupFails = false;
+    return page;
+  };
+  const product = (name: string) => pick("Product, line 1: Gold Ornaments 22K", name);
+
+  it("the product and HSN (A prod, B P3): saved again, both named with what differs, the typing kept, nothing booked", async () => {
+    await lostThenCorrected(() => product("Silver Utensils"));
+    await save();
+    const said = await notice();
+    expect(said).toHaveTextContent("Bill KGH/2026-27/81 is on file under this bill's save key: LOCAL BUYER, 14-09-2026, ₹61,800.00.");
+    expect(said).toHaveTextContent("What differs: the line's product (Gold Ornaments 22K on file, Silver Utensils here); the line's HSN (711319 on file, 711411 here).");
+    expect(screen.queryByText(/Nothing was saved twice/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Product, line 1: Silver Utensils" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm & Save" })).toBeDisabled();
+    expect(server.booked).toHaveLength(1);
+    expect(copy()).toEqual(expect.objectContaining({ items: [expect.objectContaining({ productName: "Silver Utensils", hsn: "711411" })] }));
+  }, 30000);
+
+  it("the purity alone, the same HSN (A prod2): named, not dropped", async () => {
+    await lostThenCorrected(() => product("Gold Ornaments 18K"));
+    await save();
+    expect(await notice()).toHaveTextContent("What differs: the line's product (Gold Ornaments 22K on file, Gold Ornaments 18K here).");
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
+  it("the unit alone (A unit): named, not dropped", async () => {
+    await lostThenCorrected(() => fireEvent.change(screen.getByRole("combobox", { name: "Unit, line 1" }), { target: { value: "tola" } }));
+    await save();
+    expect(await notice()).toHaveTextContent("What differs: the line's unit (gms on file, tola here).");
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
+  it("the product, then the tab closed (A prodc): Add bill offers the copy as differing, not \"Already saved\", and keeps it", async () => {
+    const page = await lostThenCorrected(() => product("Silver Utensils"));
+    fireEvent(window, new Event("pagehide"));
+    await ended(page);
+    open();
+    expect(await screen.findByText(/typed here isn't what is on file under its save key: bill KGH\/2026-27\/81 of 14-09-2026 for LOCAL BUYER, ₹61,800\.00\. What differs: the line's product \(Gold Ornaments 22K on file, Silver Utensils here\); the line's HSN \(711319 on file, 711411 here\)\./)).toBeInTheDocument();
+    expect(screen.queryByText(/^Already saved/)).toBeNull();
+    expect(copy()).toEqual(expect.objectContaining({ items: [expect.objectContaining({ productName: "Silver Utensils" })] }));
+  }, 30000);
+
+  it("the product, offered when the look-up couldn't be had, then found at Restore: the notice, not \"Already saved\"", async () => {
+    const page = await lostThenCorrected(() => product("Silver Utensils"));
+    fireEvent(window, new Event("pagehide"));
+    await ended(page);
+    server.lookupFails = true;
+    open();
+    expect(await screen.findByText(/It couldn't be checked just now/)).toBeInTheDocument();
+    server.lookupFails = false;
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    expect(await notice()).toHaveTextContent("What differs: the line's product (Gold Ornaments 22K on file, Silver Utensils here)");
+    expect(screen.queryByText(/^Already saved/)).toBeNull();
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
+  // The other side (the director's brief): saved again exactly as typed, it is still "Already saved", the bill opened.
+  it("nothing corrected: saved again, it is the bill on file, opened, once", async () => {
+    await lostThenCorrected(() => {});
+    await save();
+    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(server.booked).toHaveLength(1);
   }, 30000);
 });
 
@@ -988,7 +1082,7 @@ describe("the save key's root fix: where the browser has less", () => {
 describe("a bill under this form's key that isn't what it holds", () => {
   const HANDED = "draft-9-0b6f3c1e-1111-4222";
   const rohit = () => onFile(HANDED, { id: 390, invoice_number: "KGH/2026-27/80", party_name: "ROHIT VERMA", customer_name: "ROHIT VERMA",
-    total_amount: "2997.00", customer: 13, line_items: [{ quantity: "30.000", rate: "97.000", gst_tax_rate: "0.0300" }] });
+    total_amount: "2997.00", customer: 13, line_items: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", unit: "gms", quantity: "30.000", rate: "97.000", gst_tax_rate: "0.0300" }] });
 
   it("on its first send: books nothing, names both, Save off, the way another sale; the typing kept under the key, offered back named", async () => {
     rohit();
@@ -1251,7 +1345,7 @@ describe("the leave dialog's words (CHECK-2's C2-9)", () => {
 describe("the code review's findings (CF-1 to CF-11)", () => {
   const HANDED = "draft-9-0b6f3c1e-1111-4222";
   const rohit = () => onFile(HANDED, { id: 390, invoice_number: "KGH/2026-27/80", party_name: "ROHIT VERMA", customer_name: "ROHIT VERMA",
-    total_amount: "2997.00", customer: 13, line_items: [{ quantity: "30.000", rate: "97.000", gst_tax_rate: "0.0300" }] });
+    total_amount: "2997.00", customer: 13, line_items: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", unit: "gms", quantity: "30.000", rate: "97.000", gst_tax_rate: "0.0300" }] });
   const left = (slot: string, extra: Record<string, unknown>) => localStorage.setItem(`gst_invoice_draft:${slot}`, JSON.stringify({
     form: { businessId: "1", customerId: "5", invoiceNumber: "KGH/2026-27/77", date: "2026-09-14", type: "OUTWARD", paymentMode: "", isIGST: false, placeOfSupply: "08" },
     items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "1", rate: "10000", unit: "gms" }],
