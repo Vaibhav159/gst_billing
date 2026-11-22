@@ -6,6 +6,8 @@
  */
 import api from "@/utils/api";
 import { formatMoney } from "@/utils/money";
+import { rateToPercent } from "@/utils/gstRate";
+import { newIntentKey } from "@/utils/intentKey";
 
 /** A new bill's key: one function for the bill form and Add Inward Bill (PR 2's src/utils/intentKey.ts). */
 export { newIntentKey } from "@/utils/intentKey";
@@ -17,25 +19,41 @@ export const isIntentKey = (key: unknown): key is string => typeof key === "stri
 export const SAVE_TIME_LIMIT_MS = 45_000;
 const LOOKUP_TIME_LIMIT_MS = 20_000;
 
-/**
- * A bill on file, as the shop names it, with its total as the server stores it and its customer's id, to set against
- * what the form holds (review R1-1).
- */
-export type BillOnFile = { id: string; number: string; date: string; party: string; total?: string; customer?: string };
+/** A bill's line as compared: its quantity, its rate and its GST rate (percent), as typed or as stored. */
+export type BillLine = { qty: number; rate: number; gstRate: number };
 
+/**
+ * A bill on file, as the shop names it, with what it holds to set against the form (review R1-1; CHECK-2's DR2-2): its
+ * total as the server stores it, its customer's and firm's ids, its kind, payment, place of supply and tax heads, and
+ * its lines when the answer carries them. A field the answer doesn't carry is undefined.
+ */
+export type BillOnFile = {
+  id: string; number: string; date: string; party: string; total?: string; customer?: string;
+  business?: string; type?: string; paymentMode?: string; placeOfSupply?: string; igst?: boolean; lines?: BillLine[];
+};
+
+type Ref = string | number | { id: string | number; name?: string } | null | undefined;
 type BillRow = {
   id: string | number; invoice_number?: string; invoice_date?: string; party_name?: string | null; customer_name?: string | null;
-  total_amount?: string | number | null; customer?: string | number | { id: string | number; name?: string } | null;
+  total_amount?: string | number | null; customer?: Ref; business?: Ref; type_of_invoice?: string | null;
+  payment_mode?: string | null; place_of_supply?: string | null; is_igst_applicable?: boolean | null;
+  line_items?: { quantity?: string | number | null; rate?: string | number | null; gst_tax_rate?: unknown }[] | null;
 };
 
-export const billOnFile = (row: BillRow): BillOnFile => {
-  // The list sends the customer's id; a bill's own page may nest it.
-  const customer = typeof row.customer === "object" ? row.customer?.id : row.customer;
-  return {
-    id: String(row.id), number: row.invoice_number ?? "", date: row.invoice_date ?? "", party: row.party_name || row.customer_name || "",
-    total: row.total_amount == null ? undefined : String(row.total_amount), customer: customer == null ? undefined : String(customer),
-  };
-};
+// The list sends an id; a bill's own page may nest it.
+const idOf = (ref: Ref) => (ref == null ? undefined : String(typeof ref === "object" ? ref.id : ref));
+
+export const billOnFile = (row: BillRow): BillOnFile => ({
+  id: String(row.id), number: row.invoice_number ?? "", date: row.invoice_date ?? "", party: row.party_name || row.customer_name || "",
+  total: row.total_amount == null ? undefined : String(row.total_amount), customer: idOf(row.customer), business: idOf(row.business),
+  type: row.type_of_invoice ? row.type_of_invoice.toLowerCase() : undefined,
+  paymentMode: row.payment_mode == null ? undefined : row.payment_mode,
+  placeOfSupply: row.place_of_supply === undefined ? undefined : row.place_of_supply ?? "",
+  igst: typeof row.is_igst_applicable === "boolean" ? row.is_igst_applicable : undefined,
+  lines: Array.isArray(row.line_items)
+    ? row.line_items.map((l) => ({ qty: Number(l.quantity), rate: Number(l.rate), gstRate: rateToPercent(l.gst_tax_rate) }))
+    : undefined,
+});
 
 /** A date as the server words it: 14-09-2026. */
 export const dayWords = (date: string) => {
@@ -52,28 +70,48 @@ export function onFileWords(bill: BillOnFile): string {
   return `Already saved: bill ${bill.number} of ${dayWords(bill.date)} for ${bill.party}.`;
 }
 
-/** What the form, or a bill's device copy, holds of the bill: its total, when the copy kept one. */
-export type BillHeld = { number: string; date: string; customerId: string; total?: number };
+/**
+ * What the form, or a bill's device copy, holds of the bill, worked out alike for both (DR2-2): the place of supply as
+ * the save sends it ("" for a purchase), and each line's figures.
+ */
+export type BillHeld = {
+  number: string; date: string; customerId: string; total?: number;
+  business?: string; type?: string; paymentMode?: string; placeOfSupply?: string; igst?: boolean; lines?: BillLine[];
+};
 
 /**
- * Whether the bill on file isn't what the form or its copy holds (review R1-1): the server keeps the bill as first sent
- * (contract §1.3), so a change made after a lost answer isn't on it. The total as stored, to the paisa; the number, the
- * date and the customer. What the bill or the copy doesn't carry isn't compared, nor the number when `byNumber` is
- * false: a number the form suggested, which a bill typed or restored later is suggested afresh (the re-walk's RW-1),
- * and which isn't "a change made since".
+ * Whether the bill on file holds what the form or its copy holds (CHECK-2's fixes, DESIGN.md §1, §9b DR2-2): only then is
+ * the typing on that bill, and only then may it be dropped. The firm, the kind, the date, the customer, the payment, the
+ * place of supply and the tax heads, the total to the paisa, and the lines (quantity, rate, GST rate) as a set; the
+ * number too unless `byNumber` is false (a number only suggested, RV-1). A field either side lacks isn't shown to match,
+ * so the bill doesn't hold it: nothing is dropped on a guess.
  */
-export function differsFromFile(bill: BillOnFile, held: BillHeld, byNumber = true): boolean {
+export function holdsTyping(bill: BillOnFile, held: BillHeld, byNumber = true): boolean {
   const paise = (n: string | number) => Math.round(Number(n) * 100);
-  return (byNumber && bill.number !== held.number.trim()) || bill.date !== held.date
-    || (bill.customer !== undefined && bill.customer !== String(held.customerId))
-    || (bill.total !== undefined && held.total !== undefined && paise(bill.total) !== paise(held.total));
+  const same = <T,>(a: T | undefined, b: T | undefined) => a !== undefined && b !== undefined && a === b;
+  const mode = (m: string | undefined) => (m === undefined ? undefined : m.trim().toLowerCase());
+  const key = (l: BillLine) => `${Math.round(l.qty * 1000)}|${paise(l.rate)}|${Math.round(l.gstRate * 100)}`;
+  if (byNumber && bill.number !== held.number.trim()) return false;
+  if (bill.date !== held.date || !same(bill.customer, String(held.customerId)) || !same(bill.business, held.business)) return false;
+  if (!same(bill.type, held.type?.toLowerCase()) || !same(mode(bill.paymentMode), mode(held.paymentMode))) return false;
+  if (!same(bill.placeOfSupply, held.placeOfSupply) || !same(bill.igst, held.igst)) return false;
+  if (bill.total === undefined || held.total === undefined || paise(bill.total) !== paise(held.total)) return false;
+  if (!bill.lines || !held.lines || bill.lines.length !== held.lines.length) return false;
+  const theirs = bill.lines.map(key).sort();
+  const ours = held.lines.map(key).sort();
+  return theirs.every((k, i) => k === ours[i]);
 }
 
-/** The bill as on file, and the way to the change that isn't on it (review R1-1). */
-export function firstSavedWords(bill: BillOnFile): string {
-  const what = bill.total !== undefined ? `${formatMoney(Number(bill.total))} of ${dayWords(bill.date)}` : `dated ${dayWords(bill.date)}`;
-  return `Bill ${bill.number} is on file as first saved: ${what} for ${bill.party}. The change made since isn't on it: open the bill and edit it.`;
+/** The bill whole, with its lines, as its own page has it: the look-up's row carries none (DR2-2). Throws when it can't be had. */
+export async function withLines(bill: BillOnFile): Promise<BillOnFile> {
+  if (bill.lines) return bill;
+  const { data } = await api.get(`invoices/${encodeURIComponent(bill.id)}/`, { timeout: LOOKUP_TIME_LIMIT_MS });
+  if (!data || !Array.isArray(data.line_items)) throw new Error("The bill couldn't be read.");
+  return billOnFile(data);
 }
+
+/** The key a choice of "Save as a new bill" gives (the features' 10.3): derived, so two places choosing it meet again. */
+export const keyBeside = (key: string) => (isIntentKey(`${key}-n`) ? `${key}-n` : newIntentKey());
 
 /**
  * The bill made from this key, or null when none is on file (contract §6). Throws when the server couldn't be asked:
@@ -96,6 +134,9 @@ export function whileSending<T>(key: string, request: Promise<T>): Promise<T> {
   sending.set(key, kept);
   return kept;
 }
+
+/** Whether this tab has a create of the bill with `key` on its way (CHECK-2's DR2-8). */
+export const isSending = (key: string) => sending.has(key);
 
 /** Ends once this tab's create of the bill with `key`, if one is on its way, has ended. */
 export const sendEnded = (key: string): Promise<void> => (sending.get(key) ?? Promise.resolve()).then(() => undefined, () => undefined);

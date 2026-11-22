@@ -3,15 +3,26 @@
  * a slow answer, Back to the list, New Invoice, and the next sale typed. The first answer then came in over the new
  * form, raised "Unsaved Changes" with nothing pressed, and had already wiped the new sale's device copy. Now its
  * clean-up touches only its own form: its toast says the bill was saved, with its number, and that is all.
+ *
+ * CHECK-2's fixes (notes/walkthrough/check2fix/DESIGN.md §3.1, §9b DR2-8): the form gone, its copy stays held until its
+ * own send has ended and been handled, so no other form takes it meanwhile. The next Add bill in the same tab waits for
+ * that send to end, then for the hold, and looks the copy it remembered up: a bill on file is "Already saved" only when
+ * it holds the typing, which the bill's own page (`invoices/<id>/`, with its lines) is read for.
  */
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { Link } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
 import { deviceCopy } from "@/test/deviceCopies";
+import { heldCopies } from "@/utils/billCopies";
 
-type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string };
+type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string;
+  customer: number; business: number; type_of_invoice: string; payment_mode: string; place_of_supply: string; is_igst_applicable: boolean;
+  line_items: Line[] };
+type Sent = { invoiceNumber: string; invoice_date: string; intentKey: string; total: number; customerId: string; businessId: string;
+  type: string; paymentMode: string; placeOfSupply: string; isIGST: boolean; items: { qty: number; rate: number; gstRate: number }[] };
 
 const { get, create, toast, held, server } = vi.hoisted(() => {
   // Each create's answer, held until the test gives it: the bill booked (201), or a 502 from the proxy, which booked
@@ -24,11 +35,18 @@ const { get, create, toast, held, server } = vi.hoisted(() => {
     if (path === "invoices/next_invoice_number/") return Promise.resolve({ data: { next_invoice_number: "KGH/2026-27/81" } });
     if (path === "invoices/check_duplicate/") return Promise.resolve({ data: { exists: false, message: "" } });
     if (path === "preferences/") return Promise.resolve({ data: { data: { defaultBusinessId: "1" } } });
-    // The lookup of a bill's key: not on file while its save is still on its way.
+    // The lookup of a bill's key: not on file while its save is still on its way. The list's row has no lines.
     if (path === "invoices/" && q.has("intent_key")) {
       server.lookups.push(q.get("intent_key")!);
       const row = server.byKey[q.get("intent_key")!];
-      return Promise.resolve({ data: { count: row ? 1 : 0, results: row ? [row] : [] } });
+      const listed = row ? (({ line_items: _lines, ...rest }) => rest)(row) : undefined;
+      return Promise.resolve({ data: { count: row ? 1 : 0, results: listed ? [listed] : [] } });
+    }
+    // The bill's own page, with its lines.
+    const own = /^invoices\/(\d+)\/$/.exec(path);
+    if (own) {
+      const row = Object.values(server.byKey).find((b) => String(b.id) === own[1]);
+      return row ? Promise.resolve({ data: row }) : Promise.reject(Object.assign(new Error("Not found"), { response: { status: 404 } }));
     }
     return Promise.resolve({ data: [] });
   };
@@ -37,10 +55,15 @@ const { get, create, toast, held, server } = vi.hoisted(() => {
     server,
     toast: vi.fn(),
     get: vi.fn(answer),
-    create: vi.fn((sent: { invoiceNumber: string; invoice_date: string; intentKey: string }) => new Promise((resolve, reject) => {
+    create: vi.fn((sent: Sent) => new Promise((resolve, reject) => {
       held.answers.push((how) => {
         if (how === "502") { reject({ response: { status: 502, data: "<html><title>502 Bad Gateway</title></html>" } }); return; }
-        const row = { id: 117, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER" };
+        // As the server stores it: the firm, kind, payment, place, heads and lines too (CHECK-2's fixes, DR2-2).
+        const row: Row = { id: 117, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER",
+          customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId), business: Number(sent.businessId),
+          type_of_invoice: String(sent.type ?? "OUTWARD").toLowerCase(), payment_mode: sent.paymentMode ?? "", place_of_supply: sent.placeOfSupply ?? "",
+          is_igst_applicable: !!sent.isIGST,
+          line_items: (sent.items ?? []).map((it) => ({ quantity: Number(it.qty).toFixed(3), rate: Number(it.rate).toFixed(3), gst_tax_rate: (it.gstRate / 100).toFixed(4) })) };
         server.byKey[sent.intentKey] = row;
         resolve(row);
       });
@@ -60,7 +83,9 @@ vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 
 afterEach(() => {
-  localStorage.clear(); create.mockClear(); get.mockClear(); toast.mockClear(); held.answers = [];
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
+  localStorage.clear(); sessionStorage.clear(); create.mockClear(); get.mockClear(); toast.mockClear(); held.answers = [];
   Object.assign(server, { byKey: {}, lookups: [] });
 });
 
@@ -69,6 +94,10 @@ const ADD = "/billing/invoice/add";
 const numberBox = () => screen.getByLabelText("Invoice Number") as HTMLInputElement;
 const pick = (picker: string, text: string) => { fireEvent.click(screen.getByRole("button", { name: picker })); fireEvent.click(screen.getByText(text)); };
 const copy = () => deviceCopy();
+/** The slot of the device copy under `key`: `gst_invoice_draft:<copyId>`, its id the copy's lock's. */
+const slotOf = (key: string) => Object.keys({ ...localStorage })
+  .find((name) => name.startsWith("gst_invoice_draft:") && JSON.parse(localStorage.getItem(name) ?? "{}").intentKey === key)
+  ?.slice("gst_invoice_draft:".length);
 
 /** Bill 1 saved, its answer held; Back to the list; New Invoice. */
 async function moveOnMidSave() {
@@ -140,18 +169,31 @@ describe("a save answered after the person moved on (W-11)", () => {
   // and offered it back after its toast; Restore put it over the next sale.
   it("is waited for by the next Add bill, which looks it up once it ends: shown as saved, never \"isn't on file\"", async () => {
     const { firstKey } = await moveOnMidSave();
+    const slot = slotOf(firstKey)!;
     await act(() => new Promise((r) => setTimeout(r, 50)));
     expect(server.lookups).toEqual([]);
     expect(screen.queryByText(/isn't on file/)).toBeNull();
+    // Its form is gone, but its copy is held while its send is on its way (§3.1): no other form takes it meanwhile.
+    expect(await heldCopies()).toContain(slot);
     await answerFirst();
     expect(await screen.findByText(/^Already saved: bill KGH\/2026-27\/81 of \d\d-\d\d-\d{4} for LOCAL BUYER\.$/)).toBeInTheDocument();
     expect(server.lookups).toEqual([firstKey]);
+    // The bill read whole, its lines too, before it is said to hold the typing (DR2-2).
+    expect(get.mock.calls.map(([url]) => String(url))).toContain("invoices/117/");
     expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
+    // Answered and handled: the copy went with its bill, and its hold with it.
+    expect(slotOf(firstKey)).toBeUndefined();
+    expect(await heldCopies()).not.toContain(slot);
   }, 30000);
 
   it("ended with a 502 that booked nothing, is offered back by the next Add bill as not on file yet", async () => {
-    await moveOnMidSave();
+    const { firstKey } = await moveOnMidSave();
     await answerFirst("502");
-    expect(await screen.findByText("A bill was being saved when this page closed, and it isn't on file yet. Restore it to save it?")).toBeInTheDocument();
+    // Its copy says the send went unheard, so no tab calls it "being saved" (DR2-8).
+    expect(copy()).toEqual(expect.objectContaining({ intentKey: firstKey, sentAt: expect.any(String), unheardAt: expect.any(String) }));
+    expect(await screen.findByText(/^A bill for LOCAL BUYER, ₹61,800\.00, was sent to be saved at \d{1,2}:\d\d [ap]m, \d{1,2} [A-Z][a-z]{2} and isn't on file yet\. Restore it to save it\? Saving it again can't book it twice\./))
+      .toBeInTheDocument();
+    expect(server.lookups).toEqual([firstKey]);
+    expect(screen.queryByText(/when this page closed/)).toBeNull();
   }, 30000);
 });

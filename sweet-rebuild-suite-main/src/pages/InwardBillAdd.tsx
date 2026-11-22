@@ -121,7 +121,18 @@ export default function InwardBillAdd() {
   // A Save's words that stay until closed or the next Save (the re-check's RWC-1): no answer or a lost one (RW-3), or
   // another bill typed over the one booked. Said on the page, just above the Save button they name: a toast sat over
   // that button on a laptop (the final check's CK-3; the root fix's review, RF-6).
-  const [unheard, setUnheard] = useState<{ title: string; words: string; open?: string } | null>(null);
+  // `key` and `onFile`: the bill on file under that key is from this page's earlier Save, without the change made since
+  // (CHECK-2's DR2-7). Save is off while the form's key is still that one and the form holds that same supplier bill,
+  // as it would only be answered with it again; the words stay with it, with no Close, so Save being off is never left
+  // unexplained. Another bill on the form turns Save on and the words go: read off a photo, it has a new key; typed by
+  // hand, its Save is answered with the bill on file, and RWC-1's words give it a new key. `newTab`: Open opens the bill
+  // in a new tab, as leaving for it would lose the typing these words keep (the page keeps no copy, W-6).
+  const [unheard, setUnheard] = useState<{
+    title: string; words: string; open?: string; newTab?: boolean; key?: string; onFile?: BillId;
+  } | null>(null);
+  const heldBack = !!unheard?.key && unheard.key === intentKey.current
+    && !(unheard.onFile && anotherBill(unheard.onFile, { gstin: supplierGstin, name: supplierName, number: invoiceNumber }));
+  const shownUnheard = unheard?.key && !heldBack ? null : unheard;
   const mounted = useRef(true);
   const clearFailure = () => {
     failure.current?.dismiss();
@@ -332,16 +343,25 @@ export default function InwardBillAdd() {
   }
 
   // Whether the purchase on file isn't what the form holds: its firm, number, date, supplier (by GSTIN when the form
-  // has one, as the server finds it) or total, to the paisa.
+  // has one, as the server finds it) or total, to the paisa; and, where the answer carries its lines, the lines as a set,
+  // as sent: each line's quantity to 3 places, its rate to the paisa and its GST rate (CHECK-2's DR2-7, the bill form's
+  // DR2-2 here, compared as its holdsTyping compares them: the server's lines come in no set order). A line's figure
+  // either side lacks isn't shown to match, so it differs.
   function differsFromForm(bill: InwardBillSaved) {
     const paise = (n: number | string) => Math.round(Number(n) * 100);
     const spaceless = (s: string | null | undefined) => (s || "").replace(/\s/g, "").toUpperCase();
     const supplierDiffers = hasGstin(supplierGstin)
       ? spaceless(bill.supplier?.gst_number) !== spaceless(supplierGstin)
       : (bill.supplier?.name || "").trim().toLowerCase() !== supplierName.trim().toLowerCase();
+    // The stored rate is a fraction to 4 places (0.0025 is 0.25%), as the form sends it.
+    const theirs = (bill.line_items ?? []).map((l) => lineKey(l?.quantity, l?.rate, l?.gst_tax_rate));
+    const ours = lines.map((l) => lineKey(sent(l.quantity) || "0", sent(l.rate) || "0", lineRate(l) ? percentToRate(lineRate(l)) : null));
+    // Each side's own fresh list, sorted in place: a key holds no comma.
+    const linesDiffer = Array.isArray(bill.line_items) && (theirs.length !== ours.length
+      || theirs.includes(null) || ours.includes(null) || theirs.sort().join() !== ours.sort().join());
     return String(bill.business) !== business || bill.invoice_number !== invoiceNumber.trim()
       || bill.invoice_date !== invoiceDate || supplierDiffers
-      || savedTotal === null || paise(bill.total_amount) !== paise(savedTotal);
+      || savedTotal === null || paise(bill.total_amount) !== paise(savedTotal) || linesDiffer;
   }
 
   async function save(override = false) {
@@ -403,7 +423,9 @@ export default function InwardBillAdd() {
       // Only the duplicate's own Record anyway, for the fields it was shown for (RW-5): the GSTIN mismatch's tick sent it
       // too, and it skips the server's duplicate check. That tick is the page's alone.
       if (override) fd.append("override_warnings", "true");
-      fd.append("intent_key", intentKey.current!);
+      // The key this Save went with: the answer is for it, whatever the form's key is by then.
+      const key = intentKey.current!;
+      fd.append("intent_key", key);
       if (file) fd.append("file", file, file.name);
       if (captureId) fd.append("capture_id", captureId);
       const bill = await createInwardBill(fd);
@@ -424,10 +446,26 @@ export default function InwardBillAdd() {
         return;
       }
       if (bill.already_booked) {
-        // Saved by an earlier Save of this purchase, whose answer was lost: nothing was booked now, and the bill on
-        // file opens. The server keeps it as first sent, so a change made since (its date, total, lines or firm) isn't
-        // on it.
+        // Saved by an earlier Save of this purchase, whose answer was lost: nothing was booked now. The server keeps it
+        // as first sent, so a change made since (its date, total, lines or firm) isn't on it.
         const changed = differsFromForm(bill);
+        if (changed && mounted.current) {
+          // The page stays with the change, which leaving for the bill dropped (CHECK-2's DR2-7). The same supplier bill
+          // is never another purchase (W-2), so no new key: it is corrected on the bill, and Save is off for this key.
+          setUnheard({
+            title: "Already saved, without the change",
+            words: `Bill #${bill.invoice_number} of ${dayWords(bill.invoice_date)} from ${bill.supplier?.name || "its supplier"} `
+              + `is on file from this page's earlier Save: ${formatMoney(Number(bill.total_amount))}. This form holds `
+              // A printed total past the rupee saves as nothing: the lines' total is what the form holds then.
+              + `${formatMoney(savedTotal ?? computed.total)}, which isn't on it. Open the bill to make the change there.`,
+            open: `/billing/inward-bills/${bill.id}`,
+            newTab: true,
+            key,
+            onFile: { gstin: bill.supplier?.gst_number || "", name: bill.supplier?.name || "", number: bill.invoice_number },
+          });
+          return;
+        }
+        // The bill on file opens; once the page is gone, a toast says the change isn't on it, as nothing is left to stay.
         const words = bill.detail || `#${bill.invoice_number} was saved before. Nothing was saved twice.`;
         toast(changed
           ? { title: "Already saved", description: `${words} ${CHANGE_NOT_ON_IT}`, duration: Infinity }
@@ -737,24 +775,31 @@ export default function InwardBillAdd() {
               </div>
             </div>
 
-            {unheard && (
+            {shownUnheard && (
               <div role="status" className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-warning flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="flex-1 space-y-1">
-                  <p className="font-semibold">{unheard.title}</p>
-                  <p>{unheard.words}</p>
-                  {unheard.open && (
-                    <button type="button" onClick={() => navigate(unheard.open!)} className="font-semibold underline underline-offset-4">Open</button>
-                  )}
+                  <p className="font-semibold">{shownUnheard.title}</p>
+                  <p>{shownUnheard.words}</p>
+                  {shownUnheard.open && (shownUnheard.newTab ? (
+                    <a href={shownUnheard.open} target="_blank" rel="noopener" className="font-semibold underline underline-offset-4">
+                      Open<span className="sr-only"> in a new tab</span>
+                    </a>
+                  ) : (
+                    <button type="button" onClick={() => navigate(shownUnheard.open!)} className="font-semibold underline underline-offset-4">Open</button>
+                  ))}
                 </div>
-                <button type="button" aria-label="Close" onClick={() => setUnheard(null)} className="p-1 rounded hover:bg-warning/15">
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                {/* None while the words say why Save is off (DR2-7). */}
+                {!heldBack && (
+                  <button type="button" aria-label="Close" onClick={() => setUnheard(null)} className="p-1 rounded hover:bg-warning/15">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             )}
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => navigate("/billing/inward-bills")}>Cancel</Button>
-              <Button onClick={() => save(!!shownDuplicate)} disabled={saving}>
+              <Button onClick={() => save(!!shownDuplicate)} disabled={saving || heldBack}>
                 {saving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : shownDuplicate ? <FileCheck className="h-4 w-4 mr-1.5" /> : <Save className="h-4 w-4 mr-1.5" />}
                 {shownDuplicate ? "Record anyway" : "Save inward bill"}
               </Button>
@@ -827,6 +872,21 @@ function sent(text: string): string {
   return text.includes(",") && typedNumber(text) > 0 ? text.replace(/,/g, "") : text;
 }
 
+/**
+ * A line as compared with the bill on file (DR2-7), keyed as the bill form's holdsTyping keys it: its quantity to 3
+ * places, its rate in paise and its GST rate (the stored fraction to 4 places, the percent's hundredths). Null when a
+ * figure is missing, blank or no figure: it isn't shown to match anything.
+ */
+function lineKey(quantity: unknown, rate: unknown, gstFraction: unknown): string | null {
+  const scaled = (v: unknown, places: number) => {
+    if (v === null || v === undefined || (typeof v === "string" && !v.trim())) return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.round(n * 10 ** places) : null;
+  };
+  const figures = [scaled(quantity, 3), scaled(rate, 2), scaled(gstFraction, 4)];
+  return figures.includes(null) ? null : figures.join("|");
+}
+
 /** A figure as the box shows it, "2,16,299.60": the Indian grouping, to the paisa. */
 function figureText(n: number | null): string {
   return n === null ? "" : new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
@@ -862,7 +922,8 @@ function dayWords(date: string): string {
 /** A Save with no answer, or the server's or its proxy's failure (RW-3): the purchase may be on file, and the key it was
  * sent with makes Save again safe. */
 const MAY_BE_SAVED = "The purchase may already be saved. Save again is safe: if it was saved, the app says so and saves nothing twice.";
-/** PR 3's words for a change made after a lost answer, which the bill on file, kept as first sent, doesn't carry. */
+/** PR 3's words for a change made after a lost answer, which the bill on file, kept as first sent, doesn't carry: said in
+ * a toast once the page is gone (on the page, DR2-7's words say it). */
 const CHANGE_NOT_ON_IT = "The change made since isn't on it: open the bill and edit it.";
 
 /** AI may return "14-05-2026" or "2026-05-14"; the date input needs YYYY-MM-DD. */
