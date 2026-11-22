@@ -11,7 +11,7 @@ import { ArrowLeft, Loader2, Save, Undo2, X } from "lucide-react";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { monthName } from "@/components/documents/documentWords";
-import { creditNotesApi, useLoaded } from "@/hooks/useDocuments";
+import { creditNotesApi, useLoaded, type CreditNoteBody } from "@/hooks/useDocuments";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -20,7 +20,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import api from "@/utils/api";
 import { formatApiError, refusalWords } from "@/utils/apiError";
-import { maybeBooked, newIntentKey } from "@/utils/billIntent";
+import { dayWords, derivedKey, maybeBooked, newIntentKey } from "@/utils/billIntent";
 import { rateToPercent } from "@/utils/gstRate";
 import { hasGstin } from "@/utils/gstin";
 import { lineShare, type Share } from "@/utils/lineShare";
@@ -29,15 +29,46 @@ import { formatDate } from "@/utils/mockData";
 import { formatMoney, formatRate, formatRoundOff, roundedBill, roundOffLabel } from "@/utils/money";
 import { gstr1Of } from "@/utils/taxRules";
 import { cn } from "@/utils/utils";
-import type { CreditNoteOnFile, DjangoBusiness, DjangoInvoice, DjangoLineItem } from "@/types/api";
+import type { CreditNoteOnFile, DjangoBusiness, DjangoCreditNote, DjangoInvoice, DjangoLineItem } from "@/types/api";
 
 const NUMBER_LIMIT = 16; // Rule 53(1A)
-// A note sent again is answered with the note as first sent: one changed after a lost answer isn't (review RW-4).
-const NOT_ON_IT = "If you changed anything since, it isn't on it: check it there.";
 const thou = (n: string | number | undefined) => Math.round((Number(n) || 0) * 1000);
 
-/** Why the last Confirm & Save opened no note: a refusal, an answer that never came, or a note on file for these pieces. */
-type Trouble = { kind: "refused" | "lost" | "duplicate"; words: string; existing?: CreditNoteOnFile };
+/**
+ * Why the last Confirm & Save opened no note: a refusal, an answer that never came, a note on file for these pieces, or
+ * this form's own first note on file under its key, which isn't what the form holds (CHECK-2's 10.4).
+ */
+type Trouble =
+  | { kind: "refused" | "lost" | "duplicate"; words: string; existing?: CreditNoteOnFile }
+  | { kind: "onFile"; note: DjangoCreditNote };
+
+/**
+ * Whether the note on file under this form's key isn't what the form sent again (CHECK-2's 10.4, 10.8's DR2-2): its
+ * date, the typed number, the line count, each line's piece and quantity to the thousandth, and the total to the
+ * paisa. A field missing on either side differs. A number the form only suggested isn't compared: the server numbers
+ * a note sent without one.
+ */
+function noteDiffers(note: DjangoCreditNote, sent: CreditNoteBody, total: number): boolean {
+  const paise = (n: unknown) => (n == null || n === "" ? NaN : Math.round(Number(n) * 100));
+  const lines = Array.isArray(note.lines) ? note.lines : null;
+  return !note.note_date || note.note_date !== sent.note_date
+    || (sent.note_number !== undefined && note.note_number !== sent.note_number)
+    || !lines || lines.length !== sent.lines.length
+    || sent.lines.some((line) => {
+      const on = lines.find((l) => l.source_line_id === line.source_line_id);
+      return !on || on.quantity == null || on.quantity === "" || thou(on.quantity) !== thou(line.quantity);
+    })
+    || !(paise(note.total_amount) === paise(total));
+}
+
+/** 10.4's words: the note on file is this form's own first save, never "another note" (10.8's DR2-4). */
+function onFileWords(note: DjangoCreditNote, holds: { date: string; total: number }): string {
+  const of = note.note_date ? ` of ${dayWords(note.note_date)}` : "";
+  const worth = note.total_amount == null || note.total_amount === "" ? "" : `, ${formatMoney(Number(note.total_amount))},`;
+  return `Credit note ${note.note_number}${of}${worth} is on file from this form's first save. This form holds `
+    + `${holds.date ? `${dayWords(holds.date)}, ` : ""}${formatMoney(holds.total)}, which isn't on it. A note isn't edited: to correct it, delete ${note.note_number} on its `
+    + "page, then save this as a new note.";
+}
 
 /** What came back of a line, read: its share, or the problem with what was typed. */
 function readBack(text: string, left: number, unit: string): { share?: number; problem: string } {
@@ -72,8 +103,9 @@ export default function CreditNoteForm() {
   const [saving, setSaving] = useState(false);
   const [trouble, setTrouble] = useState<Trouble | null>(null);
   // One key for this opening of the form, sent with every save of its note (W-3: a lost answer, then Confirm & Save
-  // again, made the note twice). The server books a key once and answers a second send with the note on file. The
-  // form leaves once a note is on file, so the key never outlives its note here.
+  // again, made the note twice). The server books a key once and answers a second send with the note on file. It never
+  // leaves the form, so a note on file under it is this form's own first save: the form leaves for it when it holds
+  // what the form sent, and stays, Save off, when it doesn't (CHECK-2's 10.4). Save this as a new note derives the next.
   const intentKey = useRef("");
   if (!intentKey.current) intentKey.current = newIntentKey();
   const reviewRef = useRef<HTMLDivElement>(null);
@@ -181,22 +213,48 @@ export default function CreditNoteForm() {
       .finally(() => { if (turn === askTurn.current) setAsking(false); });
   };
 
+  // 10.4's other way, a link (10.8's DR2-4): CN deleted on its page, this typing is saved as a new note under a key
+  // derived from this one. The review closes, so booking it takes the review again and Confirm & Save. A typed number
+  // that was CN's is asked for afresh, as is one only suggested.
+  const saveAsNew = (note: DjangoCreditNote) => {
+    intentKey.current = derivedKey(intentKey.current, "n");
+    mayBeOnFile.current = false;
+    if (typed.current && number.trim() === note.note_number) {
+      typed.current = false;
+      setNumber("");
+    }
+    setTrouble(null);
+    setReviewing(false);
+    askNumber();
+  };
+
   const save = async () => {
-    if (saving) return;
+    // Off for this key while its note on file isn't what the form holds (10.4): only Save this as a new note moves on.
+    if (saving || trouble?.kind === "onFile") return;
     // "Record it anyway": the person's own press, on the server naming a note that credits these pieces (W-3, two tabs).
     const override = trouble?.kind === "duplicate";
     setSaving(true);
     setTrouble(null);
+    const body: CreditNoteBody = {
+      invoice: inv.id, note_date: date, ...(typed.current && number.trim() ? { note_number: number.trim() } : {}),
+      lines: chosen.map((r) => ({ source_line_id: r.line.id, quantity: r.quantity })),
+      intent_key: intentKey.current, ...(override ? { override_warnings: true } : {}),
+    };
     try {
-      const note = await creditNotesApi.create({
-        invoice: inv.id, note_date: date, ...(typed.current && number.trim() ? { note_number: number.trim() } : {}),
-        lines: chosen.map((r) => ({ source_line_id: r.line.id, quantity: r.quantity })),
-        intent_key: intentKey.current, ...(override ? { override_warnings: true } : {}),
-      });
-      // A second send of this note, the first one's answer lost: nothing was made, and the note on file opens, as first
-      // sent. A change made since isn't on it, which is said (review RW-4, as R1-1 says it of a bill).
+      const note = await creditNotesApi.create(body);
+      // A second send of this note, the first one's answer lost: nothing was made. The note on file is this form's own
+      // first save (CHECK-2's 10.4). Not what the form sent: nothing is dropped, the form stays as typed, and Save is
+      // off for this key; the note is named beside what the form holds.
+      if (note.already_booked && noteDiffers(note, body, total)) {
+        mayBeOnFile.current = true;
+        setTrouble({ kind: "onFile", note });
+        toast({ title: `Credit note not saved: ${note.note_number} is on file`, description: onFileWords(note, { date, total }), variant: "destructive" });
+        setSaving(false);
+        return;
+      }
+      // What the form sent: the note on file opens, as before.
       toast(note.already_booked
-        ? { title: "Credit note already saved", description: `${note.detail || `${note.note_number} against bill ${inv.invoice_number}`} ${NOT_ON_IT}`, duration: 12000 }
+        ? { title: "Credit note already saved", description: `${note.detail || `${note.note_number} against bill ${inv.invoice_number}`}`, duration: 12000 }
         : { title: "Credit note saved", description: `${note.note_number} against bill ${inv.invoice_number}` });
       leave(`/billing/credit-note/${note.id}`);
     } catch (e) {
@@ -352,7 +410,8 @@ export default function CreditNoteForm() {
       </div>
       <div className="flex gap-2">
         <Link to={billUrl} className="premium-btn-ghost flex-1 text-[13px]">Cancel</Link>
-        <button type="button" onClick={() => { setTrouble(null); setReviewing(true); askNumber(); }} disabled={!ready}
+        {/* A note on file that differs stays named, Save off, until Save this as a new note (10.4). */}
+        <button type="button" onClick={() => { setTrouble((t) => (t?.kind === "onFile" ? t : null)); setReviewing(true); askNumber(); }} disabled={!ready}
           className="premium-btn-primary flex-1 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed">Review &amp; save</button>
       </div>
     </div>
@@ -411,7 +470,20 @@ export default function CreditNoteForm() {
               <div className="flex justify-between"><span className="text-muted-foreground">Reason</span><span>Goods returned</span></div>
               {totals}
             </div>
-            {trouble && (
+            {trouble?.kind === "onFile" ? (
+              <div role="alert" className="mx-5 mt-4 px-3 py-2 rounded-lg text-[12px] space-y-2 bg-destructive/10 text-destructive">
+                <p>{onFileWords(trouble.note, { date, total })}</p>
+                {/* Its only button, in a tab of its own: the weights typed here stay as they are. */}
+                <Link to={`/billing/credit-note/${trouble.note.id}`} target="_blank" rel="noopener"
+                  className={cn("premium-btn-outline !px-3 text-[12px] w-fit", isMobile ? "!h-11" : "!h-9")}>
+                  Open credit note {trouble.note.note_number}
+                </Link>
+                <p className="text-muted-foreground">
+                  Deleted {trouble.note.note_number} on its page?{" "}
+                  <button type="button" onClick={() => saveAsNew(trouble.note)} className="font-semibold text-primary hover:underline">Save this as a new note</button>
+                </p>
+              </div>
+            ) : trouble && (
               <div role="alert" className={cn("mx-5 mt-4 px-3 py-2 rounded-lg text-[12px] space-y-1",
                 trouble.kind === "lost" ? "bg-warning/10 text-warning" : "bg-destructive/10 text-destructive")}>
                 <p>{trouble.words}</p>
@@ -425,7 +497,7 @@ export default function CreditNoteForm() {
             )}
             <div className="px-5 py-4 flex items-center gap-2">
               <button onClick={() => setReviewing(false)} disabled={saving} className="premium-btn-ghost flex-1 h-11 text-[13px] disabled:opacity-50">Go back</button>
-              <button ref={confirmRef} onClick={() => void save()} disabled={saving}
+              <button ref={confirmRef} onClick={() => void save()} disabled={saving || trouble?.kind === "onFile"}
                 onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
                 className="premium-btn-primary flex-1 h-11 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed">
                 <Save className="w-4 h-4" /> {saving ? "Saving…" : trouble?.kind === "duplicate" ? "Record it anyway" : "Confirm & Save"}
