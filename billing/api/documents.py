@@ -373,19 +373,30 @@ class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
             super().perform_update(serializer)
 
 
-def use_draft(draft_id, version=None):
+def use_draft(draft_id, version=None, bill=None, user=None):
     """The draft a bill was made from goes, in the bill's transaction. One
     already gone was billed or deleted by someone else: stop, so a draft is
     never billed twice. One saved since the form opened it (the root fix's
     S3) is a draft_changed: the newer save never goes without a word. No
-    version sent (a tab from before): as before."""
+    version sent (a tab from before): as before. Its removal is in the Audit log, as one under the key is (CHECK-2's
+    review, FC-12: "Create mine" takes another place's draft)."""
     draft = BillDraft.objects.select_for_update(of=("self",)).select_related("updated_by").filter(
         pk=_id(draft_id, "draft_id")).first()
     if draft is None:
         raise Conflict(DRAFT_GONE)
     if version not in (None, "") and str(version) != str(draft.version):
         raise DraftChanged(draft_changed(draft))
+    remove_draft(draft, user, f"it is bill {bill.invoice_number}, made from it" if bill else "a bill was made from it")
+
+
+def remove_draft(draft, user, why):
+    """A draft removed by the server, in the Audit log as the page's Delete is, with what it held (FV-1, FC-12)."""
+    name, pk = str(draft), draft.pk
+    snapshot = {f.name: (None if (v := getattr(draft, f.attname)) is None else str(v)) for f in draft._meta.concrete_fields}
     draft.delete()
+    AuditLog.objects.create(action="deleted", entity="bill_draft", entity_id=pk, entity_name=name,
+                            user=user if user and user.is_authenticated else None,
+                            details=f"Deleted bill_draft: {name}: {why}", snapshot=snapshot)
 
 
 # ── Delivery challans ──────────────────────────────────────────────────────
@@ -765,13 +776,7 @@ def drop_drafts_under(bill, user=None, at_create=False, own=True):
                 raise DraftChanged(draft_changed(draft, how="key"))
             if at_create and draft.version > 1:
                 raise DraftChanged(draft_changed(draft, how="own"))
-            name, pk = str(draft), draft.pk
-            snapshot = {f.name: (None if (v := getattr(draft, f.attname)) is None else str(v)) for f in draft._meta.concrete_fields}
-            draft.delete()
-            AuditLog.objects.create(action="deleted", entity="bill_draft", entity_id=pk, entity_name=name,
-                                    user=user if user and user.is_authenticated else None,
-                                    details=f"Deleted bill_draft: {name}: it is bill {bill.invoice_number}, saved under its key",
-                                    snapshot=snapshot)
+            remove_draft(draft, user, f"it is bill {bill.invoice_number}, saved under its key")
 
 
 def consume_for_bill(data, invoice, user=None):
@@ -781,7 +786,7 @@ def consume_for_bill(data, invoice, user=None):
     challan pieces it bills are marked."""
     key_lock(invoice.intent_key)
     if data.get("draft_id"):
-        use_draft(data["draft_id"], data.get("draft_version"))
+        use_draft(data["draft_id"], data.get("draft_version"), invoice, user)
     # `draft_own` false: the page sent no Save draft under this key, so a draft under it is another form's (10.3).
     # Absent, as from a page before it: as before.
     said = data.get("draft_own")
