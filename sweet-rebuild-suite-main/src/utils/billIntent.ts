@@ -6,7 +6,6 @@
  */
 import api from "@/utils/api";
 import { formatMoney } from "@/utils/money";
-import { writeUserKey } from "@/utils/userStorage";
 
 /** A new bill's key: one function for the bill form and Add Inward Bill (PR 2's src/utils/intentKey.ts). */
 export { newIntentKey } from "@/utils/intentKey";
@@ -44,6 +43,10 @@ export const dayWords = (date: string) => {
   return d && m && y ? `${d}-${m}-${y}` : date;
 };
 
+/** "bill 81 of 14-09-2026 for Patel Diamonds, ₹61,800.00": a bill on file named, with its total when it carries one. */
+export const billWords = (bill: BillOnFile) =>
+  `bill ${bill.number} of ${dayWords(bill.date)} for ${bill.party}${bill.total !== undefined ? `, ${formatMoney(Number(bill.total))}` : ""}`;
+
 /** "Already saved: bill 81 of 14-09-2026 for Patel Diamonds." (contract §6), the date as the server words it. */
 export function onFileWords(bill: BillOnFile): string {
   return `Already saved: bill ${bill.number} of ${dayWords(bill.date)} for ${bill.party}.`;
@@ -56,7 +59,8 @@ export type BillHeld = { number: string; date: string; customerId: string; total
  * Whether the bill on file isn't what the form or its copy holds (review R1-1): the server keeps the bill as first sent
  * (contract §1.3), so a change made after a lost answer isn't on it. The total as stored, to the paisa; the number, the
  * date and the customer. What the bill or the copy doesn't carry isn't compared, nor the number when `byNumber` is
- * false: a number the form suggested, which a bill typed or restored later is suggested afresh (the re-walk's RW-1).
+ * false: a number the form suggested, which a bill typed or restored later is suggested afresh (the re-walk's RW-1),
+ * and which isn't "a change made since".
  */
 export function differsFromFile(bill: BillOnFile, held: BillHeld, byNumber = true): boolean {
   const paise = (n: string | number) => Math.round(Number(n) * 100);
@@ -105,37 +109,20 @@ export function maybeBooked(err: unknown): boolean {
   return !status || status >= 500;
 }
 
+/** Whether the device copy at `storageKey` is still the copy of the bill with `intentKey` (W-11). */
+export function isCopyOf(storageKey: string, intentKey: string): boolean {
+  try {
+    return JSON.parse(localStorage.getItem(storageKey) ?? "null")?.intentKey === intentKey;
+  } catch {
+    return false; // Unreadable or blocked.
+  }
+}
+
 /** Removes the device copy at `storageKey` only while it is still the copy of the bill with `intentKey` (W-11). */
 export function dropDeviceCopy(storageKey: string, intentKey: string) {
   try {
-    const copy = JSON.parse(localStorage.getItem(storageKey) ?? "null");
-    if (copy?.intentKey === intentKey) localStorage.removeItem(storageKey);
+    if (isCopyOf(storageKey, intentKey)) localStorage.removeItem(storageKey);
   } catch {
-    // Unreadable or blocked: nothing to remove.
+    // Blocked: nothing to remove.
   }
-}
-
-type Restored = { from: string; into: string };
-const readRestored = (storageKey: string): Restored[] => {
-  try {
-    const notes: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
-    return Array.isArray(notes) ? notes.filter((n): n is Restored => isIntentKey(n?.from) && isIntentKey(n?.into)) : [];
-  } catch {
-    return [];
-  }
-};
-
-/**
- * Notes that the device copy with key `from`, never sent, was restored in a form under the key `into` (the re-walk's
- * RW-1): the restored copy is that form's own bill from then on, and the tab it came from keeps typing its own. The
- * last 20 are kept.
- */
-export function noteRestored(storageKey: string, from: string, into: string, owner: string | null) {
-  const notes = [...readRestored(storageKey).filter((n) => n.from !== from), { from, into }].slice(-20);
-  writeUserKey(storageKey, JSON.stringify(notes), owner);
-}
-
-/** The key the copy with key `from` was last restored under, or null. */
-export function restoredInto(storageKey: string, from: string): string | null {
-  return readRestored(storageKey).find((n) => n.from === from)?.into ?? null;
 }

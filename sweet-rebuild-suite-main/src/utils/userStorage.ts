@@ -6,9 +6,6 @@
  */
 export const USER_KEYS = {
   draft: "gst_invoice_draft",
-  // Whose typing each restored copy took, as {from, into} keys (the re-walk's RW-1): a copy never sent gets a key of its
-  // own when restored, so the typing restored and booked in one tab isn't offered back from another as "unsaved".
-  draftRestored: "gst_invoice_draft_restored",
   profile: "gst_app_profile",
   notificationPrefs: "gst_app_notifications",
   notifications: "gst_notifications",
