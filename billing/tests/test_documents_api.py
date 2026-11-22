@@ -117,7 +117,11 @@ class DraftTests(DocumentsTestCase):
         stale = self.client.patch(f"/api/bill-drafts/{made['id']}/", {"label": "B", "version": 1}, format="json")
         assert stale.status_code == 409
         assert stale.data["error"] == "draft_changed"
-        assert stale.data["detail"].startswith("boss changed this draft at")
+        assert stale.data["detail"].startswith("boss saved this draft at")
+        assert stale.data["detail"].endswith(", after it was opened here.")
+        # What it holds now, for the page to show beside the form's (the root fix's S5, DR-4).
+        assert {k: stale.data["draft"][k] for k in ("id", "version", "label", "updated_by_name")} == {
+            "id": made["id"], "version": 2, "label": "A", "updated_by_name": "boss"}
         assert BillDraft.objects.get().label == "A"
         assert self.client.patch(f"/api/bill-drafts/{made['id']}/", {"label": "B"}, format="json").status_code == 400
 
