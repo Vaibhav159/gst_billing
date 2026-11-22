@@ -554,20 +554,24 @@ export default function InwardBillAdd() {
           {shownDuplicate && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm flex gap-2">
               <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
-              {shownDuplicate.existing ? (
-                // The refusal's bill on file, named in full, and a way to it inside the app, so the typing isn't left
-                // without the question (RW-3; W-6).
-                <div>
-                  <div>{shownDuplicate.detail || "An inward bill with this number already exists for this firm."} Saving will record a second copy.</div>
-                  <div className="mt-1 text-muted-foreground">
-                    On file: bill {shownDuplicate.existing.invoice_number} of {dayWords(shownDuplicate.existing.invoice_date)} from{" "}
-                    {shownDuplicate.existing.supplier}, {formatMoney(Number(shownDuplicate.existing.total_amount))}.{" "}
-                    <Link to={`/billing/inward-bills/${shownDuplicate.existing.id}`} className="font-medium text-foreground underline underline-offset-4">Open</Link>
+              <div className="space-y-1">
+                {/* Its heading, which the toast said before it went (the root fix's review, RF-6). */}
+                <p className="font-semibold">Possible duplicate</p>
+                {shownDuplicate.existing ? (
+                  // The refusal's bill on file, named in full, and a way to it inside the app, so the typing isn't left
+                  // without the question (RW-3; W-6).
+                  <div>
+                    <div>{shownDuplicate.detail || "An inward bill with this number already exists for this firm."} Saving will record a second copy.</div>
+                    <div className="mt-1 text-muted-foreground">
+                      On file: bill {shownDuplicate.existing.invoice_number} of {dayWords(shownDuplicate.existing.invoice_date)} from{" "}
+                      {shownDuplicate.existing.supplier}, {formatMoney(Number(shownDuplicate.existing.total_amount))}.{" "}
+                      <Link to={`/billing/inward-bills/${shownDuplicate.existing.id}`} className="font-medium text-foreground underline underline-offset-4">Open</Link>
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <span>An inward bill with this number already exists for this firm. Saving will record a second copy.</span>
-              )}
+                ) : (
+                  <span>An inward bill with this number already exists for this firm. Saving will record a second copy.</span>
+                )}
+              </div>
             </div>
           )}
 
