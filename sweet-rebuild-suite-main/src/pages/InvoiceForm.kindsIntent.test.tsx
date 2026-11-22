@@ -6,15 +6,18 @@
  * person moved on leaves the next bill alone. A practice bill keeps no copy of a bill and sends nothing. The server here
  * books a key once, as the contract has it.
  */
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { Link } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt, renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
 import { deviceCopy } from "@/test/deviceCopies";
 
-type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number };
-type Sent = { intentKey?: string; draftId?: number; challanLines?: unknown[]; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
+type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number;
+  business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
+type Sent = { intentKey?: string; draftId?: number; challanLines?: unknown[]; invoiceNumber: string; invoice_date: string; total: number; customerId: string;
+  businessId?: string; type?: string; paymentMode?: string; placeOfSupply?: string; isIGST?: boolean; items?: { qty: number; rate: number; gstRate: number }[] };
 
 const { get, post, put, patch, del, create, toast, server } = vi.hoisted(() => {
   const server = {
@@ -37,8 +40,12 @@ const { get, post, put, patch, del, create, toast, server } = vi.hoisted(() => {
       const day = had.invoice_date.split("-").reverse().join("-");
       return { ...had, already_booked: true, detail: `Already saved: this is bill ${had.invoice_number} of ${day} for ${had.party_name}. Nothing was saved twice.` };
     }
-    const row = { id: 401 + server.booked.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER",
-      customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId) };
+    // As the server stores it: the firm, kind, payment, place, heads and lines too (CHECK-2's fixes, DR2-2).
+    const row: Row = { id: 401 + server.booked.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER",
+      customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId),
+      business: Number(sent.businessId), type_of_invoice: String(sent.type ?? "OUTWARD").toLowerCase(), payment_mode: sent.paymentMode ?? "",
+      place_of_supply: sent.placeOfSupply ?? "", is_igst_applicable: !!sent.isIGST,
+      line_items: (sent.items ?? []).map((it) => ({ quantity: Number(it.qty).toFixed(3), rate: Number(it.rate).toFixed(3), gst_tax_rate: (it.gstRate / 100).toFixed(4) })) };
     server.booked.push(row);
     if (sent.intentKey) server.byKey[sent.intentKey] = row;
     server.next += 1;
@@ -58,8 +65,16 @@ const { get, post, put, patch, del, create, toast, server } = vi.hoisted(() => {
       const q = new URLSearchParams(query);
       if (path === "invoices/" && q.has("intent_key")) {
         if (server.lookupFails) return Promise.reject(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
+        // The list's row: no lines (the bill's own page has them).
         const row = server.byKey[q.get("intent_key")!];
-        return Promise.resolve({ data: { count: row ? 1 : 0, results: row ? [row] : [] } });
+        const listed = row ? (({ line_items: _lines, ...rest }) => rest)(row) : undefined;
+        return Promise.resolve({ data: { count: row ? 1 : 0, results: listed ? [listed] : [] } });
+      }
+      // The bill's own page, with its lines, read before a bill on file is said to hold the typing (CHECK-2's DR2-2).
+      const own = /^invoices\/(\d+)\/$/.exec(path);
+      if (own) {
+        const row = server.booked.find((b) => String(b.id) === own[1]);
+        return row ? Promise.resolve({ data: row }) : Promise.reject(Object.assign(new Error("Not found"), { response: { status: 404 } }));
       }
       if (path === "invoices/next_invoice_number/") return Promise.resolve({ data: { next_invoice_number: `KGH/2026-27/${server.next}` } });
       if (path === "invoices/check_duplicate/") return Promise.resolve({ data: { exists: false } });
@@ -112,7 +127,10 @@ vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: true }) }));
 
 afterEach(() => {
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   Object.assign(server, { next: 22, booked: [], byKey: {}, answer: "now", lookupFails: false, hanging: [], held: [] });
   vi.clearAllMocks();
 });
@@ -196,7 +214,7 @@ describe.each(kinds)("$kind", ({ entry, ready, source, kept, key }) => {
     server.answer = "now";
     server.lookupFails = true;
     renderAt(ADD, <InvoiceForm mode="create" />);
-    expect(await screen.findByText(/A bill was being saved when this page closed/)).toBeInTheDocument();
+    expect(await screen.findByText(/^A bill for LOCAL BUYER, .+, was sent to be saved at .+\. It couldn't be checked just now\./)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
     await ready();
     await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/22"));
@@ -248,7 +266,7 @@ describe.each(kinds)("$kind", ({ entry, ready, source, kept, key }) => {
 
   it("reloaded in the middle of its save, not on file: Restore brings back what it is made from, and Create sends it again under its key", async () => {
     const { sent, entry } = await reloadMidSave("lost before");
-    expect(await screen.findByText("A bill was being saved when this page closed, and it isn't on file yet. Restore it to save it?")).toBeInTheDocument();
+    expect(await screen.findByText(/^A bill for LOCAL BUYER, .+, was sent to be saved at .+ and isn't on file yet\. Restore it to save it\? Saving it again can't book it twice\.$/)).toBeInTheDocument();
     expect(lookups()).toEqual([sent]);
     fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
     await ready();

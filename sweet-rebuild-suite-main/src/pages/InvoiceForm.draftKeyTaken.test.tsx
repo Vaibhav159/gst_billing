@@ -5,7 +5,7 @@
  * another key's send: its next Confirm & Save was answered `draft_gone`, or another tab's sale was taken as its own.
  * The server here books a key once, removes the drafts under a key with its bill, and answers a gone draft `draft_gone`.
  */
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
@@ -135,7 +135,10 @@ const billedElsewhere = (key: string) => {
 };
 
 afterEach(() => {
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   Object.assign(server, { drafts: {}, bills: [], billsByKey: {}, answer: "now", held: null });
   get.mockClear(); patch.mockClear(); create.mockClear(); toast.mockClear();
 });
@@ -212,7 +215,7 @@ describe("fix 2: a device copy from a saved draft, never sent, whose bill on fil
     server.drafts["4"] = draft(4);
     localStorage.setItem(DRAFT_KEY, draftCopy());
     open();
-    expect(await screen.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
+    expect(await screen.findByText(/^A bill for LOCAL BUYER, ₹61,800\.00, typed at .+, wasn't saved\. Restore it\?$/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
     await opened();
     await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/22"));

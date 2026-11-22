@@ -10,7 +10,7 @@
  * Create without the draft taking a version-1 draft under its key unless `draft_own` is false, and refusing a later one
  * (DR-5); the draft create's `already_booked`; the PATCH's `draft_changed` with the draft on file.
  */
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import { deviceCopies, deviceCopy } from "@/test/deviceCopies";
@@ -143,7 +143,10 @@ const draft = (id: number, over: Partial<Draft> = {}): Draft => ({
 });
 
 afterEach(() => {
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   Object.assign(server, { drafts: {}, bills: [], billsByKey: {}, answer: "now", nextDraft: 50 });
   get.mockClear(); post.mockClear(); patch.mockClear(); create.mockClear(); toast.mockClear();
 });

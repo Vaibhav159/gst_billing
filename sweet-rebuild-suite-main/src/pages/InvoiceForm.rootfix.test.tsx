@@ -11,7 +11,7 @@
  * under its key and refusing a later one (DR-5); the draft create's `already_booked` and `already_billed`; the PATCH's
  * `draft_changed` with the draft on file.
  */
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import { deviceCopies, deviceCopy } from "@/test/deviceCopies";
@@ -169,7 +169,10 @@ const savedElsewhere = (over: Partial<Draft>) => Object.assign(server.drafts["4"
   updated_at: "2026-11-22T05:11:00Z", ...over });
 
 afterEach(() => {
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   Object.assign(server, { drafts: {}, bills: [], billsByKey: {}, answer: "now", lookupFails: false, nextDraft: 50 });
   get.mockClear(); post.mockClear(); patch.mockClear(); del.mockClear(); create.mockClear(); toast.mockClear();
 });
@@ -529,7 +532,8 @@ describe("P5: a device copy whose typing is in Drafts (DR-13)", () => {
   it("no draft under its key: the offer as before", async () => {
     localStorage.setItem("gst_invoice_draft", JSON.stringify({ ...SALE, intentKey: KEY_O, sentAt: null, total: 61800, savedAt: "2026-11-18T10:09:00Z" }));
     open();
-    expect(await screen.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
+    // PR 3's offer, naming the bill (CHECK-2's C2-10).
+    expect(await screen.findByText(/^A bill for LOCAL BUYER, ₹61,800\.00, typed at .+, wasn't saved\. Restore it\?$/)).toBeInTheDocument();
     expect(get.mock.calls.map((c) => String(c[0]))).toContain(`bill-drafts/?intent_key=${KEY_O}`);
   }, 30000);
 });
@@ -606,11 +610,12 @@ describe("the review's fixes", () => {
     expect(deviceCopies()).toHaveLength(1);
   }, 30000);
 
-  it("RF-2: the one net met, Save draft is off too", async () => {
+  // The one net went with PR 3's one rule (CHECK-2's fixes, DESIGN.md §1): a bill under the key that differs is §1's notice.
+  it("RF-2: a bill under the key that isn't this form's (§1's notice), Save draft is off too", async () => {
     await typedOwnerForm();
     billedElsewhere(KEY_O);
     await save();
-    expect(await screen.findByText(/^Not saved: bill KGH\/2026-27\/80/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Not saved: another bill is under this bill's save key\./)).toBeInTheDocument();
     expect(saveDraftButton()).toBeDisabled();
   }, 30000);
 

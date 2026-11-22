@@ -8,7 +8,7 @@
  * A challan and a practice bill have no Save & next bill: a challan opens its own page once saved, and a practice
  * bill its print (the simpler of the two rights; the challan's is in InvoiceForm.challan.test.tsx).
  */
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt, renderRoutes } from "@/test/renderRoutes";
 
@@ -68,7 +68,7 @@ vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 import InvoiceForm from "./InvoiceForm";
 import { deviceCopy } from "@/test/deviceCopies";
 
-afterEach(() => { localStorage.clear(); create.mockClear(); get.mockClear(); patch.mockReset(); });
+afterEach(() => { cleanup(); localStorage.clear(); create.mockClear(); get.mockClear(); patch.mockReset(); });
 
 const numberBox = () => screen.getByLabelText("Invoice Number") as HTMLInputElement;
 const pick = (picker: string, text: string) => { fireEvent.click(screen.getByRole("button", { name: picker })); fireEvent.click(screen.getByText(text)); };

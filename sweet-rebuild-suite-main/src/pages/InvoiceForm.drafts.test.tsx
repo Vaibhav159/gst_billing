@@ -4,7 +4,7 @@
  * again sends the version opened (a 409 when someone else saved meanwhile); Create sends the draft so the server
  * removes it with the bill, and stops when it is gone. Editors and admins only, new bills only.
  */
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 import { renderAt } from "@/test/renderRoutes";
@@ -46,7 +46,10 @@ vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => perm }));
 
 afterEach(() => {
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   get.mockClear();
   post.mockReset();
   patch.mockReset();

@@ -5,7 +5,7 @@
  * over. A bill made from a saved draft is created under the draft's key, so the draft opened in two tabs makes one bill.
  * The server here books a key once, as the contract has it.
  */
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Link } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
@@ -15,8 +15,11 @@ import InvoiceForm from "./InvoiceForm";
 import { deviceCopy } from "@/test/deviceCopies";
 
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string };
-type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number };
-type Sent = { intentKey?: string; draftId?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
+type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number;
+  business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
+type Sent = { intentKey?: string; draftId?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string;
+  businessId?: string; type?: string; paymentMode?: string; placeOfSupply?: string; isIGST?: boolean; items?: { qty: number; rate: number; gstRate: number }[] };
 type How = "now" | "502" | "never" | "held";
 
 const { get, post, patch, create, toast, server } = vi.hoisted(() => {
@@ -51,8 +54,16 @@ const { get, post, patch, create, toast, server } = vi.hoisted(() => {
       if (path === "invoices/next_invoice_number/") return Promise.resolve({ data: { next_invoice_number: "KGH/2026-27/22" } });
       if (path === "invoices/check_duplicate/") return Promise.resolve({ data: { exists: false } });
       if (path === "invoices/" && q.has("intent_key")) {
+        // The list's row: no lines (the bill's own page has them).
         const row = server.billsByKey[q.get("intent_key")!];
-        return Promise.resolve({ data: { count: row ? 1 : 0, results: row ? [row] : [] } });
+        const listed = row ? (({ line_items: _lines, ...rest }) => rest)(row) : undefined;
+        return Promise.resolve({ data: { count: row ? 1 : 0, results: listed ? [listed] : [] } });
+      }
+      // The bill's own page, with its lines, read before a bill on file is said to hold the typing (CHECK-2's DR2-2).
+      const own = /^invoices\/(\d+)\/$/.exec(path);
+      if (own) {
+        const row = server.bills.find((b) => String(b.id) === own[1]);
+        return row ? Promise.resolve({ data: row }) : Promise.reject(Object.assign(new Error("Not found"), { response: { status: 404 } }));
       }
       if (path === "preferences/") return Promise.resolve({ data: { data: { defaultBusinessId: "1" } } });
       if (path === "bill-drafts/") return Promise.resolve({ data: Object.values(server.drafts) });
@@ -93,8 +104,12 @@ const { get, post, patch, create, toast, server } = vi.hoisted(() => {
         throw { response: { status: 409, data: { error: "draft_gone", detail: "This draft is gone: someone made it into a bill or deleted it. Check the bills first." } } };
       }
       if (sent.draftId) delete server.drafts[sent.draftId];
-      const row = { id: 401 + server.bills.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER",
-        customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId) };
+      // As the server stores it: the firm, kind, payment, place, heads and lines too (CHECK-2's fixes, DR2-2).
+      const row: Row = { id: 401 + server.bills.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date, party_name: "LOCAL BUYER",
+        customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId),
+        business: Number(sent.businessId), type_of_invoice: String(sent.type ?? "OUTWARD").toLowerCase(), payment_mode: sent.paymentMode ?? "",
+        place_of_supply: sent.placeOfSupply ?? "", is_igst_applicable: !!sent.isIGST,
+        line_items: (sent.items ?? []).map((it) => ({ quantity: Number(it.qty).toFixed(3), rate: Number(it.rate).toFixed(3), gst_tax_rate: (it.gstRate / 100).toFixed(4) })) };
       server.bills.push(row);
       if (sent.intentKey) server.billsByKey[sent.intentKey] = row;
       return row;
@@ -129,7 +144,10 @@ const draft = (id: number, extra: Partial<Draft> = {}): Draft => ({
 });
 
 afterEach(() => {
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   Object.assign(server, { drafts: {}, nextDraft: 8, answers: [], held: [], bills: [], billsByKey: {} });
   get.mockClear(); post.mockClear(); patch.mockClear(); create.mockClear(); toast.mockClear();
 });
@@ -348,6 +366,14 @@ describe("a draft another tab billed, then Save draft (review RW-3; the root fix
 
 // The scoped review's RW-7: the server refuses a draft whose key a bill is on file under (409 already_billed).
 describe("Save draft under a key a bill is on file under (review RW-7)", () => {
+  // The bill the 409 names is on file, whole, as fillBill types its sale: its own page is read before it is said to hold
+  // the typing (CHECK-2's fixes, DR2-2).
+  const onFile = (bill: { id: number; invoice_number: string; invoice_date: string }) => {
+    server.bills.push({ ...bill, party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", total_amount: "61800.00", customer: 5, business: 1,
+      type_of_invoice: "outward", payment_mode: "", place_of_supply: "08", is_igst_applicable: false,
+      line_items: [{ quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] });
+    return bill;
+  };
   const refusal = (bill: { id: number; invoice_number: string; invoice_date: string }) => ({
     response: { status: 409, data: {
       error: "already_billed",
@@ -361,7 +387,7 @@ describe("Save draft under a key a bill is on file under (review RW-7)", () => {
     await fillBill();
     fireEvent(window, new Event("pagehide"));
     const key = copy().intentKey;
-    const answer = refusal({ id: 81, invoice_number: "KGH/2026-27/22", invoice_date: todayLocal() });
+    const answer = refusal(onFile({ id: 81, invoice_number: "KGH/2026-27/22", invoice_date: todayLocal() }));
     post.mockRejectedValueOnce(answer);
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(await screen.findByText("Landed on /billing/invoice/81")).toBeInTheDocument();
@@ -373,8 +399,10 @@ describe("Save draft under a key a bill is on file under (review RW-7)", () => {
   }, 30000);
 
   // A number only suggested isn't a change made since (PR 3's ruling on the re-walk's RW-1): the bill's other date is.
-  // From a form whose own Create went unanswered (the scoped review's FV-2): the bill under its key may be its own.
-  it("after its own Create went unanswered, says the change made since isn't on the bill, when the form no longer holds what is on file", async () => {
+  // From a form whose own Create went unanswered (the scoped review's FV-2): the bill under its key may be its own. It
+  // said the change wasn't on it and left for the bill, and the change went with the page; now the form stays with the
+  // change, both named, and Save draft and Save off for the key (PR 3's one rule, CHECK-2's fixes, DESIGN.md §1, DR2-3).
+  it("after its own Create went unanswered, a bill under the key that differs: the form stays with both named, nothing saved", async () => {
     open();
     await fillBill();
     create.mockRejectedValueOnce({ response: { status: 502, data: "<html><title>502 Bad Gateway</title></html>" } });
@@ -382,19 +410,22 @@ describe("Save draft under a key a bill is on file under (review RW-7)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
     expect(await screen.findByText("It isn't on file yet. Save it again when ready: it can't be saved twice.")).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
-    post.mockRejectedValueOnce(refusal({ id: 81, invoice_number: "KGH/2026-27/21", invoice_date: "2026-11-16" }));
+    post.mockRejectedValueOnce(refusal(onFile({ id: 81, invoice_number: "KGH/2026-27/21", invoice_date: "2026-11-16" })));
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-    expect(await screen.findByText("Landed on /billing/invoice/81")).toBeInTheDocument();
-    expect(toast).toHaveBeenLastCalledWith({
-      title: "Bill KGH/2026-27/21 is on file", duration: Infinity,
-      description: "Bill KGH/2026-27/21 is on file as first saved: dated 16-11-2026 for LOCAL BUYER. The change made since isn't on it: open the bill and edit it.",
-    });
+    const said = await screen.findByText((_, el) => el?.getAttribute("role") === "alert" && /under this bill's save key/.test(el.textContent ?? ""));
+    const today = todayLocal().split("-").reverse().join("-");
+    expect(said).toHaveTextContent(`Bill KGH/2026-27/21 is on file under this bill's save key: LOCAL BUYER, 16-11-2026, ₹61,800.00. This form holds LOCAL BUYER, ${today}, ₹61,800.00, which isn't on bill KGH/2026-27/21.`);
+    expect(within(said).getByRole("link", { name: "Open bill KGH/2026-27/21" })).toHaveAttribute("href", "/billing/invoice/81");
+    expect(screen.queryByText(/Landed on/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
+    expect(deviceCopy()).toEqual(expect.objectContaining({ onFile: expect.objectContaining({ number: "KGH/2026-27/21" }) }));
+    expect(server.drafts).toEqual({});
   }, 30000);
 
   it("a number only suggested, the other bill's, isn't a change made since: the server's words", async () => {
     open();
     await fillBill();
-    const answer = refusal({ id: 81, invoice_number: "KGH/2026-27/21", invoice_date: todayLocal() });
+    const answer = refusal(onFile({ id: 81, invoice_number: "KGH/2026-27/21", invoice_date: todayLocal() }));
     post.mockRejectedValueOnce(answer);
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(await screen.findByText("Landed on /billing/invoice/81")).toBeInTheDocument();
