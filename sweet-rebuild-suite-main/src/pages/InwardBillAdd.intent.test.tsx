@@ -13,6 +13,10 @@
  * The re-check's RWC-1: after a lost answer, another bill's photo read onto the page went under the first's key, was
  * answered as the first, and was never booked; the words then said to edit the first into it. Another bill read is
  * another purchase, and another bill typed over the first is kept, with a new key.
+ *
+ * CHECK-2's DR2-7: a change made since the lost answer (its date, total, firm or lines) was said not to be on the bill on
+ * file, and the page left for that bill, the change gone with it. The page now stays with the change and names the bill,
+ * and Save is off for that key: the same supplier bill is never another purchase (W-2), so it is corrected on the bill.
  */
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -54,10 +58,16 @@ const ALREADY = "Already saved: this is bill P-15 of 20-10-2026 for JAIPUR BULLI
 /** A proxy's own page for a lost answer, as nginx gives it: no JSON, no words of the app's. */
 const BAD_GATEWAY = { response: { status: 502, data: "<html><head><title>502 Bad Gateway</title></head><body><center>"
   + "<h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>" } };
-/** The purchase typed below, as on file: 10 g at ₹7,622 and 3%, CGST and SGST, ₹78,506.60. */
+/** A line as the server answers it: 10 g at ₹7,622 and 3%, its figures to 3 places, its rate a fraction to 4. */
+const LINE = {
+  id: 31, product_name: "", hsn_code: "", quantity: "10.000", rate: "7622.000", gst_tax_rate: "0.0300",
+  cgst: "1143.300", sgst: "1143.300", igst: "0.000", amount: "78506.600", unit: "gms",
+};
+/** The purchase typed below, as on file with its line: 10 g at ₹7,622 and 3%, CGST and SGST, ₹78,506.60. */
 const ON_FILE = {
   id: 9, invoice_number: "P-15", invoice_date: "2026-10-20", total_amount: "78506.60", business: 1,
   supplier: { id: 4, name: "JAIPUR BULLION", gst_number: "08BBBBB0000B1Z5" }, already_booked: true, detail: ALREADY,
+  line_items: [LINE],
 };
 const REFUSED = { response: { status: 409, data: {
   error: "duplicate", detail: "An inward bill #P-15 from JAIPUR BULLION already exists for KIRAN GOLD HOUSE.",
@@ -158,7 +168,7 @@ describe("a Save whose answer was lost (RW-3)", () => {
     expect(toasted("Already saved")).toEqual({ title: "Already saved", description: ALREADY });
   });
 
-  it("only the date changed since: the bill on file opens, and the change is said not to be on it", async () => {
+  it("only the date changed since: the page stays with the change, names the bill on file, and Save is off (DR2-7)", async () => {
     save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE);
     opened();
     typed();
@@ -166,17 +176,24 @@ describe("a Save whose answer was lost (RW-3)", () => {
     expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
     type(dateBox(), "2026-10-21");
     fireEvent.click(saveButton());
-    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
     expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
-    expect(toasted("Already saved")).toEqual({ title: "Already saved", duration: Infinity,
-      description: `${ALREADY} The change made since isn't on it: open the bill and edit it.` });
+    expect(screen.getByRole("status")).toHaveTextContent(withoutChange("₹78,506.60"));
+    // Kept: nothing left the page, the change is still on it, and no toast said otherwise.
+    expect(screen.queryByText("The bill on file")).toBeNull();
+    expect(dateBox()).toHaveValue("2026-10-21");
+    expect(toasted("Already saved")).toBeUndefined();
+    // Saving it again under this key would only be answered with that bill again.
+    expect(saveButton()).toBeDisabled();
+    fireEvent.click(saveButton());
+    expect(save).toHaveBeenCalledTimes(2);
   });
 
   it("the total and the firm are such a change too, and a form as on file isn't", async () => {
-    for (const [change, differs] of [
-      [() => type(screen.getByPlaceholderText("Rate"), "7623"), true],
-      [() => pickFirm("AARAV JEWELLERS"), true],
-      [() => type(field("Supplier name"), "Jaipur Bullion"), false],
+    for (const [change, holds] of [
+      [() => type(screen.getByPlaceholderText("Rate"), "7623"), "₹78,516.90"],
+      [() => pickFirm("AARAV JEWELLERS"), "₹78,506.60"],
+      [() => type(field("Supplier name"), "Jaipur Bullion"), null],
     ] as const) {
       toast.mockClear();
       save.mockClear().mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE);
@@ -186,8 +203,15 @@ describe("a Save whose answer was lost (RW-3)", () => {
       expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
       change();
       fireEvent.click(saveButton());
-      expect(await screen.findByText("The bill on file")).toBeInTheDocument();
-      expect(toasted("Already saved")!.description.endsWith("open the bill and edit it.")).toBe(differs);
+      if (holds) {
+        expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
+        expect(screen.getByRole("status")).toHaveTextContent(withoutChange(holds));
+        expect(saveButton()).toBeDisabled();
+        expect(toasted("Already saved")).toBeUndefined();
+      } else {
+        expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+        expect(toasted("Already saved")).toEqual({ title: "Already saved", description: ALREADY });
+      }
       unmount();
     }
   });
@@ -376,6 +400,177 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
     expect(screen.queryByText("The server's answer was lost (502)")).toBeNull();
     unmount();
     expect(screen.queryByText("The server's answer was lost (502)")).toBeNull();
+  });
+});
+
+const WITHOUT_CHANGE = "Already saved, without the change";
+/** DR2-7's words, the form holding `total`. */
+const withoutChange = (total: string) => "Bill #P-15 of 20-10-2026 from JAIPUR BULLION is on file from this page's "
+  + `earlier Save: ₹78,506.60. This form holds ${total}, which isn't on it. Open the bill to make the change there.`;
+const qtyBox = (n: number) => screen.getAllByPlaceholderText("Qty")[n];
+const rateBox = (n: number) => screen.getAllByPlaceholderText("Rate")[n];
+const gstBox = (n: number) => screen.getAllByLabelText("GST rate")[n];
+
+describe("a change made since the lost answer, met by the bill on file (CHECK-2's DR2-7)", () => {
+  /** The purchase typed, saved with no answer, then `change`d, and saved again: answered with the bill as first sent. */
+  async function changedAndSavedAgain(change: () => void, onFile: object = ON_FILE) {
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(onFile);
+    const view = opened();
+    typed();
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+    change();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    return view;
+  }
+
+  it("its words have no Close: they say why Save is off, until another bill is on the form", async () => {
+    await changedAndSavedAgain(() => type(dateBox(), "2026-10-21"));
+    const words = (await screen.findByText(WITHOUT_CHANGE)).closest("[role=status]") as HTMLElement;
+    expect(within(words).queryByRole("button", { name: "Close" })).toBeNull();
+    // Just above the Save button it turns off (CK-3).
+    expect(words.compareDocumentPosition(saveButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("its Open opens the bill in a new tab: the page keeps no copy, so the typing it keeps stays here", async () => {
+    await changedAndSavedAgain(() => type(dateBox(), "2026-10-21"));
+    const words = (await screen.findByText(WITHOUT_CHANGE)).closest("[role=status]") as HTMLElement;
+    const open = within(words).getByRole("link", { name: /^Open/ });
+    expect(open).toHaveAttribute("href", "/billing/inward-bills/9");
+    expect(open).toHaveAttribute("target", "_blank");
+    expect(open).toHaveAttribute("rel", expect.stringContaining("noopener"));
+    // Not the in-app way, which asks and then leaves the typing behind.
+    expect(within(words).queryByRole("button", { name: "Open" })).toBeNull();
+  });
+
+  it("the same bill's photo read again keeps the key, and Save stays off", async () => {
+    extract.mockResolvedValueOnce({ ...SAME_READ, invoice_date: "21-10-2026" });
+    const { container } = await changedAndSavedAgain(() => type(dateBox(), "2026-10-21"));
+    await screen.findByText(WITHOUT_CHANGE);
+    pickPhoto(container);
+    await waitFor(() => expect(extract).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getAllByPlaceholderText("Product")[0]).toHaveValue("Gold Bar 999"));
+    expect(screen.getByText(WITHOUT_CHANGE)).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it("another bill's photo read gives a new key: the words go, and Save is on again, as its own purchase", async () => {
+    extract.mockResolvedValueOnce(OTHER_READ);
+    const { container } = await changedAndSavedAgain(() => type(dateBox(), "2026-10-21"));
+    await screen.findByText(WITHOUT_CHANGE);
+    save.mockResolvedValueOnce({ id: 12, invoice_number: "SJ-77" });
+    pickPhoto(container);
+    await screen.findByDisplayValue("SJ-77");
+    expect(screen.queryByText(WITHOUT_CHANGE)).toBeNull();
+    expect(saveButton()).toBeEnabled();
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(sent(2).get("invoice_number")).toBe("SJ-77");
+    expect(sent(2).get("intent_key")).toMatch(/^[A-Za-z0-9-]{8,64}$/);
+    expect(sent(2).get("intent_key")).not.toBe(sent(0).get("intent_key"));
+    expect(toasted("Inward bill saved")).toBeTruthy();
+  });
+
+  it("another bill typed by hand over it: Save is on again, and is its own purchase, as RWC-1's", async () => {
+    await changedAndSavedAgain(() => type(dateBox(), "2026-10-21"));
+    await screen.findByText(WITHOUT_CHANGE);
+    type(field("Invoice #"), "P-16");
+    // The words were about bill P-15 on this form; the form now holds another bill.
+    expect(screen.queryByText(WITHOUT_CHANGE)).toBeNull();
+    expect(saveButton()).toBeEnabled();
+    // Typed back, it is P-15 again, still not on file as typed.
+    type(field("Invoice #"), "P-15");
+    expect(screen.getByText(WITHOUT_CHANGE)).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+    type(field("Invoice #"), "P-16");
+    // Under the same key the server answers with P-15, which is another bill: today's RWC-1 branch gives a new key.
+    save.mockResolvedValueOnce(ON_FILE).mockResolvedValueOnce({ id: 13, invoice_number: "P-16" });
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("Another bill on this form")).toBeInTheDocument();
+    expect(sent(2).get("intent_key")).toBe(sent(0).get("intent_key"));
+    expect(saveButton()).toBeEnabled();
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(sent(3).get("invoice_number")).toBe("P-16");
+    expect(sent(3).get("intent_key")).toMatch(/^[A-Za-z0-9-]{8,64}$/);
+    expect(sent(3).get("intent_key")).not.toBe(sent(0).get("intent_key"));
+    expect(toasted("Inward bill saved")).toBeTruthy();
+  });
+
+  it("an answer that comes after the page was left is said in a toast, as before: the change isn't on it", async () => {
+    let answer: (bill: object) => void = () => {};
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const { unmount } = opened();
+    typed();
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+    type(dateBox(), "2026-10-21");
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    unmount();
+    answer(ON_FILE);
+    await waitFor(() => expect(toasted("Already saved")).toEqual({ title: "Already saved", duration: Infinity,
+      description: `${ALREADY} The change made since isn't on it: open the bill and edit it.` }));
+    expect(screen.queryByText(WITHOUT_CHANGE)).toBeNull();
+  });
+
+  // The bill form's DR2-2, its twin here: the bill holds the typing only when its lines do, as a set (holdsTyping's way).
+  it.each([
+    ["another quantity and rate at the same total", () => {
+      type(qtyBox(0), "20");
+      type(rateBox(0), "3811");
+    }, ON_FILE],
+    ["another line count at the same total", () => {
+      type(qtyBox(0), "5");
+      fireEvent.click(screen.getByRole("button", { name: /Add line/ }));
+      type(qtyBox(1), "5");
+      type(rateBox(1), "7622");
+      type(gstBox(1), "3");
+    }, ON_FILE],
+    // 10 x 3811 at 3% and 5 x 7622 at 0% typed; on file, the 3% on the other line: the same total, other credit.
+    ["the GST rate on another line, at the same total", () => {
+      type(rateBox(0), "3811");
+      fireEvent.click(screen.getByRole("button", { name: /Add line/ }));
+      type(qtyBox(1), "5");
+      type(rateBox(1), "7622");
+      type(gstBox(1), "0");
+    }, { ...ON_FILE, total_amount: "77363.30", line_items: [
+      { ...LINE, rate: "3811.000", gst_tax_rate: "0.0000" },
+      { ...LINE, id: 32, quantity: "5.000", gst_tax_rate: "0.0300" },
+    ] }],
+    ["a line's rate missing from the answer", () => {}, { ...ON_FILE, line_items: [{ ...LINE, rate: null }] }],
+    ["a line's GST rate missing from the answer", () => {}, { ...ON_FILE, line_items: [{ ...LINE, gst_tax_rate: undefined }] }],
+    ["a line's quantity missing from the answer", () => {}, { ...ON_FILE, line_items: [{ ...LINE, quantity: "" }] }],
+  ])("%s: the lines aren't the form's, so the page stays", async (_what, change, onFile) => {
+    await changedAndSavedAgain(change, onFile);
+    expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
+    expect(screen.queryByText("The bill on file")).toBeNull();
+    expect(saveButton()).toBeDisabled();
+    expect(toasted("Already saved")).toBeUndefined();
+  });
+
+  it.each([
+    ["the lines as on file, the quantity and rate as stored, to 3 places", () => {
+      type(qtyBox(0), "10.000");
+      type(rateBox(0), "7622.00");
+    }, ON_FILE],
+    ["an answer without lines, by today's checks", () => {}, { ...ON_FILE, line_items: undefined }],
+    // The server's lines come in no set order (LineItem has none): the same lines another way round are the same bill.
+    ["the same lines in another order", () => {
+      type(qtyBox(0), "5");
+      fireEvent.click(screen.getByRole("button", { name: /Add line/ }));
+      type(qtyBox(1), "5");
+      type(rateBox(1), "7622");
+      type(gstBox(1), "0");
+    }, { ...ON_FILE, total_amount: "77363.30", line_items: [
+      { ...LINE, quantity: "5.000", gst_tax_rate: "0.0000" },
+      { ...LINE, id: 32, quantity: "5.000", gst_tax_rate: "0.0300" },
+    ] }],
+  ])("%s: the bill holds the typing, and opens", async (_what, change, onFile) => {
+    await changedAndSavedAgain(change, onFile);
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(toasted("Already saved")).toEqual({ title: "Already saved", description: ALREADY });
   });
 });
 

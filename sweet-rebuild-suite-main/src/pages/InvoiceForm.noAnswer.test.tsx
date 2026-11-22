@@ -8,14 +8,17 @@
  *   on file, with its number, and open it; a number another bill took shows the server's words, which name that bill,
  *   with a way to open it.
  */
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
 import { deviceCopy } from "@/test/deviceCopies";
 
-type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount?: string; customer?: number };
-type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
+type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount?: string; customer?: number;
+  business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
+type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string; total: number; customerId: string;
+  businessId?: string; type?: string; paymentMode?: string; placeOfSupply?: string; isIGST?: boolean; items?: { qty: number; rate: number; gstRate: number }[] };
 
 const { get, create, server, toast, device } = vi.hoisted(() => {
   const server = {
@@ -40,9 +43,11 @@ const { get, create, server, toast, device } = vi.hoisted(() => {
         server.lookupFails -= 1;
         return Promise.reject(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
       }
+      // The list's row: no lines (the bill's own page has them).
       const found = () => {
         const row = server.byKey[q.get("intent_key")!];
-        return { data: { count: row ? 1 : 0, results: row ? [row] : [] } };
+        const listed = row ? (({ line_items: _lines, ...rest }) => rest)(row) : undefined;
+        return { data: { count: row ? 1 : 0, results: listed ? [listed] : [] } };
       };
       if (server.lookupHeld) return new Promise((resolve) => { server.heldLookups.push(() => resolve(found())); });
       return Promise.resolve(found());
@@ -51,6 +56,12 @@ const { get, create, server, toast, device } = vi.hoisted(() => {
       server.numberLookups.push(query);
       const row = server.booked.find((r) => r.invoice_number === q.get("invoice_number"));
       return Promise.resolve({ data: { count: row ? 1 : 0, results: row ? [row] : [] } });
+    }
+    // The bill's own page, with its lines, read before a bill on file is said to hold the typing (CHECK-2's DR2-2).
+    const own = /^invoices\/(\d+)\/$/.exec(path);
+    if (own) {
+      const row = server.booked.find((b) => String(b.id) === own[1]);
+      return row ? Promise.resolve({ data: row }) : Promise.reject(Object.assign(new Error("Not found"), { response: { status: 404 } }));
     }
     if (path === "invoices/next_invoice_number/") return Promise.resolve({ data: { next_invoice_number: "KGH/2026-27/81" } });
     if (path === "invoices/check_duplicate/") return Promise.resolve({ data: { exists: false, message: "" } });
@@ -73,9 +84,13 @@ const { get, create, server, toast, device } = vi.hoisted(() => {
       }
       const had = sent.intentKey ? server.byKey[sent.intentKey] : undefined;
       if (had) return { ...had, already_booked: true, detail: `Already saved: this is ${words(had)}. Nothing was saved twice.` };
-      // The total as the server stores it, to the paisa.
-      const row = { id: 401 + server.booked.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date,
-        party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId) };
+      // As the server stores it: the total to the paisa, and the firm, kind, payment, place, heads and lines too (CHECK-2's
+      // fixes, DR2-2).
+      const row: Row = { id: 401 + server.booked.length, invoice_number: sent.invoiceNumber, invoice_date: sent.invoice_date,
+        party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId),
+        business: Number(sent.businessId), type_of_invoice: String(sent.type ?? "OUTWARD").toLowerCase(), payment_mode: sent.paymentMode ?? "",
+        place_of_supply: sent.placeOfSupply ?? "", is_igst_applicable: !!sent.isIGST,
+        line_items: (sent.items ?? []).map((it) => ({ quantity: Number(it.qty).toFixed(3), rate: Number(it.rate).toFixed(3), gst_tax_rate: (it.gstRate / 100).toFixed(4) })) };
       server.booked.push(row);
       if (sent.intentKey) server.byKey[sent.intentKey] = row;
       if (how === "timeout") throw Object.assign(new Error("timeout of 45000ms exceeded"), { code: "ECONNABORTED" });
@@ -97,7 +112,10 @@ vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => device.phone }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 
 afterEach(() => {
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   Object.assign(server, { booked: [], byKey: {}, answer: "now", lookups: [], lookupFails: 0, lookupHeld: false, heldLookups: [], numberLookups: [] });
   device.phone = false;
   create.mockClear(); get.mockClear(); toast.mockClear();
@@ -218,16 +236,32 @@ describe("a lost answer (W-8)", () => {
   }, 30000);
 });
 
-// Review R1-1: the server keeps the bill as first sent (contract §1.3), and the page said only "Already saved".
+// Review R1-1: the server keeps the bill as first sent (contract §1.3), and the page said only "Already saved". Then it
+// said the change wasn't on it and left for the bill, and the change went with the page (CHECK-2's fixes, DESIGN.md §1,
+// §9b DR2-3, DR2-4): now the page stays with the change, names both, and Save is off under that key. Its own first send
+// may be bill N, as a send of it went unanswered here, so the words say so, not "another bill".
 describe("a change made after a lost answer", () => {
-  const FIRST_SAVED = "Bill KGH/2026-27/81 is on file as first saved: ₹61,800.00 of 14-09-2026 for LOCAL BUYER. "
-    + "The change made since isn't on it: open the bill and edit it.";
+  const BOTH_NAMED = "Bill KGH/2026-27/81 is on file under this bill's save key: LOCAL BUYER, 14-09-2026, ₹61,800.00. "
+    + "This form holds LOCAL BUYER, 14-09-2026, ₹62,830.00, which isn't on bill KGH/2026-27/81.";
+  // The notice for a bill under the form's key that isn't this one.
+  const notice = () => screen.findByText((_, el) => el?.getAttribute("role") === "alert" && /under this bill's save key/.test(el.textContent ?? ""));
   const changeRate = (rate: string) => {
     fireEvent.click(within(review()).getAllByRole("button", { name: "Go back" })[0]);
     fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: rate } });
   };
+  /** The bill on file and the form both named, the change kept on the page and in its copy, nothing dropped or booked. */
+  async function keptWithBothNamed(key: string | undefined) {
+    const said = await notice();
+    expect(said).toHaveTextContent(BOTH_NAMED);
+    expect(within(said).getByRole("link", { name: "Open bill KGH/2026-27/81" })).toHaveAttribute("href", "/billing/invoice/401");
+    expect(screen.queryByText(/Landed on/)).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("6100");
+    expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: key, total: 62830, onFile: expect.objectContaining({ number: "KGH/2026-27/81" }) }));
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Bill KGH/2026-27/81 is on file" }));
+    expect(server.booked).toHaveLength(1);
+  }
 
-  it("then Confirm again, answered with the bill as first saved: says the change isn't on it, with the bill as on file, until closed", async () => {
+  it("then Confirm again, answered with the bill as first saved: stays with the change, both named, and Save off", async () => {
     server.lookupFails = 1;
     await saveBill("502");
     await within(review()).findByText(/couldn't be checked just now/);
@@ -235,19 +269,24 @@ describe("a change made after a lost answer", () => {
     fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
     expect(within(review()).getAllByText("₹62,830.00").length).toBeGreaterThan(0);
     fireEvent.click(within(review()).getByRole("button", { name: "Confirm & Save" }));
-    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
-    expect(toast).toHaveBeenCalledWith({ title: "Bill KGH/2026-27/81 is on file", description: FIRST_SAVED, duration: Infinity });
-    expect(server.booked).toHaveLength(1);
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect(sentKey(1)).toBe(sentKey(0));
+    await keptWithBothNamed(sentKey(0));
+    expect(within(review()).getByRole("button", { name: "Confirm & Save" })).toBeDisabled();
   }, 30000);
 
-  it("while a slow lookup runs, which then finds the bill: says the change isn't on it", async () => {
+  it("while a slow lookup runs, which then finds the bill: stays with the change, both named, and Save off", async () => {
     server.lookupHeld = true;
     await saveBill("502");
     await within(review()).findByText("Checking whether it is on file…");
     changeRate("6100");
     await act(async () => { server.heldLookups.splice(0).forEach((answer) => answer()); });
-    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
-    expect(toast).toHaveBeenCalledWith({ title: "Bill KGH/2026-27/81 is on file", description: FIRST_SAVED, duration: Infinity });
+    await keptWithBothNamed(sentKey(0));
+    // Said on the form, where Go back left the person; the review, opened again, can't save it under that key.
+    expect(reviewGone()).toBe(true);
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    expect(await within(review()).findByRole("button", { name: "Confirm & Save" })).toBeDisabled();
+    expect(create).toHaveBeenCalledTimes(1);
   }, 30000);
 });
 

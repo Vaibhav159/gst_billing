@@ -10,8 +10,11 @@ import { useDialogFocus } from "@/hooks/useDialogFocus";
  * The Unsaved Changes dialog for a navigation that useUnsavedChanges is holding. Stay keeps the form; so do Escape
  * and a click outside. Leave goes where the user was going. It opens with the focus on Stay, keeps Tab inside, and
  * gives the focus back on Stay. At <body>: under a page root's transform a fixed dialog opened at top -108 px (UX4).
+ *
+ * `words` say what leaving costs where the form knows better than "will be lost" (CHECK-2's fixes, DESIGN.md §7, §9b
+ * DR2-13 d): a bill kept on this device, or one that may already be saved. The dialog looks the same.
  */
-export default function UnsavedChangesDialog({ blocker }: { blocker: Blocker }) {
+export default function UnsavedChangesDialog({ blocker, words = LOST }: { blocker: Blocker; words?: string }) {
   const open = blocker.state === "blocked";
   const card = useRef<HTMLDivElement>(null);
   const stay = useRef<HTMLButtonElement>(null);
@@ -38,7 +41,7 @@ export default function UnsavedChangesDialog({ blocker }: { blocker: Blocker }) 
               <div className="w-10 h-10 rounded-xl bg-warning/10 flex items-center justify-center"><AlertTriangle className="w-5 h-5 text-warning" /></div>
               <div>
                 <h2 className="text-base font-display font-bold text-foreground">Unsaved Changes</h2>
-                <p className="text-[12px] text-muted-foreground mt-0.5">You have unsaved changes that will be lost.</p>
+                <p className="text-[12px] text-muted-foreground mt-0.5">{words}</p>
               </div>
             </div>
             <div className="flex gap-3">
@@ -55,3 +58,6 @@ export default function UnsavedChangesDialog({ blocker }: { blocker: Blocker }) 
     document.body,
   );
 }
+
+/** What leaving a form with changes on it costs, unless the form says otherwise. */
+const LOST = "You have unsaved changes that will be lost.";

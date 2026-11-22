@@ -2,7 +2,7 @@
  * "Save & next bill" (B-21), for paper bills typed in one after another: the next bill is fresh, and a run of bills
  * saves each with its own buyer, line and number (from the round-2 and round-3 reviews of P3-G3).
  */
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderAt, renderRoutes } from "@/test/renderRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
@@ -37,8 +37,13 @@ vi.mock("@/hooks/useDataStore", () => ({
 vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn() } }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 
+// The offer of a bill copy never sent, naming the bill (CHECK-2's fixes, DESIGN.md §7): no more "an unsaved draft".
+const UNSENT = /wasn't saved\. Restore it\?/;
+
 afterEach(() => {
-  localStorage.clear(); create.mockClear(); get.mockClear(); server.next = 22; server.hold = false; server.pending = [];
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
+  localStorage.clear(); sessionStorage.clear(); create.mockClear(); get.mockClear(); server.next = 22; server.hold = false; server.pending = [];
 });
 
 const numberBox = () => screen.getByLabelText("Invoice Number") as HTMLInputElement;
@@ -159,7 +164,7 @@ describe("Save & next bill (B-21)", () => {
   it("hides the draft banner once the bill is saved: the next bill is fresh, with no draft to restore", async () => {
     localStorage.setItem("gst_invoice_draft", JSON.stringify({ form: { businessId: "1", customerId: "5", invoiceNumber: "99" }, items: [], numberTyped: true }));
     await startSeptember();
-    expect(screen.getByText(/You have an unsaved draft/)).toBeInTheDocument();
+    expect(screen.getByText(UNSENT)).toBeInTheDocument();
     pick("Customer: Search Customer", "LOCAL BUYER");
     line("10", "6000");
     fireEvent.change(numberBox(), { target: { value: "110" } });
@@ -167,7 +172,7 @@ describe("Save & next bill (B-21)", () => {
     // The saved bill's copy goes with it; the old copy, offered and passed over, stays on the device to be offered again,
     // as each bill has a copy of its own (the save key's root fix).
     expect(deviceCopies()).toEqual([expect.objectContaining({ form: expect.objectContaining({ invoiceNumber: "99" }) })]);
-    expect(screen.queryByText(/You have an unsaved draft/)).toBeNull();
+    expect(screen.queryByText(UNSENT)).toBeNull();
   }, 60000);
 });
 
@@ -295,7 +300,7 @@ describe("Save & next after a Duplicate (B-21)", () => {
     await waitFor(() => expect(numberBox().value).not.toBe(""));
     const customer = screen.getByRole("button", { name: /^Customer: / });
     expect(within(customer).queryByText("SURAT DEALER")).toBeNull();
-    expect(screen.getByText(/You have an unsaved draft/)).toBeInTheDocument();
+    expect(screen.getByText(UNSENT)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
     await waitFor(() => expect(numberBox().value).toBe("111"));
     expect(screen.getByRole("button", { name: "Customer: LOCAL BUYER" })).toBeInTheDocument();

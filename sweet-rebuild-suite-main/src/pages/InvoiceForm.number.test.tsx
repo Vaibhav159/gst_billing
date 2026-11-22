@@ -6,7 +6,7 @@
  * Editing a saved bill's number (B-35) warns about another bill's number as a new bill does, and no bill goes to
  * the review without a number. Numbers are saved trimmed.
  */
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderAt } from "@/test/renderRoutes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
@@ -79,8 +79,11 @@ vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 const DRAFT_KEY = "gst_invoice_draft";
 
 afterEach(() => {
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
   phone.on = false;
   localStorage.clear();
+  sessionStorage.clear();
   get.mockClear();
   create.mockReset();
   create.mockResolvedValue({ id: 10 });

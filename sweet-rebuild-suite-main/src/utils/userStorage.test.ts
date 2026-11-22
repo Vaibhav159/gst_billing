@@ -4,9 +4,9 @@
  * notifications or preferences for the next.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearUserStorage, LAST_USER_KEY, reloadWhenRestored, USER_KEYS, writeUserKey } from "./userStorage";
+import { clearUserStorage, KEPT_ON_SIGNOUT, LAST_USER_KEY, reloadWhenRestored, USER_KEYS, writeUserKey } from "./userStorage";
 
-afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => { localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 
 describe("writeUserKey", () => {
   it("writes for the person still signed in", () => {
@@ -31,14 +31,9 @@ describe("clearUserStorage and the reads kept on this device (D-17)", () => {
     const deleteDatabase = vi.fn();
     vi.stubGlobal("indexedDB", { deleteDatabase });
     localStorage.setItem(USER_KEYS.draft, "x");
-    // Each bill's own copy too (the save key's root fix).
-    localStorage.setItem(`${USER_KEYS.draft}:copy-1`, "{}");
-    localStorage.setItem(`${USER_KEYS.draft}:copy-2`, "{}");
     clearUserStorage();
     expect(deleteDatabase).toHaveBeenCalledWith("gst_ai_reads");
     expect(localStorage.getItem(USER_KEYS.draft)).toBeNull();
-    expect(localStorage.getItem(`${USER_KEYS.draft}:copy-1`)).toBeNull();
-    expect(localStorage.getItem(`${USER_KEYS.draft}:copy-2`)).toBeNull();
   });
 
   it("with IndexedDB blocked or missing, clearing still clears the rest and doesn't throw", () => {
@@ -51,6 +46,29 @@ describe("clearUserStorage and the reads kept on this device (D-17)", () => {
     localStorage.setItem(USER_KEYS.settings, "x");
     expect(() => clearUserStorage()).not.toThrow();
     expect(localStorage.getItem(USER_KEYS.settings)).toBeNull();
+  });
+});
+
+// Each bill being typed has a copy of its own, `gst_invoice_draft:<copyId>`, marked with its owner, and the bill form
+// offers it only to them (CHECK-2's fixes, DESIGN.md §3.3, C2-6): sign-out, or another person's sign-in, keeps it for
+// its owner's return. Main's one shared slot still goes (L1-15).
+describe("clearUserStorage and the bills being typed (C2-6)", () => {
+  it("keeps each bill's own copy, whoever's it is, and still clears the old shared slot and the rest", () => {
+    localStorage.setItem(USER_KEYS.draft, "x");
+    localStorage.setItem(USER_KEYS.settings, "{}");
+    localStorage.setItem(`${USER_KEYS.draft}:copy-1`, JSON.stringify({ owner: "7" }));
+    localStorage.setItem(`${USER_KEYS.draft}:copy-2`, JSON.stringify({ owner: "9" }));
+    clearUserStorage();
+    expect(localStorage.getItem(`${USER_KEYS.draft}:copy-1`)).toBe(JSON.stringify({ owner: "7" }));
+    expect(localStorage.getItem(`${USER_KEYS.draft}:copy-2`)).toBe(JSON.stringify({ owner: "9" }));
+    for (const key of Object.values(USER_KEYS)) expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("leaves the tab's word for the sign-in page, that its bill was kept, for that page to read", () => {
+    expect(KEPT_ON_SIGNOUT).toBe("gst_kept_on_signout");
+    sessionStorage.setItem(KEPT_ON_SIGNOUT, "1");
+    clearUserStorage();
+    expect(sessionStorage.getItem(KEPT_ON_SIGNOUT)).toBe("1");
   });
 });
 

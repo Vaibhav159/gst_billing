@@ -3,7 +3,7 @@
  * lookup by it, and which failed saves may still have booked the bill.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { billOnFile, differsFromFile, dropDeviceCopy, firstSavedWords, isIntentKey, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending } from "./billIntent";
+import { billOnFile, dropDeviceCopy, holdsTyping, isIntentKey, isSending, keyBeside, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending, withLines } from "./billIntent";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/utils/api", () => ({ default: { get } }));
@@ -122,49 +122,101 @@ describe("this tab's creates still on their way", () => {
 });
 
 // Review R1-1: a change made after a lost answer was dropped without a word, as the server keeps the bill as first sent.
+// CHECK-2's fixes (DESIGN.md §1, §9b DR2-2): the typing is dropped only when the bill shows it holds all of it.
 describe("the bill on file, set against what the form or its copy holds", () => {
-  const bill = billOnFile({ ...row, invoice_number: "KGH/2026-27/81", total_amount: "61800.00", customer: 5 });
-  const held = { number: "KGH/2026-27/81", date: "2026-09-14", customerId: "5", total: 61800 };
+  const whole = {
+    ...row, invoice_number: "KGH/2026-27/81", total_amount: "61800.00", customer: 5, business: 1, type_of_invoice: "outward",
+    payment_mode: "cash", place_of_supply: "08", is_igst_applicable: false,
+    line_items: [{ quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }],
+  };
+  const bill = billOnFile(whole);
+  const held = {
+    number: "KGH/2026-27/81", date: "2026-09-14", customerId: "5", total: 61800, business: "1", type: "OUTWARD",
+    paymentMode: "Cash", placeOfSupply: "08", igst: false, lines: [{ qty: 10, rate: 6000, gstRate: 3 }],
+  };
 
-  it("carries the bill's total as the server stores it, and its customer", () => {
-    expect(bill).toEqual(expect.objectContaining({ total: "61800.00", customer: "5" }));
+  it("carries what the server stores: the total, the customer, the firm, the kind, payment, place, heads and lines", () => {
+    expect(bill).toEqual(expect.objectContaining({ total: "61800.00", customer: "5", business: "1", type: "outward", paymentMode: "cash",
+      placeOfSupply: "08", igst: false, lines: [{ qty: 10, rate: 6000, gstRate: 3 }] }));
     expect(billOnFile({ ...row, customer: { id: 6, name: "SHAH" } }).customer).toBe("6");
+    // The look-up's row: no lines.
+    expect(billOnFile(row).lines).toBeUndefined();
   });
 
-  it("agrees when the number, the date, the customer and the total to the paisa are the same", () => {
-    expect(differsFromFile(bill, held)).toBe(false);
-    expect(differsFromFile(bill, { ...held, number: "KGH/2026-27/81 " })).toBe(false);
-    expect(differsFromFile(bill, { ...held, total: 61800.004 })).toBe(false);
+  it("holds it when every field is the same, the total to the paisa and the lines in any order", () => {
+    expect(holdsTyping(bill, held)).toBe(true);
+    expect(holdsTyping(bill, { ...held, number: "KGH/2026-27/81 " })).toBe(true);
+    expect(holdsTyping(bill, { ...held, total: 61800.004 })).toBe(true);
+    const two = billOnFile({ ...whole, line_items: [{ quantity: "1", rate: "90", gst_tax_rate: "0.03" }, { quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] });
+    expect(holdsTyping(two, { ...held, lines: [{ qty: 10, rate: 6000, gstRate: 3 }, { qty: 1, rate: 90, gstRate: 3 }] })).toBe(true);
   });
 
-  it("differs by a paisa of the total, or by the number, the date or the customer", () => {
-    expect(differsFromFile(bill, { ...held, total: 61800.01 })).toBe(true);
-    expect(differsFromFile(bill, { ...held, total: 62830 })).toBe(true);
-    expect(differsFromFile(bill, { ...held, number: "KGH/2026-27/82" })).toBe(true);
-    expect(differsFromFile(bill, { ...held, date: "2026-09-15" })).toBe(true);
-    expect(differsFromFile(bill, { ...held, customerId: "6" })).toBe(true);
+  it("doesn't, by a paisa of the total, or by the number, the date, the customer, the firm or the kind", () => {
+    expect(holdsTyping(bill, { ...held, total: 61800.01 })).toBe(false);
+    expect(holdsTyping(bill, { ...held, number: "KGH/2026-27/82" })).toBe(false);
+    expect(holdsTyping(bill, { ...held, date: "2026-09-15" })).toBe(false);
+    expect(holdsTyping(bill, { ...held, customerId: "6" })).toBe(false);
+    expect(holdsTyping(bill, { ...held, business: "2" })).toBe(false);
+    expect(holdsTyping(bill, { ...held, type: "INWARD" })).toBe(false);
   });
 
-  it("compares the number, the date and the customer only, when no total is held (a copy written before totals)", () => {
-    expect(differsFromFile(bill, { ...held, total: undefined })).toBe(false);
-    expect(differsFromFile(bill, { ...held, total: undefined, date: "2026-09-15" })).toBe(true);
+  // DR2-2: the same total, the sale sent to the buyer instead of sold at the counter, or paid on credit, or a line's
+  // weight corrected by milligrams that the bill's rounding to the rupee hides.
+  it("doesn't, by the place of supply, the tax heads, the payment, or a line's quantity, rate or GST rate", () => {
+    expect(holdsTyping(bill, { ...held, placeOfSupply: "27", igst: true })).toBe(false);
+    expect(holdsTyping(bill, { ...held, igst: true })).toBe(false);
+    expect(holdsTyping(bill, { ...held, paymentMode: "credit" })).toBe(false);
+    expect(holdsTyping(bill, { ...held, lines: [{ qty: 10.001, rate: 6000, gstRate: 3 }] })).toBe(false);
+    expect(holdsTyping(bill, { ...held, lines: [{ qty: 10, rate: 6000.01, gstRate: 3 }] })).toBe(false);
+    expect(holdsTyping(bill, { ...held, lines: [{ qty: 10, rate: 6000, gstRate: 5 }] })).toBe(false);
+    expect(holdsTyping(bill, { ...held, lines: [...held.lines, { qty: 1, rate: 1, gstRate: 3 }] })).toBe(false);
   });
 
-  it("says the bill is on file as first saved, with its total, date and buyer as on file, and the way to it", () => {
-    expect(firstSavedWords(bill)).toBe(
-      "Bill KGH/2026-27/81 is on file as first saved: ₹61,800.00 of 14-09-2026 for Patel Diamonds. The change made since isn't on it: open the bill and edit it.");
-    expect(firstSavedWords({ ...bill, total: undefined })).toBe(
-      "Bill KGH/2026-27/81 is on file as first saved: dated 14-09-2026 for Patel Diamonds. The change made since isn't on it: open the bill and edit it.");
+  it("doesn't when a field is missing on either side: holding it must be shown, not assumed", () => {
+    expect(holdsTyping(billOnFile({ ...whole, line_items: undefined }), held)).toBe(false);
+    expect(holdsTyping(bill, { ...held, total: undefined })).toBe(false);
+    expect(holdsTyping(bill, { ...held, lines: undefined })).toBe(false);
+    expect(holdsTyping(billOnFile({ ...whole, payment_mode: undefined }), held)).toBe(false);
+  });
+
+  it("doesn't count a number only suggested (RV-1)", () => {
+    expect(holdsTyping(bill, { ...held, number: "82" })).toBe(false);
+    expect(holdsTyping(bill, { ...held, number: "82" }, false)).toBe(true);
+    expect(holdsTyping(bill, { ...held, number: "82", customerId: "13" }, false)).toBe(false);
   });
 });
 
-describe("differsFromFile without the number (RW-1)", () => {
-  const bill = { id: "401", number: "81", date: "2026-09-14", party: "LOCAL BUYER", total: "61800.00", customer: "5" };
-  it("doesn't count a suggested number, and counts the customer, date and total as before", () => {
-    expect(differsFromFile(bill, { number: "82", date: "2026-09-14", customerId: "5", total: 61800 })).toBe(true);
-    expect(differsFromFile(bill, { number: "82", date: "2026-09-14", customerId: "5", total: 61800 }, false)).toBe(false);
-    expect(differsFromFile(bill, { number: "82", date: "2026-09-14", customerId: "13", total: 61800 }, false)).toBe(true);
-    expect(differsFromFile(bill, { number: "82", date: "2026-09-15", customerId: "5", total: 61800 }, false)).toBe(true);
-    expect(differsFromFile(bill, { number: "82", date: "2026-09-14", customerId: "5", total: 30900 }, false)).toBe(true);
+describe("the bill whole, for the look-up's row (DR2-2)", () => {
+  it("is read from the bill's own page, and the read failing throws, so nothing is dropped on a guess", async () => {
+    const listed = billOnFile(row);
+    get.mockResolvedValueOnce({ data: { ...row, line_items: [{ quantity: "2", rate: "100", gst_tax_rate: "0.03" }] } });
+    await expect(withLines(listed)).resolves.toEqual(expect.objectContaining({ lines: [{ qty: 2, rate: 100, gstRate: 3 }] }));
+    expect(get).toHaveBeenLastCalledWith(`invoices/${row.id}/`, expect.anything());
+    get.mockRejectedValueOnce(new Error("Network Error"));
+    await expect(withLines(listed)).rejects.toThrow();
+    get.mockResolvedValueOnce({ data: { results: [] } });
+    await expect(withLines(listed)).rejects.toThrow();
+  });
+});
+
+describe("the key Save as a new bill gives (the features' 10.3)", () => {
+  it("is derived from the old one, so two places choosing it meet on one key; past 64 characters, a fresh one", () => {
+    expect(keyBeside("0b6f3c1e-1111-4222-8333-444455556666")).toBe("0b6f3c1e-1111-4222-8333-444455556666-n");
+    expect(keyBeside("0b6f3c1e-1111-4222-8333-444455556666-n")).toBe("0b6f3c1e-1111-4222-8333-444455556666-n-n");
+    const long = "a".repeat(63);
+    expect(keyBeside(long)).not.toContain(long);
+    expect(isIntentKey(keyBeside(long))).toBe(true);
+  });
+});
+
+describe("a send on its way (DR2-8)", () => {
+  it("is known by its key until it ends", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const request = whileSending("key-of-bill-90", new Promise((r) => { answer = r; }));
+    expect(isSending("key-of-bill-90")).toBe(true);
+    answer({ id: 90 });
+    await request;
+    await sendEnded("key-of-bill-90");
+    expect(isSending("key-of-bill-90")).toBe(false);
   });
 });

@@ -3,8 +3,13 @@
  * last one's half-made bill ("You have an unsaved draft…"), and saw their phone and company on Profile, and their
  * notifications. Logging out clears these, and so does someone else signing in after a session ran out. The theme,
  * phone mode and year picked are the device's, and stay.
+ *
+ * A bill being typed is kept: each has a copy of its own, `gst_invoice_draft:<copyId>`, marked with the person it was
+ * typed as, and the bill form offers it only to them (CHECK-2's fixes, DESIGN.md §3.3, C2-6). Signed out mid-bill, they
+ * find it again when they sign in; the next person never sees it.
  */
 export const USER_KEYS = {
+  // The old slot, one for the whole browser, as main kept it: cleared (L1-15). Each bill's own copy is named from it.
   draft: "gst_invoice_draft",
   profile: "gst_app_profile",
   notificationPrefs: "gst_app_notifications",
@@ -29,6 +34,13 @@ export const USER_DATABASES = {
 
 // Who was signed in last on this browser, by id.
 export const LAST_USER_KEY = "gst_last_user";
+
+/**
+ * Set in this tab's sessionStorage by the bill form when it kept its copy as the person was signed out (DR2-10): the
+ * sign-in page reads it, clears it and says the bill is kept or saved. Not one of USER_KEYS: the person's storage is
+ * cleared before that page reads it.
+ */
+export const KEPT_ON_SIGNOUT = "gst_kept_on_signout";
 
 /** Who is signed in on this browser now, by id, or null. */
 export function signedInHere(): string | null {
@@ -82,17 +94,7 @@ export function clearUserStorage() {
       // Storage blocked: nothing was kept.
     }
   }
-  // Each bill being typed has a copy of its own, `gst_invoice_draft:<copyId>` (the save key's root fix, 22 Nov).
-  try {
-    const copies: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const name = localStorage.key(i);
-      if (name?.startsWith(`${USER_KEYS.draft}:`)) copies.push(name);
-    }
-    copies.forEach((name) => localStorage.removeItem(name));
-  } catch {
-    // Storage blocked: nothing was kept.
-  }
+  // Not each bill's own copy, `gst_invoice_draft:<copyId>`: it is kept for its owner, and offered to no one else (§3.3).
   // Deleted once every connection to it closes: the page's own close on "versionchange" (keptReads).
   for (const name of Object.values(USER_DATABASES)) {
     try {
