@@ -19,8 +19,94 @@ export const isIntentKey = (key: unknown): key is string => typeof key === "stri
 export const SAVE_TIME_LIMIT_MS = 45_000;
 const LOOKUP_TIME_LIMIT_MS = 20_000;
 
-/** A bill's line as compared: its quantity, its rate and its GST rate (percent), as typed or as stored. */
-export type BillLine = { qty: number; rate: number; gstRate: number };
+/**
+ * A bill's line as a create sends it and as the server keeps it: the bill form's `line_items` and Add Inward Bill's
+ * `lines` name its fields alike (CHECK-3's C3-1). Read loosely: a line written before a field was kept lacks it.
+ */
+export type BillLine = Record<string, unknown>;
+
+// A line's worked-out money: the same words for each of its four fields.
+const WORKED_OUT = "worked out from the line's quantity, rate and GST rate and the bill's tax heads, each compared; the server "
+  + "works the money out again, and the bill's total is compared to the paisa";
+
+/**
+ * Each field a sent line carries: compared with the line on file (true), or left out on purpose, with why (CHECK-3's
+ * C3-1: the product, HSN and unit were left out unsaid, and a correction to them was dropped as "Already saved"). A
+ * field a line gains that is neither is named as differing, never taken as held; billIntent.test.ts fails on it too.
+ */
+export const LINE_FIELDS: Record<string, true | string> = {
+  product_name: true, hsn_code: true, unit: true, quantity: true, rate: true, gst_tax_rate: true,
+  cgst: WORKED_OUT, sgst: WORKED_OUT, igst: WORKED_OUT, amount: WORKED_OUT,
+};
+
+// Each compared field as the server keeps it (services/line_items.py build_line_items), so a line saved as typed holds:
+// a name cut at 255 characters, a blank one "Item"; a blank HSN ""; a unit's case and a trailing dot don't count (the
+// form sends only the app's own unit codes, which the server keeps as sent; any other spelling differs, never drops);
+// a quantity and a rate to the 3 places the server keeps, a GST rate as the 4-place fraction it stores.
+// A figure to `places`, rounded on its decimal text half away from zero, as Postgres's numeric column keeps it: through
+// floats, 2.0035 × 1000 rounds to 2003 where the column keeps 2.004 (the helper's places3 on Add Inward Bill).
+const figure = (places: number) => (v: unknown): string | null => {
+  if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  const parts = /^(-?)(\d*)(?:\.(\d*))?$/.exec(String(v).trim());
+  if (!parts) return String(Math.round(n * 10 ** places)); // 1e-7 and the like: no decimal text to round
+  const [, sign, whole, frac = ""] = parts;
+  const units = Number(`${whole || "0"}${frac.padEnd(places, "0").slice(0, places)}`) + (Number(frac[places] ?? 0) >= 5 ? 1 : 0);
+  return `${sign && units ? "-" : ""}${units}`;
+};
+const SHAPED: Record<string, (v: unknown) => string | null> = {
+  product_name: (v) => Array.from(String(v ?? "")).slice(0, 255).join("") || "Item",
+  hsn_code: (v) => String(v ?? ""),
+  unit: (v) => String(v ?? "").trim().toLowerCase().replace(/\.+$/, ""),
+  quantity: figure(3), rate: figure(3), gst_tax_rate: figure(4),
+};
+const LINE_WORDS: Record<string, string> = {
+  product_name: "product", hsn_code: "HSN", unit: "unit", quantity: "quantity", rate: "rate", gst_tax_rate: "GST rate",
+};
+const COMPARED_LINE = Object.keys(SHAPED);
+const shapedLine = (l: BillLine) => COMPARED_LINE.map((f) => SHAPED[f](l?.[f]));
+const lineKeyOf = (l: BillLine) => {
+  const parts = shapedLine(l);
+  return parts.includes(null) ? null : JSON.stringify(parts);
+};
+// A value as said in the words: as each side has it (a blank name as none, not the server's "Item"), a rate as money
+// to the third place where it has one, a GST rate as a percent.
+const lineValueWords = (f: string, v: unknown) => {
+  if (SHAPED[f](v) === null) return "not known";
+  if (f === "gst_tax_rate") return `${rateToPercent(v)}%`;
+  if (f === "quantity") return String(Number(v));
+  if (f === "rate") {
+    const n = Number(v);
+    return Math.round(n * 1000) % 10 === 0 ? formatMoney(n) : `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 3, maximumFractionDigits: 3 })}`;
+  }
+  return String(v ?? "").trim() || "none";
+};
+
+/**
+ * What differs between the lines on file and the lines sent, as a set (the server's lines come in no set order), each
+ * said: a line's product, HSN, unit, quantity, rate or GST rate, with both sides when each bill has one line. Lines
+ * either side lacks, a figure either side lacks, or a field neither compared nor left out (LINE_FIELDS) differ.
+ */
+export function linesDiffer(onFile: BillLine[] | undefined, sent: BillLine[] | undefined): string[] {
+  if (!onFile || !sent) return ["the lines (not known)"];
+  if (onFile.length !== sent.length) return [`the lines (${onFile.length} on file, ${sent.length} here)`];
+  const unknown = [...new Set(sent.flatMap((l) => Object.keys(l ?? {}).filter((k) => !(k in LINE_FIELDS))))];
+  const out = unknown.map((k) => `a line's ${k} (not compared)`);
+  const theirs = onFile.map(lineKeyOf);
+  const ours = sent.map(lineKeyOf);
+  if (theirs.includes(null) || ours.includes(null)) return [...out, "a line's figures (not known)"];
+  if ([...theirs].sort().join("\n") === [...ours].sort().join("\n")) return out;
+  // Which fields: those whose values, as a set, differ; a swap between lines is the lines' figures.
+  const each = (ls: BillLine[], i: number) => ls.map((l) => shapedLine(l)[i]).sort().join("\n");
+  const fields = COMPARED_LINE.filter((_, i) => each(onFile, i) !== each(sent, i));
+  if (!fields.length) return [...out, "the lines' figures (the same figures, on other lines)"];
+  if (onFile.length === 1) {
+    return [...out, ...fields.map((f) => `the line's ${LINE_WORDS[f]} (${lineValueWords(f, onFile[0][f])} on file, ${lineValueWords(f, sent[0][f])} here)`)];
+  }
+  const named = fields.map((f) => LINE_WORDS[f]);
+  return [...out, `a line's ${named.length > 1 ? `${named.slice(0, -1).join(", ")} or ${named[named.length - 1]}` : named[0]}`];
+}
 
 /**
  * A bill on file, as the shop names it, with what it holds to set against the form (review R1-1; CHECK-2's DR2-2): its
@@ -37,7 +123,7 @@ type BillRow = {
   id: string | number; invoice_number?: string; invoice_date?: string; party_name?: string | null; customer_name?: string | null;
   total_amount?: string | number | null; customer?: Ref; business?: Ref; type_of_invoice?: string | null;
   payment_mode?: string | null; place_of_supply?: string | null; is_igst_applicable?: boolean | null;
-  line_items?: { quantity?: string | number | null; rate?: string | number | null; gst_tax_rate?: unknown }[] | null;
+  line_items?: BillLine[] | null;
 };
 
 // The list sends an id; a bill's own page may nest it.
@@ -50,8 +136,9 @@ export const billOnFile = (row: BillRow): BillOnFile => ({
   paymentMode: row.payment_mode == null ? undefined : row.payment_mode,
   placeOfSupply: row.place_of_supply === undefined ? undefined : row.place_of_supply ?? "",
   igst: typeof row.is_igst_applicable === "boolean" ? row.is_igst_applicable : undefined,
+  // Each line's compared fields as the server keeps them (C3-1).
   lines: Array.isArray(row.line_items)
-    ? row.line_items.map((l) => ({ qty: Number(l.quantity), rate: Number(l.rate), gstRate: rateToPercent(l.gst_tax_rate) }))
+    ? row.line_items.map((l) => Object.fromEntries(COMPARED_LINE.map((f) => [f, l?.[f]])))
     : undefined,
 });
 
@@ -71,20 +158,48 @@ export function onFileWords(bill: BillOnFile): string {
 }
 
 /**
- * What the form, or a bill's device copy, holds of the bill, worked out alike for both (DR2-2): the place of supply as
- * the save sends it ("" for a purchase), and each line's figures.
+ * What the form, or a bill's device copy, holds of the bill, read from the create it sends (heldFromBody): the place of
+ * supply as the save sends it ("" for a purchase), and each line as sent. `unknown`: the fields the create carries
+ * that are neither compared nor left out (BODY_FIELDS), each named as differing.
  */
 export type BillHeld = {
   number: string; date: string; customerId: string; total?: number; party?: string;
   business?: string; type?: string; paymentMode?: string; placeOfSupply?: string; igst?: boolean; lines?: BillLine[];
+  unknown?: string[];
 };
 
 /**
+ * Each field the bill form's create carries (utils/invoiceBody.ts invoiceCreateBody): compared with the bill on file (true),
+ * or left out on purpose, with why (CHECK-3's C3-1). A field the create gains that is neither is named as differing,
+ * never taken as held; billIntent.test.ts fails on it too.
+ */
+export const BODY_FIELDS: Record<string, true | string> = {
+  invoice_number: true, invoice_date: true, customer: true, business: true, type_of_invoice: true, payment_mode: true,
+  place_of_supply: true, total_amount: true, line_items: true,
+  intent_key: "the key the bill on file was found under: the same, by how it was found",
+  override_warnings: "the person's choice to record a purchase over the server's duplicate warning: not on the bill",
+};
+
+/** What a create holds of its bill, read from its body (C3-1), with the party's name and the tax heads beside it. */
+export function heldFromBody(body: Record<string, unknown>, beside: { party?: string; igst?: boolean } = {}): BillHeld {
+  const text = (v: unknown) => (v === undefined || v === null ? undefined : String(v));
+  return {
+    number: String(body.invoice_number ?? ""), date: String(body.invoice_date ?? ""), customerId: String(body.customer ?? ""),
+    business: text(body.business), type: text(body.type_of_invoice), paymentMode: text(body.payment_mode),
+    placeOfSupply: text(body.place_of_supply), total: typeof body.total_amount === "number" ? body.total_amount : undefined,
+    lines: Array.isArray(body.line_items) ? body.line_items : [],
+    unknown: Object.keys(body).filter((k) => !(k in BODY_FIELDS)),
+    ...beside,
+  };
+}
+
+/**
  * What differs between the bill on file and what the form or its copy holds (CHECK-2's fixes, DESIGN.md §1, §9b DR2-2;
- * the code review's CF-4), each said with both sides where they can be: the firm, the kind, the date, the customer, the
- * payment, the place of supply and the tax heads, the total to the paisa, and the lines (quantity, rate, GST rate) as a
- * set; the number too unless `byNumber` is false (a number only suggested, RV-1). A field either side lacks isn't shown
- * to match, so it is named: nothing is dropped on a guess.
+ * the code review's CF-4), each said with both sides where they can be: every field its create sends (BODY_FIELDS),
+ * that is the firm, the kind, the date, the customer, the payment, the place of supply, the total to the paisa and the
+ * lines as a set (linesDiffer: each line's product, HSN, unit, quantity, rate and GST rate, CHECK-3's C3-1), and the tax
+ * heads; the number too unless `byNumber` is false (a number only suggested, RV-1). A field either side lacks isn't
+ * shown to match, so it is named: nothing is dropped on a guess.
  */
 export function whatDiffers(bill: BillOnFile, held: BillHeld, byNumber = true): string[] {
   const paise = (n: string | number) => Math.round(Number(n) * 100);
@@ -92,8 +207,7 @@ export function whatDiffers(bill: BillOnFile, held: BillHeld, byNumber = true): 
   const mode = (m: string | undefined) => (m === undefined ? undefined : m.trim().toLowerCase());
   const said = (v: string | undefined) => (v === undefined ? "not known" : v || "not recorded");
   const heads = (igst: boolean | undefined) => (igst === undefined ? "not known" : igst ? "IGST" : "CGST + SGST");
-  const key = (l: BillLine) => `${Math.round(l.qty * 1000)}|${paise(l.rate)}|${Math.round(l.gstRate * 100)}`;
-  const out: string[] = [];
+  const out: string[] = (held.unknown ?? []).map((k) => `the ${k} (not compared)`);
   if (byNumber && bill.number !== held.number.trim()) out.push(`the number (${bill.number} on file, ${held.number.trim() || "none"} here)`);
   if (bill.date !== held.date) out.push(`the date (${dayWords(bill.date)} on file, ${dayWords(held.date)} here)`);
   if (!same(bill.customer, String(held.customerId))) out.push(held.party ? `the buyer (${bill.party || "not known"} on file, ${held.party} here)` : "the buyer");
@@ -105,13 +219,7 @@ export function whatDiffers(bill: BillOnFile, held: BillHeld, byNumber = true): 
   if (bill.total === undefined || held.total === undefined || paise(bill.total) !== paise(held.total)) {
     out.push(`the total (${bill.total === undefined ? "not known" : formatMoney(Number(bill.total))} on file, ${held.total === undefined ? "not kept" : formatMoney(held.total)} here)`);
   }
-  if (!bill.lines || !held.lines) out.push("the lines (not known)");
-  else if (bill.lines.length !== held.lines.length) out.push(`the lines (${bill.lines.length} on file, ${held.lines.length} here)`);
-  else {
-    const theirs = bill.lines.map(key).sort();
-    const ours = held.lines.map(key).sort();
-    if (!theirs.every((k, i) => k === ours[i])) out.push("a line's quantity, rate or GST rate");
-  }
+  out.push(...linesDiffer(bill.lines, held.lines));
   return out;
 }
 

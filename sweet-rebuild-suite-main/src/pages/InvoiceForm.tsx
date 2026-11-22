@@ -12,6 +12,7 @@ import { useDialogFocus } from "@/hooks/useDialogFocus";
 import type { BilledParty, ItemUnit } from "@/utils/mockData";
 import { billedTo } from "@/utils/billedTo";
 import { useInvoices, useBusinesses, useCustomers, useProducts, generateId, mapDjangoInvoice } from "@/hooks/useDataStore";
+import { invoiceCreateBody } from "@/utils/invoiceBody";
 import api from "@/utils/api";
 import type { DjangoInvoice } from "@/types/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -37,7 +38,7 @@ import { todayLocal, invoiceDateWarning, fyBounds } from "@/utils/localDate";
 import { round2, formatMoney, formatRate, billTotal, formatRoundOff, roundOffLabel } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
 import { KEPT_ON_SIGNOUT, LAST_USER_KEY, signedInHere } from "@/utils/userStorage";
-import { billOnFile, billWords, dayWords, holdsTyping, whatDiffers, isIntentKey, isSending, keyBeside, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending, withLines, type BillHeld, type BillOnFile } from "@/utils/billIntent";
+import { billOnFile, billWords, dayWords, heldFromBody, holdsTyping, whatDiffers, isIntentKey, isSending, keyBeside, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending, withLines, type BillHeld, type BillOnFile } from "@/utils/billIntent";
 import { aliveAgo, ALIVE_FOR_MS, clearAlive, copyFreed, dismissedHere, dismissHere, heldCopies, holdCopy, locksHere, markAlive, newCopyId, OLD_SLOT, readCopies, readCopy, removeCopy, takeCopy, writeCopy } from "@/utils/billCopies";
 import { usePermission } from "@/hooks/usePermission";
 import { phoneDigits } from "@/utils/phone";
@@ -67,19 +68,20 @@ const deviceCopy = (form: object, items: DraftLine[], numberTyped: boolean, inte
   marks: Record<string, unknown> = {}) =>
   JSON.stringify({ ...marks, form, items, numberTyped, savedAt: new Date().toISOString(), intentKey, sentAt, total });
 
-// What a form or its copy holds of its bill, worked out alike for both (DESIGN.md §9b DR2-2): the place of supply as the
-// save sends it (none for a purchase), and each line's figures. A copy written before a field was kept lacks it.
-const heldOf = (form: DeviceCopy["form"] = {}, items: DeviceCopy["items"] = [], total: number | undefined): BillHeld => {
-  const sale = (form.type || "OUTWARD") !== "INWARD";
-  return {
-    number: String(form.invoiceNumber ?? ""), date: String(form.date ?? ""), customerId: String(form.customerId ?? ""), total,
-    business: form.businessId ? String(form.businessId) : undefined, type: form.type ? String(form.type) : undefined,
-    paymentMode: form.paymentMode === undefined ? undefined : String(form.paymentMode ?? ""),
-    placeOfSupply: sale ? (form.placeOfSupply === undefined ? undefined : String(form.placeOfSupply ?? "")) : "",
-    igst: typeof form.isIGST === "boolean" ? form.isIGST : undefined,
-    lines: items.map((it) => ({ qty: lineQty(it as DraftLine), rate: lineRate(it as DraftLine), gstRate: typeof it.gstRate === "number" ? it.gstRate : NaN })),
-  };
-};
+// The bill as Save sends it, from a form's fields and lines: Save sends this, and the form and its copies are set
+// against the bill on file by it, so the two can't drift apart (CHECK-3's C3-1: a product, HSN or unit changed alone
+// was taken as held). The place of supply none for a purchase. A copy written before a field was kept lacks it.
+const billToSend = (form: DeviceCopy["form"] = {}, items: DeviceCopy["items"] = [], total: number | undefined) => ({
+  invoiceNumber: String(form.invoiceNumber ?? "").trim(), invoice_date: form.date, customerId: form.customerId,
+  businessId: form.businessId, type: form.type as "OUTWARD" | "INWARD" | undefined, paymentMode: form.paymentMode,
+  placeOfSupply: (form.type || "OUTWARD") !== "INWARD" ? form.placeOfSupply : "",
+  items: items.map((it) => lineToSave(it as DraftLine, !!form.isIGST)), total,
+});
+
+// What a form or its copy holds of its bill, worked out alike for both (DESIGN.md §9b DR2-2): what its create sends
+// (heldFromBody), and the tax heads.
+const heldOf = (form: DeviceCopy["form"] = {}, items: DeviceCopy["items"] = [], total: number | undefined): BillHeld =>
+  heldFromBody(invoiceCreateBody(billToSend(form, items, total)), { igst: typeof form.isIGST === "boolean" ? form.isIGST : undefined });
 const heldIn = (copy: DeviceCopy): BillHeld => ({
   ...heldOf(copy.form, copy.items, typeof copy.total === "number" ? copy.total : undefined),
   party: typeof copy.partyName === "string" ? copy.partyName : undefined,
@@ -1383,9 +1385,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
 
     const selectedBiz = effectiveBusinesses.find(b => String(b.id) === String(form.businessId));
     const selectedCust = localCustomers.find(c => String(c.id) === String(form.customerId));
-    const invoiceNumber = form.invoiceNumber.trim();
-    // Each line's own name, HSN and rate; heads split in whole paise.
-    const invoiceItems = items.map((it) => lineToSave(it, form.isIGST));
+    // What the create sends, as the bill on file is set against it (heldOf, C3-1). Each line's own name, HSN and rate;
+    // heads split in whole paise.
+    const sending = billToSend(form, items, total);
+    const { invoiceNumber, items: invoiceItems } = sending;
 
     // Quantize the aggregate once. A raw float sum serializes as
     // 30.299999999999997 for 10.10 + 20.20, which a strict DecimalField rejects
@@ -1411,17 +1414,11 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       const newId = generateId("inv-");
       const newInvoice = {
         id: newId,
-        invoiceNumber,
-        invoice_date: form.date,
-        customerId: form.customerId,
+        ...sending,
         customerName: selectedCust?.name || "",
-        businessId: form.businessId,
         businessName: selectedBiz?.name || "",
         type: form.type as "OUTWARD" | "INWARD",
-        paymentMode: form.paymentMode,
-        placeOfSupply: isSale ? form.placeOfSupply : "",
         isIGST: form.isIGST,
-        items: invoiceItems,
         subtotal,
         totalCGST,
         totalSGST,

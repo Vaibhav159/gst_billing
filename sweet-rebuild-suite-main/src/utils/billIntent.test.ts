@@ -3,7 +3,8 @@
  * lookup by it, and which failed saves may still have booked the bill.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { billOnFile, dropDeviceCopy, holdsTyping, isIntentKey, isSending, keyBeside, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending, withLines } from "./billIntent";
+import { billOnFile, BODY_FIELDS, dropDeviceCopy, heldFromBody, holdsTyping, isIntentKey, isSending, keyBeside, LINE_FIELDS, linesDiffer, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whatDiffers, whileSending, withLines } from "./billIntent";
+import { invoiceCreateBody, type InvoiceToSend } from "./invoiceBody";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/utils/api", () => ({ default: { get } }));
@@ -122,54 +123,118 @@ describe("this tab's creates still on their way", () => {
 });
 
 // Review R1-1: a change made after a lost answer was dropped without a word, as the server keeps the bill as first sent.
-// CHECK-2's fixes (DESIGN.md §1, §9b DR2-2): the typing is dropped only when the bill shows it holds all of it.
+// CHECK-2's fixes (DESIGN.md §1, §9b DR2-2): the typing is dropped only when the bill shows it holds all of it. CHECK-3's
+// C3-1: what the form holds is what its create sends (heldFromBody of invoiceCreateBody), every field of it.
 describe("the bill on file, set against what the form or its copy holds", () => {
+  const stored = { product_name: "Gold Ornaments 22K", hsn_code: "711319", unit: "gms", quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" };
   const whole = {
     ...row, invoice_number: "KGH/2026-27/81", total_amount: "61800.00", customer: 5, business: 1, type_of_invoice: "outward",
     payment_mode: "cash", place_of_supply: "08", is_igst_applicable: false,
-    line_items: [{ quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }],
+    line_items: [{ ...stored, id: 7, cgst: "900.000", sgst: "900.000", igst: "0.000", amount: "61800.000" }],
   };
   const bill = billOnFile(whole);
-  const held = {
-    number: "KGH/2026-27/81", date: "2026-09-14", customerId: "5", total: 61800, business: "1", type: "OUTWARD",
-    paymentMode: "Cash", placeOfSupply: "08", igst: false, lines: [{ qty: 10, rate: 6000, gstRate: 3 }],
-  };
+  // A line as the form saves it (lineToSave), in the units the create is given.
+  const line = { productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: 10, rate: 6000, unit: "gms",
+    amount: 61800, cgst: 900, sgst: 900, igst: 0 };
+  const sale: InvoiceToSend = { invoiceNumber: "KGH/2026-27/81", invoice_date: "2026-09-14", customerId: "5", businessId: "1",
+    type: "OUTWARD", paymentMode: "Cash", placeOfSupply: "08", total: 61800, items: [line] as never };
+  const sent = (over: Partial<InvoiceToSend> = {}, lines: Record<string, unknown>[] = [line]) =>
+    heldFromBody(invoiceCreateBody({ ...sale, items: lines as never, ...over }), { igst: false });
+  const held = sent();
 
   it("carries what the server stores: the total, the customer, the firm, the kind, payment, place, heads and lines", () => {
     expect(bill).toEqual(expect.objectContaining({ total: "61800.00", customer: "5", business: "1", type: "outward", paymentMode: "cash",
-      placeOfSupply: "08", igst: false, lines: [{ qty: 10, rate: 6000, gstRate: 3 }] }));
+      placeOfSupply: "08", igst: false, lines: [stored] }));
     expect(billOnFile({ ...row, customer: { id: 6, name: "SHAH" } }).customer).toBe("6");
     // The look-up's row: no lines.
     expect(billOnFile(row).lines).toBeUndefined();
   });
 
+  // C3-1: a field the create gains that is neither compared nor left out on purpose fails here, and differs meanwhile.
+  it("names every field the create sends, and every field of its lines, as compared or left out on purpose", () => {
+    const every = invoiceCreateBody({ ...sale, intentKey: "key-of-bill-81", overrideWarnings: true });
+    expect(Object.keys(every).filter((k) => !(k in BODY_FIELDS))).toEqual([]);
+    const lines = every.line_items as Record<string, unknown>[];
+    expect(Object.keys(lines[0]).filter((k) => !(k in LINE_FIELDS))).toEqual([]);
+    expect(Object.keys(BODY_FIELDS).filter((k) => !(k in every))).toEqual([]);
+    expect(holdsTyping(bill, heldFromBody(every, { igst: false }))).toBe(true);
+  });
+
+  it("takes a field neither compared nor left out as differing, never as held", () => {
+    expect(whatDiffers(bill, heldFromBody({ ...invoiceCreateBody(sale), discount: 100 }, { igst: false }))).toEqual(["the discount (not compared)"]);
+    const lines = invoiceCreateBody(sale).line_items as Record<string, unknown>[];
+    expect(linesDiffer(bill.lines, [{ ...lines[0], making: 50 }])).toEqual(["a line's making (not compared)"]);
+  });
+
   it("holds it when every field is the same, the total to the paisa and the lines in any order", () => {
     expect(holdsTyping(bill, held)).toBe(true);
-    expect(holdsTyping(bill, { ...held, number: "KGH/2026-27/81 " })).toBe(true);
-    expect(holdsTyping(bill, { ...held, total: 61800.004 })).toBe(true);
-    const two = billOnFile({ ...whole, line_items: [{ quantity: "1", rate: "90", gst_tax_rate: "0.03" }, { quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] });
-    expect(holdsTyping(two, { ...held, lines: [{ qty: 10, rate: 6000, gstRate: 3 }, { qty: 1, rate: 90, gstRate: 3 }] })).toBe(true);
+    expect(holdsTyping(bill, sent({ invoiceNumber: "KGH/2026-27/81 " }))).toBe(true);
+    expect(holdsTyping(bill, sent({ total: 61800.004 }))).toBe(true);
+    const silver = { ...line, productName: "Silver Ornaments", hsn: "711311", qty: 1, rate: 90 };
+    const two = billOnFile({ ...whole, line_items: [{ ...stored, product_name: "Silver Ornaments", hsn_code: "711311", quantity: "1", rate: "90", gst_tax_rate: "0.03" }, stored] });
+    expect(holdsTyping(two, sent({}, [line, silver]))).toBe(true);
+  });
+
+  // C3-1's other side: a bill saved as typed is always "Already saved", whatever the server does to what it keeps.
+  it("holds a line as the server keeps it: a blank name as Item, a long one cut at 255, a unit's case, the figures' places", () => {
+    const keptAs = (over: Record<string, unknown>) => billOnFile({ ...whole, line_items: [{ ...stored, ...over }] });
+    expect(holdsTyping(keptAs({ product_name: "Item" }), sent({}, [{ ...line, productName: "" }]))).toBe(true);
+    const long = `Gold ${"Ornament ".repeat(40)}`;
+    expect(holdsTyping(keptAs({ product_name: Array.from(long).slice(0, 255).join("") }), sent({}, [{ ...line, productName: long }]))).toBe(true);
+    expect(holdsTyping(keptAs({ hsn_code: "" }), sent({}, [{ ...line, hsn: "" }]))).toBe(true);
+    expect(holdsTyping(keptAs({ unit: "gms" }), sent({}, [{ ...line, unit: "GMS" }]))).toBe(true);
+    expect(holdsTyping(keptAs({ quantity: "10.250", rate: "6000.125" }), sent({ total: 61800 }, [{ ...line, qty: 10.25, rate: 6000.125 }]))).toBe(true);
+    expect(holdsTyping(keptAs({ gst_tax_rate: "0.0025" }), sent({}, [{ ...line, gstRate: 0.25 }]))).toBe(true);
+    // A tie at the third place, as the column rounds it (half away from zero), not as floats do.
+    expect(linesDiffer([{ ...stored, quantity: "2.004", rate: "7622.001" }], [{ ...stored, quantity: 2.0035, rate: "7622.0005" }])).toEqual([]);
+    expect(linesDiffer([{ ...stored, quantity: "2.003" }], [{ ...stored, quantity: 2.0035 }])).toHaveLength(1);
+  });
+
+  it("words a rate's third place, and a blank name as none", () => {
+    expect(linesDiffer([{ ...stored, rate: "7622.000" }], [{ ...stored, rate: 7622.001 }])).toEqual(["the line's rate (₹7,622.00 on file, ₹7,622.001 here)"]);
+    expect(linesDiffer([{ ...stored, product_name: "" }], [{ ...stored, product_name: "Gold Bar" }])).toEqual(["the line's product (none on file, Gold Bar here)"]);
   });
 
   it("doesn't, by a paisa of the total, or by the number, the date, the customer, the firm or the kind", () => {
-    expect(holdsTyping(bill, { ...held, total: 61800.01 })).toBe(false);
-    expect(holdsTyping(bill, { ...held, number: "KGH/2026-27/82" })).toBe(false);
-    expect(holdsTyping(bill, { ...held, date: "2026-09-15" })).toBe(false);
-    expect(holdsTyping(bill, { ...held, customerId: "6" })).toBe(false);
-    expect(holdsTyping(bill, { ...held, business: "2" })).toBe(false);
-    expect(holdsTyping(bill, { ...held, type: "INWARD" })).toBe(false);
+    expect(holdsTyping(bill, sent({ total: 61800.01 }))).toBe(false);
+    expect(holdsTyping(bill, sent({ invoiceNumber: "KGH/2026-27/82" }))).toBe(false);
+    expect(holdsTyping(bill, sent({ invoice_date: "2026-09-15" }))).toBe(false);
+    expect(holdsTyping(bill, sent({ customerId: "6" }))).toBe(false);
+    expect(holdsTyping(bill, sent({ businessId: "2" }))).toBe(false);
+    expect(holdsTyping(bill, sent({ type: "INWARD" }))).toBe(false);
   });
 
   // DR2-2: the same total, the sale sent to the buyer instead of sold at the counter, or paid on credit, or a line's
   // weight corrected by milligrams that the bill's rounding to the rupee hides.
   it("doesn't, by the place of supply, the tax heads, the payment, or a line's quantity, rate or GST rate", () => {
-    expect(holdsTyping(bill, { ...held, placeOfSupply: "27", igst: true })).toBe(false);
+    expect(holdsTyping(bill, { ...sent({ placeOfSupply: "27" }), igst: true })).toBe(false);
     expect(holdsTyping(bill, { ...held, igst: true })).toBe(false);
-    expect(holdsTyping(bill, { ...held, paymentMode: "credit" })).toBe(false);
-    expect(holdsTyping(bill, { ...held, lines: [{ qty: 10.001, rate: 6000, gstRate: 3 }] })).toBe(false);
-    expect(holdsTyping(bill, { ...held, lines: [{ qty: 10, rate: 6000.01, gstRate: 3 }] })).toBe(false);
-    expect(holdsTyping(bill, { ...held, lines: [{ qty: 10, rate: 6000, gstRate: 5 }] })).toBe(false);
-    expect(holdsTyping(bill, { ...held, lines: [...held.lines, { qty: 1, rate: 1, gstRate: 3 }] })).toBe(false);
+    expect(holdsTyping(bill, sent({ paymentMode: "credit" }))).toBe(false);
+    expect(holdsTyping(bill, sent({}, [{ ...line, qty: 10.001 }]))).toBe(false);
+    expect(holdsTyping(bill, sent({}, [{ ...line, rate: 6000.01 }]))).toBe(false);
+    expect(holdsTyping(bill, sent({}, [{ ...line, rate: 6000.001 }]))).toBe(false);
+    expect(holdsTyping(bill, sent({}, [{ ...line, gstRate: 5 }]))).toBe(false);
+    expect(holdsTyping(bill, sent({}, [line, { ...line, qty: 1, rate: 1 }]))).toBe(false);
+  });
+
+  // CHECK-3's C3-1 (A prod, prod2, unit; B P1–P3): the same figures and total, the product, purity, HSN or unit corrected.
+  it("doesn't, by a line's product, purity, HSN or unit, and says which with both sides", () => {
+    expect(whatDiffers(bill, sent({}, [{ ...line, productName: "Gold Ornaments 18K" }])))
+      .toEqual(["the line's product (Gold Ornaments 22K on file, Gold Ornaments 18K here)"]);
+    expect(whatDiffers(bill, sent({}, [{ ...line, productName: "Silver Utensils", hsn: "711411" }])))
+      .toEqual(["the line's product (Gold Ornaments 22K on file, Silver Utensils here)", "the line's HSN (711319 on file, 711411 here)"]);
+    expect(whatDiffers(bill, sent({}, [{ ...line, hsn: "7113" }]))).toEqual(["the line's HSN (711319 on file, 7113 here)"]);
+    expect(whatDiffers(bill, sent({}, [{ ...line, unit: "tola" }]))).toEqual(["the line's unit (gms on file, tola here)"]);
+    expect(whatDiffers(bill, sent({}, [{ ...line, productName: "gold ornaments 22k" }]))).toHaveLength(1);
+  });
+
+  it("says which field of which line on a bill of several, and a swap between lines as the lines' figures", () => {
+    const silver = { ...line, productName: "Silver Ornaments", hsn: "711311", qty: 1, rate: 90 };
+    const two = billOnFile({ ...whole, line_items: [{ ...stored, product_name: "Silver Ornaments", hsn_code: "711311", quantity: "1", rate: "90" }, stored] });
+    expect(linesDiffer(two.lines, invoiceCreateBody({ ...sale, items: [line, { ...silver, unit: "pcs" }] as never }).line_items as never))
+      .toEqual(["a line's unit"]);
+    expect(linesDiffer(two.lines, invoiceCreateBody({ ...sale, items: [{ ...line, productName: "Silver Ornaments" }, { ...silver, productName: "Gold Ornaments 22K" }] as never }).line_items as never))
+      .toEqual(["the lines' figures (the same figures, on other lines)"]);
   });
 
   it("doesn't when a field is missing on either side: holding it must be shown, not assumed", () => {
@@ -177,20 +242,24 @@ describe("the bill on file, set against what the form or its copy holds", () => 
     expect(holdsTyping(bill, { ...held, total: undefined })).toBe(false);
     expect(holdsTyping(bill, { ...held, lines: undefined })).toBe(false);
     expect(holdsTyping(billOnFile({ ...whole, payment_mode: undefined }), held)).toBe(false);
+    // A line kept before its fields were: the figures alone don't show it holds the product.
+    expect(holdsTyping(billOnFile({ ...whole, line_items: [{ quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] }), held)).toBe(false);
+    expect(holdsTyping(bill, { ...held, lines: [{ quantity: 10, rate: 6000, gst_tax_rate: 0.03 }] })).toBe(false);
   });
 
   it("doesn't count a number only suggested (RV-1)", () => {
-    expect(holdsTyping(bill, { ...held, number: "82" })).toBe(false);
-    expect(holdsTyping(bill, { ...held, number: "82" }, false)).toBe(true);
-    expect(holdsTyping(bill, { ...held, number: "82", customerId: "13" }, false)).toBe(false);
+    expect(holdsTyping(bill, sent({ invoiceNumber: "82" }))).toBe(false);
+    expect(holdsTyping(bill, sent({ invoiceNumber: "82" }), false)).toBe(true);
+    expect(holdsTyping(bill, sent({ invoiceNumber: "82", customerId: "13" }), false)).toBe(false);
   });
 });
 
 describe("the bill whole, for the look-up's row (DR2-2)", () => {
   it("is read from the bill's own page, and the read failing throws, so nothing is dropped on a guess", async () => {
     const listed = billOnFile(row);
-    get.mockResolvedValueOnce({ data: { ...row, line_items: [{ quantity: "2", rate: "100", gst_tax_rate: "0.03" }] } });
-    await expect(withLines(listed)).resolves.toEqual(expect.objectContaining({ lines: [{ qty: 2, rate: 100, gstRate: 3 }] }));
+    get.mockResolvedValueOnce({ data: { ...row, line_items: [{ product_name: "Gold Bar", hsn_code: "7108", unit: "gms", quantity: "2", rate: "100", gst_tax_rate: "0.03", amount: "206" }] } });
+    await expect(withLines(listed)).resolves.toEqual(expect.objectContaining({
+      lines: [{ product_name: "Gold Bar", hsn_code: "7108", unit: "gms", quantity: "2", rate: "100", gst_tax_rate: "0.03" }] }));
     expect(get).toHaveBeenLastCalledWith(`invoices/${row.id}/`, expect.anything());
     get.mockRejectedValueOnce(new Error("Network Error"));
     await expect(withLines(listed)).rejects.toThrow();
