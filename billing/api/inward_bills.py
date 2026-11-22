@@ -42,6 +42,7 @@ from .inward_bills_service import compute_lines, find_duplicate, gstin_conflict,
 from .mixins import AuditLogMixin
 from .permissions import RoleBasedPermission
 from .serializers import InwardBillListSerializer, InwardBillSerializer
+from .views import INTENT_KEY, INTENT_KEY_PROBLEM, _already_saved, _bill_for_key, _existing
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,15 @@ class InwardBillListCreateView(APIView):
 
     @transaction.atomic
     def post(self, request):
+        # One purchase being typed, one bill (the re-walk's RW-3; contract §7): a save whose answer was lost, saved
+        # again, met the duplicate's refusal, and its "Record anyway" booked the purchase and its credit twice. The
+        # page's key for it, as the bill form's (§1.2: "" is no key), and a key on file is its bill, whatever else this
+        # send carries: before the firm is resolved.
+        key = request.data.get("intent_key") or None
+        if key is not None and not INTENT_KEY.fullmatch(key):
+            return Response({"error": INTENT_KEY_PROBLEM}, status=status.HTTP_400_BAD_REQUEST)
+        if key and (booked := _bill_for_key(key)):
+            return self._already_booked(booked)
         # Its firm locked before its duplicate check, as every purchase door
         # locks it: AI import's lock didn't stop this door, and one purchase
         # saved here while AI import created it was booked twice, its credit
@@ -125,6 +135,9 @@ class InwardBillListCreateView(APIView):
         business = next(iter(lock_firms([firm_id])), None) if str(firm_id or "").isdigit() else None
         if business is None:
             return Response({"error": "Unknown business."}, status=status.HTTP_400_BAD_REQUEST)
+        # The same purchase sent at once waited on the lock while the first booked it: that bill, not a duplicate.
+        if key and (booked := _bill_for_key(key)):
+            return self._already_booked(booked)
 
         invoice_number = (request.data.get("invoice_number") or "").strip()
         invoice_date = (request.data.get("invoice_date") or "").strip()
@@ -255,15 +268,16 @@ class InwardBillListCreateView(APIView):
         override = str(request.data.get("override_warnings", "")).lower() in ("true", "1")
         on_file = find_duplicate(business, invoice_number, supplier, invoice_date)
         if on_file and not override:
+            # The bill on file, so a page can link to it (walkthrough W-2) and name it in full (RW-3). Read first: after
+            # the rollback below, the block runs no query.
+            existing = _existing(on_file)
             # Refused: the supplier just added, or the GSTIN just written, goes too (review of G7, round 2).
             transaction.set_rollback(True)
             return Response(
                 {"error": "duplicate", "detail":
                  f"An inward bill #{invoice_number} from {supplier.name} already exists "
                  f"for {on_file.business.name}.",
-                 # The bill on file, so a page can link to it (walkthrough W-2).
-                 "existing": {"id": on_file.pk, "invoice_number": on_file.invoice_number,
-                              "invoice_date": str(on_file.invoice_date)}},
+                 "existing": existing},
                 status=status.HTTP_409_CONFLICT,
             )
 
@@ -307,12 +321,24 @@ class InwardBillListCreateView(APIView):
         total = lines_total + round_off
 
         assert_period_unlocked(business.id, invoice_date, "create")
-        invoice = Invoice.objects.create(
-            workspace_id=WORKSPACE_ID, business=business, customer=supplier,
-            invoice_number=invoice_number, invoice_date=invoice_date,
-            type_of_invoice=INVOICE_TYPE_INWARD, total_amount=Decimal("0"), round_off=round_off,
-            payment_mode=normalize_payment_mode(request.data.get("payment_mode")),
-        )
+        try:
+            # The key in the INSERT, under a savepoint: two sends of one key at once, each for another firm, wait on no
+            # lock of the other's, so both pass its checks, and its unique rule stops the second.
+            with transaction.atomic():
+                invoice = Invoice.objects.create(
+                    workspace_id=WORKSPACE_ID, business=business, customer=supplier,
+                    invoice_number=invoice_number, invoice_date=invoice_date,
+                    type_of_invoice=INVOICE_TYPE_INWARD, total_amount=Decimal("0"), round_off=round_off,
+                    payment_mode=normalize_payment_mode(request.data.get("payment_mode")), intent_key=key,
+                )
+        except IntegrityError:
+            if not (key and (booked := _bill_for_key(key))):
+                raise
+            # That send's bill, never a 500 or a second one. Read before the rollback, which takes back the supplier
+            # this send added, or the GSTIN it wrote.
+            answer = self._already_booked(booked)
+            transaction.set_rollback(True)
+            return answer
         # bulk_create skips the per-line signal; the total is the lines and the
         # round-off, so store that instead of re-summing.
         LineItem.objects.bulk_create(
@@ -370,6 +396,11 @@ class InwardBillListCreateView(APIView):
             InwardBillSerializer(invoice, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
+
+    def _already_booked(self, bill):
+        """The purchase on file for a key sent again, as GET inward-bills/<id>/ gives it: nothing is booked twice."""
+        return Response({**InwardBillSerializer(bill, context={"request": self.request}).data, "already_booked": True,
+                         "detail": _already_saved(bill)})
 
     def _resolve_supplier(self, business, gstin, name, data):
         """The supplier on file, or a new one: (supplier, whether it was added)."""

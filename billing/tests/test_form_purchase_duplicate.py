@@ -46,7 +46,8 @@ class FormPurchaseDuplicateTest(BaseAPITestCase):
                          f"An inward bill #{number} from Test Customer already exists for Test Business.")
         bill = Invoice.objects.get(pk=first.data["id"])
         self.assertEqual(resp.data["existing"], {"id": bill.id, "invoice_number": bill.invoice_number,
-                                                 "invoice_date": str(bill.invoice_date)})
+                                                 "invoice_date": str(bill.invoice_date), "supplier": "Test Customer",
+                                                 "total_amount": "72100.00"})
         self.assertEqual(self._booked(), 1)
 
     def test_a_retry_after_a_lost_answer_is_refused(self):
@@ -140,7 +141,8 @@ class AddInwardBillExistingTest(BaseAPITestCase):
         self.assertEqual(again.data["error"], "duplicate")
         bill = Invoice.objects.get(invoice_number="SJ-101")
         self.assertEqual(again.data["existing"], {"id": bill.id, "invoice_number": "SJ-101",
-                                                  "invoice_date": "2026-09-14"})
+                                                  "invoice_date": "2026-09-14", "supplier": "Test Customer",
+                                                  "total_amount": "103.00"})
 
 
 def _held(real, barrier):
