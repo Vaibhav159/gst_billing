@@ -732,6 +732,28 @@ class BillTakesItsDraftTests(DocumentsTestCase):
         assert made.status_code == 201, made.data
         assert not BillDraft.objects.exists()
 
+    def test_a_create_that_sent_no_draft_under_its_key_isnt_given_one(self):
+        # CHECK-2's fixes, 10.3: two forms meet on a derived key (Save as a new bill from one draft, in two places);
+        # one Save drafts it (version 1), the other Creates. Its page says it sent no Save draft under the key, so that
+        # draft isn't its own lost one (W-9): it isn't taken with the bill, it is named (S5) and nothing is booked.
+        theirs = self.draft(intent_key=KEY)
+        refused = self.bill(intent_key=KEY, draft_own=False)
+        assert (refused.status_code, refused.data["error"], refused.data["version"]) == (409, "draft_changed", 1), refused.data
+        assert "saved a draft under this bill's save key at" in refused.data["detail"], refused.data["detail"]
+        assert refused.data["draft"]["id"] == theirs["id"]
+        assert not Invoice.objects.exists() and BillDraft.objects.get().version == 1
+        # "Create mine" names it at that version: one bill, the draft gone with it.
+        mine = self.bill(intent_key=KEY, draft_id=theirs["id"], draft_version=1, draft_own=False)
+        assert mine.status_code == 201, mine.data
+        assert not BillDraft.objects.exists()
+
+    def test_a_create_that_may_have_sent_the_draft_takes_it_as_before(self):
+        # Its own Save draft unanswered (W-9), or a page from before the field: version 1 goes with the bill.
+        self.draft(intent_key=KEY)
+        made = self.bill(intent_key=KEY, draft_own=True)
+        assert made.status_code == 201, made.data
+        assert not BillDraft.objects.exists()
+
     def test_each_removal_is_in_the_audit_log(self):
         # The page's own Delete writes "deleted"; the server's removal under the key does too (FV-1).
         left = self.draft(intent_key=KEY)

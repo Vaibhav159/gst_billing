@@ -11,9 +11,21 @@ import { newIntentKey } from "@/utils/intentKey";
 
 /** A new bill's key: one function for the bill form and Add Inward Bill (PR 2's src/utils/intentKey.ts). */
 export { newIntentKey } from "@/utils/intentKey";
+import { newIntentKey } from "@/utils/intentKey";
 
 /** The server's shape for a key (contract §1.2): 8 to 64 letters, digits and dashes. */
 export const isIntentKey = (key: unknown): key is string => typeof key === "string" && /^[A-Za-z0-9-]{8,64}$/.test(key);
+
+/**
+ * The key typing takes on a choice made from another key (CHECK-2's fixes, 10.3): Save as a new bill, challan or note
+ * ("n"), Save as a new draft of a deleted draft ("d"). Derived, not random: two places making the same choice from one
+ * key (a draft open in three places) meet on one key, and the second is told of the first's record, never booking one
+ * sale twice unnamed. Past the server's 64 characters (14 steps from a 36-character key, never met), a new key.
+ */
+export const derivedKey = (key: string, choice: "n" | "d"): string => {
+  const next = `${key}-${choice}`;
+  return isIntentKey(next) ? next : newIntentKey();
+};
 
 /** How long a bill's create waits for its answer (W-7): a phone that lost its line showed "Saving…" for good. */
 export const SAVE_TIME_LIMIT_MS = 45_000;

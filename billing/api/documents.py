@@ -270,7 +270,7 @@ def key_lock(key):
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", [key])
 
 
-def draft_changed(draft, opened=True):
+def draft_changed(draft, how="opened"):
     """A draft saved since the form that sends it opened it, or since its own Save draft (the root fix's S5): who and
     when, and what it holds now, so the page can show it beside what the form holds (DR-4). Nothing is saved over it and
     no bill is made from the older typing."""
@@ -278,9 +278,11 @@ def draft_changed(draft, opened=True):
     who = _who(draft.updated_by) or "Someone"
     return {
         "error": "draft_changed",
-        # A Create that doesn't name the draft never opened it: its own Save draft did, and someone saved over it (DR-5).
-        "detail": f"{who} saved this draft at {when}, " + ("after it was opened here." if opened
-                                                          else "after this bill's own Save draft."),
+        # A Create that doesn't name the draft never opened it: its own Save draft did, and someone saved over it (DR-5);
+        # or it sent none, and another form's Save draft is under its key (CHECK-2's fixes, 10.3: a derived key).
+        "detail": (f"{who} saved a draft under this bill's save key at {when}." if how == "key"
+                   else f"{who} saved this draft at {when}, " + ("after it was opened here." if how == "opened"
+                                                                 else "after this bill's own Save draft.")),
         "version": draft.version,
         "draft": {"id": draft.pk, "version": draft.version, "label": draft.label, "customer": draft.customer_id,
                   "invoice_date": draft.invoice_date.isoformat() if draft.invoice_date else None,
@@ -745,21 +747,24 @@ def relink_challan_lines(invoice, pieces):
     DeliveryChallanLine.objects.filter(id__in=ids).update(invoice=invoice, updated_at=timezone.now())
 
 
-def drop_drafts_under(bill, user=None, at_create=False):
+def drop_drafts_under(bill, user=None, at_create=False, own=True):
     """Every draft saved under a bill's key goes with it (the re-walk's RW-4; the root fix's D3 and S1): one key is one
     intent, so its drafts are the bill's sale. Save draft's answer lost, the form never knew the draft's id and Create
     sent none; the draft stayed in Drafts and was billed again. Each removal is in the Audit log, as the page's own
     Delete is. At a Create that doesn't name the draft (`at_create`), a draft saved since its first save (version 2 or
     more: someone opened it from Drafts and saved a change) isn't the owner's own lost save: the Create is a
-    draft_changed, nothing booked (DR-5)."""
+    draft_changed, nothing booked (DR-5). Nor is one of any version when the page says it sent no Save draft under
+    the key (`own` false; CHECK-2's fixes, 10.3): two forms on one derived key, the other's draft named, not taken."""
     if not bill.intent_key:
         return
     # Its own transaction when it isn't in one already (an already_booked answer, outside the create's).
     with transaction.atomic():
         for draft in BillDraft.objects.select_for_update(of=("self",)).select_related("updated_by").filter(
                 intent_key=bill.intent_key):
+            if at_create and not own:
+                raise DraftChanged(draft_changed(draft, how="key"))
             if at_create and draft.version > 1:
-                raise DraftChanged(draft_changed(draft, opened=False))
+                raise DraftChanged(draft_changed(draft, how="own"))
             name, pk = str(draft), draft.pk
             snapshot = {f.name: (None if (v := getattr(draft, f.attname)) is None else str(v)) for f in draft._meta.concrete_fields}
             draft.delete()
@@ -777,7 +782,10 @@ def consume_for_bill(data, invoice, user=None):
     key_lock(invoice.intent_key)
     if data.get("draft_id"):
         use_draft(data["draft_id"], data.get("draft_version"))
-    drop_drafts_under(invoice, user, at_create=True)
+    # `draft_own` false: the page sent no Save draft under this key, so a draft under it is another form's (10.3).
+    # Absent, as from a page before it: as before.
+    said = data.get("draft_own")
+    drop_drafts_under(invoice, user, at_create=True, own=not (said is False or str(said).lower() in ("false", "0")))
     if data.get("challan_lines"):
         bill_challan_lines(invoice, data["challan_lines"])
 
