@@ -342,6 +342,16 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
     expect(screen.queryByText("The bill on file")).toBeNull();
   });
 
+  it("a refusal as a duplicate is said in the page's own box, headed Possible duplicate, not in a toast over Save (RF-6)", async () => {
+    save.mockRejectedValueOnce(REFUSED);
+    opened();
+    typed();
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("Possible duplicate")).toBeInTheDocument();
+    expect(saveButton()).toHaveTextContent("Record anyway");
+    expect(toasted("Possible duplicate")).toBeUndefined();
+  });
+
   it("a lost answer that comes after the page was left is said in a toast, as no button is left to sit over (RF-6)", async () => {
     let fail: (e: unknown) => void = () => {};
     save.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
