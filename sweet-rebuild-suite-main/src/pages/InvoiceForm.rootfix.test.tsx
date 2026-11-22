@@ -348,7 +348,8 @@ describe("S5: a draft saved since it was opened (DR-4)", () => {
     server.drafts["9"] = draft(9, { intent_key: KEY_O, version: 2, total: "31930.00" });
     await typedOwnerForm();
     await save();
-    const words = await screen.findByText(/^Kiran saved this draft at 3:40 pm, 18 Nov, after it was opened here: LOCAL BUYER, 16-11-2026, ₹31,930\.00\./);
+    // This form never opened the draft: its own Save draft made it, and the colleague saved over it.
+    const words = await screen.findByText(/^Kiran saved this draft at 3:40 pm, 18 Nov, after this bill's own Save draft: LOCAL BUYER, 16-11-2026, ₹31,930\.00\./);
     expect(server.bills).toHaveLength(0);
     fireEvent.click(within(words.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Create mine" }));
     await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
@@ -389,7 +390,7 @@ describe("S4: Save draft's already_booked, a draft on file under the key", () =>
     server.drafts["9"] = draft(9, { intent_key: KEY_O, version: 2 });
     await typedOwnerForm();
     fireEvent.click(saveDraftButton());
-    expect(await screen.findByText(/^Kiran saved this draft at 3:40 pm, 18 Nov, after it was opened here: LOCAL BUYER, 16-11-2026, ₹61,800\.00\./)).toBeInTheDocument();
+    expect(await screen.findByText(/^Kiran saved this draft at 3:40 pm, 18 Nov, after this bill's own Save draft: LOCAL BUYER, 16-11-2026, ₹61,800\.00\./)).toBeInTheDocument();
     expect(screen.getByText(/This form holds LOCAL BUYER, \d\d-\d\d-\d{4}, ₹30,900\.00\./)).toBeInTheDocument();
     expect(patch).not.toHaveBeenCalled();
     expect(server.drafts["9"].version).toBe(2);

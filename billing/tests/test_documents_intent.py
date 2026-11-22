@@ -707,6 +707,7 @@ class BillTakesItsDraftTests(DocumentsTestCase):
         refused = self.bill(intent_key=KEY)
         assert (refused.status_code, refused.data["error"]) == (409, "draft_changed"), refused.data
         assert refused.data["detail"].startswith("boss saved this draft at")
+        assert refused.data["detail"].endswith(", after this bill's own Save draft.")
         assert refused.data["draft"] | {"updated_at": None} == {
             "id": left["id"], "version": 2, "label": "Mehta Jewels", "customer": self.buyer.id,
             "invoice_date": "2026-11-19", "total": "78442.00", "updated_by_name": "boss", "updated_at": None}
