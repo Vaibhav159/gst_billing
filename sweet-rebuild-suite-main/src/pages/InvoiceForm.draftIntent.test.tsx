@@ -308,8 +308,9 @@ describe("a bill made from a saved draft carries the draft's key (contract §4)"
     expect(create.mock.calls[0][0].intentKey).toMatch(UUID);
   }, 30000);
 
-  // The root fix's D4: the second tab is told its draft was already made into that bill, and stays; nothing books it.
-  it("opened in two tabs, makes one bill: the second tab's Create is answered with it, in D4's words, and stays", async () => {
+  // The root fix's D4 said "already made into that bill" and stayed, though the bill held the second tab's typing too.
+  // Under the one rule (CHECK-2's fixes, the features' 10.1) the typing is on that bill: "Already saved", and it opens.
+  it("opened in two tabs, makes one bill: the second tab's Create is answered with it, which holds its typing: Already saved, and the bill opens", async () => {
     server.drafts["3"] = draft(3);
     const tabA = open([`${ADD}?draft=3`]);
     const tabB = open([`${ADD}?draft=3`]);
@@ -323,8 +324,8 @@ describe("a bill made from a saved draft carries the draft's key (contract §4)"
     expect(await inA.findByText(`Landed on ${LIST}`)).toBeInTheDocument();
     fireEvent.click(inB.getAllByRole("button", { name: /Create Invoice/ })[0]);
     fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
-    expect(await inB.findByText("This draft was already made into bill KGH/2026-27/22: LOCAL BUYER, 16-11-2026, ₹61,800.00. Nothing here was saved.")).toBeInTheDocument();
-    expect(inB.getByRole("link", { name: "Open bill KGH/2026-27/22" })).toHaveAttribute("href", "/billing/invoice/401");
+    expect(await inB.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill KGH/2026-27/22 is on file" }));
     expect(create.mock.calls.map((c) => c[0].intentKey)).toEqual([DRAFT_KEY_3, DRAFT_KEY_3]);
     expect(server.bills).toHaveLength(1);
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Create Failed/) }));
@@ -345,7 +346,9 @@ async function goneInTabB() {
   expect(await inA.findByText(`Landed on ${LIST}`)).toBeInTheDocument();
   fireEvent.change(inB.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
   fireEvent.click(inB.getByRole("button", { name: "Save draft" }));
-  expect(await inB.findByText(/^This draft was already made into bill KGH\/2026-27\/22: LOCAL BUYER, 16-11-2026, ₹61,800\.00\./)).toBeInTheDocument();
+  // D4, §1's notice in D4's words (CHECK-2's fixes, the features' 10.1).
+  expect(await inB.findByText((_, el) => el?.getAttribute("role") === "alert"
+    && /^This draft was already made into bill KGH\/2026-27\/22: LOCAL BUYER, 16-11-2026, ₹61,800\.00\./.test(el.textContent ?? ""))).toBeInTheDocument();
   return inB;
 }
 
