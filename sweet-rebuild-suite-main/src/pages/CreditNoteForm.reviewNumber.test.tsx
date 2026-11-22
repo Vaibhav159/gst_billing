@@ -112,6 +112,70 @@ describe("the credit note's review shows the number it will get (RW-6)", () => {
     expect(server.asked).toBe(3);
   });
 
+  // The scoped review's FV-5: after a lost answer the note may be on file under the number asked before; asked again,
+  // the review named the next one, /4, and Confirm & Save was answered with /3.
+  it("after a lost answer, the review reopened keeps the number asked before: the note may be on file under it", async () => {
+    server.numbers = ["CN/2026-27/3", "CN/2026-27/3", "CN/2026-27/4"];
+    server.answers = [{ reject: { code: "ECONNABORTED", message: "timeout" } }];
+    renderForm();
+    let review = await openReview();
+    await waitFor(() => expect(header(review)).toHaveTextContent("Credit note · CN/2026-27/3 ·"));
+    fireEvent.click(within(review).getByRole("button", { name: /Confirm & Save/ }));
+    await within(review).findByText(/may be saved/);
+    fireEvent.click(within(review).getAllByRole("button", { name: "Go back" })[0]);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Review credit note before saving" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
+    review = await screen.findByRole("dialog", { name: "Review credit note before saving" });
+    expect(header(review)).toHaveTextContent("Credit note · CN/2026-27/3 · Sona Ornaments");
+    expect(server.asked).toBe(2);
+  });
+
+  it("a refusal after a lost answer saved nothing: the review asks the next number again", async () => {
+    server.numbers = ["CN/2026-27/3", "CN/2026-27/3", "CN/2026-27/4"];
+    server.answers = [{ reject: { code: "ECONNABORTED", message: "timeout" } }, duplicate];
+    renderForm();
+    const review = await openReview();
+    await waitFor(() => expect(header(review)).toHaveTextContent("Credit note · CN/2026-27/3 ·"));
+    fireEvent.click(within(review).getByRole("button", { name: /Confirm & Save/ }));
+    await within(review).findByText(/may be saved/);
+    fireEvent.click(within(review).getByRole("button", { name: /Confirm & Save/ }));
+    await within(review).findByRole("button", { name: /Record it anyway/ });
+    await waitFor(() => expect(header(review)).toHaveTextContent("Credit note · CN/2026-27/4 ·"));
+    expect(server.asked).toBe(3);
+  });
+
+  it("a throttle's 429 after a lost answer doesn't tell: reopened, the review still keeps the number asked before", async () => {
+    server.numbers = ["CN/2026-27/3", "CN/2026-27/3", "CN/2026-27/4"];
+    server.answers = [{ reject: { code: "ECONNABORTED", message: "timeout" } }, { reject: { response: { status: 429, data: { detail: "Too many requests." } } } }];
+    renderForm();
+    let review = await openReview();
+    await waitFor(() => expect(header(review)).toHaveTextContent("Credit note · CN/2026-27/3 ·"));
+    fireEvent.click(within(review).getByRole("button", { name: /Confirm & Save/ }));
+    await within(review).findByText(/may be saved/);
+    fireEvent.click(within(review).getByRole("button", { name: /Confirm & Save/ }));
+    await waitFor(() => expect(server.posts).toHaveLength(2));
+    await waitFor(() => expect(within(review).getByRole("button", { name: /Confirm & Save/ })).toBeEnabled());
+    fireEvent.click(within(review).getAllByRole("button", { name: "Go back" })[0]);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Review credit note before saving" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
+    review = await screen.findByRole("dialog", { name: "Review credit note before saving" });
+    expect(header(review)).toHaveTextContent("Credit note · CN/2026-27/3 · Sona Ornaments");
+    expect(server.asked).toBe(2);
+  });
+
+  it("the latest ask wins: a date's older answer landing after the review's ask doesn't name another number", async () => {
+    server.numbers = ["CN/2026-27/3", "hang", "CN/2026-27/5"];
+    const page = renderForm();
+    await waitFor(async () => expect(await numberBox()).toHaveValue("CN/2026-27/3"));
+    fireEvent.change(page.container.querySelector('input[type="date"]')!, { target: { value: "2026-11-20" } });
+    await waitFor(() => expect(server.asked).toBe(2));
+    const review = await openReview();
+    await waitFor(() => expect(header(review)).toHaveTextContent("Credit note · CN/2026-27/5 ·"));
+    server.release?.("CN/2026-27/4");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(header(review)).toHaveTextContent("Credit note · CN/2026-27/5 ·");
+  });
+
   it("a typed number stands, and isn't asked for", async () => {
     server.numbers = ["CN/2026-27/3", "CN/2026-27/4"];
     renderForm();
