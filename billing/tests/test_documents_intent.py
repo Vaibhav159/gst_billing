@@ -764,6 +764,17 @@ class BillTakesItsDraftTests(DocumentsTestCase):
         assert row.details == f"Deleted bill_draft: Draft {left['id']}: Mehta Jewels: it is bill 212, saved under its key"
         assert row.snapshot["intent_key"] == KEY and row.snapshot["total"] == "76220.000"
 
+    def test_the_draft_a_bill_is_made_from_is_in_the_audit_log_too(self):
+        # CHECK-2's review, FC-12: "Create mine" names another place's draft and the bill takes it; its typing went
+        # with no row to undo it from, where a draft taken under the key had one (FV-1).
+        made_from = self.draft(intent_key=KEY)
+        made = self.bill(intent_key=KEY, draft_id=made_from["id"], draft_version=1)
+        assert made.status_code == 201, made.data
+        row = AuditLog.objects.get(entity="bill_draft", action="deleted", entity_id=made_from["id"])
+        assert (row.user, row.entity_name) == (self.editor, f"Draft {made_from['id']}: Mehta Jewels")
+        assert row.details == f"Deleted bill_draft: Draft {made_from['id']}: Mehta Jewels: it is bill 212, made from it"
+        assert row.snapshot["intent_key"] == KEY and row.snapshot["total"] == "76220.000"
+
     def test_a_bill_with_no_key_or_another_key_leaves_the_drafts(self):
         self.draft(intent_key=KEY)
         for number, extra in (("212", {}), ("213", {"intent_key": ""}), ("214", {"intent_key": OTHER_KEY})):
