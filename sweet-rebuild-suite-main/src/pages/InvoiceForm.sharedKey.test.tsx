@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import { todayLocal } from "@/utils/localDate";
 import InvoiceForm from "./InvoiceForm";
+import { deviceCopy } from "@/test/deviceCopies";
 
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string; customer: number | null;
   invoice_date: string | null; total: string; invoice_number: string; data?: Record<string, unknown> };
@@ -155,7 +156,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KEY = "0b6f3c1e-5555-4555-8555-555555555555";
 const open = (entries: string[] = [ADD]) => renderRoutes([{ path: ADD, element: <InvoiceForm mode="create" /> }], entries);
 type In = ReturnType<typeof within>;
-const copy = () => JSON.parse(localStorage.getItem("gst_invoice_draft") ?? "null");
+const copy = () => deviceCopy();
 const sent = (call: number) => create.mock.calls[call][0] as Sent;
 const postKeys = () => post.mock.calls.map((c) => (c[1] as { intent_key?: string }).intent_key);
 const drafts = () => Object.values(server.drafts).map((d) => [d.label, d.total, d.intent_key]);

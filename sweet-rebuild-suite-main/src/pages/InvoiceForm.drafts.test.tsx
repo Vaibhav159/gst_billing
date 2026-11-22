@@ -8,6 +8,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 import { renderAt } from "@/test/renderRoutes";
+import { deviceCopy } from "@/test/deviceCopies";
 
 const { get, post, patch, create, toast, perm, phone, drafts } = vi.hoisted(() => {
   const drafts: Record<string, unknown> = {};
@@ -119,11 +120,11 @@ describe("Save draft on a new bill", () => {
     await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/22"));
     fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6000" } });
     window.dispatchEvent(new Event("pagehide"));
-    expect(localStorage.getItem("gst_invoice_draft")).not.toBeNull();
+    expect(deviceCopy()).not.toBeNull();
     fireEvent.click(saveDraftButton());
     await screen.findByText("Landed on /billing/invoice/list?tab=drafts");
     expect(post.mock.calls[0][1]).toEqual(expect.objectContaining({ customer: null, label: "No party yet", invoice_number: "" }));
-    expect(localStorage.getItem("gst_invoice_draft")).toBeNull();
+    expect(deviceCopy()).toBeNull();
   });
 
   it("is in the phone's bottom bar too", async () => {
@@ -138,7 +139,7 @@ describe("Save draft on a new bill", () => {
     await fillBill();
     await act(() => new Promise((r) => setTimeout(r, 2200)));
     // The device's own autosave ran; the server heard nothing.
-    expect(localStorage.getItem("gst_invoice_draft")).not.toBeNull();
+    expect(deviceCopy()).not.toBeNull();
     expect([post.mock.calls.length, patch.mock.calls.length]).toEqual([0, 0]);
   });
 
@@ -301,11 +302,11 @@ describe("a saved draft, gone meanwhile (I3)", () => {
     await screen.findByText(/Draft saved by/);
     fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
     window.dispatchEvent(new Event("pagehide"));
-    expect(JSON.parse(localStorage.getItem("gst_invoice_draft") || "{}").serverDraft).toEqual(expect.objectContaining({ id: 3 }));
+    expect((deviceCopy() ?? {}).serverDraft).toEqual(expect.objectContaining({ id: 3 }));
     fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
     fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
     await screen.findByRole("alert");
-    const kept = JSON.parse(localStorage.getItem("gst_invoice_draft") || "{}");
+    const kept = (deviceCopy() ?? {});
     expect(kept.serverDraft).toBeUndefined();
     expect(kept.items[0]).toEqual(expect.objectContaining({ rate: "6100" }));
   });

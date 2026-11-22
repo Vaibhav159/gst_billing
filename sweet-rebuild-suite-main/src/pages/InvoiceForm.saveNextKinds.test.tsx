@@ -66,6 +66,7 @@ vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
 import InvoiceForm from "./InvoiceForm";
+import { deviceCopy } from "@/test/deviceCopies";
 
 afterEach(() => { localStorage.clear(); create.mockClear(); get.mockClear(); patch.mockReset(); });
 
@@ -144,7 +145,7 @@ describe("Save & next bill after a bill from a challan's kept pieces", () => {
     await saveAndNext(1);
     fillNext();
     window.dispatchEvent(new Event("pagehide"));
-    const kept = JSON.parse(localStorage.getItem("gst_invoice_draft") || "null");
+    const kept = deviceCopy();
     expect(kept?.form).toEqual(expect.objectContaining({ customerId: "6" }));
     expect(kept.fromChallan).toBeUndefined();
   });
