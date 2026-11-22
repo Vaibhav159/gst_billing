@@ -103,9 +103,26 @@ def _bill_for_key(key):
     return Invoice.objects.nocache().select_related("customer", "business").filter(intent_key=key).first()
 
 
+def _bill_party(bill):
+    """A bill's party as on the bill: its record may have changed since (B-27)."""
+    return bill.party_name or bill.customer.name
+
+
 def _bill_words(bill):
     """A bill as the shop names it: "bill 81 of 14-09-2026 for Patel Diamonds", the party as on the bill."""
-    return f"bill {bill.invoice_number} of {bill.invoice_date:%d-%m-%Y} for {bill.party_name or bill.customer.name}"
+    return f"bill {bill.invoice_number} of {bill.invoice_date:%d-%m-%Y} for {_bill_party(bill)}"
+
+
+def _already_saved(bill):
+    """What a key sent again is told (contract §1.3), on every door that takes the key."""
+    return f"Already saved: this is {_bill_words(bill)}. Nothing was saved twice."
+
+
+def _existing(bill):
+    """The bill on file a purchase's duplicate refusal names, on both purchase doors (contract §2): a page can link to
+    it (W-2) and name it in full, its supplier and total too (the re-walk's RW-3)."""
+    return {"id": bill.pk, "invoice_number": bill.invoice_number, "invoice_date": str(bill.invoice_date),
+            "supplier": _bill_party(bill), "total_amount": f"{bill.total_amount:.2f}"}
 
 
 def _party(model, value, field):
@@ -1303,8 +1320,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                             {"error": "duplicate",
                              "detail": f"An inward bill #{bill['invoice_number']} from {bill['customer'].name} "
                                        f"already exists for {on_file.business.name}.",
-                             "existing": {"id": on_file.pk, "invoice_number": on_file.invoice_number,
-                                          "invoice_date": str(on_file.invoice_date)}},
+                             "existing": _existing(on_file)},
                             status=status.HTTP_409_CONFLICT,
                         )
                 if key:
@@ -1356,8 +1372,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
 
     def _already_booked(self, bill):
         """The bill on file for a key sent again, as GET invoices/<id>/ gives it: nothing is booked twice."""
-        return Response({**self.get_serializer(bill).data, "already_booked": True,
-                         "detail": f"Already saved: this is {_bill_words(bill)}. Nothing was saved twice."})
+        return Response({**self.get_serializer(bill).data, "already_booked": True, "detail": _already_saved(bill)})
 
     def perform_update(self, serializer):
         inst = serializer.instance
