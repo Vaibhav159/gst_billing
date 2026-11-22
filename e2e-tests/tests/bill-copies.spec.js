@@ -7,7 +7,7 @@
  */
 const { test, expect } = require('@playwright/test');
 
-const BUSY = /is being typed in another tab of this browser: finish it there\. Once that tab is closed, Add bill offers it here\./;
+const BUSY = /is open in another tab of this browser\. Once that tab is closed, Add bill offers it here\./;
 const OFFER = 'You have an unsaved draft. Would you like to restore it?';
 
 async function pickOption(page, triggerText, optionText) {

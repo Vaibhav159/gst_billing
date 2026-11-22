@@ -31,9 +31,14 @@ describe("clearUserStorage and the reads kept on this device (D-17)", () => {
     const deleteDatabase = vi.fn();
     vi.stubGlobal("indexedDB", { deleteDatabase });
     localStorage.setItem(USER_KEYS.draft, "x");
+    // Each bill's own copy too (the save key's root fix).
+    localStorage.setItem(`${USER_KEYS.draft}:copy-1`, "{}");
+    localStorage.setItem(`${USER_KEYS.draft}:copy-2`, "{}");
     clearUserStorage();
     expect(deleteDatabase).toHaveBeenCalledWith("gst_ai_reads");
     expect(localStorage.getItem(USER_KEYS.draft)).toBeNull();
+    expect(localStorage.getItem(`${USER_KEYS.draft}:copy-1`)).toBeNull();
+    expect(localStorage.getItem(`${USER_KEYS.draft}:copy-2`)).toBeNull();
   });
 
   it("with IndexedDB blocked or missing, clearing still clears the rest and doesn't throw", () => {

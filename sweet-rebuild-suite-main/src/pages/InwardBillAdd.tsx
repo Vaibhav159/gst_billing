@@ -118,12 +118,10 @@ export default function InwardBillAdd() {
   // The failed-read toast, while it stands, and whether the page does: the toast outlived the page and a later good
   // read, and its "Read again" then spent a paid read whose answer went nowhere (R2-M2).
   const failure = useRef<{ dismiss: () => void } | null>(null);
-  // A Save's words that stay until closed, the lost answer's or another bill's on the form (the re-check's RWC-1): as
-  // the failed read's, until the next Save or the page is left.
-  const saveWords = useRef<{ dismiss: () => void } | null>(null);
-  // A Save with no answer, or a lost one (RW-3): said on the page, just above the Save button it names, until closed or
-  // the next Save (RWC-1). A toast sat over that button on a laptop (the final check's CK-3).
-  const [unheard, setUnheard] = useState<string | null>(null);
+  // A Save's words that stay until closed or the next Save (the re-check's RWC-1): no answer or a lost one (RW-3), or
+  // another bill typed over the one booked. Said on the page, just above the Save button they name: a toast sat over
+  // that button on a laptop (the final check's CK-3; the root fix's review, RF-6).
+  const [unheard, setUnheard] = useState<{ title: string; words: string; open?: string } | null>(null);
   const mounted = useRef(true);
   const clearFailure = () => {
     failure.current?.dismiss();
@@ -134,7 +132,6 @@ export default function InwardBillAdd() {
     return () => {
       mounted.current = false;
       clearFailure();
-      saveWords.current?.dismiss();
     };
   }, []);
 
@@ -376,8 +373,6 @@ export default function InwardBillAdd() {
       return;
     }
     setSaving(true);
-    saveWords.current?.dismiss();
-    saveWords.current = null;
     setUnheard(null);
     try {
       const fd = new FormData();
@@ -418,13 +413,13 @@ export default function InwardBillAdd() {
         // Another bill typed over the one this page's earlier Save booked (the re-check's RWC-1): not opened as that
         // one, nor its typing dropped. A new key, so Save again records it as its own purchase.
         intentKey.current = newIntentKey();
-        saveWords.current = toast({
+        // On the page, by the button it names, as the lost answer's words (the root fix's review, RF-6).
+        setUnheard({
           title: "Another bill on this form",
-          description: `Bill ${bill.invoice_number} of ${dayWords(bill.invoice_date)} from ${bill.supplier?.name || "its supplier"} `
+          words: `Bill ${bill.invoice_number} of ${dayWords(bill.invoice_date)} from ${bill.supplier?.name || "its supplier"} `
             + "was saved by this page's earlier Save. This form now holds another bill, which isn't saved. Save again "
             + "records it as its own purchase, or open that bill to correct it instead.",
-          action: <ToastAction altText="Open the saved bill" onClick={() => navigate(`/billing/inward-bills/${bill.id}`)}>Open</ToastAction>,
-          duration: Infinity,
+          open: `/billing/inward-bills/${bill.id}`,
         });
         return;
       }
@@ -445,12 +440,15 @@ export default function InwardBillAdd() {
         // For the fields sent, as this Save's render held them (RW-5), naming the bill on file where the server does (RW-3).
         const refusal = e.response.data && typeof e.response.data === "object" ? e.response.data : {};
         setDuplicate({ fields, detail: refusal.detail, existing: refusal.existing });
-        toast({ title: "Possible duplicate", description: e?.response?.data?.detail || "This invoice # already exists. Save again to record anyway.", variant: "destructive" });
+        // Said in the page's own box, by the number, with Record anyway on the button: a toast sat over it (RF-6).
       } else if (!status || status >= 500) {
         // No answer, or the server's or its proxy's own failure (RW-3: a 502 page after the purchase was booked): it may
         // be on file. Not "check the fields": under the same key, Save again is safe.
-        // Until closed: the person moving on to the next bill still has it (RWC-1). On the page, by the button (CK-3).
-        if (mounted.current) setUnheard(status ? `The server's answer was lost (${status})` : "No answer from the server");
+        // Until closed: the person moving on to the next bill still has it (RWC-1). On the page, by the button (CK-3);
+        // once the page is left, in a toast, as there is no button to sit over (RF-6).
+        const title = status ? `The server's answer was lost (${status})` : "No answer from the server";
+        if (mounted.current) setUnheard({ title, words: MAY_BE_SAVED });
+        else toast({ title, description: MAY_BE_SAVED, duration: Infinity });
       } else {
         toast({ title: "Could not save", description: e?.response?.data?.detail || e?.response?.data?.error || "Please check the fields.", variant: "destructive" });
       }
@@ -739,8 +737,11 @@ export default function InwardBillAdd() {
               <div role="status" className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-warning flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="flex-1 space-y-1">
-                  <p className="font-semibold">{unheard}</p>
-                  <p>{MAY_BE_SAVED}</p>
+                  <p className="font-semibold">{unheard.title}</p>
+                  <p>{unheard.words}</p>
+                  {unheard.open && (
+                    <button type="button" onClick={() => navigate(unheard.open!)} className="font-semibold underline underline-offset-4">Open</button>
+                  )}
                 </div>
                 <button type="button" aria-label="Close" onClick={() => setUnheard(null)} className="p-1 rounded hover:bg-warning/15">
                   <X className="h-3.5 w-3.5" />

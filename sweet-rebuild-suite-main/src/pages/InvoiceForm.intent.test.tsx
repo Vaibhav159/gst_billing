@@ -520,7 +520,7 @@ describe("the save key's root fix: one form at a time holds a device copy", () =
   // Two forms on one page share the number box's id: a tab's own box.
   const ownNumber = (page: Page) => page.container.querySelector("#invoice-number") as HTMLInputElement;
   const booked = () => server.booked.map((b) => [b.invoice_number, b.total_amount]);
-  const BUSY = "A bill for LOCAL BUYER, ₹61,800.00, is being typed in another tab of this browser: finish it there. Once that tab is closed, Add bill offers it here.";
+  const BUSY = "A bill for LOCAL BUYER, ₹61,800.00, is open in another tab of this browser. Once that tab is closed, Add bill offers it here.";
   /** Tab 1 typing sale A (10 g at ₹6,000), its copy written as a hidden tab writes it: hidden, not gone. */
   async function typedInTab1() {
     const tab1 = open();
@@ -579,7 +579,7 @@ describe("the save key's root fix: one form at a time holds a device copy", () =
     expect(deviceCopies()).toEqual([]);
     open();
     await settle();
-    expect(screen.queryByText(/unsaved draft|being typed in another tab/)).toBeNull();
+    expect(screen.queryByText(/unsaved draft|open in another tab/)).toBeNull();
     expect(server.booked).toHaveLength(1);
   }, 30000);
 
@@ -627,6 +627,72 @@ describe("the save key's root fix: one form at a time holds a device copy", () =
     fireEvent.click(t3.getByRole("button", { name: "Discard" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Not discarded" })));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft Restored" })));
+  }, 30000);
+});
+
+describe("the save key's root fix: the copies on the device (the review's RF-4, RF-8, RF-10, RF-11)", () => {
+  /** A copy left by a form whose tab is gone: free, as no live form holds it. */
+  const left = (slot: string, extra: Record<string, unknown>) => localStorage.setItem(`gst_invoice_draft:${slot}`, JSON.stringify({
+    form: { businessId: "1", customerId: "5", invoiceNumber: "KGH/2026-27/77", date: "2026-09-14", type: "OUTWARD" },
+    items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
+    numberTyped: true, total: 61800, sentAt: null, savedAt: new Date().toISOString(), ...extra,
+  }));
+  const OFFER = "You have an unsaved draft. Would you like to restore it?";
+
+  it("a second Restore of a copy another tab restored a moment before finds it gone, and doesn't restore it again (Restore's re-read)", async () => {
+    left("seed-1", { intentKey: "seed-key-0001" });
+    const tab2 = open();
+    const tab3 = open();
+    const t2 = within(tab2.container);
+    const t3 = within(tab3.container);
+    expect(await t2.findByText(OFFER)).toBeInTheDocument();
+    expect(await t3.findByText(OFFER)).toBeInTheDocument();
+    fireEvent.click(t2.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft Restored" })));
+    fireEvent.click(t3.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Not restored", description: "That bill was saved or removed meanwhile, in another tab." })));
+    expect(toast.mock.calls.filter(([t]) => t.title === "Draft Restored")).toHaveLength(1);
+  }, 30000);
+
+  it("a copy whose Save was sent is offered before a newer one never sent", async () => {
+    left("seed-new", { intentKey: "seed-key-new1", savedAt: new Date().toISOString() });
+    left("seed-sent", { intentKey: "seed-key-sent", sentAt: "2026-11-22T09:00:00.000Z", savedAt: "2026-11-22T09:00:00.000Z" });
+    open();
+    expect(await screen.findByText(/^A bill was being saved when this page closed, and it isn't on file yet\. Restore it to save it\? 1 more on this device, offered after this one\.$/)).toBeInTheDocument();
+  }, 30000);
+
+  it("one on file is said so and goes, and the next copy is offered after it (RF-4)", async () => {
+    server.byKey["seed-key-sent"] = { id: 402, invoice_number: "KGH/2026-27/77", invoice_date: "2026-09-14", party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", total_amount: "61800.00", customer: 5 };
+    left("seed-sent", { intentKey: "seed-key-sent", sentAt: "2026-11-22T09:00:00.000Z", savedAt: "2026-11-22T09:00:00.000Z" });
+    left("seed-new", { intentKey: "seed-key-new1" });
+    open();
+    expect(await screen.findByText("Already saved: bill KGH/2026-27/77 of 14-09-2026 for LOCAL BUYER.")).toBeInTheDocument();
+    expect(await screen.findByText(OFFER)).toBeInTheDocument();
+    expect(deviceCopies().map((c) => c.intentKey)).toEqual(["seed-key-new1"]);
+  }, 30000);
+
+  it("a copy never sent, a month old, is let go; one sent that old is still asked about (RF-10)", async () => {
+    const old = new Date(Date.now() - 40 * 24 * 3600 * 1000).toISOString();
+    left("seed-old", { intentKey: "seed-key-old1", savedAt: old });
+    left("seed-old-sent", { intentKey: "seed-key-old2", savedAt: old, sentAt: old });
+    open();
+    expect(await screen.findByText(/^A bill was being saved when this page closed/)).toBeInTheDocument();
+    expect(deviceCopies().map((c) => c.intentKey)).toEqual(["seed-key-old2"]);
+  }, 30000);
+
+  it("a page gone into the back-forward cache (pagehide) isn't a live form: its copy is offered (the design review's DR-17)", async () => {
+    open();
+    await typeBill();
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    const tab2 = open();
+    expect(await within(tab2.container).findByText(OFFER)).toBeInTheDocument();
+  }, 30000);
+
+  it("main's copy kept back while fresh is said, so it isn't typed again meanwhile (RF-11)", async () => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ form: { businessId: "1", customerId: "5", invoiceNumber: "" },
+      items: [{ productId: "7", qty: "2", rate: "6000" }], savedAt: new Date(Date.now() - 60 * 1000).toISOString() }));
+    open();
+    expect(await screen.findByText("A bill typed before the app was updated is kept on this device, and offered here once it has been left for 10 minutes.")).toBeInTheDocument();
   }, 30000);
 });
 
