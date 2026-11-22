@@ -10,7 +10,7 @@
  * the drafts under it whose party, date and total (and number, when typed) are the bill's. The 409's bill names its
  * customer and total too.
  */
-import { screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
@@ -142,7 +142,10 @@ vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: true }) }));
 
 afterEach(() => {
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   Object.assign(server, { drafts: {}, nextDraft: 8, bills: [], billsByKey: {}, draftAnswers: [], draftGetFails: false });
   get.mockClear(); post.mockClear(); patch.mockClear(); del.mockClear(); create.mockClear(); toast.mockClear();
 });

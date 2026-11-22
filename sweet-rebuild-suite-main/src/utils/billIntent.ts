@@ -11,7 +11,6 @@ import { newIntentKey } from "@/utils/intentKey";
 
 /** A new bill's key: one function for the bill form and Add Inward Bill (PR 2's src/utils/intentKey.ts). */
 export { newIntentKey } from "@/utils/intentKey";
-import { newIntentKey } from "@/utils/intentKey";
 
 /** The server's shape for a key (contract §1.2): 8 to 64 letters, digits and dashes. */
 export const isIntentKey = (key: unknown): key is string => typeof key === "string" && /^[A-Za-z0-9-]{8,64}$/.test(key);

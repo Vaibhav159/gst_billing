@@ -5,7 +5,7 @@
  * of 21 Nov): in practice nothing that writes shows, for anyone: no Save draft, no new product, no Save & next bill, and
  * Quick Add keeps the party with the practice bill. Saving one sends the server nothing.
  */
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt } from "@/test/renderRoutes";
 
@@ -37,7 +37,7 @@ vi.mock("@/hooks/useDataStore", () => ({
 
 import InvoiceForm from "./InvoiceForm";
 
-afterEach(() => { who.role = "viewer"; phone.on = false; localStorage.clear(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); who.role = "viewer"; phone.on = false; localStorage.clear(); vi.clearAllMocks(); });
 
 const newBill = async (role: string, onPhone = false) => {
   who.role = role;

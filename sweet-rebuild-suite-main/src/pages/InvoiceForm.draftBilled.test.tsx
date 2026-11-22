@@ -6,7 +6,7 @@
  * of its own. None on file, or not checked, it opens as before. The server here books a key once, as the contract has
  * it, and answers a look-up by key exactly.
  */
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
@@ -112,7 +112,10 @@ const BILL_96: Row = { id: 96, invoice_number: "96", invoice_date: "2026-11-08",
   total_amount: "61800.00", customer: 5 };
 
 afterEach(() => {
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   Object.assign(server, { drafts: {}, bills: [], billsByKey: {}, lookups: [], lookupFails: false, removal: "now" });
   get.mockClear(); patch.mockClear(); remove.mockClear(); create.mockClear(); toast.mockClear();
 });

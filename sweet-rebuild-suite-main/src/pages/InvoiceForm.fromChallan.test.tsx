@@ -4,7 +4,7 @@
  * and place of supply and a line per kept piece; Create sends the pieces still on the form, at their quantity then,
  * so the server marks them billed in the bill's own transaction.
  */
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 import { renderAt } from "@/test/renderRoutes";
@@ -52,7 +52,10 @@ vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 
 afterEach(() => {
+  // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
+  cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   get.mockClear();
   create.mockReset();
   toast.mockClear();
