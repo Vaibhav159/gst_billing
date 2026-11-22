@@ -186,8 +186,9 @@ const draftBilledHere = (b: DraftBilled, holder = "This form") => [
  * The draft saved since this form opened it, or since its own Save draft (the root fix's S5): both records side by side,
  * and what each way out replaces. `at` is the press that was answered so.
  */
-type DraftSavedSince = { theirs: DraftChanged["draft"]; version: number; at: "create" | "draft"; holds: string; partyOrDate: boolean };
-const draftSavedSinceWords = (c: DraftSavedSince) => `${c.theirs.updated_by_name || "Someone"} saved this draft at ${savedAtText(c.theirs.updated_at)}, after it was opened here: ${recordWords(c.theirs.label, c.theirs.invoice_date, c.theirs.total)}. This form holds ${c.holds}.`;
+// `opened`: this form was opened from the draft; not, its own Save draft made it and someone saved over it (DR-5).
+type DraftSavedSince = { theirs: DraftChanged["draft"]; version: number; at: "create" | "draft"; holds: string; partyOrDate: boolean; opened: boolean };
+const draftSavedSinceWords = (c: DraftSavedSince) => `${c.theirs.updated_by_name || "Someone"} saved this draft at ${savedAtText(c.theirs.updated_at)}, ${c.opened ? "after it was opened here" : "after this bill's own Save draft"}: ${recordWords(c.theirs.label, c.theirs.invoice_date, c.theirs.total)}. This form holds ${c.holds}.`;
 /** What each way out of S5 replaces, said beside its button. */
 const draftSavedSinceWays = (c: DraftSavedSince) => {
   const by = c.theirs.updated_by_name || "Someone";
@@ -1200,7 +1201,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     const theirs = said?.draft;
     if (!theirs) return false;
     const partyOrDate = String(theirs.customer ?? "") !== String(form.customerId) || (theirs.invoice_date ?? "") !== form.date;
-    const answer: DraftSavedSince = { theirs, version: Number(said?.version ?? theirs.version), at, holds: holdsWords(), partyOrDate };
+    const answer: DraftSavedSince = { theirs, version: Number(said?.version ?? theirs.version), at, holds: holdsWords(), partyOrDate,
+      opened: serverDraft?.id === theirs.id };
     if (!onPage.current) {
       toast({ title: at === "create" ? "Bill not saved" : "Draft not saved", duration: Infinity, variant: "destructive", description: draftSavedSinceWords(answer) });
       return true;
