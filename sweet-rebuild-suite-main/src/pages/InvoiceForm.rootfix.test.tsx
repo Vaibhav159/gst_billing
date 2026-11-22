@@ -491,13 +491,14 @@ describe("P1: the opened draft gone, looked up first", () => {
     expect(Object.values(server.drafts).map((d) => d.intent_key)).toEqual([newKey]);
   }, 30000);
 
-  it("deleted, then Create: books it under the old key without the draft", async () => {
+  // On the key's -d (CHECK-2's review, FC-10): where another place keeping the deleted draft keeps it.
+  it("deleted, then Create: books it under the key's -d, without the draft", async () => {
     await openDraft4();
     delete server.drafts["4"];
     await save();
     await screen.findByText("This draft was deleted from Drafts. Save as a new draft keeps your typing.");
     await save();
-    expect(sent(1)).toEqual(expect.objectContaining({ intentKey: KEY_D }));
+    expect(sent(1)).toEqual(expect.objectContaining({ intentKey: `${KEY_D}-d` }));
     expect(sent(1).draftId).toBeUndefined();
     expect(await screen.findByText("On the list")).toBeInTheDocument();
     expect(server.bills).toHaveLength(1);
@@ -519,16 +520,20 @@ describe("P1: the opened draft gone, looked up first", () => {
   }, 30000);
 });
 
-describe("P2: a draft opened whose key has a bill: no narrowing", () => {
-  it("another party's bill under its key still makes it that bill: D4's words, the draft removed, a blank new bill", async () => {
+// The root fix's P2 removed the draft whatever its bill held. CHECK-2's review (FC-11): only when the bill holds the
+// draft's typing, its lines read; else the draft opens as its form with D4's notice, and stays in Drafts.
+describe("P2: a draft opened whose key has a bill", () => {
+  it("another party's bill under its key: the draft opens with D4's notice, both named, Create off, and isn't removed", async () => {
     server.drafts["4"] = draft(4);
     billedElsewhere(KEY_D);
     server.drafts["4"] = draft(4);
     open([{ pathname: ADD, search: "?draft=4", state: { intentKey: KEY_D } }]);
-    expect(await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\./)).toBeInTheDocument();
-    await waitFor(() => expect(del).toHaveBeenCalledWith("bill-drafts/4/"));
-    expect(screen.queryByText(/Draft saved by/)).toBeNull();
-    expect(screen.getByRole("button", { name: "Customer: Search Customer" })).toBeInTheDocument();
+    expect(await d4(/^This draft was already made into bill KGH\/2026-27\/80: ROHIT VERMA, 16-11-2026, ₹2,997\.00\. This form holds LOCAL BUYER, 16-11-2026, ₹61,800\.00\./)).toBeInTheDocument();
+    expect(rate()).toHaveValue("6000");
+    expect(createButton()).toBeDisabled();
+    await act(() => new Promise((r) => setTimeout(r, 30)));
+    expect(del).not.toHaveBeenCalled();
+    expect(server.drafts["4"]).toBeDefined();
   }, 30000);
 });
 
@@ -666,7 +671,6 @@ describe("the review's fixes", () => {
     window.dispatchEvent(new Event("pagehide"));
     await act(() => page.router.navigate(`${ADD}?draft=4`));
     await screen.findByText(/^This draft was already made into bill KGH\/2026-27\/80/);
-    pick("Customer: Search Customer", "ROHIT VERMA");
     window.dispatchEvent(new Event("pagehide"));
     const kept = deviceCopies().find((c) => c.intentKey === KEY_O);
     expect(kept?.items[0]).toEqual(expect.objectContaining({ qty: "5", rate: "6000" }));

@@ -264,9 +264,12 @@ const isChallanNamed = (mark: unknown): mark is ChallanNamed =>
  * challan's send, and a challan whose answer was lost was never named. Tagged with whose it is (`owner`), so sign-out
  * keeps it for them only, and with its party's name. `onFile`: the challan under its key that isn't it (10.4).
  */
+// `unheardAt`: its send ended with no answer (CHECK-2's review, FC-13). `refused`: the server's words when its send was
+// refused after its form had gone, so it is the only copy of the typing (FC-4). Without Web Locks, `restoredAt` and
+// `restoredBy`: another tab restored it into a slot of its own (DR2-1, FC-1).
 type ChallanCopy = {
   form?: Partial<BillHeader>; items?: SavedForm["items"]; note?: unknown; intentKey?: unknown; sentAt?: unknown; owner?: unknown; party?: unknown;
-  onFile?: unknown;
+  onFile?: unknown; unheardAt?: unknown; refused?: unknown; restoredAt?: unknown; restoredBy?: unknown;
 };
 const CHALLAN_SLOT = `${USER_KEYS.challanSent}:`;
 /** Every challan's sent copy on this device, by its form's copyId; unreadable ones are left out. */
@@ -310,8 +313,14 @@ const challanOnFileWords = (ch: DjangoChallan) => `Already saved: challan ${ch.c
 /** "A challan for PARTY, DATE, sent from here at TIME" (C2-10's twin, F1-14): the offer names what Discard throws away. */
 const challanSentWords = (c: { party: string; date: string; sentAt: string }) =>
   `A challan${c.party ? ` for ${c.party}` : ""}${c.date ? `, ${asOnFile(c.date)}` : ""}, sent from here${savedAtText(c.sentAt) ? ` at ${savedAtText(c.sentAt)}` : ""}`;
-// What the offer of a challan's sent copy found on opening says: not on file, not checked, or another under its key (RW-2, 10.4).
-const challanOfferWords = (o: { kind: "notOnFile" | "unchecked" | "differs"; onFile?: ChallanNamed; party: string; date: string; sentAt: string }) => {
+// What the offer of a challan's sent copy found on opening says: not on file, not checked, or another under its key (RW-2,
+// 10.4); or refused after its form had gone (FC-4), in the server's words.
+const challanOfferWords = (o: { kind: "notOnFile" | "unchecked" | "differs" | "refused"; onFile?: ChallanNamed; party: string; date: string; sentAt: string;
+  refused?: string }) => {
+  if (o.kind === "refused") {
+    const why = (o.refused || "it was refused").trim();
+    return `A challan${o.party ? ` for ${o.party}` : ""}${o.date ? `, ${asOnFile(o.date)}` : ""}, wasn't saved: ${/[.!?]$/.test(why) ? why : `${why}.`} Restore it?`;
+  }
   const sent = challanSentWords(o);
   // Not on file yet: the first send may still be at the server (the scoped review's FV-6, as R1-2 for bills).
   if (o.kind === "notOnFile") return `${sent}, got no answer, and it isn't on file yet. Restore puts it back to send again: it won't be saved twice.`;
@@ -401,7 +410,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   const copySource = () => ({ ...(live.current.challanSource ? { fromChallan: live.current.challanSource } : {}),
     ...(live.current.serverDraft ? { serverDraft: live.current.serverDraft } : {}),
     ...(draftKeyOf.current && draftKeyOf.current === intentKey.current ? { draftKey: draftKeyOf.current } : {}),
-    ...(deletedKey.current && deletedKey.current === intentKey.current ? { draftDeleted: true } : {}),
+    ...(deletedKey.current && deletedKey.current.to === intentKey.current ? { draftDeleted: deletedKey.current.from } : {}),
     ...(draftSentUnder.current && draftSentUnder.current === intentKey.current ? { draftSent: draftSentUnder.current } : {}) });
   // The draft saved since this form opened it (the root fix's S5): theirs beside this form's, Reload it, or Create mine
   // or Save mine over it.
@@ -495,8 +504,9 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   if (draftKeyOf.current === null && draftParam && isIntentKey((location.state as { intentKey?: unknown } | null)?.intentKey)) draftKeyOf.current = intentKey.current;
   // The draft Create mine names, at the version the answer gave (S5), for that one send.
   const namedDraft = useRef<{ id: number; version: number } | null>(null);
-  // The key whose opened draft was deleted (P1), kept with the copy (RF-4).
-  const deletedKey = useRef<string | null>(null);
+  // The key whose opened draft was deleted (P1), kept with the copy (RF-4): `from` the draft's key, `to` the key the form
+  // is on since, its -d once nothing sent under `from` is unanswered (CHECK-2's review, FC-10), else `from` still.
+  const deletedKey = useRef<{ from: string; to: string } | null>(null);
   // Whether this form is still on the page: a save answered after the person moved on touches only its own form (W-11).
   const onPage = useRef(true);
   useEffect(() => {
@@ -1084,16 +1094,29 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     if (onPage.current || hold.current?.copyId === slot) { dropChallanSlot(slot, key); return; }
     void takeCopy(slot).then((release) => { if (release) { dropChallanSlot(slot, key); release(); } });
   };
-  // The copy offered, by its slot; what the offer says of it; the copies live forms hold (named, not offered).
-  type ChallanOffer = { kind: "notOnFile" | "unchecked" | "differs"; onFile?: ChallanNamed; party: string; customerId: string; date: string; sentAt: string; tail: string };
+  // This form's slot, marked as it stands (`unheardAt`, `refused`): only while it is still `key`'s.
+  const markChallanSlot = (key: string, marks: Record<string, unknown>) => {
+    const slot = copyId.current;
+    const copy = readChallanSlot(slot);
+    if (copy?.intentKey === key) writeUserKey(CHALLAN_SLOT + slot, JSON.stringify({ ...copy, ...marks }), draftOwner.current);
+  };
+  // The copy offered, by its slot; what the offer says of it; the copies live forms hold (named, not offered), and
+  // whether each one's send got no answer (FC-13).
+  type ChallanOffer = { kind: "notOnFile" | "unchecked" | "differs" | "refused"; onFile?: ChallanNamed; party: string; customerId: string; date: string;
+    sentAt: string; tail: string; refused?: string };
   const [challanOffer, setChallanOffer] = useState<ChallanOffer | null>(null);
   const challanOffered = useRef<{ slot: string; copy: ChallanCopy } | null>(null);
   const [challanOnFile, setChallanOnFile] = useState<{ id: number; words: string } | null>(null);
-  const [challansElsewhere, setChallansElsewhere] = useState<{ party: string; customerId: string }[]>([]);
+  const [challansElsewhere, setChallansElsewhere] = useState<{ party: string; customerId: string; unheard: boolean }[]>([]);
+  // Looked at again once a slot another form held is free (as the bill form's DR2-8; CHECK-2's review, FC-13).
+  const [challanRecheck, setChallanRecheck] = useState(0);
+  // Storage full at this form's send: its sent copy isn't kept (CHECK-2's review, FC-3, C2-5's twin).
+  const [challanUnkept, setChallanUnkept] = useState(false);
   // This form stopped by a challan under its key that isn't what it holds (10.4): Create challan is off for that key.
   const [challanStop, setChallanStop] = useState<{ onFile: ChallanNamed; key: string } | null>(null);
   useEffect(() => {
     if (!isChallan || mode !== "create" || duplicateFrom) return;
+    setChallansElsewhere([]);
     // The person's own, never another's (D-17, C2-6's twin); not this form's own; and only ones that can be looked up.
     const mine = challanSlots().filter((c) => c.slot !== copyId.current && c.copy.owner === draftOwner.current && isIntentKey(c.copy.intentKey));
     if (!mine.length) return;
@@ -1101,29 +1124,43 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     const named = (copy: ChallanCopy) => ({ party: typeof copy.party === "string" ? copy.party : "", customerId: String(copy.form?.customerId ?? "") });
     const newest = (a: { copy: ChallanCopy }, b: { copy: ChallanCopy }) => String(b.copy.sentAt ?? "").localeCompare(String(a.copy.sentAt ?? ""));
     const stop = new AbortController();
-    // A copy whose form is still open is that tab's to finish (P4): named. Without Web Locks none is known.
+    const locks = locksHere();
+    // A copy whose form is still open is that tab's to finish (P4): named. Without Web Locks, a slot whose form renews its
+    // live mark is that form's, as the bill form's opening check has it (§4, DR2-1; CHECK-2's review, FC-1).
     heldCopies().then(async (held) => {
       if (!alive) return;
+      const busyNow = (slot: string) => held.has(slot) || (!locks && (aliveAgo(slot) ?? Infinity) < ALIVE_FOR_MS);
+      const dismissed = locks ? new Set<string>() : dismissedHere();
       // This tab's own send of a held slot, still on its way (Back while it was sent, then New delivery challan: R1-2):
       // its form holds the slot until that send ends and is handled (CHECK-2's fixes, §3.1, DR2-11), so its end, then
-      // its form's hold, and the slot is looked at as a free one (as the bill form's DR2-8).
-      const ownSends = mine.filter((c) => held.has(c.slot) && isSending(c.copy.intentKey as string));
+      // its form's hold, and the slot is looked at as a free one (as the bill form's DR2-8), as it stands then.
+      const ownSends = mine.filter((c) => busyNow(c.slot) && isSending(c.copy.intentKey as string));
       if (ownSends.length) {
         await Promise.all(ownSends.map((c) => sendEnded(c.copy.intentKey as string)
-          .then(() => (locksHere() ? copyFreed(c.slot, stop.signal) : undefined)).catch(() => undefined)));
+          .then(() => (locks ? copyFreed(c.slot, stop.signal) : undefined)).catch(() => undefined)));
         if (!alive) return;
       }
-      setChallansElsewhere(mine.filter((c) => held.has(c.slot) && !ownSends.includes(c)).sort(newest).map((c) => named(c.copy)));
-      const free = mine.filter((c) => !held.has(c.slot) || ownSends.includes(c)).sort(newest);
+      const ownLeft = ownSends.map((c) => ({ slot: c.slot, copy: readChallanSlot(c.slot) ?? c.copy }));
+      const busy = mine.filter((c) => busyNow(c.slot) && !ownSends.includes(c)).sort(newest);
+      setChallansElsewhere(busy.map((c) => ({ ...named(c.copy), unheard: !!c.copy.unheardAt })));
+      // Looked at again once its form lets it go (FC-13).
+      if (locks) busy.forEach((c) => copyFreed(c.slot, stop.signal).then(() => { if (alive) setChallanRecheck((n) => n + 1); }, () => {}));
+      const free = [...ownLeft, ...mine.filter((c) => !busyNow(c.slot) && !dismissed.has(c.slot))].sort(newest);
       // Each free copy in turn, newest first: one on file that holds it is said so and goes, and the next is looked at;
       // the first another challan is under, or not on file, or not checked, is offered.
       for (let n = 0; n < free.length; n++) {
         const chosen = free[n];
         const key = chosen.copy.intentKey as string;
+        const refused = typeof chosen.copy.refused === "string" ? chosen.copy.refused : undefined;
         const offer = (kind: ChallanOffer["kind"], onFile?: ChallanNamed) => {
           challanOffered.current = chosen;
-          setChallanOffer({ kind, onFile, ...named(chosen.copy), date: String(chosen.copy.form?.date ?? ""), sentAt: String(chosen.copy.sentAt ?? ""),
-            tail: free.length - n > 1 ? `${free.length - n - 1} more on this device, offered after this one.` : "" });
+          setChallanOffer({ kind, onFile, ...named(chosen.copy), date: String(chosen.copy.form?.date ?? ""), sentAt: String(chosen.copy.sentAt ?? ""), refused,
+            tail: [
+              // Without Web Locks: restored in another tab, or its form's mark gone stale (DR2-1, §4; FC-1).
+              !locks && chosen.copy.restoredAt ? `It was restored in another tab at ${whenWords(chosen.copy.restoredAt)}: if that tab is still open, finish it there.`
+                : !locks && aliveAgo(chosen.slot) !== null ? "If the tab that sent it is still open, finish it there." : "",
+              free.length - n > 1 ? `${free.length - n - 1} more on this device, offered after this one.` : "",
+            ].filter(Boolean).join(" ") });
         };
         try {
           // This tab's own send of it, still on its way (Back, then New challan): its end first, then the look-up (R1-2).
@@ -1131,7 +1168,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           if (!alive) return;
           const ch = await challansApi.findByKey(key);
           if (!alive) return;
-          if (!ch) { offer("notOnFile"); return; }
+          // Refused after its form had gone: nothing of it on file, and the server's words (FC-4).
+          if (!ch) { offer(refused ? "refused" : "notOnFile"); return; }
           // The challan on file is the one first sent (FV-3): it holds this copy only when everything it carries matches
           // (DR2-2). A copy it can't read isn't known to be on it.
           let differs = true;
@@ -1146,15 +1184,18 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           setChallanOnFile((had) => had ?? { id: ch.id, words: challanOnFileWords(ch) });
         } catch {
           // Offline: offered back all the same, as a send again with its key can't save it twice; with the challan its
-          // answer named, when one did.
-          if (alive) offer(isChallanNamed(chosen.copy.onFile) ? "differs" : "unchecked", isChallanNamed(chosen.copy.onFile) ? chosen.copy.onFile : undefined);
+          // answer named, when one did; a refused one with its words.
+          if (alive) {
+            if (isChallanNamed(chosen.copy.onFile)) offer("differs", chosen.copy.onFile);
+            else offer(refused ? "refused" : "unchecked");
+          }
           return;
         }
       }
     });
     return () => { alive = false; stop.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, isChallan]);
+  }, [mode, isChallan, challanRecheck]);
 
   // Auto-save draft when dirty (debounced), and at once when the tab is
   // closed or reloaded: the last 2 seconds of typing used to miss the draft.
@@ -1215,10 +1256,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     // Its Save draft unanswered, said again (10.3): a draft under that key may be its own.
     const sentUnder = (draft as DeviceCopy).draftSent;
     draftSentUnder.current = isIntentKey(sentUnder) ? sentUnder : null;
-    // Its draft deleted (P1), said again, so Save draft keeps it under a new key (RF-4).
+    // Its draft deleted (P1), said again, so Save draft keeps it under a new key (RF-4): the draft's key, and the one the
+    // form is on (FC-10). A copy from before that kept only `true`, on the draft's key.
     const was = (draft as { draftDeleted?: unknown; intentKey?: unknown });
-    if (was.draftDeleted === true && isIntentKey(was.intentKey)) {
-      deletedKey.current = was.intentKey;
+    if (isIntentKey(was.intentKey) && (was.draftDeleted === true || isIntentKey(was.draftDeleted))) {
+      deletedKey.current = { from: isIntentKey(was.draftDeleted) ? was.draftDeleted : was.intentKey, to: was.intentKey };
       setDraftGone("deleted");
     }
   };
@@ -1352,13 +1394,31 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       onFileMark.current = offer === "differs" && bill ? bill : null;
       newBeside.current = draft.newBeside ?? null;
       copyEnded.current = false;
+      // D4 restored (a draft's form's copy, its bill differing): the draft went with bill N, so the form drops it, as
+      // billUnderKey's D4 does, and stays the draft's form by its key (CHECK-2's review, FC-7). A deleted draft's P1 is
+      // moot beside it: no Save as a new draft while a bill is under the key (10.2's ruling, FC-8).
+      const d4 = offer === "differs" && !!bill && isDraftCopy(draft);
+      if (d4) {
+        setServerDraft(null);
+        draftKeyOf.current = intentKey.current;
+        deletedKey.current = null;
+        setDraftGone(null);
+      } else if (deletedKey.current && deletedKey.current.from === intentKey.current && deletedKey.current.to === intentKey.current && !wasSent) {
+        // P1 restored (RF-4): on the deleted draft's -d, as nothing sent under its key is unanswered (FC-10).
+        const from = intentKey.current;
+        intentKey.current = derivedKey(from, "d");
+        draftKeyOf.current = intentKey.current;
+        deletedKey.current = { from, to: intentKey.current };
+      }
       keepCopy(JSON.stringify({ ...draft, owner: draftOwner.current, intentKey: intentKey.current, sentAt: sentAt.current,
-        onFile: onFileMark.current || undefined, restoredAt: undefined, restoredBy: undefined, savedAt: now }));
+        onFile: onFileMark.current || undefined, restoredAt: undefined, restoredBy: undefined, savedAt: now,
+        ...(d4 ? { serverDraft: undefined, draftKey: intentKey.current, draftDeleted: undefined } : {}),
+        ...(deletedKey.current ? { draftKey: draftKeyOf.current ?? undefined, draftDeleted: deletedKey.current.from } : {}) }));
       // The restored copy's own trouble, and only its (the code review's CF-1): a notice left from this form's typing named
       // another bill and kept Save off. Restored as "differs", §1's notice is up and Save off, in D4's words for a
       // draft's form's copy (the features' 10.2, C2-7): its key is kept, shared by design, and Save as a new bill is its
       // way to another sale.
-      setSaveTrouble(offer === "differs" && bill ? { kind: "underKey", bill, own: wasSent, draft: isDraftCopy(draft) } : null);
+      setSaveTrouble(offer === "differs" && bill ? { kind: "underKey", bill, own: wasSent, draft: d4 } : null);
       setDirty(true);
       toast(offer === "differs"
         ? { title: "Bill restored", description: "It isn't what is on file under its save key: both are named on the form." }
@@ -1417,12 +1477,19 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // that bill in D4's words, the page removes it (a 404 is gone already), and the form is a plain new bill under a key
   // of its own, its address no longer opening the draft. None on file, not checked, or no key (from before keys): it
   // opens as before, under its key.
+  // A bill under its key is that bill's only when it holds the draft's typing, its lines read (§1's `holdsTyping`; CHECK-2's
+  // review, FC-11): an Audit-log undo of a bill's delete can leave a draft saved since beside it. Then the draft opens
+  // as a draft's form with D4's notice, both named, and stays in Drafts; its bill unread, with §1's Check again.
   const openDraft = async (d: DjangoBillDraft, live: () => boolean) => {
     let bill: BillOnFile | null = null;
+    let full: BillOnFile | null = null;
     if (isIntentKey(d.intent_key)) {
       try {
         bill = await lookUpIntent(d.intent_key);
       } catch { /* not checked: it opens as before */ }
+      if (bill) {
+        try { full = await withLines(bill); } catch { /* unread: not known either way */ }
+      }
     }
     if (!live()) return;
     // Opened over other typing on a form already on the page (Back, Forward, a link): that typing's copy stays on the
@@ -1434,7 +1501,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     if (isIntentKey(d.intent_key) && d.intent_key !== intentKey.current) {
       const mine = readCopy(copyId.current);
       const typing = dirty ? copyNow() : mine && JSON.stringify(mine);
-      if (typing && !writeCopy(newCopyId(), typing)) {
+      // Kept in this tab only (the device full) is as good as refused: closing the tab would lose it, unsaid (FC-9).
+      const elsewhere = newCopyId();
+      const landed = typing ? writeCopy(elsewhere, typing) : "device";
+      if (landed !== "device") {
+        if (landed === "tab") removeCopy(elsewhere);
         setDraftNotOpened(d.id);
         if (draftParam) navigate(location.pathname, { replace: true });
         return;
@@ -1444,6 +1515,22 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     if (!bill) {
       setDraftBilled(null);
       openServerDraft(d);
+      return;
+    }
+    const saved = (d.data ?? {}) as SavedForm;
+    const draftHeld: BillHeld = {
+      ...heldOf({ ...saved.form, customerId: d.customer ? String(d.customer) : "", businessId: d.business ? String(d.business) : "" },
+        saved.items as DeviceCopy["items"], Number(d.total)),
+      party: d.label || undefined,
+    };
+    if (!full || !holdsTyping(full, draftHeld, saved.numberTyped === true)) {
+      // Not shown to be that bill's (FC-11): the draft's form, D4 named against bill N (or the bill unread), nothing
+      // removed. Its draft isn't the bill's, so it stays in Drafts; the form doesn't send it with a Create.
+      setDraftBilled(null);
+      openServerDraft(d);
+      setServerDraft(null);
+      onFileMark.current = full;
+      setSaveTrouble({ kind: "underKey", bill: full ?? bill, own: false, unread: !full, draft: true });
       return;
     }
     const billed = bill;
@@ -1500,11 +1587,19 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // its key, so Create challan again is answered with the challan if the first got there after all. Its slot's lock
   // first, which one asker gets (P4); the copy then moves into this form's own slot, which it holds, and its slot goes
   // once that has landed. One another challan is under comes back stopped, both named (10.4).
+  // Without Web Locks its tab may still be open: it is copied into this form's own slot, and the original stays, marked
+  // restored (DR2-1; CHECK-2's review, FC-1). Not over a challan this form has of its own, typed or sent: that would be
+  // replaced, with nothing kept of it (FC-5, as the bill's RF-5).
   const restoreChallan = async () => {
     const chosen = challanOffered.current;
     const offer = challanOffer;
+    if (!chosen || !isIntentKey(chosen.copy.intentKey)) { setChallanOffer(null); return; }
+    if (dirty || readChallanSlot(copyId.current)) {
+      toast({ title: "Not restored", description: "Restoring here would replace the challan on this form: finish it first, or restore that one in a New delivery challan of its own." });
+      return;
+    }
     setChallanOffer(null);
-    if (!chosen || !isIntentKey(chosen.copy.intentKey)) return;
+    const locks = locksHere();
     const release = await takeCopy(chosen.slot);
     if (!onPage.current) { release?.(); return; }
     // The copy as it is now (the review's RF-3): another tab offered it too may have restored it since.
@@ -1516,13 +1611,19 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     }
     const key = now.intentKey as string;
     const onFile = offer?.kind === "differs" ? offer.onFile : undefined;
-    if (writeUserKey(CHALLAN_SLOT + copyId.current, JSON.stringify({ ...now, ...(onFile ? { onFile } : {}) }), draftOwner.current)) dropChallanSlot(chosen.slot, key);
+    const refused = typeof now.refused === "string";
+    const mine = JSON.stringify({ ...now, ...(onFile ? { onFile } : {}), refused: undefined, unheardAt: undefined, restoredAt: undefined, restoredBy: undefined });
+    if (writeUserKey(CHALLAN_SLOT + copyId.current, mine, draftOwner.current)) {
+      if (locks) dropChallanSlot(chosen.slot, key);
+      else writeUserKey(CHALLAN_SLOT + chosen.slot, JSON.stringify({ ...now, restoredAt: new Date().toISOString(), restoredBy: copyId.current }), draftOwner.current);
+    }
     release();
     applySaved({ form: now.form, items: now.items }, true);
     setChallanNote(typeof now.note === "string" ? now.note : "");
     intentKey.current = key;
-    // Its send went unanswered: a refusal of the next one keeps the copy (the scoped review's FV-4).
-    unheardHere.current = true;
+    // Its send went unanswered: a refusal of the next one keeps the copy (the scoped review's FV-4). A refused one booked
+    // nothing (FC-4).
+    unheardHere.current = !refused;
     if (onFile) setChallanStop({ onFile, key });
     setDirty(true);
   };
@@ -1532,6 +1633,14 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     const chosen = challanOffered.current;
     setChallanOffer(null);
     if (!chosen || !isIntentKey(chosen.copy.intentKey)) return;
+    // Without Web Locks its tab may still be open: removed only once its form surely ended (no mark, or a day old), and
+    // until then only not offered in this tab (DR2-1; CHECK-2's review, FC-1).
+    if (!locksHere()) {
+      const ago = aliveAgo(chosen.slot);
+      if (ago === null || ago > 24 * 3600 * 1000) dropChallanSlot(chosen.slot, chosen.copy.intentKey);
+      else dismissHere(chosen.slot);
+      return;
+    }
     const release = await takeCopy(chosen.slot);
     if (release) dropChallanSlot(chosen.slot, chosen.copy.intentKey);
     else if (onPage.current) toast({ title: "Not discarded", description: "That challan is open in another tab now." });
@@ -1591,12 +1700,30 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       keepCopy(JSON.stringify(kept));
     }
   };
+  // Once nothing sent under the draft's key is unanswered, the form moves to its -d at once (CHECK-2's review, FC-10), so
+  // its Create and its Save as a new draft both go where another place keeping the same deleted draft goes: a Create
+  // meets the other's -d draft (`draft_own` false, a 409 naming it), and a Save draft the other's -d bill. One sale isn't
+  // a bill under the key and a draft under its -d, neither named. While a send under the key is unanswered, the form
+  // stays on it, and Save as a new draft is off: that send may be the bill.
+  const moveToDeletedKey = () => {
+    const from = intentKey.current;
+    const next = derivedKey(from, "d");
+    startBill();
+    intentKey.current = next;
+    draftKeyOf.current = next;
+    deletedKey.current = { from, to: next };
+  };
   const forgetServerDraft = () => {
     setServerDraft(null);
     setDraftConflict(null);
     setDraftGone("deleted");
-    deletedKey.current = intentKey.current;
-    dropDraftFromCopy();
+    if (unheardHere.current) {
+      deletedKey.current = { from: intentKey.current, to: intentKey.current };
+      dropDraftFromCopy();
+    } else {
+      moveToDeletedKey();
+      keepCopy(copyNow({ serverDraft: undefined }));
+    }
   };
   // What this form holds, as D4 and S5 name it beside the other record (DR-4).
   const holdsWords = () => recordWords(selectedCustomer?.name ?? "", form.date, held.current.total);
@@ -1887,10 +2014,13 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // fixes, DESIGN.md §5, §9b DR2-13 d). Where the copy is kept, the dialog says so (C2-9).
   const fateUnknown = isSaving || saveTrouble?.kind === "noAnswer";
   // A new bill's only: a challan and a practice bill keep no bill copy.
-  const askOverReview = newBill && fateUnknown && copyWhere === null;
+  // A new challan sent with nothing kept likewise, while its send is in the air (CHECK-2's review, FC-3).
+  const challanAsks = isChallan && mode === "create" && isSaving && challanUnkept;
+  const askOverReview = (newBill && fateUnknown && copyWhere === null) || challanAsks;
   const hasTyping = !!(form.businessId || form.customerId || items.some((it) => typedNumber(it.rate) > 0));
   const { blocker, leave } = useUnsavedChanges(dirty || askOverReview);
-  const leaveWords = askOverReview ? "This bill may already be saved, and isn't kept on this device. Leave anyway?"
+  const leaveWords = challanAsks ? "This challan may already be saved, and isn't kept on this device. Leave anyway?"
+    : askOverReview ? "This bill may already be saved, and isn't kept on this device. Leave anyway?"
     // Only for typing Add bill would offer: a firm, a buyer or a rate (CF-11 d).
     : newBill && copyWhere === "device" && hasTyping ? "This bill is kept on this device: Add bill offers it back."
       : newBill && copyWhere === "tab" && hasTyping ? "This bill is kept in this tab: Add bill here offers it back."
@@ -1932,7 +2062,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // opens the review, where §1's notice stays and Save stays off (PR 3). A challan stopped by another under its key
   // (10.4) likewise.
   const saveOff = (saveTrouble?.kind === "underKey" && !!saveTrouble.draft) || draftGone === "unchecked" || (!!challanStop && challanStop.key === intentKey.current);
-  const draftOff = saveOff || saveTrouble?.kind === "underKey";
+  // A deleted draft's Save as a new draft is off too while a send under its key is unanswered (FC-10).
+  const draftOff = saveOff || saveTrouble?.kind === "underKey" || (draftGone === "deleted" && unheardHere.current);
   // While a save with no answer is looked up, the saves wait for the check (W-7).
   const checking = saveTrouble?.kind === "noAnswer" && saveTrouble.checking;
   // Which of the review's saves was pressed, for its "Saving…" (review of B-21).
@@ -2105,6 +2236,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       // Nothing it sent went unanswered, so nothing it sent booked anything (the review's RF-1): the copy says never sent.
       draftKeyOf.current = key;
       if (!own) sentAt.current = null;
+      // A deleted draft's P1 is moot: no Save as a new draft while a bill is under the key (10.2's ruling, FC-8).
+      deletedKey.current = null;
     }
     // The copy, with the bill named (`onFile`) when it was read; a draft's form's without the draft gone with bill N.
     const typing = () => copyNow(draft ? { serverDraft: undefined } : {});
@@ -2233,8 +2366,10 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       const key = intentKey.current;
       const sentHere = mode === "create";
       if (sentHere) {
-        writeUserKey(CHALLAN_SLOT + copyId.current, JSON.stringify({ form, items, note: challanNote, intentKey: key, sentAt: new Date().toISOString(),
-          owner: draftOwner.current, party: selectedCust?.name ?? "" }), draftOwner.current);
+        const kept = writeUserKey(CHALLAN_SLOT + copyId.current, JSON.stringify({ form, items, note: challanNote, intentKey: key,
+          sentAt: new Date().toISOString(), owner: draftOwner.current, party: selectedCust?.name ?? "" }), draftOwner.current);
+        // Storage full: said, and leaving asks while it is sent (CHECK-2's review, FC-3; PR 3's §5 for the bill).
+        setChallanUnkept(!kept && signedInHere() === draftOwner.current);
       }
       // A new challan's copy stays held until its create ends and is handled, even if the form goes first (CHECK-2's
       // fixes, DESIGN.md §3.1, DR2-11): New delivery challan in another tab then names it as being sent, not offered.
@@ -2263,8 +2398,16 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         // keeps its words: a number on file is named in the server's. It saved nothing, so its copy goes; a lost
         // answer's copy stays (RW-2), and so does a refused one's after a send of its key went unanswered (the scoped
         // review's FV-4, as RV-4 for bills): a throttle's 429 never reached the create, and that send may be on file.
-        if (sentHere && maybeBooked(err)) unheardHere.current = true;
-        else if (sentHere && !unheardHere.current) dropChallanCopy(key);
+        // Its slot says its send got no answer (CHECK-2's review, FC-13), so another tab names it so, not as being sent.
+        // Off the page a refusal leaves the slot, the only copy of the typing, with the server's words, and New delivery
+        // challan offers it (FC-4).
+        if (sentHere && maybeBooked(err)) {
+          unheardHere.current = true;
+          markChallanSlot(key, { unheardAt: new Date().toISOString() });
+        } else if (sentHere && !unheardHere.current) {
+          if (onPage.current) dropChallanCopy(key);
+          else markChallanSlot(key, { refused: sourceProblem(err) ?? formatApiError(err, "Could not save the challan.") });
+        }
         toast(maybeBooked(err)
           ? mode === "edit"
             ? { title: "Challan may be updated", description: CHALLAN_EDIT_UNHEARD, duration: 12000 }
@@ -2632,14 +2775,15 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // device copy moves with it, nothing left under the old key (DR-9). Its key is the deleted draft's and -d (CHECK-2's
   // fixes, 10.3, F2-3): two forms keeping one deleted draft made it two drafts, one sale twice, neither named; now they
   // meet on one key, and the second's Save draft names the first's (S4's own check), saving over nothing.
+  // Not while a bill under the key stops the form (D4, 10.2's ruling; CHECK-2's review, FC-8), nor while a send under
+  // the draft's key is unanswered (FC-10).
   const keepAsNewDraft = () => {
-    if (isSaving) return;
-    const next = derivedKey(intentKey.current, "d");
-    startBill();
-    intentKey.current = next;
-    draftKeyOf.current = intentKey.current;
+    if (isSaving || draftOff || unheardHere.current) return;
+    // On its -d already (FC-10), or moved there now.
+    if (!deletedKey.current || deletedKey.current.to === deletedKey.current.from) moveToDeletedKey();
+    deletedKey.current = null;
     setDraftGone(null);
-    keepCopy(copyNow());
+    keepCopy(copyNow({ serverDraft: undefined }));
     void saveDraft();
   };
   // The Save draft button: after the opened draft was deleted (P1), it keeps the typing as a new draft, as its notice says.
@@ -2830,10 +2974,18 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         ) : <DraftRestoreBanner message={words} onRestore={restoreChallan} onDiscard={discardChallan} />;
       })()}
       {challansElsewhere.map((c, i) => {
-        // Not offered: another live tab of this browser holds it (P4, DR2-6).
+        // Not offered: another live tab of this browser holds it (P4, DR2-6), its send on its way or ended unheard (FC-13).
         const party = c.party || localCustomers.find((x) => String(x.id) === c.customerId)?.name || "";
-        return <p key={i} role="status" className="text-[12px] text-muted-foreground">A challan{party ? ` for ${party}` : ""} is being sent in another tab.</p>;
+        return (
+          <p key={i} role="status" className="text-[12px] text-muted-foreground">
+            A challan{party ? ` for ${party}` : ""} {c.unheard ? "is open in another tab, where its send got no answer: finish it there." : "is being sent in another tab."}
+          </p>
+        );
       })}
+      {challanUnkept && (
+        // Its sent copy not kept: the device's storage is full (CHECK-2's review, FC-3, as C2-5's words for the bill).
+        <p role="status" className="text-[12px] text-warning">This device&apos;s storage is full: this challan isn&apos;t kept on it if the tab closes.</p>
+      )}
       {changedNote}
       {isPractice && <PracticeBand onPhone={isMobile} />}
 
@@ -2906,7 +3058,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         <FormNotice icon={AlertTriangle} tone="warning" actions={draftGone === "unchecked"
           ? <button type="button" onClick={() => void draftIsGone(intentKey.current)} className="premium-btn-outline !h-9 !px-3 text-[12px]">Check again</button>
           : showSaveDraft && (
-            <button type="button" onClick={keepAsNewDraft} disabled={isSaving} className="premium-btn-outline !h-9 !px-3 text-[12px] !border-primary/50 !text-primary">Save as a new draft</button>
+            <button type="button" onClick={keepAsNewDraft} disabled={isSaving || draftOff || unheardHere.current} className="premium-btn-outline !h-9 !px-3 text-[12px] !border-primary/50 !text-primary">Save as a new draft</button>
           )}>
           {draftGone === "unchecked"
             ? "This draft is gone, and whether it was billed couldn't be checked."

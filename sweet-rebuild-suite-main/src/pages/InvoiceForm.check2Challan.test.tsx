@@ -9,18 +9,19 @@
  * is Save as a new challan (`derivedKey(key, "n")`), a button only when the party or the date isn't challan C's.
  * The server here books a key once, as the contract has it, and answers a look-up by key exactly.
  */
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt } from "@/test/renderRoutes";
 import { clearUserStorage, LAST_USER_KEY } from "@/utils/userStorage";
-import { heldCopies } from "@/utils/billCopies";
+import { heldCopies, holdCopy } from "@/utils/billCopies";
+import { todayLocal } from "@/utils/localDate";
 import InvoiceForm from "./InvoiceForm";
 
 type Body = Record<string, unknown> & { intent_key?: string; challan_number: string; challan_date: string; note?: string; lines?: Array<Record<string, unknown>> };
 type Challan = Body & { id: number; party_name: string };
 // How a create's answer comes: at once; a 502 after the server saved; never, the server saved (the page is gone first);
 // held until the test gives it, the server's work done; or the request never reaching the server at all.
-type How = "now" | "502" | "never" | "held" | "lost before";
+type How = "now" | "502" | "never" | "held" | "lost before" | "held409";
 
 const { get, post, toast, server } = vi.hoisted(() => {
   const server = { challans: [] as Challan[], answers: [] as How[], lookups: [] as string[], hanging: [] as Array<() => void>, held: [] as Array<() => void> };
@@ -48,6 +49,9 @@ const { get, post, toast, server } = vi.hoisted(() => {
     post: vi.fn((_url: string, body: Body) => {
       const how = server.answers.shift() ?? "now";
       if (how === "lost before") return unanswered();
+      // Held, then refused: the number another challan took meanwhile (a 409 that booked nothing).
+      if (how === "held409") return new Promise((_, reject) => server.held.push(() => reject({ response: { status: 409, data: {
+        error: "duplicate_challan_number", detail: "A challan with this number already exists for this firm in the same financial year." } } })));
       const had = body.intent_key ? server.challans.find((c) => c.intent_key === body.intent_key) : undefined;
       let reply: unknown;
       if (had) {
@@ -81,7 +85,10 @@ vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 
 afterEach(() => {
+  // The forms go first, and this tab's own storage with the rest (CHECK-2's review: × hides an offer in this tab).
+  cleanup();
   localStorage.clear();
+  sessionStorage.clear();
   Object.assign(server, { challans: [], answers: [], lookups: [], hanging: [], held: [] });
   get.mockClear(); post.mockClear(); toast.mockClear();
 });
@@ -173,13 +180,15 @@ describe("DR2-6: one sent copy per challan form", () => {
     expect(numberIn()).toHaveValue("DC/2026-27/15");
   }, 30000);
 
+  // Its send ended with no answer, so not "being sent" (CHECK-2's review, FC-13): its form waits on the person.
   it("a slot a live form holds is named, not offered or looked up", async () => {
     const first = renderNew();
     await typeChallan(first.container);
     // Saved, its answer lost (a 502): the form that sent it is still open.
     await send("502", first.container);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Challan may be saved" })));
     const second = renderNew();
-    expect(await a(second.container).findByText("A challan for LOCAL BUYER is being sent in another tab.")).toBeInTheDocument();
+    expect(await a(second.container).findByText("A challan for LOCAL BUYER is open in another tab, where its send got no answer: finish it there.")).toBeInTheDocument();
     expect(a(second.container).queryByRole("button", { name: /Restore/ })).toBeNull();
     expect(server.lookups).toEqual([]);
   }, 30000);
@@ -334,5 +343,151 @@ describe("DR2-11: a new challan's create holds its copy until it ends", () => {
     await waitFor(() => expect(sentCopies()).toEqual({}));
     await waitFor(async () => expect(await heldCopies()).not.toContain(slot));
     expect(server.challans).toHaveLength(1);
+  }, 30000);
+});
+
+// CHECK-2's scoped review (notes/features/check2fix/REVIEW.md): the challan's fixes.
+describe("CHECK-2's review: a challan's sent copy", () => {
+  const noLocks = () => {
+    const locks = Object.getOwnPropertyDescriptor(navigator, "locks")!;
+    Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+    return () => Object.defineProperty(navigator, "locks", locks);
+  };
+  const UNHEARD_HERE = "A challan for LOCAL BUYER is open in another tab, where its send got no answer: finish it there.";
+  /** Tab 1's challan sent, no answer in the time limit: tab 1 stays open with its typing and its slot. */
+  async function sentUnheard() {
+    const first = renderNew();
+    await typeChallan(first.container, "FIRST by hand");
+    await send("lost before", first.container);
+    await act(async () => { server.hanging.splice(0).forEach((end) => end()); });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Challan may be saved" })));
+    const [slot] = Object.keys(sentCopies());
+    return { first, slot };
+  }
+  /** Tab 1's live mark gone stale (a hidden or frozen tab), under a day old. */
+  const staleMark = (slot: string) => localStorage.setItem(`gst-bill-alive:${slot}`, String(Date.now() - 60_000));
+
+  it("FC-1: without Web Locks, a live form's slot (its mark fresh) is named, not offered or looked up", async () => {
+    const back = noLocks();
+    try {
+      await sentUnheard();
+      const second = renderNew();
+      expect(await a(second.container).findByText(UNHEARD_HERE)).toBeInTheDocument();
+      expect(a(second.container).queryByRole("button", { name: /Restore/ })).toBeNull();
+      expect(server.lookups).toEqual([]);
+    } finally {
+      back();
+    }
+  }, 30000);
+
+  it("FC-1: without Web Locks, a stale mark: offered with a word about its tab; × hides it in this tab only, and the slot stays", async () => {
+    const back = noLocks();
+    try {
+      const { first, slot } = await sentUnheard();
+      staleMark(slot);
+      const second = renderNew();
+      const offer = await a(second.container).findByText(/got no answer, and it isn't on file yet\. .+ If the tab that sent it is still open, finish it there\.$/);
+      expect(offer).toBeInTheDocument();
+      fireEvent.click(a(second.container).getByRole("button", { name: "Discard" }));
+      await pause(20);
+      expect(Object.keys(sentCopies())).toEqual([slot]);
+      expect(noteIn(first.container)).toHaveValue("FIRST by hand");
+      // Not offered again in this tab.
+      second.unmount();
+      const third = renderNew();
+      await pause(50);
+      expect(a(third.container).queryByText(/^A challan for/)).toBeNull();
+    } finally {
+      back();
+    }
+  }, 30000);
+
+  it("FC-1: without Web Locks, Restore copies the slot into this form's own and marks the original, never moves it (DR2-1)", async () => {
+    const back = noLocks();
+    try {
+      const { slot } = await sentUnheard();
+      staleMark(slot);
+      const second = renderNew();
+      await a(second.container).findByText(/got no answer, and it isn't on file yet\./);
+      fireEvent.click(a(second.container).getByRole("button", { name: /Restore/ }));
+      await waitFor(() => expect(noteIn(second.container)).toHaveValue("FIRST by hand"));
+      const all = sentCopies();
+      expect(Object.keys(all)).toHaveLength(2);
+      const mine = Object.keys(all).find((s) => s !== slot)!;
+      expect(all[slot]).toEqual(expect.objectContaining({ note: "FIRST by hand", restoredAt: expect.any(String), restoredBy: mine }));
+      expect(all[mine]).toEqual(expect.objectContaining({ note: "FIRST by hand", intentKey: all[slot].intentKey }));
+      expect(all[mine].restoredAt).toBeUndefined();
+    } finally {
+      back();
+    }
+  }, 30000);
+
+  it("FC-3: storage full: the challan says its sent copy isn't kept, and leaving while it is sent asks", async () => {
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name.startsWith("gst_challan_sent:")) throw new DOMException("full", "QuotaExceededError");
+      return setItem.call(this, name, value);
+    });
+    try {
+      const page = renderNew();
+      await typeChallan(page.container, "FULL device");
+      await send("held", page.container);
+      expect(await screen.findByText("This device's storage is full: this challan isn't kept on it if the tab closes.")).toBeInTheDocument();
+      await act(async () => { void page.router.navigate("/billing/invoice/list?tab=challans"); });
+      expect(await screen.findByText("This challan may already be saved, and isn't kept on this device. Leave anyway?")).toBeInTheDocument();
+      expect(sentCopies()).toEqual({});
+    } finally {
+      full.mockRestore();
+    }
+  }, 30000);
+
+  it("FC-4: Back while Create challan is on its way, then a refusal: the slot stays, and New delivery challan offers it with the server's words", async () => {
+    const first = renderNew();
+    await typeChallan(first.container, "REFUSED by number");
+    await send("held409", first.container);
+    first.unmount();
+    await give();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Challan not saved/) })));
+    expect(Object.values(sentCopies()).map((c) => [c.note, c.refused])).toEqual([["REFUSED by number",
+      "A challan with this number already exists for this firm in the same financial year."]]);
+    renderNew();
+    expect(await screen.findByText(`A challan for LOCAL BUYER, ${day(todayLocal())}, wasn't saved: A challan with this number already exists for this firm in the same financial year. Restore it?`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(noteIn()).toHaveValue("REFUSED by number"));
+  }, 30000);
+
+  it("FC-5: Restore on an offer over this form's own challan, sent with no answer: refused with words; both kept", async () => {
+    const old = renderNew();
+    await typeChallan(old.container, "OLD by hand");
+    await send("lost before", old.container);
+    await refresh(old);
+    const page = renderNew();
+    await screen.findByText(NOT_ON_FILE);
+    await typeChallan(page.container, "MINE by courier", "DC/2026-27/16");
+    await send("lost before", page.container);
+    await act(async () => { server.hanging.splice(0).forEach((end) => end()); });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Challan may be saved" })));
+    fireEvent.click(within(review()).getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith({ title: "Not restored",
+      description: "Restoring here would replace the challan on this form: finish it first, or restore that one in a New delivery challan of its own." }));
+    expect(noteIn()).toHaveValue("MINE by courier");
+    expect(Object.values(sentCopies()).map((c) => c.note).sort()).toEqual(["MINE by courier", "OLD by hand"]);
+  }, 30000);
+
+  it("FC-13: a slot another tab holds while it is sent is named so; once that form lets it go, it is looked at again and offered", async () => {
+    const slot = "seed-sending";
+    localStorage.setItem(`${SLOT}${slot}`, JSON.stringify({
+      form: { businessId: "1", customerId: "5", invoiceNumber: "DC/2026-27/15", date: "2026-11-22", type: "OUTWARD", paymentMode: "", isIGST: false, placeOfSupply: "08" },
+      items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
+      note: "SEEDED", intentKey: "seed-key-sending", sentAt: new Date().toISOString(), owner: null, party: "LOCAL BUYER" }));
+    const release = holdCopy(slot);
+    const page = renderNew();
+    expect(await a(page.container).findByText("A challan for LOCAL BUYER is being sent in another tab.")).toBeInTheDocument();
+    expect(server.lookups).toEqual([]);
+    act(() => release());
+    expect(await a(page.container).findByText(NOT_ON_FILE)).toBeInTheDocument();
+    expect(a(page.container).queryByText(/is being sent in another tab/)).toBeNull();
+    expect(server.lookups).toEqual(["seed-key-sending"]);
   }, 30000);
 });

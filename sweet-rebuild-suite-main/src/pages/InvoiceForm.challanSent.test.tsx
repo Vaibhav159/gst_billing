@@ -258,10 +258,12 @@ describe("a challan saved during a refresh (the re-walk's RW-2, row 42)", () => 
   it("isn't offered in a second tab while the tab that sent it is still open, only named; once that tab is closed, it is", async () => {
     const first = renderNew();
     await reviewChallan();
-    // Saved, its answer lost (a 502): the copy stays, and the tab that sent it is still open.
+    // Saved, its answer lost (a 502): the copy stays, and the tab that sent it is still open. Its send got no answer, so
+    // it isn't "being sent" (CHECK-2's review, FC-13).
     await send("502");
+    await waitFor(() => expect(sentCopy()).toEqual(expect.objectContaining({ unheardAt: expect.any(String) })));
     const second = renderNew();
-    expect(await within(second.container).findByText("A challan for LOCAL BUYER is being sent in another tab.")).toBeInTheDocument();
+    expect(await within(second.container).findByText("A challan for LOCAL BUYER is open in another tab, where its send got no answer: finish it there.")).toBeInTheDocument();
     await act(() => new Promise((r) => setTimeout(r, 150)));
     expect(server.lookups).toEqual([]);
     expect(within(second.container).queryByText(/^Already saved: challan/)).toBeNull();

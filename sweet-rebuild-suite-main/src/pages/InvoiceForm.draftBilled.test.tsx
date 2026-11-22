@@ -12,7 +12,9 @@ import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
 
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string };
-type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number };
+type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number;
+  business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
 type Sent = { intentKey?: string; draftId?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
 
 const { get, patch, remove, create, toast, server } = vi.hoisted(() => {
@@ -22,6 +24,8 @@ const { get, patch, remove, create, toast, server } = vi.hoisted(() => {
     billsByKey: {} as Record<string, Row>,
     lookups: [] as string[],
     lookupFails: false,
+    // The bill's own page can't be read (CHECK-2's review, FC-11: not known to hold the draft's typing or not).
+    pageFails: false,
     // How a draft's delete is answered: removed; already gone (404); or the server's failure.
     removal: "now" as "now" | "404" | "500",
   };
@@ -35,8 +39,17 @@ const { get, patch, remove, create, toast, server } = vi.hoisted(() => {
       if (path === "invoices/" && q.has("intent_key")) {
         server.lookups.push(q.get("intent_key")!);
         if (server.lookupFails) return Promise.reject(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
+        // The list's row: no lines (the bill's own page has them).
         const row = server.billsByKey[q.get("intent_key")!];
-        return Promise.resolve({ data: { count: row ? 1 : 0, results: row ? [row] : [] } });
+        const listed = row ? (({ line_items: _lines, ...rest }) => rest)(row) : undefined;
+        return Promise.resolve({ data: { count: row ? 1 : 0, results: listed ? [listed] : [] } });
+      }
+      // The bill's own page, whole, read before the draft is said to be that bill (CHECK-2's review, FC-11).
+      const own = /^invoices\/(\d+)\/$/.exec(path);
+      if (own) {
+        const row = server.bills.find((b) => String(b.id) === own[1]);
+        if (server.pageFails || !row) return Promise.reject(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
+        return Promise.resolve({ data: clone(row) });
       }
       if (path === "invoices/next_invoice_number/") return Promise.resolve({ data: { next_invoice_number: "KGH/2026-27/101" } });
       if (path === "invoices/check_duplicate/") return Promise.resolve({ data: { exists: false } });
@@ -108,15 +121,17 @@ const draft = (id: number, extra: Partial<Draft> = {}): Draft => ({
   },
   ...extra,
 });
+// Whole, as the server keeps it: draft 7's sale (CHECK-2's DR2-2; the review's FC-11 reads it before removing the draft).
 const BILL_96: Row = { id: 96, invoice_number: "96", invoice_date: "2026-11-08", party_name: "REWALK-Buyer One", customer_name: "REWALK-Buyer One",
-  total_amount: "61800.00", customer: 5 };
+  total_amount: "61800.00", customer: 5, business: 1, type_of_invoice: "outward", payment_mode: "", place_of_supply: "08", is_igst_applicable: false,
+  line_items: [{ quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] };
 
 afterEach(() => {
   // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
   cleanup();
   localStorage.clear();
   sessionStorage.clear();
-  Object.assign(server, { drafts: {}, bills: [], billsByKey: {}, lookups: [], lookupFails: false, removal: "now" });
+  Object.assign(server, { drafts: {}, bills: [], billsByKey: {}, lookups: [], lookupFails: false, pageFails: false, removal: "now" });
   get.mockClear(); patch.mockClear(); remove.mockClear(); create.mockClear(); toast.mockClear();
 });
 
@@ -270,5 +285,40 @@ describe("a draft with no bill under its key, opened (RW-4)", () => {
     await opened();
     expect(server.lookups).toEqual([]);
     expect(screen.getByRole("button", { name: "Customer: LOCAL BUYER" })).toBeInTheDocument();
+  }, 30000);
+});
+
+// CHECK-2's scoped review, FC-11: a bill under a draft's key is that draft's bill only when it holds the draft's typing.
+// An Audit-log undo of a bill's delete can leave a draft saved since beside it: removing it lost that typing.
+describe("CHECK-2's review, FC-11: a draft opened whose key has a bill that doesn't hold it", () => {
+  const notice = (words: RegExp) => screen.findByText((_, el) => el?.getAttribute("role") === "alert" && words.test(el.textContent ?? ""));
+  it("opens as the draft's form with D4's notice, both named, Create and Save draft off; the draft stays in Drafts", async () => {
+    server.drafts["7"] = draft(7);
+    const corrected: Row = { ...BILL_96, total_amount: "62830.00", line_items: [{ quantity: "10.000", rate: "6100.000", gst_tax_rate: "0.0300" }] };
+    server.bills.push(corrected);
+    server.billsByKey[KEY] = corrected;
+    open();
+    const said = await notice(/^This draft was already made into bill 96: REWALK-Buyer One, 08-11-2026, ₹62,830\.00\. This form holds LOCAL BUYER, 08-11-2026, ₹61,800\.00\. Nothing here was saved\./);
+    expect(said).toHaveTextContent("If it is the same sale, open bill 96 and make the change there.");
+    expect(within(said).getByRole("button", { name: /Save this as a new bill/ })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("6000");
+    expect(screen.getAllByRole("button", { name: /Create Invoice/ })[0]).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
+    await settle();
+    expect(remove).not.toHaveBeenCalled();
+    expect(server.drafts["7"]).toBeDefined();
+    expect(screen.queryByText(/It's gone from Drafts/)).toBeNull();
+  }, 30000);
+
+  it("its bill's page unread: the draft opens with §1's unread notice and Check again, nothing removed", async () => {
+    billedUnderKey();
+    server.pageFails = true;
+    open();
+    const said = await notice(/^Bill 96 is on file under this draft's save key: REWALK-Buyer One, 08-11-2026, ₹61,800\.00\. It couldn't be read just now to compare it with this form/);
+    expect(within(said).getByRole("button", { name: "Check again" })).toBeInTheDocument();
+    expect(within(said).queryByRole("button", { name: "Save as a new bill" })).toBeNull();
+    await settle();
+    expect(remove).not.toHaveBeenCalled();
+    expect(server.drafts["7"]).toBeDefined();
   }, 30000);
 });
