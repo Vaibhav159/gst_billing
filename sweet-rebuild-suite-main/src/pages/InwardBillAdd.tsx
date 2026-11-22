@@ -115,6 +115,9 @@ export default function InwardBillAdd() {
   // The failed-read toast, while it stands, and whether the page does: the toast outlived the page and a later good
   // read, and its "Read again" then spent a paid read whose answer went nowhere (R2-M2).
   const failure = useRef<{ dismiss: () => void } | null>(null);
+  // A Save's words that stay until closed, the lost answer's or another bill's on the form (the re-check's RWC-1): as
+  // the failed read's, until the next Save or the page is left.
+  const saveWords = useRef<{ dismiss: () => void } | null>(null);
   const mounted = useRef(true);
   const clearFailure = () => {
     failure.current?.dismiss();
@@ -125,6 +128,7 @@ export default function InwardBillAdd() {
     return () => {
       mounted.current = false;
       clearFailure();
+      saveWords.current?.dismiss();
     };
   }, []);
 
@@ -284,7 +288,8 @@ export default function InwardBillAdd() {
     });
   }
 
-  async function handleFile(f: File | null) {
+  // `again`: the failed read's own Read again, of the photo the form held before it.
+  async function handleFile(f: File | null, again = false) {
     setFile(f);
     if (!f) return;
     if (!business) {
@@ -304,10 +309,15 @@ export default function InwardBillAdd() {
     try {
       const res = await extractInwardBill(f, business);
       if (!mounted.current) return;
-      applyExtract(res, { firm: business }, () => void handleFile(f));
+      // Another bill's photo read over the form is another purchase (the re-check's RWC-1): after a lost answer, under the
+      // first's key, it was answered as the first and never booked. The same bill read again keeps the key, as Read
+      // again does: a misread there is met by the words for another bill, the bill on file named.
+      if (!again && anotherBill({ gstin: res.supplier.gstin || "", name: res.supplier.name || "", number: res.invoice_number || "" },
+        { gstin: supplierGstin, name: supplierName, number: invoiceNumber })) intentKey.current = newIntentKey();
+      applyExtract(res, { firm: business }, () => void handleFile(f, true));
       return;
     } catch (e) {
-      if (mounted.current) readFailed(failureOf(e), () => void handleFile(f));
+      if (mounted.current) readFailed(failureOf(e), () => void handleFile(f, true));
       return;
     } finally {
       setExtracting(false);
@@ -360,6 +370,8 @@ export default function InwardBillAdd() {
       return;
     }
     setSaving(true);
+    saveWords.current?.dismiss();
+    saveWords.current = null;
     try {
       const fd = new FormData();
       fd.append("business_id", business);
@@ -393,9 +405,26 @@ export default function InwardBillAdd() {
       if (file) fd.append("file", file, file.name);
       if (captureId) fd.append("capture_id", captureId);
       const bill = await createInwardBill(fd);
+      if (bill.already_booked && anotherBill(
+        { gstin: bill.supplier?.gst_number || "", name: bill.supplier?.name || "", number: bill.invoice_number },
+        { gstin: supplierGstin, name: supplierName, number: invoiceNumber })) {
+        // Another bill typed over the one this page's earlier Save booked (the re-check's RWC-1): not opened as that
+        // one, nor its typing dropped. A new key, so Save again records it as its own purchase.
+        intentKey.current = newIntentKey();
+        saveWords.current = toast({
+          title: "Another bill on this form",
+          description: `Bill ${bill.invoice_number} of ${dayWords(bill.invoice_date)} from ${bill.supplier?.name || "its supplier"} `
+            + "was saved by this page's earlier Save. This form now holds another bill, which isn't saved. Save again "
+            + "records it as its own purchase, or open that bill to correct it instead.",
+          action: <ToastAction altText="Open the saved bill" onClick={() => navigate(`/billing/inward-bills/${bill.id}`)}>Open</ToastAction>,
+          duration: Infinity,
+        });
+        return;
+      }
       if (bill.already_booked) {
         // Saved by an earlier Save of this purchase, whose answer was lost: nothing was booked now, and the bill on
-        // file opens. The server keeps it as first sent, so a change made since isn't on it.
+        // file opens. The server keeps it as first sent, so a change made since (its date, total, lines or firm) isn't
+        // on it.
         const changed = differsFromForm(bill);
         const words = bill.detail || `#${bill.invoice_number} was saved before. Nothing was saved twice.`;
         toast(changed
@@ -413,7 +442,9 @@ export default function InwardBillAdd() {
       } else if (!status || status >= 500) {
         // No answer, or the server's or its proxy's own failure (RW-3: a 502 page after the purchase was booked): it may
         // be on file. Not "check the fields": under the same key, Save again is safe.
-        toast({ title: status ? `The server's answer was lost (${status})` : "No answer from the server", description: MAY_BE_SAVED });
+        // Until closed: the person moving on to the next bill still has it (RWC-1).
+        saveWords.current = toast({ title: status ? `The server's answer was lost (${status})` : "No answer from the server",
+          description: MAY_BE_SAVED, duration: Infinity });
       } else {
         toast({ title: "Could not save", description: e?.response?.data?.detail || e?.response?.data?.error || "Please check the fields.", variant: "destructive" });
       }
@@ -758,6 +789,23 @@ function sent(text: string): string {
 /** A figure as the box shows it, "2,16,299.60": the Indian grouping, to the paisa. */
 function figureText(n: number | null): string {
   return n === null ? "" : new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+}
+
+/** What tells one supplier bill from another on this page: its supplier's GSTIN and name, and its number. */
+interface BillId { gstin: string; name: string; number: string }
+
+/**
+ * Whether two bills are another supplier's or carry another number (the re-check's RWC-1): the supplier by GSTIN where
+ * both have one, else by name; a side that has none of a figure isn't compared on it. ponytail: case and spaces aside,
+ * as typed; the server's number rule (SJ-101 is SJ/101) isn't mirrored, so a number spelt another way is another bill.
+ */
+function anotherBill(a: BillId, b: BillId): boolean {
+  const differ = (x: string, y: string) => !!x && !!y && x !== y;
+  const number = (n: string) => n.trim().toUpperCase();
+  const name = (n: string) => n.trim().toLowerCase();
+  const gstin = (g: string) => g.replace(/\s/g, "").toUpperCase();
+  return differ(number(a.number), number(b.number))
+    || (hasGstin(a.gstin) && hasGstin(b.gstin) ? gstin(a.gstin) !== gstin(b.gstin) : differ(name(a.name), name(b.name)));
 }
 
 /** What a duplicate warning was shown for (RW-5): the firm, the supplier's name and GSTIN, the number and the date. */
