@@ -47,7 +47,7 @@ const { get, post, patch, create, toast, server } = vi.hoisted(() => {
         // As the server keeps it: its ids as numbers, and each piece in its place with its figures as stored decimals.
         const lines = (body.lines as Array<Record<string, unknown>>).map((l, i) => ({ ...l, id: 301 + i, position: i, state: "with_buyer",
           quantity: Number(l.quantity).toFixed(3), rate: Number(l.rate).toFixed(3), gst_tax_rate: Number(l.gst_tax_rate).toFixed(4) }));
-        const made = { ...body, id: 31 + server.challans.length, business: Number(body.business), customer: Number(body.customer), lines };
+        const made = { ...body, id: 31 + server.challans.length, business: Number(body.business), customer: Number(body.customer), party_name: "LOCAL BUYER", lines };
         server.challans.push(made);
         reply = made;
       }
@@ -191,8 +191,10 @@ describe("a double-click on Create challan", () => {
 });
 
 // The scoped review's RW-4: a challan changed after a lost answer, then sent again, opened as first sent, in silence.
+// Since CHECK-2's fixes (10.4) the change isn't dropped: the form stays as typed, both are named, Create challan is off.
+const NOT_SAVED = /^Not saved: challan DC\/2026-27\/15 of \d\d-\d\d-\d{4} for LOCAL BUYER is on file under this challan's save key\. This form holds /;
 describe("a challan sent again after a lost answer (review RW-4)", () => {
-  it("says the change made since isn't on the challan on file, which opens as first sent", async () => {
+  it("names the challan on file, which isn't what the form holds; the form stays as typed, and nothing is saved twice", async () => {
     renderNew();
     await reviewChallan();
     server.answers = ["502"];
@@ -202,12 +204,10 @@ describe("a challan sent again after a lost answer (review RW-4)", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "12" } });
     fireEvent.click(screen.getByRole("button", { name: /Create challan/ }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "Review challan before saving" })).getByRole("button", { name: /Confirm & Save/ }));
-    expect(await screen.findByText("Landed on /billing/challan/31")).toBeInTheDocument();
-    const day = server.challans[0].challan_date.split("-").reverse().join("-");
-    expect(toast).toHaveBeenLastCalledWith({
-      title: "Challan already saved", duration: Infinity,
-      description: `Already saved: this is challan DC/2026-27/15 of ${day} for LOCAL BUYER. Nothing was saved twice. The change made since isn't on it: edit the challan.`,
-    });
+    expect(await within(review()).findByText(NOT_SAVED)).toBeInTheDocument();
+    expect(screen.queryByText(/^Landed on/)).toBeNull();
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Challan already saved" }));
+    expect(screen.getByRole("textbox", { name: "Quantity, line 1" })).toHaveValue("12");
     expect(server.challans).toHaveLength(1);
     expect(server.challans[0].lines).toEqual([expect.objectContaining({ quantity: "10.000" })]);
   }, 30000);
@@ -216,7 +216,7 @@ describe("a challan sent again after a lost answer (review RW-4)", () => {
     ["its number", () => fireEvent.change(numberBox(), { target: { value: "DC/2026-27/16" } })],
     ["its note", () => fireEvent.change(screen.getByLabelText(/Note/), { target: { value: "By hand" } })],
     ["a piece's rate", () => fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } })],
-  ])("says so for a change of %s too", async (_what, change) => {
+  ])("names it for a change of %s too", async (_what, change) => {
     renderNew();
     await reviewChallan();
     server.answers = ["never"];
@@ -225,8 +225,9 @@ describe("a challan sent again after a lost answer (review RW-4)", () => {
     change();
     fireEvent.click(screen.getByRole("button", { name: /Create challan/ }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "Review challan before saving" })).getByRole("button", { name: /Confirm & Save/ }));
-    expect(await screen.findByText("Landed on /billing/challan/31")).toBeInTheDocument();
-    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description: expect.stringMatching(/The change made since isn't on it: edit the challan\.$/) }));
+    expect(await within(review()).findByText(NOT_SAVED)).toBeInTheDocument();
+    expect(screen.queryByText(/^Landed on/)).toBeNull();
+    expect(server.challans).toHaveLength(1);
   }, 30000);
 });
 

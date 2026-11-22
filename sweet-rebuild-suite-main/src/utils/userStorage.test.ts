@@ -36,6 +36,16 @@ describe("clearUserStorage and the reads kept on this device (D-17)", () => {
     expect(localStorage.getItem(USER_KEYS.draft)).toBeNull();
   });
 
+  // CHECK-2's fixes, DR2-6: a challan's sent copy may be booked with its answer lost; kept for its owner, who alone is
+  // offered it. The one-slot key before it, never released, is cleared. (A guard: the slots are names this clears none of.)
+  it("keeps each challan's sent copy, and clears the old one-slot key", () => {
+    localStorage.setItem("gst_challan_sent:copy-1", '{"owner":"7"}');
+    localStorage.setItem(USER_KEYS.challanSent, "{}");
+    clearUserStorage();
+    expect(localStorage.getItem("gst_challan_sent:copy-1")).toBe('{"owner":"7"}');
+    expect(localStorage.getItem(USER_KEYS.challanSent)).toBeNull();
+  });
+
   it("with IndexedDB blocked or missing, clearing still clears the rest and doesn't throw", () => {
     // Missing, as in an old WebView (and jsdom).
     localStorage.setItem(USER_KEYS.draft, "x");

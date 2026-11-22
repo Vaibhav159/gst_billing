@@ -1,8 +1,8 @@
 /**
  * Two edges of a new challan's sent copy (the scoped review's FV-3 and FV-4, 22 Nov 2026).
  * FV-3: a challan changed after a lost answer and sent again, the page refreshed before that answer: New delivery
- * challan said "Already saved: challan …" of the challan as first sent, with no word that the change isn't on it, as the
- * create's own already_booked answer says (`challanDiffers`).
+ * challan said "Already saved: challan …" of the challan as first sent, with no word that the change isn't on it
+ * (`challanDiffers`). Since CHECK-2's fixes (10.4) such a copy isn't dropped: it is offered with both named.
  * FV-4: a resend refused before the view (a throttle's 429) dropped the copy, though the first send, whose answer was
  * lost, was on file: refreshed, nothing was offered, and the challan typed again was a second one of one dispatch.
  * The server here books a key once, as the contract has it, and answers a look-up by key exactly.
@@ -79,11 +79,20 @@ const NEW = "/billing/challan/new";
 const renderNew = () => renderAt(NEW, <InvoiceForm mode="create" kind="challan" />);
 const numberBox = () => screen.getByLabelText("Challan no.") as HTMLInputElement;
 const review = () => screen.getByRole("dialog", { name: "Review challan before saving" });
-const sentCopy = () => JSON.parse(localStorage.getItem("gst_challan_sent") ?? "null");
+/** The one challan's sent copy on the device (each form's slot, `gst_challan_sent:<copyId>`), or null. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const sentCopy = (): any => {
+  const all: unknown[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const name = localStorage.key(i)!;
+    if (name.startsWith("gst_challan_sent:")) all.push(JSON.parse(localStorage.getItem(name)!));
+  }
+  expect(all.length).toBeLessThanOrEqual(1);
+  return all[0] ?? null;
+};
 /** The page's requests still on their way, ended with it: a refresh ends them all. */
 const refresh = async (page: { unmount: () => void }) => { page.unmount(); await act(async () => { server.hanging.splice(0).forEach((end) => end()); }); };
 const onFileWords = () => `Already saved: challan DC/2026-27/15 of ${server.challans[0].challan_date.split("-").reverse().join("-")} for LOCAL BUYER.`;
-const NOT_ON_IT = "The change made since isn't on it: edit the challan.";
 
 /** A challan of 10 g at ₹6,000 to LOCAL BUYER, typed. */
 async function typeChallan(number = "DC/2026-27/15") {
@@ -113,18 +122,20 @@ async function lostAnswer() {
   return page;
 }
 
-describe("FV-3: the on-file notice after a refresh says when the copy holds a change that isn't on the challan", () => {
-  it("(a) changed after a lost answer, sent again and refreshed: 'Already saved', and the change isn't on it", async () => {
+describe("FV-3: after a refresh, a copy that holds a change that isn't on the challan isn't said to be saved", () => {
+  it("(a) changed after a lost answer, sent again and refreshed: offered with both named, and kept (10.4)", async () => {
     const page = await lostAnswer();
     fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "12" } });
     await createChallan("never");
     expect(sentCopy().items[0].qty).toBe("12");
     await refresh(page);
     renderNew();
-    expect(await screen.findByText(`${onFileWords()} ${NOT_ON_IT}`)).toBeInTheDocument();
+    const day = server.challans[0].challan_date.split("-").reverse().join("-");
+    expect(await screen.findByText(new RegExp(`isn't saved: challan DC/2026-27/15 of ${day} for LOCAL BUYER is on file under its save key, and doesn't hold it\\.$`))).toBeInTheDocument();
+    expect(screen.queryByText(onFileWords())).toBeNull();
     expect(server.challans).toHaveLength(1);
     expect(Number(server.challans[0].lines?.[0].quantity)).toBe(10);
-    expect(sentCopy()).toBeNull();
+    expect(sentCopy().items[0].qty).toBe("12");
   }, 30000);
 
   it("(control) the copy as the challan on file: the plain words", async () => {

@@ -145,7 +145,6 @@ vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: tru
 // Draft 4's key; the key of a plain Add bill (the owner form), handed in its history entry.
 const KEY_D = "0b6f3c1e-4444-4444-8444-444444444444";
 const KEY_O = "0b6f3c1e-0000-4000-8000-000000000000";
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SALE = {
   form: { businessId: "1", customerId: "5", invoiceNumber: "", date: "2026-11-16", type: "OUTWARD", paymentMode: "", isIGST: false, placeOfSupply: "08" },
   items: [{ _key: "k1", productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
@@ -347,15 +346,19 @@ describe("S5: a draft saved since it was opened (DR-4)", () => {
   }, 30000);
 
   it("on Create without the draft (DR-5): the owner's lost Save draft, a colleague's save since: nothing booked; Create mine names it", async () => {
-    server.drafts["9"] = draft(9, { intent_key: KEY_O, version: 2, total: "31930.00" });
     await typedOwnerForm();
+    // Its own Save draft, its answer lost (CHECK-2's fixes, 10.3: only then is a draft under the key its own).
+    server.answer = "lost after";
+    fireEvent.click(saveDraftButton());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft may be saved" })));
+    Object.assign(server.drafts["50"], { version: 2, total: "31930.00", updated_by_name: "Kiran", updated_at: "2026-11-18T10:10:00Z", invoice_date: "2026-11-16" });
     await save();
     // This form never opened the draft: its own Save draft made it, and the colleague saved over it.
     const words = await screen.findByText(/^Kiran saved this draft at 3:40 pm, 18 Nov, after this bill's own Save draft: LOCAL BUYER, 16-11-2026, ₹31,930\.00\./);
     expect(server.bills).toHaveLength(0);
     fireEvent.click(within(words.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Create mine" }));
     await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
-    expect(sent(1)).toEqual(expect.objectContaining({ draftId: 9, draftVersion: 2, intentKey: KEY_O }));
+    expect(sent(1)).toEqual(expect.objectContaining({ draftId: 50, draftVersion: 2, intentKey: KEY_O }));
     expect(server.bills).toHaveLength(1);
     expect(server.drafts).toEqual({});
   }, 30000);
@@ -377,25 +380,35 @@ describe("S5: a draft saved since it was opened (DR-4)", () => {
   }, 30000);
 });
 
+// CHECK-2's fixes, 10.3: the draft on file is this form's own lost create only when this form sent that create and got
+// no answer; a draft another place saved under the key is S5's (InvoiceForm.check2Drafts.test.tsx).
 describe("S4: Save draft's already_booked, a draft on file under the key", () => {
+  /** Save draft, its create's answer lost after the server made the draft (draft 50). */
+  async function lostSaveDraft() {
+    server.answer = "lost after";
+    fireEvent.click(saveDraftButton());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft may be saved" })));
+  }
+
   it("at version 1 (its own lost create, W-9): saved over, one draft", async () => {
-    server.drafts["9"] = draft(9, { intent_key: KEY_O, version: 1 });
     await typedOwnerForm();
+    await lostSaveDraft();
     fireEvent.click(saveDraftButton());
     expect(await screen.findByText("On the list")).toBeInTheDocument();
     expect(patch).toHaveBeenCalledTimes(1);
-    expect(patch.mock.calls[0]).toEqual(["bill-drafts/9/", expect.objectContaining({ version: 1 }), expect.anything()]);
-    expect(Object.keys(server.drafts)).toEqual(["9"]);
+    expect(patch.mock.calls[0]).toEqual(["bill-drafts/50/", expect.objectContaining({ version: 1 }), expect.anything()]);
+    expect(Object.keys(server.drafts)).toEqual(["50"]);
   }, 30000);
 
   it("at version 2 (a colleague saved it since): S5's words, nothing saved over", async () => {
-    server.drafts["9"] = draft(9, { intent_key: KEY_O, version: 2 });
     await typedOwnerForm();
+    await lostSaveDraft();
+    Object.assign(server.drafts["50"], { version: 2, total: "61800.00", updated_by_name: "Kiran", updated_at: "2026-11-18T10:10:00Z", invoice_date: "2026-11-16" });
     fireEvent.click(saveDraftButton());
     expect(await screen.findByText(/^Kiran saved this draft at 3:40 pm, 18 Nov, after this bill's own Save draft: LOCAL BUYER, 16-11-2026, ₹61,800\.00\./)).toBeInTheDocument();
     expect(screen.getByText(/This form holds LOCAL BUYER, \d\d-\d\d-\d{4}, ₹30,900\.00\./)).toBeInTheDocument();
     expect(patch).not.toHaveBeenCalled();
-    expect(server.drafts["9"].version).toBe(2);
+    expect(server.drafts["50"].version).toBe(2);
   }, 30000);
 });
 
@@ -422,7 +435,7 @@ describe("P1: the opened draft gone, looked up first", () => {
     expect(createButton()).toBeDisabled();
   }, 30000);
 
-  it("deleted (no bill under its key), then Save as a new draft: a new key, the form and its device copy moved to it (DR-9)", async () => {
+  it("deleted (no bill under its key), then Save as a new draft: the key and -d, the form and its device copy moved to it (DR-9)", async () => {
     await openDraft4();
     delete server.drafts["4"];
     fireEvent.change(rate(), { target: { value: "6100" } });
@@ -434,8 +447,8 @@ describe("P1: the opened draft gone, looked up first", () => {
     fireEvent.click(within(words.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Save as a new draft" }));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     const newKey = post.mock.calls[0][1].intent_key as string;
-    expect(newKey).toMatch(UUID);
-    expect(newKey).not.toBe(KEY_D);
+    // Derived (CHECK-2's fixes, 10.3): two forms keeping one deleted draft meet on one key.
+    expect(newKey).toBe(`${KEY_D}-d`);
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft may be saved" })));
     window.dispatchEvent(new Event("pagehide"));
     // Nothing is left on the device under the old key: the copy moved with the form.
@@ -498,13 +511,19 @@ describe("P5: a device copy whose typing is in Drafts (DR-13)", () => {
     const offer = words.closest("[role=status]") as HTMLElement;
     expect(within(offer).getByRole("link", { name: "Open the draft" })).toHaveAttribute("href", "/billing/invoice/add?draft=9");
     expect(screen.queryByText(/You have an unsaved draft/)).toBeNull();
-    // Restore: the same key, so Save draft is answered with that draft and saved over at version 1.
+    // Restore: the same key, so Save draft is answered with that draft. The copy doesn't say it sent that create
+    // (`draftSent`, CHECK-2's fixes 10.3), so the draft may be another place's on one key: named, and saved over only
+    // by Save mine over it, at the version given.
     fireEvent.click(within(offer).getByRole("button", { name: /Restore/ }));
     await waitFor(() => expect(rate()).toHaveValue("6000"));
     fireEvent.click(saveDraftButton());
+    const named = await screen.findByText(/^Kiran saved a draft under this bill's save key at 3:40 pm, 18 Nov: LOCAL BUYER, 16-11-2026, ₹61,800\.00\./);
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.click(within(named.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Save mine over it" }));
     expect(await screen.findByText("On the list")).toBeInTheDocument();
     expect(post.mock.calls[0][1]).toEqual(expect.objectContaining({ intent_key: KEY_O }));
     expect(patch.mock.calls[0][0]).toBe("bill-drafts/9/");
+    expect(patch.mock.calls[0][1]).toEqual(expect.objectContaining({ version: 1 }));
   }, 30000);
 
   it("no draft under its key: the offer as before", async () => {
@@ -602,8 +621,8 @@ describe("the review's fixes", () => {
     expect(await screen.findByText("This draft was deleted from Drafts. Save as a new draft keeps your typing.")).toBeInTheDocument();
     fireEvent.click(saveDraftButton());
     expect(await screen.findByText("On the list")).toBeInTheDocument();
-    expect(post.mock.calls[0][1].intent_key).toMatch(UUID);
-    expect(post.mock.calls[0][1].intent_key).not.toBe(KEY_D);
+    // Its key and -d (CHECK-2's fixes, 10.3).
+    expect(post.mock.calls[0][1].intent_key).toBe(`${KEY_D}-d`);
   }, 30000);
 
   it("RF-6: a billed draft opened over other typing on a mounted form leaves that typing's copy on the device", async () => {
@@ -639,9 +658,12 @@ describe("the review's fixes", () => {
   }, 30000);
 
   it("RF-9: S4's save over its own lost create, refused 404 (the draft deleted between): P1, not the plain toast", async () => {
-    server.drafts["9"] = draft(9, { intent_key: KEY_O, version: 1 });
     await typedOwnerForm();
-    patch.mockImplementationOnce(async () => { delete server.drafts["9"]; throw { response: { status: 404, data: { detail: "No BillDraft matches the given query." } } }; });
+    // Its own create, its answer lost (draft 50): only then is it saved over (CHECK-2's fixes, 10.3).
+    server.answer = "lost after";
+    fireEvent.click(saveDraftButton());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft may be saved" })));
+    patch.mockImplementationOnce(async () => { delete server.drafts["50"]; throw { response: { status: 404, data: { detail: "No BillDraft matches the given query." } } }; });
     fireEvent.click(saveDraftButton());
     expect(await screen.findByText("This draft was deleted from Drafts. Save as a new draft keeps your typing.")).toBeInTheDocument();
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Draft not saved/) }));

@@ -1,9 +1,10 @@
 /**
  * A challan saved during a refresh (the re-walk's RW-2, row 42): the form came back empty with no word, and typed again
  * the challan was saved a second time (DC/2026-27/2 and /3, one dispatch). A new challan's Create challan now keeps
- * its form, lines, note and key on the device from the send to its answer (`gst_challan_sent`); New delivery challan
- * looks that copy up by its key: on file, it says so with Open; not on file, or not checked, it offers it back under
- * the same key. The server here books a key once, as the contract has it, and answers a look-up by key exactly.
+ * its form, lines, note and key on the device from the send to its answer, in a slot of its form's own
+ * (`gst_challan_sent:<copyId>`, CHECK-2's fixes DR2-6); New delivery challan looks that copy up by its key: on file, it
+ * says so with Open; not on file, or not checked, it offers it back under the same key, named (F1-14). The server here
+ * books a key once, as the contract has it, and answers a look-up by key exactly.
  */
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -104,16 +105,33 @@ afterEach(() => {
   get.mockClear(); post.mockClear(); patch.mockClear(); create.mockReset(); toast.mockClear();
 });
 
-const SENT = "gst_challan_sent";
+const SENT = "gst_challan_sent:";
 const BILL_COPY = "gst_invoice_draft";
 const NEW = "/billing/challan/new";
-const NOT_ON_FILE = "A challan sent from here got no answer, and it isn't on file yet. Restore puts it back to send again: it won't be saved twice.";
-const UNCHECKED = "A challan sent from here got no answer. It couldn't be checked just now. Create challan checks first, so it can't be saved twice.";
+// Named (CHECK-2's fixes, F1-14): the party, the date, and when it was sent from here.
+const SENT_HERE = "A challan for LOCAL BUYER, \\d\\d-\\d\\d-\\d{4}, sent from here at \\d{1,2}:\\d\\d [ap]m, \\d{1,2} [A-Z][a-z]{2}";
+const NOT_ON_FILE = new RegExp(`^${SENT_HERE}, got no answer, and it isn't on file yet\\. Restore puts it back to send again: it won't be saved twice\\.$`);
+const UNCHECKED = new RegExp(`^${SENT_HERE}, got no answer\\. It couldn't be checked just now\\. Create challan checks first, so it can't be saved twice\\.$`);
 const renderNew = () => renderAt(NEW, <InvoiceForm mode="create" kind="challan" />);
 const numberBox = () => screen.getByLabelText("Challan no.") as HTMLInputElement;
 const review = () => screen.getByRole("dialog", { name: "Review challan before saving" });
 const keys = () => post.mock.calls.map((c) => (c[1] as Body).intent_key);
-const sentCopy = () => JSON.parse(localStorage.getItem(SENT) ?? "null");
+/** Each challan form's sent copy on the device, by its slot. */
+const sentCopies = () => {
+  const found: Record<string, Record<string, unknown>> = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const name = localStorage.key(i)!;
+    if (name.startsWith(SENT)) found[name.slice(SENT.length)] = JSON.parse(localStorage.getItem(name)!);
+  }
+  return found;
+};
+/** The one sent copy on the device, or null. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const sentCopy = (): any => {
+  const all = Object.values(sentCopies());
+  expect(all.length).toBeLessThanOrEqual(1);
+  return all[0] ?? null;
+};
 /** The page's requests still on their way, ended with it: a refresh ends them all. */
 const refresh = async (page: { unmount: () => void }) => { page.unmount(); await act(async () => { server.hanging.splice(0).forEach((end) => end()); }); };
 
@@ -235,17 +253,20 @@ describe("a challan saved during a refresh (the re-walk's RW-2, row 42)", () => 
     await expectEmpty();
   }, 30000);
 
-  // The root fix's P4: the copy is its sender's while that tab is open (PR 3's owner lock, gst-bill-copy:<copyId>).
-  it("isn't offered in a second tab while the tab that sent it is still open; once that tab is closed, it is", async () => {
+  // The root fix's P4: the copy is its sender's while that tab is open (PR 3's owner lock, gst-bill-copy:<copyId>). It is
+  // named, not offered (CHECK-2's fixes, DR2-6).
+  it("isn't offered in a second tab while the tab that sent it is still open, only named; once that tab is closed, it is", async () => {
     const first = renderNew();
     await reviewChallan();
     // Saved, its answer lost (a 502): the copy stays, and the tab that sent it is still open.
     await send("502");
     const second = renderNew();
+    expect(await within(second.container).findByText("A challan for LOCAL BUYER is being sent in another tab.")).toBeInTheDocument();
     await act(() => new Promise((r) => setTimeout(r, 150)));
     expect(server.lookups).toEqual([]);
-    expect(within(second.container).queryByText(/^Already saved: challan|A challan sent from here/)).toBeNull();
-    expect(sentCopy()).toEqual(expect.objectContaining({ copyId: expect.any(String) }));
+    expect(within(second.container).queryByText(/^Already saved: challan/)).toBeNull();
+    expect(within(second.container).queryByRole("button", { name: /Restore/ })).toBeNull();
+    expect(sentCopy()).toEqual(expect.objectContaining({ intentKey: keys()[0], owner: null, party: "LOCAL BUYER" }));
     second.unmount();
     await refresh(first);
     renderNew();
@@ -264,11 +285,13 @@ describe("a challan saved during a refresh (the re-walk's RW-2, row 42)", () => 
     await waitFor(() => expect(screen.getAllByText(NOT_ON_FILE)).toHaveLength(2));
     fireEvent.click(within(b.container).getByRole("button", { name: /Restore/ }));
     await waitFor(() => expect(within(b.container).queryByText(NOT_ON_FILE)).toBeNull());
-    const named = sentCopy().copyId;
+    // Moved into the first one's own slot.
+    const named = Object.keys(sentCopies());
+    expect(named).toHaveLength(1);
     fireEvent.click(within(c.container).getByRole("button", { name: /Restore/ }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Not restored" })));
     expect(within(c.container).getByRole("button", { name: "Customer: Search Customer" })).toBeInTheDocument();
-    expect(sentCopy().copyId).toBe(named);
+    expect(Object.keys(sentCopies())).toEqual(named);
   }, 30000);
 
   // RF-5: the second tab's Discard, on its stale offer, removed the copy the first tab had restored.
@@ -384,13 +407,13 @@ describe("the challan's sent copy, from its send to its answer (RW-2)", () => {
     await reviewChallan();
     await send("lost before");
     await refresh(page);
-    const kept = localStorage.getItem(SENT);
-    expect(kept).not.toBeNull();
+    const kept = JSON.stringify(sentCopies());
+    expect(Object.keys(sentCopies())).toHaveLength(1);
     renderAt("/billing/invoice/add", <InvoiceForm mode="create" />);
     await waitFor(() => expect(screen.getByLabelText("Invoice Number")).toHaveValue("KGH/2026-27/22"));
     await act(() => new Promise((r) => setTimeout(r, 30)));
     expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
     expect(server.lookups).toEqual([]);
-    expect(localStorage.getItem(SENT)).toBe(kept);
+    expect(JSON.stringify(sentCopies())).toBe(kept);
   }, 30000);
 });

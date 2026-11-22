@@ -24,8 +24,8 @@ export const USER_KEYS = {
   complianceScan: "gst_compliance_scan_date",
   // Practice bills (utils/practiceStore): this person's, on this device only, never sent anywhere.
   practice: "gst_practice_bills",
-  // A new challan as sent, with its key, kept from its Create challan's send to its answer (the re-walk's RW-2): a
-  // refresh while it saved left an empty form and no word, and typed again it was saved twice.
+  // The one slot db76d7ca kept a new challan's sent copy in, never released: cleared here, never read (CHECK-2's fixes,
+  // DR2-6). Each challan form's sent copy now has a slot of its own, `gst_challan_sent:<copyId>`, which is kept.
   challanSent: "gst_challan_sent",
 } as const;
 
@@ -91,6 +91,11 @@ export function settingsUnsentHere(): boolean {
   }
 }
 
+/**
+ * Clears what is the person's (D-17). Not a challan's sent copy, `gst_challan_sent:<copyId>` (CHECK-2's fixes, DR2-6,
+ * C2-6's twin): that challan may be booked and its answer lost, and sign-out dropped it unsaid. Each is tagged with its
+ * owner and offered to them only (InvoiceForm), so the next person never sees it.
+ */
 export function clearUserStorage() {
   for (const key of Object.values(USER_KEYS)) {
     try {

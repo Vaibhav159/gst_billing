@@ -35,6 +35,21 @@ describe("useInvoices().create, from a draft or a challan", () => {
     expect(post.mock.calls[1][1]).not.toHaveProperty("draft_version");
   });
 
+  // CHECK-2's fixes, 10.3 (S1): whether a draft under the bill's key may be the form's own lost Save draft. Only without
+  // the draft it is made from, which names its draft itself.
+  it("sends draft_own as the form says it, false too, and none with the draft it is made from", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices(undefined, false));
+    await act(() => result.current.create({ ...bill, draftOwn: false }));
+    expect(post.mock.calls[0][1]).toEqual(expect.objectContaining({ draft_own: false }));
+    await act(() => result.current.create({ ...bill, draftOwn: true }));
+    expect(post.mock.calls[1][1]).toEqual(expect.objectContaining({ draft_own: true }));
+    await act(() => result.current.create({ ...bill, draftId: 3, draftVersion: 2, draftOwn: false }));
+    expect(post.mock.calls[2][1]).not.toHaveProperty("draft_own");
+    await act(() => result.current.create({ ...bill }));
+    expect(post.mock.calls[3][1]).not.toHaveProperty("draft_own");
+  });
+
   it("sends the challan pieces it bills, at the quantity kept", async () => {
     post.mockResolvedValue(saved);
     const { result } = renderHook(() => useInvoices(undefined, false));
