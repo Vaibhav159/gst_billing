@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import api from "@/utils/api";
-import { SAVE_TIME_LIMIT_MS } from "@/utils/billIntent";
+import { isIntentKey, SAVE_TIME_LIMIT_MS } from "@/utils/billIntent";
 import type {
   AlreadyBooked,
   ChallanSummary,
@@ -19,6 +19,9 @@ import type {
 } from "@/types/api";
 
 type Params = Record<string, string | number | undefined | null>;
+
+// How long a look-up by key waits, as the bill's does (utils/billIntent).
+const LOOKUP_TIME_LIMIT_MS = 20_000;
 
 function query(params: Params = {}): string {
   const q = new URLSearchParams();
@@ -73,6 +76,18 @@ export const challansApi = {
   list: async (params: Params = {}) =>
     (await api.get<PaginatedResponse<DjangoChallan>>(`delivery-challans/${query(params)}`)).data,
   get: async (id: number | string) => (await api.get<DjangoChallan>(`delivery-challans/${id}/`)).data,
+  /**
+   * The challan made under this key, or null (the re-walk's RW-2), the server matching it exactly; a malformed key isn't
+   * asked. Throws when the server couldn't be asked, or answers more than one: a server that doesn't look keys up.
+   */
+  findByKey: async (key: string): Promise<DjangoChallan | null> => {
+    if (!isIntentKey(key)) return null;
+    const { data } = await api.get<PaginatedResponse<DjangoChallan>>(`delivery-challans/${query({ intent_key: key })}`,
+      { timeout: LOOKUP_TIME_LIMIT_MS });
+    const rows = data?.results;
+    if (!Array.isArray(rows) || rows.length > 1) throw new Error("The server couldn't look the challan's key up.");
+    return rows[0] ?? null;
+  },
   create: async (body: ChallanBody) =>
     (await api.post<AlreadyBooked<DjangoChallan>>("delivery-challans/", body, { timeout: SAVE_TIME_LIMIT_MS })).data,
   /** A whole replace, so sent again after a lost answer it is the same change; it waits as a create does (review RW-5). */

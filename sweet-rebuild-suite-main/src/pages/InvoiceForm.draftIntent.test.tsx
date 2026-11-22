@@ -361,13 +361,14 @@ describe("Save as a new draft, on the notice of a draft another tab billed (revi
     fireEvent.click(inB.getByRole("button", { name: "Save as a new draft" }));
     expect(await inB.findByText(`Landed on ${DRAFTS}`)).toBeInTheDocument();
     expect(postKeys()).toEqual([DRAFT_KEY_3]);
-    // Later, someone bills the new draft (8): bill 401 opens, and no second bill is made.
+    // Later, someone opens the new draft (8): its key is bill 401's, so it is said to be that bill and isn't put on the
+    // form (the re-walk's RW-4), and no second bill is made.
     const later = within(open([`${ADD}?draft=8`]).container);
-    await opened("Kiran", later);
-    fireEvent.click(later.getAllByRole("button", { name: /Create Invoice/ })[0]);
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
-    expect(await later.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
-    expect(create.mock.calls.map((c) => c[0].intentKey)).toEqual([DRAFT_KEY_3, DRAFT_KEY_3]);
+    expect(await later.findByText("This draft is already bill KGH/2026-27/22 of 16-11-2026 for LOCAL BUYER: it was made into that bill, so it's gone from Drafts."))
+      .toBeInTheDocument();
+    expect(later.getByRole("link", { name: "Open bill KGH/2026-27/22" })).toHaveAttribute("href", "/billing/invoice/401");
+    expect(later.queryByText(/Draft saved by/)).toBeNull();
+    expect(create.mock.calls.map((c) => c[0].intentKey)).toEqual([DRAFT_KEY_3]);
     expect(server.bills).toHaveLength(1);
   }, 30000);
 });

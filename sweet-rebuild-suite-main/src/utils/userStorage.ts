@@ -24,6 +24,9 @@ export const USER_KEYS = {
   complianceScan: "gst_compliance_scan_date",
   // Practice bills (utils/practiceStore): this person's, on this device only, never sent anywhere.
   practice: "gst_practice_bills",
+  // A new challan as sent, with its key, kept from its Create challan's send to its answer (the re-walk's RW-2): a
+  // refresh while it saved left an empty form and no word, and typed again it was saved twice.
+  challanSent: "gst_challan_sent",
 } as const;
 
 /**
