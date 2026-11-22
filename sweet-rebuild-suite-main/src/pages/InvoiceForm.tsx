@@ -167,6 +167,25 @@ const DRAFT_OFFER_WORDS = {
   unchecked: "A bill was being saved when this page closed. It couldn't be checked just now. Restore it? Saving checks first, so it can't be saved twice.",
 };
 
+/** A new challan as sent, kept from its Create challan's send to its answer (the re-walk's RW-2). */
+type ChallanCopy = { form?: Partial<BillHeader>; items?: SavedForm["items"]; note?: unknown; intentKey?: unknown; sentAt?: unknown };
+
+// What the banner says of a challan's sent copy found on opening, not on file or not checked (RW-2).
+const CHALLAN_OFFER_WORDS = {
+  notOnFile: "A challan sent from here got no answer, and it isn't on file. Restore puts it back to send again: it won't be saved twice.",
+  unchecked: "A challan sent from here got no answer. It couldn't be checked just now. Create challan checks first, so it can't be saved twice.",
+};
+
+// A date as the server words it: 14-09-2026.
+const asOnFile = (date: string) => date.split("-").reverse().join("-");
+
+/** A challan's sent copy found on file, in the server's already_booked words (RW-2). */
+const challanOnFileWords = (ch: DjangoChallan) => `Already saved: challan ${ch.challan_number} of ${asOnFile(ch.challan_date)} for ${ch.party_name}.`;
+
+/** A saved draft whose key a bill is on file under (the re-walk's RW-4), and whether the page removed it from Drafts. */
+const draftBilledWords = (bill: BillOnFile, removed: boolean) =>
+  `This draft is already bill ${bill.number} of ${asOnFile(bill.date)} for ${bill.party}: it was made into that bill${removed ? ", so it's gone from Drafts." : ". Delete it from Drafts."}`;
+
 // Each line is two rows, as Inward Bill's lines on a tablet (B-06 + D-01, NEW 4; board 1 (a), approved 21 Nov): #, the
 // whole product, GST% and the bin on top; Qty, Unit, Rate, Amount and Tax under them, with their heads. The board kept
 // one row from 1280 px, but one row cut the product at every width from 1280 to 1920 px (the card stops at 911 px) and
@@ -235,6 +254,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   const [billLock, setBillLock] = useState<BillDocuments | null>(null);
   // The opened draft was billed or deleted by someone else meanwhile: the server's words, and two ways on (I3).
   const [draftGone, setDraftGone] = useState<string | null>(null);
+  // The opened draft is a bill already, by its key (the re-walk's RW-4): that bill, and whether the page removed it.
+  const [draftBilled, setDraftBilled] = useState<{ bill: BillOnFile; removed: boolean } | null>(null);
   // An opened draft's party or firm no longer on file, merged away or deleted: it is asked for again (R2-F8).
   const [draftLost, setDraftLost] = useState<{ party: boolean; firm: boolean } | null>(null);
   // A practice bill opened with Open keeps its number; a new one takes the device's next at save (R2-F13).
@@ -609,7 +630,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   const draftOwner = useRef(signedInHere());
 
   // Settings' "Default Business" finally does something: preselect it on a
-  // fresh create (never over a draft, duplicate, or a choice already made).
+  // fresh create (never over a draft, duplicate, or a choice already made). A draft opened that is a bill already leaves
+  // a plain new bill, its ?draft= gone (RW-4): it gets the default too.
   useEffect(() => {
     if (mode !== "create" || duplicateFrom || fromChallan || draftParam || form.businessId) return;
     let alive = true;
@@ -622,7 +644,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     );
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, duplicateFrom]);
+  }, [mode, duplicateFrom, draftParam]);
 
   // Check for saved draft on mount (create mode only). A copy with a key is asked about first (W-1, contract §6): one
   // whose Save was sent came back as "an unsaved draft", and saved again it was the same sale twice. Not once this form
@@ -670,6 +692,39 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, duplicateFrom]);
+
+  // A new challan sent from here whose answer never came (the re-walk's RW-2): a refresh while it saved left an empty
+  // form and no word, and typed again it was saved twice, one dispatch on two challans. Its copy, kept from the send to
+  // the answer, is looked up by its key when New delivery challan opens: on file, it is said so with a way to open it,
+  // and the copy goes; not on file, or not checked, it is offered back under its key, so a second send is answered with
+  // the challan if the first got there after all. The form stays a new challan under a key of its own until Restore.
+  const CHALLAN_SENT = USER_KEYS.challanSent;
+  const [challanOffer, setChallanOffer] = useState<null | "notOnFile" | "unchecked">(null);
+  const challanOffered = useRef<ChallanCopy | null>(null);
+  const [challanOnFile, setChallanOnFile] = useState<{ id: number; words: string } | null>(null);
+  useEffect(() => {
+    if (!isChallan || mode !== "create" || duplicateFrom) return;
+    let copy: ChallanCopy | null = null;
+    try {
+      copy = JSON.parse(localStorage.getItem(CHALLAN_SENT) ?? "null");
+    } catch { /* unreadable: none */ }
+    const key = copy?.intentKey;
+    if (!copy || !isIntentKey(key)) return;
+    challanOffered.current = copy;
+    let alive = true;
+    // This tab's own send of it, still on its way (Back, then New challan): its end first, then the look-up (R1-2).
+    sendEnded(key)
+      .then(() => (alive ? challansApi.findByKey(key) : null))
+      .then((ch) => {
+        if (!alive) return;
+        if (!ch) { setChallanOffer("notOnFile"); return; }
+        dropDeviceCopy(CHALLAN_SENT, key);
+        setChallanOnFile({ id: ch.id, words: challanOnFileWords(ch) });
+      })
+      .catch(() => { if (alive) setChallanOffer("unchecked"); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, isChallan]);
 
   // Auto-save draft when dirty (debounced), and at once when the tab is
   // closed or reloaded: the last 2 seconds of typing used to miss the draft.
@@ -797,11 +852,42 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     setDraftConflict(null);
     setDirty(false);
   };
+  // A saved draft, opened or reloaded: its key is looked up first (the re-walk's RW-4). A Save draft and a Create of one
+  // key at the same moment left it in Drafts after its bill was made; billed again it opened that bill, "the change made
+  // since isn't on it", and a sale typed into it was booked nowhere. A bill on file under it: it isn't put on the form,
+  // it is said to be that bill, the page removes it (a 404 is gone already), and the form is a plain new bill under a
+  // key of its own, its address no longer opening the draft. None on file, not checked, or no key (from before keys):
+  // it opens as before, under its key, and a Create is still answered with the bill if there is one.
+  const openDraft = async (d: DjangoBillDraft, live: () => boolean) => {
+    let bill: BillOnFile | null = null;
+    if (isIntentKey(d.intent_key)) {
+      try {
+        bill = await lookUpIntent(d.intent_key);
+      } catch { /* not checked: it opens as before */ }
+    }
+    if (!live()) return;
+    if (!bill) {
+      setDraftBilled(null);
+      openServerDraft(d);
+      return;
+    }
+    const billed = bill;
+    freshBill();
+    setDraftBilled({ bill: billed, removed: true });
+    setDirty(false);
+    setIsLoadingInvoice(false);
+    if (draftParam) navigate(location.pathname, { replace: true });
+    draftsApi.remove(d.id).catch((err) => {
+      if ((err as Refusal)?.response?.status === 404 || !onPage.current) return;
+      logger.error("Failed to remove a draft already billed", err);
+      setDraftBilled((had) => (had?.bill === billed ? { bill: billed, removed: false } : had));
+    });
+  };
   useEffect(() => {
     if (!draftParam) return;
     let alive = true;
     draftsApi.get(draftParam)
-      .then((d) => { if (alive) openServerDraft(d); })
+      .then((d) => (alive ? openDraft(d, () => alive) : undefined))
       .catch((err) => {
         logger.error("Failed to open the draft", err);
         if (alive) toast({ title: "Draft not opened", description: draftLoadWords(err, "Could not open the draft."), variant: "destructive" });
@@ -818,6 +904,24 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     else localStorage.removeItem(DRAFT_KEY);
     setDraftOffer(null);
     setElsewhere(null);
+  };
+
+  // The challan's sent copy back on the form (RW-2): its form, lines and note as sent, its number with them (W-1), and
+  // its key, so Create challan again is answered with the challan if the first got there after all.
+  const restoreChallan = () => {
+    const copy = challanOffered.current;
+    setChallanOffer(null);
+    if (!copy || !isIntentKey(copy.intentKey)) return;
+    applySaved({ form: copy.form, items: copy.items }, true);
+    setChallanNote(typeof copy.note === "string" ? copy.note : "");
+    intentKey.current = copy.intentKey;
+    setDirty(true);
+  };
+  const discardChallan = () => {
+    // That copy only: a challan sent since is another's.
+    const key = challanOffered.current?.intentKey;
+    if (isIntentKey(key)) dropDeviceCopy(CHALLAN_SENT, key);
+    setChallanOffer(null);
   };
 
   // The opened draft is gone: the form and this device's autosave forget it, so a Create makes the bill on its own and
@@ -1185,21 +1289,27 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // payment; its buyer, lines and number start again, and the number box gets the server's next number, as a fresh
   // bill's does, unless one is typed first (B-01). A desktop save landed on the list, and the next bill began empty.
   const saveAndNext = newBill && !isMobile;
-  const startNextBill = () => {
+  // A fresh bill under a key of its own, the firm, date, type and payment kept: its buyer, lines and number start
+  // again, with none of a draft's or a challan's notices.
+  const freshBill = () => {
     startBill();
-    // The draft and the challan pieces went into the bill just made: the next bill is a fresh one, with none of the
-    // draft's notices (a "changed meanwhile" left up offered to reload a draft that is gone).
     setServerDraft(null);
     setChallanSource(null);
     setDraftConflict(null);
     setDraftGone(null);
     setDraftLost(null);
+    setDraftBilled(null);
     numberTyped.current = false;
     placeFor.current = "";
     loaded.current = { parties: "", place: "", heads: [] };
     setForm((p) => ({ ...p, customerId: "", invoiceNumber: "", isIGST: false, placeOfSupply: "" }));
     setItems([blankItem()]);
     setSuggestAgain((n) => n + 1);
+  };
+  const startNextBill = () => {
+    // The draft and the challan pieces went into the bill just made: the next bill is a fresh one, with none of the
+    // draft's notices (a "changed meanwhile" left up offered to reload a draft that is gone).
+    freshBill();
     // An old draft offered on opening is gone with the save: its banner went on over the next bill (review of B-21).
     setDraftOffer(null);
     setElsewhere(null);
@@ -1305,11 +1415,21 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         business: form.businessId, customer: form.customerId, challan_number: invoiceNumber, challan_date: form.date,
         place_of_supply: form.placeOfSupply, note: challanNote.trim(), lines: invoiceItems.map(linePayload),
       };
+      // A new challan's copy as sent, with its key, until its answer (the re-walk's RW-2): a refresh before it comes
+      // leaves it for New delivery challan to look up. An edit keeps none; the bill's copy is never the challan's.
+      const key = intentKey.current;
+      const sentHere = mode === "create";
+      if (sentHere) {
+        writeUserKey(CHALLAN_SENT, JSON.stringify({ form, items, note: challanNote, intentKey: key, sentAt: new Date().toISOString() }), draftOwner.current);
+      }
       try {
         // A new challan's every send carries the form's key, made once per opening (W-8; contract §4): a second send
-        // is answered with the challan on file, which opens. An edit sends none.
+        // is answered with the challan on file, which opens. An edit sends none. Kept as on its way, by its key, until it
+        // ends: a New challan opened meanwhile waits for it (R1-2).
         const saved: AlreadyBooked<DjangoChallan> = mode === "edit" && id
-          ? await challansApi.update(Number(id), body) : await challansApi.create({ ...body, intent_key: intentKey.current });
+          ? await challansApi.update(Number(id), body) : await whileSending(key, challansApi.create({ ...body, intent_key: key }));
+        // On file, however the answer came: the copy goes, while it is still this challan's.
+        if (sentHere) dropDeviceCopy(CHALLAN_SENT, key);
         // The challan on file is the one first sent: a change made since is said, until it is closed (review RW-4).
         const notOnIt = !!saved.already_booked && challanDiffers(body, saved);
         toast(saved.already_booked
@@ -1321,7 +1441,9 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       } catch (err) {
         // No answer in the time limit, or the server's own failure: the challan may be on file, and Create challan again
         // is safe; an edit may have gone in, and Update challan again is the same whole change (review RW-5). A refusal
-        // keeps its words: a number on file is named in the server's.
+        // keeps its words: a number on file is named in the server's. It saved nothing, so its copy goes; a lost
+        // answer's copy stays (RW-2).
+        if (sentHere && !maybeBooked(err)) dropDeviceCopy(CHALLAN_SENT, key);
         toast(maybeBooked(err)
           ? mode === "edit"
             ? { title: "Challan may be updated", description: CHALLAN_EDIT_UNHEARD, duration: 12000 }
@@ -1631,7 +1753,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       : formatApiError(err, fallback);
   const reloadDraft = () => {
     if (!serverDraft) return;
-    draftsApi.get(serverDraft.id).then(openServerDraft).catch((err) => {
+    draftsApi.get(serverDraft.id).then((d) => openDraft(d, () => onPage.current)).catch((err) => {
       toast({ title: "Draft not reloaded", description: draftLoadWords(err, "Could not reload the draft."), variant: "destructive" });
     });
   };
@@ -1701,6 +1823,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         ? <DraftRestoreBanner message={DRAFT_OFFER_WORDS[draftOffer]} onRestore={restoreDraft} onDiscard={discardDraft} />
         : elsewhere && <DraftRestoreBanner message={DRAFT_OFFER_WORDS.savedElsewhere(elsewhere)} onRestore={restoreDraft} onDiscard={discardDraft}
             open={{ to: `/billing/invoice/${elsewhere.id}`, label: `Open bill ${elsewhere.number}` }} />)}
+      {challanOnFile && <BillOnFileNotice words={challanOnFile.words} to={`/billing/challan/${challanOnFile.id}`} onDismiss={() => setChallanOnFile(null)} />}
+      {challanOffer && <DraftRestoreBanner message={CHALLAN_OFFER_WORDS[challanOffer]} onRestore={restoreChallan} onDiscard={discardChallan} />}
       {changedNote}
       {isPractice && <PracticeBand onPhone={isMobile} />}
 
@@ -1729,6 +1853,13 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       {isPractice && (
         <PracticeList bills={practiceBills} onOpen={openPractice} onPrint={(n) => navigate(`/billing/practice/${n}/print`)}
           onDelete={deletePractice} onDeleteAll={deleteAllPractice} />
+      )}
+      {draftBilled && (
+        <FormNotice icon={draftBilled.removed ? CheckCircle2 : AlertTriangle} tone={draftBilled.removed ? "plain" : "warning"} actions={
+          <Link to={`/billing/invoice/${draftBilled.bill.id}`} className="premium-btn-outline !h-9 !px-3 text-[12px]">Open bill {draftBilled.bill.number}</Link>
+        }>
+          {draftBilledWords(draftBilled.bill, draftBilled.removed)}
+        </FormNotice>
       )}
       {serverDraft && (
         <FormNotice icon={FileText}>
