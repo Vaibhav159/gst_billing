@@ -40,7 +40,8 @@ const thou = (n: string | number | undefined) => Math.round((Number(n) || 0) * 1
  */
 type Trouble =
   | { kind: "refused" | "lost" | "duplicate"; words: string; existing?: CreditNoteOnFile }
-  | { kind: "onFile"; note: DjangoCreditNote };
+  // `look`: Save this as a new note's look-up of the note (the review's FC-2), on its way or answered.
+  | { kind: "onFile"; note: DjangoCreditNote; look?: "asking" | "onFile" | "unchecked" };
 
 /**
  * Whether the note on file under this form's key isn't what the form sent again (CHECK-2's 10.4, 10.8's DR2-2): its
@@ -108,6 +109,8 @@ export default function CreditNoteForm() {
   // what the form sent, and stays, Save off, when it doesn't (CHECK-2's 10.4). Save this as a new note derives the next.
   const intentKey = useRef("");
   if (!intentKey.current) intentKey.current = newIntentKey();
+  // Which press of Save this as a new note is the latest: an older look-up's answer is let go.
+  const lookTurn = useRef(0);
   const reviewRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   useDialogFocus(reviewing, reviewRef, confirmRef);
@@ -213,9 +216,36 @@ export default function CreditNoteForm() {
       .finally(() => { if (turn === askTurn.current) setAsking(false); });
   };
 
+  // What the form would send now, for Confirm & Save and for the note on file's test (the review's FC-14).
+  const sentNow = (override = false): CreditNoteBody => ({
+    invoice: inv.id, note_date: date, ...(typed.current && number.trim() ? { note_number: number.trim() } : {}),
+    lines: chosen.map((r) => ({ source_line_id: r.line.id, quantity: r.quantity })),
+    intent_key: intentKey.current, ...(override ? { override_warnings: true } : {}),
+  });
+  // The note on file named, and Save off, only while the form doesn't hold it (FC-14): weights put back to CN's, the
+  // next Confirm & Save is answered with CN, "already saved".
+  const onFile = trouble?.kind === "onFile" && noteDiffers(trouble.note, sentNow(), total) ? trouble : null;
+
   // 10.4's other way, a link (10.8's DR2-4): CN deleted on its page, this typing is saved as a new note under a key
   // derived from this one. The review closes, so booking it takes the review again and Confirm & Save. A typed number
   // that was CN's is asked for afresh, as is one only suggested.
+  // CN is looked up first (the review's FC-2): under K-n a changed weight is a new return to the server, not CN's
+  // pieces again, so with CN still on file the return was credited twice. Gone (a 404): K-n. On file, or not checked:
+  // said, and the key and the form stay. Only the latest press's answer counts, so two presses move the key once.
+  const saveAsNewIfGone = (note: DjangoCreditNote) => {
+    const turn = ++lookTurn.current;
+    const mark = (look: "asking" | "onFile" | "unchecked") =>
+      setTrouble((t) => (t?.kind === "onFile" && t.note.id === note.id ? { ...t, look } : t));
+    mark("asking");
+    creditNotesApi.get(note.id).then(
+      () => { if (turn === lookTurn.current) mark("onFile"); },
+      (e) => {
+        if (turn !== lookTurn.current) return;
+        if ((e as { response?: { status?: number } } | null)?.response?.status !== 404) mark("unchecked");
+        else saveAsNew(note);
+      },
+    );
+  };
   const saveAsNew = (note: DjangoCreditNote) => {
     intentKey.current = derivedKey(intentKey.current, "n");
     mayBeOnFile.current = false;
@@ -230,16 +260,12 @@ export default function CreditNoteForm() {
 
   const save = async () => {
     // Off for this key while its note on file isn't what the form holds (10.4): only Save this as a new note moves on.
-    if (saving || trouble?.kind === "onFile") return;
+    if (saving || onFile) return;
     // "Record it anyway": the person's own press, on the server naming a note that credits these pieces (W-3, two tabs).
     const override = trouble?.kind === "duplicate";
     setSaving(true);
     setTrouble(null);
-    const body: CreditNoteBody = {
-      invoice: inv.id, note_date: date, ...(typed.current && number.trim() ? { note_number: number.trim() } : {}),
-      lines: chosen.map((r) => ({ source_line_id: r.line.id, quantity: r.quantity })),
-      intent_key: intentKey.current, ...(override ? { override_warnings: true } : {}),
-    };
+    const body = sentNow(override);
     try {
       const note = await creditNotesApi.create(body);
       // A second send of this note, the first one's answer lost: nothing was made. The note on file is this form's own
@@ -410,7 +436,7 @@ export default function CreditNoteForm() {
       </div>
       <div className="flex gap-2">
         <Link to={billUrl} className="premium-btn-ghost flex-1 text-[13px]">Cancel</Link>
-        {/* A note on file that differs stays named, Save off, until Save this as a new note (10.4). */}
+        {/* A note on file stays named, Save off, while the form doesn't hold it, or until Save this as a new note (10.4). */}
         <button type="button" onClick={() => { setTrouble((t) => (t?.kind === "onFile" ? t : null)); setReviewing(true); askNumber(); }} disabled={!ready}
           className="premium-btn-primary flex-1 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed">Review &amp; save</button>
       </div>
@@ -470,20 +496,23 @@ export default function CreditNoteForm() {
               <div className="flex justify-between"><span className="text-muted-foreground">Reason</span><span>Goods returned</span></div>
               {totals}
             </div>
-            {trouble?.kind === "onFile" ? (
+            {onFile ? (
               <div role="alert" className="mx-5 mt-4 px-3 py-2 rounded-lg text-[12px] space-y-2 bg-destructive/10 text-destructive">
-                <p>{onFileWords(trouble.note, { date, total })}</p>
+                <p>{onFileWords(onFile.note, { date, total })}</p>
                 {/* Its only button, in a tab of its own: the weights typed here stay as they are. */}
-                <Link to={`/billing/credit-note/${trouble.note.id}`} target="_blank" rel="noopener"
+                <Link to={`/billing/credit-note/${onFile.note.id}`} target="_blank" rel="noopener"
                   className={cn("premium-btn-outline !px-3 text-[12px] w-fit", isMobile ? "!h-11" : "!h-9")}>
-                  Open credit note {trouble.note.note_number}
+                  Open credit note {onFile.note.note_number}
                 </Link>
                 <p className="text-muted-foreground">
-                  Deleted {trouble.note.note_number} on its page?{" "}
-                  <button type="button" onClick={() => saveAsNew(trouble.note)} className="font-semibold text-primary hover:underline">Save this as a new note</button>
+                  Deleted {onFile.note.note_number} on its page?{" "}
+                  <button type="button" onClick={() => saveAsNewIfGone(onFile.note)} className="font-semibold text-primary hover:underline">Save this as a new note</button>
                 </p>
+                {onFile.look === "asking" && <p className="text-muted-foreground">Checking whether {onFile.note.note_number} is still on file…</p>}
+                {onFile.look === "onFile" && <p className="font-semibold">Credit note {onFile.note.note_number} is still on file: delete it on its page first.</p>}
+                {onFile.look === "unchecked" && <p className="font-semibold">It couldn't be checked just now: try again.</p>}
               </div>
-            ) : trouble && (
+            ) : trouble && trouble.kind !== "onFile" && (
               <div role="alert" className={cn("mx-5 mt-4 px-3 py-2 rounded-lg text-[12px] space-y-1",
                 trouble.kind === "lost" ? "bg-warning/10 text-warning" : "bg-destructive/10 text-destructive")}>
                 <p>{trouble.words}</p>
@@ -497,7 +526,7 @@ export default function CreditNoteForm() {
             )}
             <div className="px-5 py-4 flex items-center gap-2">
               <button onClick={() => setReviewing(false)} disabled={saving} className="premium-btn-ghost flex-1 h-11 text-[13px] disabled:opacity-50">Go back</button>
-              <button ref={confirmRef} onClick={() => void save()} disabled={saving || trouble?.kind === "onFile"}
+              <button ref={confirmRef} onClick={() => void save()} disabled={saving || !!onFile}
                 onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
                 className="premium-btn-primary flex-1 h-11 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed">
                 <Save className="w-4 h-4" /> {saving ? "Saving…" : trouble?.kind === "duplicate" ? "Record it anyway" : "Confirm & Save"}
