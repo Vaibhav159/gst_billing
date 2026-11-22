@@ -63,6 +63,10 @@ export default function CreditNoteForm() {
   // The next number asked again for the review (the re-walk's RW-6), and which ask is the latest.
   const [asking, setAsking] = useState(false);
   const askTurn = useRef(0);
+  // A save of this note went unanswered (the scoped review's FV-5): it may be on file under the number asked before, so
+  // the review, reopened, names that one and doesn't ask again. A refusal of a resend clears it: the server answers a
+  // key on file with its note, so a refusal saved nothing; a throttle's 429, before the create, doesn't tell.
+  const mayBeOnFile = useRef(false);
   const [back, setBack] = useState<Record<number, string>>({});
   const [reviewing, setReviewing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -93,7 +97,12 @@ export default function CreditNoteForm() {
   useEffect(() => {
     if (!business || !date || typed.current) return;
     let live = true;
-    creditNotesApi.nextNumber(business, date).then((n) => live && !typed.current && setNumber(n)).catch(() => {});
+    // A turn of its own, so the latest ask wins: an older answer after the review's ask named another number (FV-5).
+    const turn = ++askTurn.current;
+    creditNotesApi.nextNumber(business, date)
+      .then((n) => { if (live && turn === askTurn.current && !typed.current) setNumber(n); })
+      .catch(() => {})
+      .finally(() => { if (live && turn === askTurn.current) setAsking(false); });
     return () => { live = false; };
   }, [business, date]);
 
@@ -163,7 +172,7 @@ export default function CreditNoteForm() {
   // RW-6): another tab may have taken the one read when the form opened, and the review named that tab's note. "The
   // next number" until the answer comes; a typed one stands.
   const askNumber = () => {
-    if (typed.current || !business || !date) return;
+    if (typed.current || !business || !date || mayBeOnFile.current) return;
     const turn = ++askTurn.current;
     setAsking(true);
     creditNotesApi.nextNumber(business, date)
@@ -195,6 +204,8 @@ export default function CreditNoteForm() {
       // No answer, or the server's or its proxy's own failure, may have saved it: the same key makes Confirm & Save
       // again safe. A refusal (4xx) saved nothing.
       const lost = maybeBooked(e);
+      if (lost) mayBeOnFile.current = true;
+      else if (answer?.status !== 429) mayBeOnFile.current = false;
       const duplicate = answer?.status === 409 && answer.data?.error === "duplicate_credit_note";
       const words = lost
         ? "The answer didn't come back, so the note may be saved. Confirm & Save again: it won't be saved twice."
