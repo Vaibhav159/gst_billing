@@ -375,7 +375,8 @@ def use_draft(draft_id, version=None):
     never billed twice. One saved since the form opened it (the root fix's
     S3) is a draft_changed: the newer save never goes without a word. No
     version sent (a tab from before): as before."""
-    draft = BillDraft.objects.select_for_update().select_related("updated_by").filter(pk=_id(draft_id, "draft_id")).first()
+    draft = BillDraft.objects.select_for_update(of=("self",)).select_related("updated_by").filter(
+        pk=_id(draft_id, "draft_id")).first()
     if draft is None:
         raise Conflict(DRAFT_GONE)
     if version not in (None, "") and str(version) != str(draft.version):
@@ -751,16 +752,19 @@ def drop_drafts_under(bill, user=None, at_create=False):
     draft_changed, nothing booked (DR-5)."""
     if not bill.intent_key:
         return
-    for draft in BillDraft.objects.select_for_update().select_related("updated_by").filter(intent_key=bill.intent_key):
-        if at_create and draft.version > 1:
-            raise DraftChanged(draft_changed(draft))
-        name, pk = str(draft), draft.pk
-        snapshot = {f.name: (None if (v := getattr(draft, f.attname)) is None else str(v)) for f in draft._meta.concrete_fields}
-        draft.delete()
-        AuditLog.objects.create(action="deleted", entity="bill_draft", entity_id=pk, entity_name=name,
-                                user=user if user and user.is_authenticated else None,
-                                details=f"Deleted bill_draft: {name}: it is bill {bill.invoice_number}, saved under its key",
-                                snapshot=snapshot)
+    # Its own transaction when it isn't in one already (an already_booked answer, outside the create's).
+    with transaction.atomic():
+        for draft in BillDraft.objects.select_for_update(of=("self",)).select_related("updated_by").filter(
+                intent_key=bill.intent_key):
+            if at_create and draft.version > 1:
+                raise DraftChanged(draft_changed(draft))
+            name, pk = str(draft), draft.pk
+            snapshot = {f.name: (None if (v := getattr(draft, f.attname)) is None else str(v)) for f in draft._meta.concrete_fields}
+            draft.delete()
+            AuditLog.objects.create(action="deleted", entity="bill_draft", entity_id=pk, entity_name=name,
+                                    user=user if user and user.is_authenticated else None,
+                                    details=f"Deleted bill_draft: {name}: it is bill {bill.invoice_number}, saved under its key",
+                                    snapshot=snapshot)
 
 
 def consume_for_bill(data, invoice, user=None):
