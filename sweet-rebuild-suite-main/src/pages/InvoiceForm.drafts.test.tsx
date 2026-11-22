@@ -330,7 +330,8 @@ describe("a saved draft, gone meanwhile (I3)", () => {
     expect(screen.queryByText(/Landed on/)).toBeNull();
     fireEvent.click(within(notice).getByRole("button", { name: "Save as a new draft" }));
     expect(await screen.findByText("Landed on /billing/invoice/list?tab=drafts")).toBeInTheDocument();
-    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER", intent_key: expect.stringMatching(/^[0-9a-f-]{36}$/) }), { timeout: 45000 });
+    // The form's key and -d (CHECK-2's fixes, 10.3): this draft was saved before keys, so the form's own.
+    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER", intent_key: expect.stringMatching(/^[0-9a-f-]{36}-d$/) }), { timeout: 45000 });
     expect(patch).toHaveBeenCalledTimes(1);
   });
 });
