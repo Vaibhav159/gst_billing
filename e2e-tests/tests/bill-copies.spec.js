@@ -54,8 +54,12 @@ test('a bill typed in one tab is not offered to another while the first lives, e
 // CHECK-2's C2-1 (notes/walkthrough/check2fix/DESIGN.md §3.1): a link away while the bill saved freed its copy at once,
 // and another tab restored it under the same key. The form holds it until its save has ended and been handled.
 test('a bill being saved when its tab leaves the form is named in another tab, not offered; once saved, nothing is left', async ({ page, context }) => {
-  await page.goto('/billing/invoice/add');
+  // Into the form from the list, inside the app, so the browser's Back stays in the app.
+  await page.goto('/billing/invoice/list');
+  await page.getByRole('link', { name: 'New Invoice' }).first().click();
+  await expect(page).toHaveURL(/\/billing\/invoice\/add/);
   await pickOption(page, /Search Business/, 'TEST JEWELLERS');
+  await pickOption(page, /Search Customer/, 'TEST CUSTOMER');
   await pickOption(page, /Search Product/, 'Gold Ornaments');
   await page.getByRole('textbox', { name: 'Quantity, line 1' }).fill('3');
   await page.getByRole('textbox', { name: 'Rate, line 1' }).fill('6200');
@@ -69,8 +73,9 @@ test('a bill being saved when its tab leaves the form is named in another tab, n
   });
   await page.getByRole('button', { name: /Create Invoice/ }).first().click();
   await page.getByRole('button', { name: 'Confirm & Save' }).click();
-  // Away from the form inside the app while it says "Saving…" (the breadcrumb, as Back would).
-  await page.getByRole('navigation', { name: 'breadcrumb' }).getByRole('link', { name: 'Invoices' }).click();
+  // Back while it says "Saving…": the review covers the page's links, but not the browser's Back.
+  await expect(page.getByRole('button', { name: 'Saving…' })).toBeVisible();
+  await page.goBack();
   await expect(page).toHaveURL(/\/billing\/invoice\/list/);
   const tab2 = await context.newPage();
   await tab2.goto('/billing/invoice/add');
@@ -123,7 +128,8 @@ test('a Logout in another tab: the bill being typed is kept, and the sign-in pag
   tab1.on('dialog', (d) => d.dismiss());
   const tab2 = await context.newPage();
   await tab2.goto('/billing/invoice/list');
-  await tab2.getByTitle('Logout').click();
+  await tab2.getByRole('button', { name: 'User profile menu' }).click();
+  await tab2.getByRole('button', { name: 'Logout' }).click();
   await expect(tab1).toHaveURL(/\/login/);
   await expect(tab1.getByText('You were signed out. The bill being typed here is kept on this device, or saved: sign in again, and Add bill says which.')).toBeVisible();
   const kept = await tab1.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('gst_invoice_draft:'))

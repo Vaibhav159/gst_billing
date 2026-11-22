@@ -36,7 +36,7 @@ import { pushNotification } from "@/hooks/useNotifications";
 import { todayLocal, invoiceDateWarning, fyBounds } from "@/utils/localDate";
 import { round2, formatMoney, formatRate, billTotal, formatRoundOff, roundOffLabel } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
-import { KEPT_ON_SIGNOUT, signedInHere } from "@/utils/userStorage";
+import { KEPT_ON_SIGNOUT, LAST_USER_KEY, signedInHere } from "@/utils/userStorage";
 import { billOnFile, billWords, dayWords, holdsTyping, isIntentKey, isSending, keyBeside, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whileSending, withLines, type BillHeld, type BillOnFile } from "@/utils/billIntent";
 import { aliveAgo, ALIVE_FOR_MS, clearAlive, copyFreed, dismissedHere, dismissHere, heldCopies, holdCopy, locksHere, markAlive, newCopyId, OLD_SLOT, readCopies, readCopy, removeCopy, takeCopy, writeCopy } from "@/utils/billCopies";
 import { usePermission } from "@/hooks/usePermission";
@@ -501,10 +501,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Writes this form's own copy, and says when the device refused it (DESIGN.md §2.6, §5). The copy is this form's
   // alone, so it is written for its owner whoever is signed in now (§3.3); written while they are signed out, the sign-in
   // page says it is kept (DR2-10).
+  // Set once the person is heard signed out, or someone else signed in, in another tab: those come one storage key at a
+  // time, so the sign-in token's going counts before the person's mark has (DR2-10).
+  const signedOut = useRef(false);
   const keepCopy = (value: string) => {
     const where = writeCopy(copyId.current, value);
     setCopyWhere(where);
-    if (where && signedInHere() !== draftOwner.current) {
+    if (where && (signedOut.current || signedInHere() !== draftOwner.current)) {
       try { sessionStorage.setItem(KEPT_ON_SIGNOUT, "1"); } catch { /* blocked */ }
     }
     return where;
@@ -686,7 +689,14 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   writeLatest.current = () => { if (mode === "create" && !copyEnded.current && (dirty || sentAt.current)) keepCopy(copyNow()); };
   useEffect(() => {
     if (mode !== "create") return;
-    const onStorage = () => { if (signedInHere() !== draftOwner.current) writeLatest.current(); };
+    const onStorage = (e: StorageEvent) => {
+      // The sign-in token gone ("gst_access_token", as AuthContext keeps it), the storage cleared, or the person's mark
+      // gone or another's: a sign-out or another sign-in, in another tab. A token renewed is neither.
+      if (e.key === null || (e.key === "gst_access_token" && !e.newValue) || (e.key === LAST_USER_KEY && e.newValue !== draftOwner.current)) {
+        signedOut.current = true;
+      }
+      if (signedOut.current || signedInHere() !== draftOwner.current) writeLatest.current();
+    };
     window.addEventListener("storage", onStorage);
     return () => {
       window.removeEventListener("storage", onStorage);

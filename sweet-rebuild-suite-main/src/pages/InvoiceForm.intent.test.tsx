@@ -1209,6 +1209,27 @@ describe("signed out, here or in another tab (CHECK-2's C2-6)", () => {
   }, 30000);
 });
 
+describe("signed out in another tab, its events one key at a time (CHECK-2's DR2-10)", () => {
+  it("the sign-in token's going is a sign-out: the copy is written and the sign-in page told, before the person's mark goes", async () => {
+    localStorage.setItem("gst_last_user", "7");
+    localStorage.setItem("gst_access_token", "token");
+    open();
+    await typeBill();
+    localStorage.removeItem("gst_access_token");
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "gst_access_token", oldValue: "token", newValue: null })); });
+    expect(copy()).toEqual(expect.objectContaining({ owner: "7", total: 61800 }));
+    expect(sessionStorage.getItem("gst_kept_on_signout")).toBe("1");
+  }, 30000);
+
+  it("a token renewed isn't one", async () => {
+    localStorage.setItem("gst_last_user", "7");
+    open();
+    await typeBill();
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "gst_access_token", oldValue: "a", newValue: "b" })); });
+    expect(sessionStorage.getItem("gst_kept_on_signout")).toBeNull();
+  }, 30000);
+});
+
 describe("the leave dialog's words (CHECK-2's C2-9)", () => {
   it("say a bill being typed is kept, as it is", async () => {
     const page = open(["/billing/invoice/list", ADD], 1);
