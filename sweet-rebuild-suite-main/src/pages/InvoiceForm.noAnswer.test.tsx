@@ -12,6 +12,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAt } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
+import { deviceCopy } from "@/test/deviceCopies";
 
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount?: string; customer?: number };
 type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
@@ -131,7 +132,7 @@ describe("a save with no answer within its time limit (W-7)", () => {
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: ON_FILE }));
     expect(failedToast()).toBe(false);
     expect(server.booked).toHaveLength(1);
-    expect(localStorage.getItem("gst_invoice_draft")).toBeNull();
+    expect(deviceCopy()).toBeNull();
   }, 30000);
 
   it("says the bill may already be saved while it can't check, and checks again on asking", async () => {

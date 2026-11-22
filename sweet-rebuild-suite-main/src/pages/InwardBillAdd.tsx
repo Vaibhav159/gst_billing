@@ -4,7 +4,7 @@ import { useGstinLookup } from "@/hooks/useGstinLookup";
 import GstinStatus from "@/components/GstinStatus";
 import { Link, useSearchParams, useNavigate } from "react-router-dom";
 import {
-  Upload, Loader2, AlertTriangle, Trash2, Plus, ArrowLeft, Save, FileCheck, PenLine } from "lucide-react";
+  Upload, Loader2, AlertTriangle, Trash2, Plus, ArrowLeft, Save, FileCheck, PenLine, X } from "lucide-react";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
@@ -121,6 +121,9 @@ export default function InwardBillAdd() {
   // A Save's words that stay until closed, the lost answer's or another bill's on the form (the re-check's RWC-1): as
   // the failed read's, until the next Save or the page is left.
   const saveWords = useRef<{ dismiss: () => void } | null>(null);
+  // A Save with no answer, or a lost one (RW-3): said on the page, just above the Save button it names, until closed or
+  // the next Save (RWC-1). A toast sat over that button on a laptop (the final check's CK-3).
+  const [unheard, setUnheard] = useState<string | null>(null);
   const mounted = useRef(true);
   const clearFailure = () => {
     failure.current?.dismiss();
@@ -375,6 +378,7 @@ export default function InwardBillAdd() {
     setSaving(true);
     saveWords.current?.dismiss();
     saveWords.current = null;
+    setUnheard(null);
     try {
       const fd = new FormData();
       fd.append("business_id", business);
@@ -445,9 +449,8 @@ export default function InwardBillAdd() {
       } else if (!status || status >= 500) {
         // No answer, or the server's or its proxy's own failure (RW-3: a 502 page after the purchase was booked): it may
         // be on file. Not "check the fields": under the same key, Save again is safe.
-        // Until closed: the person moving on to the next bill still has it (RWC-1).
-        saveWords.current = toast({ title: status ? `The server's answer was lost (${status})` : "No answer from the server",
-          description: MAY_BE_SAVED, duration: Infinity });
+        // Until closed: the person moving on to the next bill still has it (RWC-1). On the page, by the button (CK-3).
+        if (mounted.current) setUnheard(status ? `The server's answer was lost (${status})` : "No answer from the server");
       } else {
         toast({ title: "Could not save", description: e?.response?.data?.detail || e?.response?.data?.error || "Please check the fields.", variant: "destructive" });
       }
@@ -732,6 +735,18 @@ export default function InwardBillAdd() {
               </div>
             </div>
 
+            {unheard && (
+              <div role="status" className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-warning flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="flex-1 space-y-1">
+                  <p className="font-semibold">{unheard}</p>
+                  <p>{MAY_BE_SAVED}</p>
+                </div>
+                <button type="button" aria-label="Close" onClick={() => setUnheard(null)} className="p-1 rounded hover:bg-warning/15">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => navigate("/billing/inward-bills")}>Cancel</Button>
               <Button onClick={() => save(!!shownDuplicate)} disabled={saving}>

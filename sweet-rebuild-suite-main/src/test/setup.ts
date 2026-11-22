@@ -1,4 +1,6 @@
 import "@testing-library/jest-dom";
+import { afterEach as afterEachTest } from "vitest";
+import { testLocks } from "./locks";
 
 // Node 25 has a localStorage global of its own (Web Storage, working only
 // with --localstorage-file) that shadows jsdom's, so its methods are missing.
@@ -53,4 +55,11 @@ if (typeof window !== "undefined" && typeof globalThis.Request === "function") {
       }
     },
   });
+}
+
+// Web Locks (jsdom has none), which the bill form's device copies use to know a live form from a closed one (the save
+// key's root fix, src/utils/billCopies.ts). A test about a browser without them removes it.
+if (typeof navigator !== "undefined" && !("locks" in navigator)) {
+  Object.defineProperty(navigator, "locks", { configurable: true, value: testLocks });
+  afterEachTest(() => testLocks.reset());
 }

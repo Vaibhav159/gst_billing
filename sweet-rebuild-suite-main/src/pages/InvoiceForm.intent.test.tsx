@@ -9,6 +9,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
+import { deviceCopies, deviceCopy } from "@/test/deviceCopies";
 
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount?: string; customer?: number };
 type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string; overrideWarnings?: boolean; total: number; customerId: string };
@@ -143,7 +144,7 @@ async function save(button: "Confirm & Save" | "Save & next bill" = "Confirm & S
   await waitFor(() => expect(create).toHaveBeenCalledTimes(calls + 1));
 }
 const sentKey = (call: number) => (create.mock.calls[call][0] as Sent).intentKey;
-const copy = () => JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "null");
+const copy = () => deviceCopy();
 const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
 /** The page's requests still on their way, ended with it: a reload, a closed tab or Back to another site ends both. */
 const endRequests = () => act(async () => { server.hanging.splice(0).forEach((end) => end()); });
@@ -281,7 +282,7 @@ describe("a device copy never sent, with a key", () => {
     expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/billing/invoice/401");
     expect(screen.queryByText(/unsaved draft/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(deviceCopy()).toBeNull();
   }, 30000);
 
   it("is offered as today's draft when the lookup can't be had", async () => {
@@ -345,7 +346,7 @@ describe.each(ways)("W-1: $way", ({ phone, entries, answer = "never", leave }) =
     expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/billing/invoice/401");
     expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
     expect(screen.queryByText(/unsaved draft/)).toBeNull();
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(deviceCopy()).toBeNull();
     expect(server.booked).toHaveLength(1);
   }, 30000);
 
@@ -368,7 +369,7 @@ describe.each(ways)("W-1: $way", ({ phone, entries, answer = "never", leave }) =
       description: "Already saved: this is bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER. Nothing was saved twice.",
     }));
     expect(server.booked).toHaveLength(1);
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(deviceCopy()).toBeNull();
   }, 30000);
 });
 
@@ -414,7 +415,7 @@ describe("W-1: a sent bill that isn't on file", () => {
     expect(await screen.findByText("Already saved: bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER.")).toBeInTheDocument();
     expect(server.lookups).toEqual([key, key]);
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Bill restored" }));
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(deviceCopy()).toBeNull();
     expect(screen.getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("");
   }, 30000);
 });
@@ -442,7 +443,7 @@ describe("W-1: a device copy changed after its save went unanswered", () => {
       + "The change made since isn't on it: open the bill and edit it.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/billing/invoice/401");
     expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(deviceCopy()).toBeNull();
   }, 30000);
 
   it("written before copies kept their total, compares the number, date and customer only", async () => {
@@ -510,239 +511,235 @@ describe("W-1: a duplicated bill left mid-save", () => {
 // (the fix's review, RV-1 and RV-2), so the copy keeps its key: one typing is one intent in whichever tab it is saved,
 // and a bill under that key that isn't what a form holds is said, with the bill and its total, for the person to
 // decide. The server here keeps the one-number-a-year rule.
-describe("RW-1: one device copy, two forms", () => {
-  /** Tab 1 typing sale A (10 g at ₹6,000), its copy written as a hidden tab writes it; then tab 2 restoring it. */
-  async function twoTabs() {
-    const tab1 = open();
-    await typeBill();
-    act(() => { window.dispatchEvent(new Event("pagehide")); });
-    const k1 = copy().intentKey as string;
-    expect(copy().sentAt).toBeNull();
-    const tab2 = open();
-    const t2 = within(tab2.container);
-    expect(await t2.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
-    fireEvent.click(t2.getByRole("button", { name: /Restore/ }));
-    await waitFor(() => expect(ownNumber(tab2).value).toBe(`KGH/2026-27/${server.next}`));
-    return { tab1, tab2, t2, k1 };
-  }
+// The save key's root fix (22 Nov; notes/walkthrough/rootfix/DESIGN.md §2): one form at a time holds a device copy. A
+// second tab restored the first tab's typing while it was open, both held one key, and the page had to guess whether a
+// bill under it was this sale or another: a sale was lost (the final check's CK-1) and one billed twice (CK-2). Two
+// forms rendered here share one localStorage and one lock manager, as two tabs of one browser do: a form still mounted
+// is a tab open, hidden or asleep; one unmounted is a tab closed.
+describe("the save key's root fix: one form at a time holds a device copy", () => {
   // Two forms on one page share the number box's id: a tab's own box.
   const ownNumber = (page: Page) => page.container.querySelector("#invoice-number") as HTMLInputElement;
+  const booked = () => server.booked.map((b) => [b.invoice_number, b.total_amount]);
+  const BUSY = "A bill for LOCAL BUYER, ₹61,800.00, is being typed in another tab of this browser: finish it there. Once that tab is closed, Add bill offers it here.";
+  /** Tab 1 typing sale A (10 g at ₹6,000), its copy written as a hidden tab writes it: hidden, not gone. */
+  async function typedInTab1() {
+    const tab1 = open();
+    await typeBill();
+    hide();
+    const k1 = copy().intentKey as string;
+    expect(copy().sentAt).toBeNull();
+    return { tab1, k1 };
+  }
+  async function restoreIn(page: Page) {
+    const t = within(page.container);
+    expect(await t.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
+    fireEvent.click(t.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(ownNumber(page).value).toBe(`KGH/2026-27/${server.next}`));
+    return t;
+  }
   async function saveIn(t: ReturnType<typeof within>) {
     const calls = create.mock.calls.length;
     fireEvent.click(t.getAllByRole("button", { name: /Create Invoice/ })[0]);
     fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
     await waitFor(() => expect(create).toHaveBeenCalledTimes(calls + 1));
   }
-  const booked = () => server.booked.map((b) => [b.invoice_number, b.total_amount]);
 
-  it("row 39: made another sale in the second tab and saved, the first tab's Save is told, not dropped, and one more Confirm books it: both sales, each once", async () => {
+  it("row 39 (RW-1, CK-1): tab 1's typing, open (or asleep), isn't offered to tab 2, which is told where it is and types under a key of its own; each tab's sale is booked once, and nothing is asked", async () => {
     server.unique = true;
-    const { tab1, t2, k1 } = await twoTabs();
+    const { tab1, k1 } = await typedInTab1();
+    const tab2 = open();
+    const t2 = within(tab2.container);
+    expect(await t2.findByText(BUSY)).toBeInTheDocument();
+    expect(t2.queryByRole("button", { name: /Restore/ })).toBeNull();
+    // Tab 2's own bill: a copy of its own, under a key of its own.
     fireEvent.change(t2.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "5" } });
+    hide();
+    const keys = deviceCopies().map((c) => c.intentKey);
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(2);
+    // Tab 1 saves its own: booked under its key, at once, with nothing asked.
+    tab2.unmount();
+    await save();
+    expect(sentKey(0)).toBe(k1);
+    expect(await within(tab1.container).findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
+    expect(screen.queryByText(/Not saved/)).toBeNull();
+    expect(booked()).toEqual([["KGH/2026-27/81", "61800.00"]]);
+  }, 30000);
+
+  it("tab 1 closed first: its typing is offered, and Restore makes it this tab's under its key; saved, it is one bill, and the next Add bill offers nothing", async () => {
+    const { tab1, k1 } = await typedInTab1();
+    tab1.unmount();
+    const tab2 = open();
+    const t2 = await restoreIn(tab2);
+    expect(t2.queryByText(BUSY)).toBeNull();
     await saveIn(t2);
     expect(sentKey(0)).toBe(k1);
     expect(await t2.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
-    await save();
-    expect(sentKey(1)).toBe(k1);
-    expect(await screen.findByText(/^Not saved yet: bill KGH\/2026-27\/81 of 14-09-2026 for LOCAL BUYER, ₹30,900\.00, was saved earlier/)).toBeInTheDocument();
-    // Its suggested number went to the other sale: the next is suggested.
-    await waitFor(() => expect(ownNumber(tab1).value).toBe("KGH/2026-27/82"));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm & Save" }));
-    await waitFor(() => expect(create).toHaveBeenCalledTimes(3));
-    expect(sentKey(2)).not.toBe(k1);
-    await waitFor(() => expect(server.booked).toHaveLength(2));
-    expect(booked()).toEqual([["KGH/2026-27/81", "30900.00"], ["KGH/2026-27/82", "61800.00"]]);
-  }, 30000);
-
-  it("saved as it is in the second tab, the first tab's Save opens that bill: one bill (RV-1)", async () => {
-    server.unique = true;
-    const { tab1, t2, k1 } = await twoTabs();
-    await saveIn(t2);
-    expect(await t2.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
-    await save();
-    expect(sentKey(1)).toBe(k1);
-    expect(await within(tab1.container).findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill KGH/2026-27/81 is on file", description: expect.stringMatching(/^Already saved/) }));
-    expect(booked()).toEqual([["KGH/2026-27/81", "61800.00"]]);
-  }, 30000);
-
-  it("saved in the second tab under the next number, the first's suggested one taken on another device meanwhile: the first tab's Save still opens it (RV-1)", async () => {
-    server.unique = true;
-    const tab1 = open();
-    await typeBill();
-    act(() => { window.dispatchEvent(new Event("pagehide")); });
-    // Bill 81 booked from the shop's phone meanwhile: another sale, another key.
-    server.booked.push({ id: 400, invoice_number: "KGH/2026-27/81", invoice_date: "2026-09-14", party_name: "WALK-IN", customer_name: "WALK-IN", total_amount: "1030.00", customer: 9 });
-    server.next = 82;
-    const tab2 = open();
-    const t2 = within(tab2.container);
-    expect(await t2.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
-    fireEvent.click(t2.getByRole("button", { name: /Restore/ }));
-    await waitFor(() => expect(ownNumber(tab2).value).toBe("KGH/2026-27/82"));
-    await saveIn(t2);
-    expect(await t2.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
-    // Tab 1 still shows 81, the number it was suggested: not "a change made since".
-    await save();
-    expect(await within(tab1.container).findByText("Landed on /billing/invoice/402")).toBeInTheDocument();
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill KGH/2026-27/82 is on file", description: expect.stringMatching(/^Already saved/) }));
-    expect(booked()).toEqual([["KGH/2026-27/81", "1030.00"], ["KGH/2026-27/82", "61800.00"]]);
-  }, 30000);
-
-  it("the other order: saved first in the first tab, the second tab's Save of the restored typing opens that bill (RV-1)", async () => {
-    server.unique = true;
-    const { tab1, t2, k1 } = await twoTabs();
-    await save();
-    expect(await within(tab1.container).findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
-    await saveIn(t2);
-    expect(sentKey(1)).toBe(k1);
-    expect(await t2.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
-    expect(booked()).toEqual([["KGH/2026-27/81", "61800.00"]]);
-  }, 30000);
-
-  it("saved in the first tab, the second closed with the restored typing unsaved: the next Add bill says it is saved (RV-1, R1-5)", async () => {
-    const { tab1, tab2, k1 } = await twoTabs();
-    await save();
-    expect(await within(tab1.container).findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
-    // Tab 2, closed: it writes its copy, under the typing's key.
-    act(() => { window.dispatchEvent(new Event("pagehide")); });
-    expect(copy().intentKey).toBe(k1);
-    await ended(tab1);
-    await ended(tab2);
+    tab2.unmount();
+    expect(deviceCopies()).toEqual([]);
     open();
-    expect(await screen.findByText("Already saved: bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
-    expect(booked()).toHaveLength(1);
-  }, 30000);
-
-  it("restored and booked unchanged in the second tab, tab 1's copy written again isn't offered back: the next Add bill says it is saved (R1-5)", async () => {
-    const { tab1, tab2, t2, k1 } = await twoTabs();
-    await saveIn(t2);
-    expect(await t2.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
-    // Tab 1, still holding the sale, writes its copy again as it is hidden or closed.
-    act(() => { window.dispatchEvent(new Event("pagehide")); });
-    expect(copy().intentKey).toBe(k1);
-    await ended(tab1);
-    await ended(tab2);
-    open();
-    expect(await screen.findByText("Already saved: bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    await settle();
+    expect(screen.queryByText(/unsaved draft|being typed in another tab/)).toBeNull();
     expect(server.booked).toHaveLength(1);
   }, 30000);
 
-  it("corrected in the second tab and saved, the first tab's copy is offered with that bill named, not as an unsaved draft: Discard books nothing (RV-2)", async () => {
-    server.unique = true;
-    const { tab1, tab2, t2, k1 } = await twoTabs();
-    fireEvent.change(t2.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
-    await saveIn(t2);
-    expect(await t2.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
-    act(() => { window.dispatchEvent(new Event("pagehide")); });
-    expect(copy().intentKey).toBe(k1);
-    await ended(tab1);
-    await ended(tab2);
-    open();
-    expect(await screen.findByText("A bill was saved from this typing, in another tab or from its draft: bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER, ₹62,830.00. It differs from this copy: restore it only if it is another sale.")).toBeInTheDocument();
-    expect(screen.queryByText(/unsaved draft/)).toBeNull();
-    expect(screen.getByRole("link", { name: "Open bill KGH/2026-27/81" })).toHaveAttribute("href", "/billing/invoice/401");
-    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
-    expect(booked()).toEqual([["KGH/2026-27/81", "62830.00"]]);
+  it("two tabs pressing Restore on one free copy at once: one gets it, the other is told and stays a new bill under its own key (DESIGN.md §2.3)", async () => {
+    const { tab1, k1 } = await typedInTab1();
+    tab1.unmount();
+    const tab2 = open();
+    const tab3 = open();
+    const t2 = within(tab2.container);
+    const t3 = within(tab3.container);
+    expect(await t2.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
+    expect(await t3.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
+    fireEvent.click(t2.getByRole("button", { name: /Restore/ }));
+    fireEvent.click(t3.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Not restored", description: "That bill is open in another tab now: finish it there." })));
+    expect(toast.mock.calls.filter(([t]) => t.title === "Draft Restored")).toHaveLength(1);
+    const copies = deviceCopies();
+    expect(copies.filter((c) => c.intentKey === k1)).toHaveLength(1);
   }, 30000);
 
-  it("made another sale in the second tab, the first tab's own sale closed unsaved is offered with that bill named; Restore and Create book it once (RW-1)", async () => {
-    server.unique = true;
-    const { tab1, tab2, t2 } = await twoTabs();
-    fireEvent.change(t2.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "5" } });
-    await saveIn(t2);
-    expect(await t2.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
+  it("typing of this form's own, then Restore of another's: its own typing stays on the device, offered later", async () => {
+    const { tab1 } = await typedInTab1();
+    tab1.unmount();
+    const tab2 = open();
+    const t2 = within(tab2.container);
+    expect(await t2.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
+    fireEvent.change(t2.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "4321" } });
     act(() => { window.dispatchEvent(new Event("pagehide")); });
-    await ended(tab1);
-    await ended(tab2);
-    open();
-    expect(await screen.findByText(/^A bill was saved from this typing, .*₹30,900\.00\. It differs from this copy/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "Quantity, line 1" })).toHaveValue("10"));
-    // Restored as another sale, as the person chose: a number of its own, and a key of its own, so Create books it.
-    await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/82"));
-    await save();
-    await waitFor(() => expect(server.booked).toHaveLength(2));
-    expect(create).toHaveBeenCalledTimes(2);
-    expect(sentKey(1)).not.toBe(sentKey(0));
-    expect(booked()).toEqual([["KGH/2026-27/81", "30900.00"], ["KGH/2026-27/82", "61800.00"]]);
+    fireEvent.click(t2.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft Restored" })));
+    const rates = deviceCopies().map((c) => c.items?.[0]?.rate);
+    expect(rates).toEqual(expect.arrayContaining(["4321", "6000"]));
+  }, 30000);
+
+  it("a copy discarded from one tab while another restores it: only one of them gets it", async () => {
+    const { tab1 } = await typedInTab1();
+    tab1.unmount();
+    const tab2 = open();
+    const tab3 = open();
+    const t2 = within(tab2.container);
+    const t3 = within(tab3.container);
+    expect(await t2.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
+    expect(await t3.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
+    fireEvent.click(t2.getByRole("button", { name: /Restore/ }));
+    fireEvent.click(t3.getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Not discarded" })));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft Restored" })));
   }, 30000);
 });
 
-// The second guard (RW-1, ruled 22 Nov; its words after the review's RV-3): a form that can't have booked a bill under
-// its key isn't dropped for one on file under it that isn't what it holds (another customer, date or total; the number
-// only when typed). The page can't tell another sale from this one corrected, so it doesn't say which: it names the
-// bill with its total and Open, and Confirm & Save books this one as a bill of its own, under a key of its own. One
-// whose bill on file is what it holds opens that bill, as before.
-describe("RW-1: a first save answered with a bill that isn't what the form holds", () => {
+describe("the save key's root fix: where the browser has less", () => {
+  it("without Web Locks (plain http): another tab's typing never sent isn't offered; this tab's own, after a reload, is, under a key of its own (DESIGN.md §2.5)", async () => {
+    const locks = Object.getOwnPropertyDescriptor(navigator, "locks")!;
+    Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+    try {
+      const tab1 = open();
+      await typeBill();
+      act(() => { window.dispatchEvent(new Event("pagehide")); });
+      const k1 = copy().intentKey as string;
+      tab1.unmount();
+      // Written by another tab: not offered here.
+      const slot = Object.keys({ ...localStorage }).find((k) => k.startsWith("gst_invoice_draft:"))!;
+      const mine = localStorage.getItem(slot)!;
+      localStorage.setItem(slot, JSON.stringify({ ...JSON.parse(mine), tab: "another-tab" }));
+      const tab2 = open();
+      await settle();
+      expect(within(tab2.container).queryByRole("button", { name: /Restore/ })).toBeNull();
+      tab2.unmount();
+      // Written by this tab before a reload: offered, and restored under a key of its own (the design review's DR-16).
+      localStorage.setItem(slot, mine);
+      const tab3 = open();
+      fireEvent.click(await within(tab3.container).findByRole("button", { name: /Restore/ }));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft Restored" })));
+      act(() => { window.dispatchEvent(new Event("pagehide")); });
+      expect(copy().intentKey).not.toBe(k1);
+    } finally {
+      Object.defineProperty(navigator, "locks", locks);
+    }
+  }, 30000);
+
+  it("without Web Locks: another tab's bill whose Save was sent is looked up, and offered under its key with a word about that tab (W-1's closed tab)", async () => {
+    const locks = Object.getOwnPropertyDescriptor(navigator, "locks")!;
+    Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+    try {
+      server.answer = "lost before";
+      const tab1 = open();
+      await typeBill();
+      await save();
+      const k1 = sentKey(0);
+      await ended(tab1);
+      const slot = Object.keys({ ...localStorage }).find((k) => k.startsWith("gst_invoice_draft:"))!;
+      localStorage.setItem(slot, JSON.stringify({ ...JSON.parse(localStorage.getItem(slot)!), tab: "another-tab" }));
+      server.answer = "now";
+      open();
+      expect(await screen.findByText(/isn't on file yet\. Restore it to save it\? If the tab that sent it is still open, finish it there\./)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill restored" })));
+      await save();
+      expect(sentKey(1)).toBe(k1);
+      expect(server.booked).toHaveLength(1);
+    } finally {
+      Object.defineProperty(navigator, "locks", locks);
+    }
+  }, 30000);
+
+  it("storage full: the form says its bill isn't kept on the device", async () => {
+    open();
+    await typeBill();
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+    try {
+      act(() => { window.dispatchEvent(new Event("pagehide")); });
+      expect(await screen.findByText("This device's storage is full: this bill isn't kept on it if the tab closes.")).toBeInTheDocument();
+    } finally {
+      full.mockRestore();
+    }
+  }, 30000);
+
+  it("main's copy (from before the update, no key) isn't offered while fresh, as its tab may still be typing it; once quiet, it is, with a word about that tab", async () => {
+    const mains = (savedAt: string) => localStorage.setItem(DRAFT_KEY, JSON.stringify({ form: { businessId: "1", customerId: "5", invoiceNumber: "" },
+      items: [{ productId: "7", qty: "2", rate: "6000" }], savedAt }));
+    mains(new Date(Date.now() - 60 * 1000).toISOString());
+    const first = open();
+    await settle();
+    expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
+    first.unmount();
+    mains(new Date(Date.now() - 11 * 60 * 1000).toISOString());
+    open();
+    expect(await screen.findByText("You have an unsaved draft. Would you like to restore it? It is from before the app was updated: if it is still open in another tab, finish it there.")).toBeInTheDocument();
+  }, 30000);
+});
+
+// The one net kept (DESIGN.md §3): a bill under a key this form never sent that isn't what it holds. One form at a time
+// holds a key, so no path is known to reach it (here, a key handed in the history entry, as a saved draft will hand its
+// own). Nothing is booked, now or later under this key: the form stays, Save is off, and the words name the bill.
+describe("the one net kept: a bill under this form's key that isn't what it holds", () => {
   const HANDED = "draft-9-0b6f3c1e-1111-4222";
   const rohit = (number = "KGH/2026-27/80") => ({ id: 390, invoice_number: number, invoice_date: "2026-09-14", party_name: "ROHIT VERMA",
     customer_name: "ROHIT VERMA", total_amount: "2997.00", customer: 13 });
+  const NET = "Not saved: bill KGH/2026-27/80 of 14-09-2026 for ROHIT VERMA, ₹2,997.00, is on file under this bill's save key, and it isn't what this form holds. Nothing here was saved, and nothing will be under this key. Open it to check it. To bill this sale, start a new bill.";
 
-  it("keeps the form and its copy, names the bill on file with its total, leaves both ways, and books it under a key of its own on the next Confirm", async () => {
+  it("books nothing, names the bill with Open and New bill, and keeps Save off for the key, the review reopened too", async () => {
     server.byKey[HANDED] = rohit();
     open([{ pathname: ADD, state: { intentKey: HANDED } }]);
     await typeBill();
     await save();
     expect(sentKey(0)).toBe(HANDED);
-    expect(await screen.findByText("Not saved yet: bill KGH/2026-27/80 of 14-09-2026 for ROHIT VERMA, ₹2,997.00, was saved earlier under this bill's save, from another tab or its draft, and it differs from this one.")).toBeInTheDocument();
-    expect(screen.getByText("If it is this sale, open it and make the change there. If this is another sale, Confirm & Save books it as a bill of its own.")).toBeInTheDocument();
+    expect(await screen.findByText(NET)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open bill KGH/2026-27/80" })).toHaveAttribute("href", "/billing/invoice/390");
+    expect(screen.getByRole("link", { name: "New bill" })).toHaveAttribute("target", "_blank");
+    expect(screen.getByRole("button", { name: /Confirm & Save/ })).toBeDisabled();
     expect(screen.queryByText(/Landed on/)).toBeNull();
-    const kept = copy().intentKey as string;
-    expect(kept).not.toBe(HANDED);
-    expect(copy().sentAt).toBeNull();
-    expect(copy().items[0].qty).toBe("10");
-    fireEvent.click(screen.getByRole("button", { name: "Confirm & Save" }));
-    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
-    expect(sentKey(1)).toBe(kept);
-    expect(await screen.findByText("Landed on /billing/invoice/list")).toBeInTheDocument();
-    expect(server.booked).toHaveLength(1);
-    expect(server.booked[0].total_amount).toBe("61800.00");
-  }, 30000);
-
-  it("doesn't call a corrected bill another sale: one key in two forms, the second corrected, is told of the bill on file with Open, and nothing is booked until Confirm (RV-3)", async () => {
-    server.byKey[HANDED] = { ...rohit("KGH/2026-27/81"), party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", total_amount: "61800.00", customer: 5 };
-    open([{ pathname: ADD, state: { intentKey: HANDED } }]);
-    await typeBill();
-    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
-    await save();
-    expect(await screen.findByText(/^Not saved yet: bill KGH\/2026-27\/81 of 14-09-2026 for LOCAL BUYER, ₹61,800\.00, was saved earlier/)).toBeInTheDocument();
-    expect(screen.queryByText(/isn't this bill/)).toBeNull();
-    expect(screen.getByText(/^If it is this sale, open it and make the change there\./)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open bill KGH/2026-27/81" })).toHaveAttribute("href", "/billing/invoice/390");
-    await settle();
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    expect(await screen.findByText(NET)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Confirm & Save/ })).toBeDisabled();
     expect(create).toHaveBeenCalledTimes(1);
     expect(server.booked).toHaveLength(0);
   }, 30000);
 
-  it("asks for the next number when the bill on file took this form's suggested one", async () => {
-    server.byKey[HANDED] = rohit("KGH/2026-27/81");
-    open([{ pathname: ADD, state: { intentKey: HANDED } }]);
-    await typeBill();
-    server.next = 82;
-    await save();
-    expect(await screen.findByText(/^Not saved yet: bill KGH\/2026-27\/81 /)).toBeInTheDocument();
-    await waitFor(() => expect(numberBox().value).toBe("KGH/2026-27/82"));
-  }, 30000);
-
-  it("opens the bill on file when it is this sale, its suggested number apart: nothing is booked twice", async () => {
-    server.byKey[HANDED] = { id: 390, invoice_number: "KGH/2026-27/77", invoice_date: "2026-09-14", party_name: "LOCAL BUYER",
-      customer_name: "LOCAL BUYER", total_amount: "61800.00", customer: 5 };
-    open([{ pathname: ADD, state: { intentKey: HANDED } }]);
-    await typeBill();
-    await save();
-    expect(await screen.findByText("Landed on /billing/invoice/390")).toBeInTheDocument();
-    // Its number was only suggested: the bill is as on file, and no change is said to be missing from it.
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill KGH/2026-27/77 is on file", description: expect.stringMatching(/^Already saved/) }));
-    expect(create).toHaveBeenCalledTimes(1);
-    expect(server.booked).toHaveLength(0);
-  }, 30000);
-
-  it("isn't asked after a save that may have booked it, a refusal that never reached the create (a 429) between: the form's own bill opens, with the change said not to be on it (RV-4)", async () => {
+  it("isn't met after a save that may have booked it, a refusal (a 429) between: the form's own bill opens, with the change said not to be on it (RV-4, the design review's DR-15)", async () => {
     open();
     await typeBill();
     server.answer = "late";
@@ -759,28 +756,20 @@ describe("RW-1: a first save answered with a bill that isn't what the form holds
     await save();
     expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill KGH/2026-27/81 is on file", description: expect.stringMatching(/The change made since isn't on it/) }));
-    expect(screen.queryByText(/Not saved yet/)).toBeNull();
+    expect(screen.queryByText(/^Not saved:/)).toBeNull();
     expect(server.booked).toHaveLength(1);
   }, 30000);
 
-  it("answered after the form was left, keeps the typed bill's copy under a key of its own, and the toast names it: the next Add bill offers it (RV-6)", async () => {
+  it("answered after the form was left: the toast says so in the net's words, and nothing is booked", async () => {
     server.byKey[HANDED] = rohit();
     server.hold = true;
     const page = open(["/elsewhere", { pathname: ADD, state: { intentKey: HANDED } }], 1);
     await typeBill();
     await save();
-    expect(copy()).toEqual(expect.objectContaining({ intentKey: HANDED, sentAt: expect.any(String) }));
-    // Back while it saves; the answer comes after.
     await act(() => page.router.navigate(-1));
     expect(screen.getByText("Landed on /elsewhere")).toBeInTheDocument();
     await act(async () => { server.held!(); });
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill not saved" })));
-    const words = toast.mock.calls.find(([t]) => t.title === "Bill not saved")![0].description as string;
-    expect(words).toBe("Bill KGH/2026-27/81 for LOCAL BUYER, ₹61,800.00, wasn't saved: bill KGH/2026-27/80 of 14-09-2026 for ROHIT VERMA, ₹2,997.00, was saved earlier under its save, from another tab or its draft, and differs from it. Add bill offers it back.");
-    expect(copy()).toEqual(expect.objectContaining({ sentAt: null }));
-    expect(copy().intentKey).not.toBe(HANDED);
-    page.unmount();
-    open();
-    expect(await screen.findByText("You have an unsaved draft. Would you like to restore it?")).toBeInTheDocument();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill not saved", description: NET })));
+    expect(server.booked).toHaveLength(0);
   }, 30000);
 });

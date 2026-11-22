@@ -44,12 +44,14 @@ export function signedInHere(): string | null {
  * reply or a closing tab that landed after someone else signed in from another tab wrote the last person's draft,
  * notifications or preferences for the next (review of G7, round 2).
  */
-export function writeUserKey(key: string, value: string, owner: string | null) {
+export function writeUserKey(key: string, value: string, owner: string | null): boolean {
   try {
-    if (localStorage.getItem(LAST_USER_KEY) !== owner) return;
+    if (localStorage.getItem(LAST_USER_KEY) !== owner) return false;
     localStorage.setItem(key, value);
+    return true;
   } catch {
-    // Storage full or blocked: nothing kept.
+    // Storage full or blocked: nothing kept, which the bill form says (the save key's root fix, DESIGN.md §2.6).
+    return false;
   }
 }
 
@@ -79,6 +81,17 @@ export function clearUserStorage() {
     } catch {
       // Storage blocked: nothing was kept.
     }
+  }
+  // Each bill being typed has a copy of its own, `gst_invoice_draft:<copyId>` (the save key's root fix, 22 Nov).
+  try {
+    const copies: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const name = localStorage.key(i);
+      if (name?.startsWith(`${USER_KEYS.draft}:`)) copies.push(name);
+    }
+    copies.forEach((name) => localStorage.removeItem(name));
+  } catch {
+    // Storage blocked: nothing was kept.
   }
   // Deleted once every connection to it closes: the page's own close on "versionchange" (keptReads).
   for (const name of Object.values(USER_DATABASES)) {

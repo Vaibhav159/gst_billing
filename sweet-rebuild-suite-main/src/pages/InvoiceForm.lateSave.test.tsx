@@ -9,6 +9,7 @@ import { Link } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
+import { deviceCopy } from "@/test/deviceCopies";
 
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string };
 
@@ -67,7 +68,7 @@ const LIST = "/billing/invoice/list";
 const ADD = "/billing/invoice/add";
 const numberBox = () => screen.getByLabelText("Invoice Number") as HTMLInputElement;
 const pick = (picker: string, text: string) => { fireEvent.click(screen.getByRole("button", { name: picker })); fireEvent.click(screen.getByText(text)); };
-const copy = () => JSON.parse(localStorage.getItem("gst_invoice_draft") ?? "null");
+const copy = () => deviceCopy();
 
 /** Bill 1 saved, its answer held; Back to the list; New Invoice. */
 async function moveOnMidSave() {
@@ -115,7 +116,7 @@ describe("a save answered after the person moved on (W-11)", () => {
     const { page, firstKey } = await moveOnMidSave();
     expect(copy().intentKey).toBe(firstKey);
     await answerFirst();
-    expect(localStorage.getItem("gst_invoice_draft")).toBeNull();
+    expect(deviceCopy()).toBeNull();
     expect(page.router.state.location.pathname).toBe(ADD);
     expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).toBeNull();
   }, 30000);

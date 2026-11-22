@@ -7,6 +7,7 @@ import { Link, Outlet } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 import { renderRoutes } from "@/test/renderRoutes";
+import { deviceCopy } from "@/test/deviceCopies";
 
 const { update, stored } = vi.hoisted(() => ({
   update: vi.fn().mockResolvedValue({}),
@@ -168,7 +169,7 @@ describe("the draft of a new bill and a phone (re-review of B-03)", () => {
     Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
     Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
-    expect(JSON.parse(localStorage.getItem("gst_invoice_draft") ?? "null")?.form?.invoiceNumber).toBe("P-48");
+    expect(deviceCopy()?.form?.invoiceNumber).toBe("P-48");
     localStorage.clear();
   });
 });
@@ -183,7 +184,7 @@ describe("the draft after someone else signs in from another tab (review of G7)"
     Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
     Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
-    expect(localStorage.getItem("gst_invoice_draft")).toBeNull();
+    expect(deviceCopy()).toBeNull();
     localStorage.clear();
   });
 });
