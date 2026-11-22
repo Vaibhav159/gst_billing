@@ -389,6 +389,9 @@ export interface BillUnderKey {
   invoice_number: string;
   invoice_date: string;
   party: string;
+  /** Its customer's id and its total ("61800.00"), so the page can ask whether it is what the form holds (the scoped review's FV-2). Missing from an older server. */
+  customer?: number;
+  total_amount?: string;
 }
 
 /** The note a 409 `duplicate_credit_note` names: on file, crediting the same pieces of the bill. */
