@@ -4,7 +4,7 @@
  * that isn't one key's (a server that doesn't look keys up answers the whole list) is no answer.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { challansApi } from "./useDocuments";
+import { challansApi, draftsApi } from "./useDocuments";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/utils/api", () => ({ default: { get } }));
@@ -42,5 +42,23 @@ describe("challansApi.findByKey", () => {
   it("throws when the server couldn't be asked", async () => {
     get.mockRejectedValue(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
     await expect(challansApi.findByKey(KEY)).rejects.toThrow("Network Error");
+  });
+});
+
+// The root fix's P5: a device copy whose Save draft went unanswered is looked up among the drafts by its key.
+describe("draftsApi.findByKey", () => {
+  it("asks for the key, with a time limit, and gives the draft on file, or null", async () => {
+    get.mockResolvedValueOnce({ data: [{ id: 9, label: "LOCAL BUYER" }] });
+    await expect(draftsApi.findByKey(KEY)).resolves.toEqual({ id: 9, label: "LOCAL BUYER" });
+    expect(get).toHaveBeenCalledWith(`bill-drafts/?intent_key=${KEY}`, { timeout: 20000 });
+    get.mockResolvedValueOnce({ data: [] });
+    await expect(draftsApi.findByKey(KEY)).resolves.toBeNull();
+  });
+
+  it("doesn't ask for a key not of the server's shape, and throws for an answer that isn't one key's", async () => {
+    await expect(draftsApi.findByKey("not a key!")).resolves.toBeNull();
+    expect(get).not.toHaveBeenCalled();
+    get.mockResolvedValueOnce({ data: [{ id: 9 }, { id: 10 }] });
+    await expect(draftsApi.findByKey(KEY)).rejects.toThrow("The server couldn't look the draft's key up.");
   });
 });

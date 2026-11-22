@@ -7,7 +7,7 @@ import { lineItemToStoredRate } from "@/utils/gstRate";
  * billed with it (billing/api/documents.py consume_for_bill), in the same transaction.
  */
 export type InvoiceToSend = Partial<Invoice> & {
-  intentKey?: string; overrideWarnings?: boolean; draftId?: number; challanLines?: { id: number; quantity: string }[];
+  intentKey?: string; overrideWarnings?: boolean; draftId?: number; draftVersion?: number; challanLines?: { id: number; quantity: string }[];
 };
 
 /**
@@ -25,6 +25,8 @@ export function invoiceCreateBody(data: InvoiceToSend): Record<string, unknown> 
   if (data.intentKey) apiPayload.intent_key = data.intentKey;
   if (data.overrideWarnings) apiPayload.override_warnings = true;
   if (data.draftId) apiPayload.draft_id = data.draftId;
+  // The draft's version the form holds: one saved since is a 409 draft_changed (the root fix's S3).
+  if (data.draftId && data.draftVersion !== undefined) apiPayload.draft_version = data.draftVersion;
   if (data.challanLines?.length) apiPayload.challan_lines = data.challanLines;
 
   if (data.customerId) apiPayload.customer = data.customerId;

@@ -108,13 +108,15 @@ describe("Save & next bill after a bill from a saved draft", () => {
   });
 
   it("drops a 'changed meanwhile' notice with the bill, so the next bill offers no Reload of a draft that is gone", async () => {
-    patch.mockRejectedValueOnce({ response: { status: 409, data: { error: "draft_changed", detail: "Raju changed this draft at 3:52 pm, 18 Nov." } } });
+    // As the server says it since the root fix (S5): who, and the draft as it is now.
+    patch.mockRejectedValueOnce({ response: { status: 409, data: { error: "draft_changed", detail: "Raju saved this draft at 3:52 pm, 18 Nov, after it was opened here.", version: 3,
+      draft: { id: 3, version: 3, label: "LOCAL BUYER", customer: 5, invoice_date: "2026-11-16", total: "61800.00", updated_by_name: "Raju", updated_at: "2026-11-18T10:22:00Z" } } } });
     openDraft();
     await screen.findByText(/Draft saved by/);
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-    expect(await screen.findByText(/Raju changed this draft/)).toBeInTheDocument();
+    expect(await screen.findByText(/Raju saved this draft/)).toBeInTheDocument();
     await saveAndNext(1);
-    expect(screen.queryByText(/Raju changed this draft/)).toBeNull();
+    expect(screen.queryByText(/Raju saved this draft/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Reload it" })).toBeNull();
   });
 });

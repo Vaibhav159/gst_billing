@@ -200,22 +200,27 @@ describe("a saved draft, opened", () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it("when someone saved it meanwhile, says so, and saves this one as a new draft if asked", async () => {
-    const detail = "Raju changed this draft at 3:52 pm, 18 Nov. Reload it, or save yours as a new draft.";
-    patch.mockRejectedValue({ response: { status: 409, data: { error: "draft_changed", detail, version: "3" } } });
-    post.mockResolvedValue({ data: { id: 9 } });
+  // The root fix's S5: "Save as a new draft" beside it made one sale two drafts, and went (P3). Both records are named,
+  // and Save mine over it sends the version the answer gave.
+  it("when someone saved it meanwhile, says who and what it holds, beside this form's; Save mine over it sends that version", async () => {
+    patch.mockRejectedValueOnce({ response: { status: 409, data: { error: "draft_changed", detail: "Raju saved this draft at 3:52 pm, 18 Nov, after it was opened here.", version: 3,
+      draft: { id: 3, version: 3, label: "LOCAL BUYER", customer: 5, invoice_date: "2026-11-16", total: "63860.00", updated_by_name: "Raju", updated_at: "2026-11-18T10:22:00Z" } } } });
     renderNew("/billing/invoice/add?draft=3");
     await screen.findByText(/Draft saved by/);
     fireEvent.click(saveDraftButton());
-    expect(await screen.findByRole("alert")).toHaveTextContent(detail);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Raju saved this draft at 3:52 pm, 18 Nov, after it was opened here: LOCAL BUYER, 16-11-2026, ₹63,860.00. This form holds LOCAL BUYER, 16-11-2026, ₹61,800.00.");
     expect(screen.queryByText(/Landed on/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Save as a new draft" }));
+    expect(screen.queryByRole("button", { name: "Save as a new draft" })).toBeNull();
+    patch.mockResolvedValueOnce({ data: { id: 3 } });
+    fireEvent.click(screen.getByRole("button", { name: "Save mine over it" }));
     expect(await screen.findByText("Landed on /billing/invoice/list?tab=drafts")).toBeInTheDocument();
-    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER" }), { timeout: 45000 });
+    expect(patch.mock.calls.at(-1)).toEqual(["bill-drafts/3/", expect.objectContaining({ version: 3 }), { timeout: 45000 }]);
+    expect(post).not.toHaveBeenCalled();
   });
 
   it("when someone saved it meanwhile, reloads theirs if asked, and saves over that version", async () => {
-    patch.mockRejectedValueOnce({ response: { status: 409, data: { error: "draft_changed", detail: "Raju changed this draft." } } });
+    patch.mockRejectedValueOnce({ response: { status: 409, data: { error: "draft_changed", detail: "Raju saved this draft at 3:52 pm, 18 Nov, after it was opened here.", version: 3,
+      draft: { id: 3, version: 3, label: "LOCAL BUYER", customer: 5, invoice_date: "2026-11-16", total: "61800.00", updated_by_name: "Raju", updated_at: "2026-11-18T10:22:00Z" } } } });
     renderNew("/billing/invoice/add?draft=3");
     expect(await screen.findByText(/Draft saved by/)).toHaveTextContent("Draft saved by Kiran");
     fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
@@ -244,9 +249,10 @@ describe("a saved draft, opened", () => {
     expect(create.mock.calls[0][0]).toEqual(expect.objectContaining({ draftId: 3, invoiceNumber: "KGH/2026-27/22" }));
   });
 
-  it("stops Create once the draft is gone, in the server's words, and keeps the form", async () => {
-    const detail = "This draft is gone: someone made it into a bill or deleted it. Check the bills first.";
-    create.mockRejectedValue({ response: { status: 409, data: { error: "draft_gone", detail } } });
+  // The root fix's P1: its key is looked up first; no bill under it, it was deleted.
+  it("stops Create once the draft is gone, says it was deleted (no bill under its key), and keeps the form", async () => {
+    const detail = "This draft was deleted from Drafts. Save as a new draft keeps your typing.";
+    create.mockRejectedValue({ response: { status: 409, data: { error: "draft_gone", detail: "This draft is gone: someone made it into a bill or deleted it. Check the bills first." } } });
     renderNew("/billing/invoice/add?draft=3");
     await screen.findByText(/Draft saved by/);
     await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/22"));
@@ -262,6 +268,8 @@ describe("a saved draft, opened", () => {
 // keep the work, and the device's autosave brought the dead draft back on a restore.
 describe("a saved draft, gone meanwhile (I3)", () => {
   const detail = "This draft is gone: someone made it into a bill or deleted it. Check the bills first.";
+  // The root fix's P1: its key looked up, no bill under it.
+  const deleted = "This draft was deleted from Drafts. Save as a new draft keeps your typing.";
   async function openAndCreate() {
     renderNew("/billing/invoice/add?draft=3");
     await screen.findByText(/Draft saved by/);
@@ -271,11 +279,10 @@ describe("a saved draft, gone meanwhile (I3)", () => {
     return screen.findByRole("alert");
   }
 
-  it("forgets the draft on Create's 409, with two ways on, and the next Create makes the bill without it", async () => {
+  it("forgets the draft on Create's 409, said as deleted once its key is looked up, and the next Create makes the bill without it", async () => {
     create.mockRejectedValueOnce({ response: { status: 409, data: { error: "draft_gone", detail } } });
     const notice = await openAndCreate();
-    expect(notice).toHaveTextContent(detail);
-    expect(within(notice).getByRole("link", { name: "Check the bills" })).toHaveAttribute("href", "/billing/customer/5");
+    await waitFor(() => expect(notice).toHaveTextContent(deleted));
     expect(within(notice).getByRole("button", { name: "Save as a new draft" })).toBeInTheDocument();
     expect(screen.queryByText(/Draft saved by/)).toBeNull();
     expect(screen.queryByRole("dialog", { name: "Review invoice before saving" })).toBeNull();
@@ -318,12 +325,12 @@ describe("a saved draft, gone meanwhile (I3)", () => {
     await screen.findByText(/Draft saved by/);
     fireEvent.click(saveDraftButton());
     const notice = await screen.findByRole("alert");
-    expect(notice).toHaveTextContent(detail);
+    await waitFor(() => expect(notice).toHaveTextContent(deleted));
     expect(notice).not.toHaveTextContent("No BillDraft");
     expect(screen.queryByText(/Landed on/)).toBeNull();
     fireEvent.click(within(notice).getByRole("button", { name: "Save as a new draft" }));
     expect(await screen.findByText("Landed on /billing/invoice/list?tab=drafts")).toBeInTheDocument();
-    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER" }), { timeout: 45000 });
+    expect(post).toHaveBeenCalledWith("bill-drafts/", expect.objectContaining({ label: "LOCAL BUYER", intent_key: expect.stringMatching(/^[0-9a-f-]{36}$/) }), { timeout: 45000 });
     expect(patch).toHaveBeenCalledTimes(1);
   });
 });

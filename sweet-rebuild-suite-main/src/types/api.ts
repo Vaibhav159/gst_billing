@@ -383,6 +383,18 @@ export interface DjangoBillDraft {
  */
 export type AlreadyBooked<T> = T & { already_booked?: boolean; detail?: string };
 
+/**
+ * A draft saved since the form that sends it opened it (409 `draft_changed`, the root fix's S5): on Create (named, or
+ * not named, at version 2 or more under its key: DR-5) and on Save draft. Who saved it and what it holds now, so the
+ * page shows it beside what the form holds; `version` is the one a "Create mine" or "Save mine over it" sends.
+ */
+export interface DraftChanged {
+  error: "draft_changed";
+  detail: string;
+  version: number;
+  draft: { id: number; version: number; label: string; customer: number | null; invoice_date: string | null; total: string; updated_by_name: string; updated_at: string };
+}
+
 /** The bill a draft's create names when a bill is on file under its key (409 `already_billed`, review RW-7): nothing was kept. */
 export interface BillUnderKey {
   id: number;

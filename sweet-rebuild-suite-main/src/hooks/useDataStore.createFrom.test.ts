@@ -25,6 +25,16 @@ describe("useInvoices().create, from a draft or a challan", () => {
     expect(post.mock.calls[0][1]).toEqual(expect.objectContaining({ draft_id: 3, invoice_number: "214" }));
   });
 
+  // The root fix's S3: the version the form holds, so a draft saved since is a 409 draft_changed, nothing booked.
+  it("sends the draft's version with it, and no version without a draft", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices(undefined, false));
+    await act(() => result.current.create({ ...bill, draftId: 3, draftVersion: 2 }));
+    expect(post.mock.calls[0][1]).toEqual(expect.objectContaining({ draft_id: 3, draft_version: 2 }));
+    await act(() => result.current.create({ ...bill, draftVersion: 2 }));
+    expect(post.mock.calls[1][1]).not.toHaveProperty("draft_version");
+  });
+
   it("sends the challan pieces it bills, at the quantity kept", async () => {
     post.mockResolvedValue(saved);
     const { result } = renderHook(() => useInvoices(undefined, false));

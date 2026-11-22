@@ -48,6 +48,16 @@ export interface LinePayload {
 
 export const draftsApi = {
   list: async () => (await api.get<DjangoBillDraft[]>("bill-drafts/")).data,
+  /**
+   * The draft under a key, or null (the root fix's P5): a device copy whose Save draft went unanswered may be in Drafts.
+   * Exact, as the challans' look-up. Throws when the server couldn't be asked or answered more than one.
+   */
+  findByKey: async (key: string): Promise<DjangoBillDraft | null> => {
+    if (!isIntentKey(key)) return null;
+    const { data } = await api.get<DjangoBillDraft[]>(`bill-drafts/${query({ intent_key: key })}`, { timeout: LOOKUP_TIME_LIMIT_MS });
+    if (!Array.isArray(data) || data.length > 1) throw new Error("The server couldn't look the draft's key up.");
+    return data[0] ?? null;
+  },
   get: async (id: number | string) => (await api.get<DjangoBillDraft>(`bill-drafts/${id}/`)).data,
   /** With its `intent_key` (W-9): a second send of one draft is answered with the draft on file. */
   create: async (body: Partial<DjangoBillDraft>) =>
