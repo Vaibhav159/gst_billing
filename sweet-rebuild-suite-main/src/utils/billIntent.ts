@@ -6,6 +6,7 @@
  */
 import api from "@/utils/api";
 import { formatMoney } from "@/utils/money";
+import { writeUserKey } from "@/utils/userStorage";
 
 /** A new bill's key: a UUID, or as random a key of the server's shape where the address isn't https. */
 export function newIntentKey(): string {
@@ -46,7 +47,7 @@ export const billOnFile = (row: BillRow): BillOnFile => {
 };
 
 /** A date as the server words it: 14-09-2026. */
-const dayWords = (date: string) => {
+export const dayWords = (date: string) => {
   const [y, m, d] = date.split("-");
   return d && m && y ? `${d}-${m}-${y}` : date;
 };
@@ -62,11 +63,12 @@ export type BillHeld = { number: string; date: string; customerId: string; total
 /**
  * Whether the bill on file isn't what the form or its copy holds (review R1-1): the server keeps the bill as first sent
  * (contract §1.3), so a change made after a lost answer isn't on it. The total as stored, to the paisa; the number, the
- * date and the customer. What the bill or the copy doesn't carry isn't compared.
+ * date and the customer. What the bill or the copy doesn't carry isn't compared, nor the number when `byNumber` is
+ * false: a number the form suggested, which a bill typed or restored later is suggested afresh (the re-walk's RW-1).
  */
-export function differsFromFile(bill: BillOnFile, held: BillHeld): boolean {
+export function differsFromFile(bill: BillOnFile, held: BillHeld, byNumber = true): boolean {
   const paise = (n: string | number) => Math.round(Number(n) * 100);
-  return bill.number !== held.number.trim() || bill.date !== held.date
+  return (byNumber && bill.number !== held.number.trim()) || bill.date !== held.date
     || (bill.customer !== undefined && bill.customer !== String(held.customerId))
     || (bill.total !== undefined && held.total !== undefined && paise(bill.total) !== paise(held.total));
 }
@@ -119,4 +121,29 @@ export function dropDeviceCopy(storageKey: string, intentKey: string) {
   } catch {
     // Unreadable or blocked: nothing to remove.
   }
+}
+
+type Restored = { from: string; into: string };
+const readRestored = (storageKey: string): Restored[] => {
+  try {
+    const notes: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
+    return Array.isArray(notes) ? notes.filter((n): n is Restored => isIntentKey(n?.from) && isIntentKey(n?.into)) : [];
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Notes that the device copy with key `from`, never sent, was restored in a form under the key `into` (the re-walk's
+ * RW-1): the restored copy is that form's own bill from then on, and the tab it came from keeps typing its own. The
+ * last 20 are kept.
+ */
+export function noteRestored(storageKey: string, from: string, into: string, owner: string | null) {
+  const notes = [...readRestored(storageKey).filter((n) => n.from !== from), { from, into }].slice(-20);
+  writeUserKey(storageKey, JSON.stringify(notes), owner);
+}
+
+/** The key the copy with key `from` was last restored under, or null. */
+export function restoredInto(storageKey: string, from: string): string | null {
+  return readRestored(storageKey).find((n) => n.from === from)?.into ?? null;
 }
