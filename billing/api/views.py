@@ -1525,7 +1525,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                     Invoice.objects.filter(pk=invoice.pk).update(total_amount=invoice.total_amount,
                                                                  round_off=invoice.round_off)
                 # The draft it was finished from, the challan pieces it bills.
-                consume_for_bill(request.data, invoice)
+                consume_for_bill(request.data, invoice, request.user)
 
         except IntegrityError:
             # Two sends of one intent at once: the other booked it, and its key stopped this one (W-1).
@@ -1560,9 +1560,10 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         return Response(out.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def _already_booked(self, bill):
-        """The bill on file for a key sent again, as GET invoices/<id>/ gives it: nothing is booked twice. A draft
-        still saved under its key goes (the re-walk's RW-4): a race left it, or a time before the bill took it."""
-        drop_drafts_under(bill.intent_key)
+        """The bill on file for a key sent again, as GET invoices/<id>/ gives it: nothing is booked twice. A draft of
+        its sale still saved under its key goes (the re-walk's RW-4; FV-1): a race left it, or a time before the bill
+        took it."""
+        drop_drafts_under(bill, self.request.user)
         return Response({**self._on_file(bill), "already_booked": True, "detail": _already_saved(bill)})
 
     def perform_update(self, serializer):

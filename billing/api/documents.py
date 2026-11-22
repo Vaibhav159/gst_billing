@@ -13,7 +13,7 @@ import json
 import re
 import uuid
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, Func, IntegerField, OuterRef, Q, Sum
@@ -30,6 +30,7 @@ from billing.api.mixins import AuditLogMixin
 from billing.api.permissions import RoleBasedPermission, get_user_role
 from billing.constants import INVOICE_TYPE_OUTWARD
 from billing.models import (
+    AuditLog,
     BillDraft,
     CreditNote,
     CreditNoteLine,
@@ -279,12 +280,16 @@ class BillDraftViewSet(AuditLogMixin, viewsets.ModelViewSet):
         from billing.api.views import _bill_for_key, _bill_words
 
         if key and (bill := _bill_for_key(key)):
-            drop_drafts_under(key)
+            drop_drafts_under(bill, request.user)
+            # Its party and total too (FV-2): two sales can share a key, and the page asks, as at Create, whether this
+            # bill is what the form holds.
             return Response({"error": "already_billed", "detail": f"Already saved: this is {_bill_words(bill)}. The "
                                                                   "draft wasn't kept.",
                              "bill": {"id": bill.pk, "invoice_number": bill.invoice_number,
                                       "invoice_date": bill.invoice_date.isoformat(),
-                                      "party": bill.party_name or bill.customer.name}}, status=409)
+                                      "party": bill.party_name or bill.customer.name,
+                                      "customer": bill.customer_id, "total_amount": f"{bill.total_amount:.2f}"}},
+                            status=409)
         # One intent, one draft (W-9): Save draft sent again after a lost answer gets the draft it saved.
         if booked := _booked(self.get_queryset(), key):
             return self._already_booked(booked)
@@ -698,21 +703,49 @@ def relink_challan_lines(invoice, pieces):
     DeliveryChallanLine.objects.filter(id__in=ids).update(invoice=invoice, updated_at=timezone.now())
 
 
-def drop_drafts_under(key):
-    """The drafts saved under a bill's key go with the bill (the re-walk's RW-4): one intent, one record. Save draft's
-    answer lost, the form never knew the draft's id and Create sent none; the draft stayed in Drafts, and billed again
-    it was answered with the bill already made, and a sale typed into it was booked nowhere."""
-    if key:
-        BillDraft.objects.filter(intent_key=key).delete()
+def _paise(amount):
+    return Decimal(amount or 0).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def consume_for_bill(data, invoice):
+def is_draft_of(draft, bill):
+    """Whether a draft saved under a bill's key is that bill's sale (the scoped review's FV-1): its party, its date and
+    its total to the paisa are the bill's, and its number too when it was typed. Two sales can share a key: tab 2
+    restores tab 1's unsent typing and makes another sale of it (PR 3's RW-1 keeps a restored copy's key), and a draft
+    of the one is no draft of the other. The page asks the same (billIntent.ts `differsFromFile`; the draft's total is
+    the form's, as the bill's is)."""
+    typed = isinstance(draft.data, dict) and draft.data.get("numberTyped") is True
+    return (draft.customer_id == bill.customer_id and draft.invoice_date == bill.invoice_date
+            and _paise(draft.total) == _paise(bill.total_amount)
+            and (not typed or (draft.invoice_number or "").strip() == bill.invoice_number))
+
+
+def drop_drafts_under(bill, user=None):
+    """The drafts saved under a bill's key that are its sale go with it (the re-walk's RW-4): one intent, one record.
+    Save draft's answer lost, the form never knew the draft's id and Create sent none; the draft stayed in Drafts, and
+    billed again it was answered with the bill already made, and a sale typed into it was booked nowhere. Another sale's
+    draft under the key stays (FV-1): it is opened as a draft, and its bill is asked about at Create (`keyTaken`). Each
+    removal is in the Audit log, as the page's own Delete is."""
+    if not bill.intent_key:
+        return
+    for draft in BillDraft.objects.filter(intent_key=bill.intent_key):
+        if not is_draft_of(draft, bill):
+            continue
+        name, pk = str(draft), draft.pk
+        snapshot = {f.name: (None if (v := getattr(draft, f.attname)) is None else str(v)) for f in draft._meta.concrete_fields}
+        draft.delete()
+        AuditLog.objects.create(action="deleted", entity="bill_draft", entity_id=pk, entity_name=name,
+                                user=user if user and user.is_authenticated else None,
+                                details=f"Deleted bill_draft: {name}: it is bill {bill.invoice_number}, saved under its key",
+                                snapshot=snapshot)
+
+
+def consume_for_bill(data, invoice, user=None):
     """What a new bill was made from, settled in its transaction: the draft
-    it was finished from goes, any other saved under its key too, and the
-    challan pieces it bills are marked."""
+    it was finished from goes, any other of its sale saved under its key
+    too, and the challan pieces it bills are marked."""
     if data.get("draft_id"):
         use_draft(data["draft_id"])
-    drop_drafts_under(invoice.intent_key)
+    drop_drafts_under(invoice, user)
     if data.get("challan_lines"):
         bill_challan_lines(invoice, data["challan_lines"])
 
