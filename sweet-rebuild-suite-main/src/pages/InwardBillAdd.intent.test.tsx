@@ -1,0 +1,306 @@
+/**
+ * Add Inward Bill after a save whose answer was lost (the re-walk's RW-3), and its "Record anyway" (RW-5); the contract
+ * is notes/pr2/walk-fixes/CONTRACT.md §7.
+ *
+ * RW-3: the purchase was booked, but the answer was a proxy's 502 page. The page said "Could not save · Please check the
+ * fields.", and Save again gave "Possible duplicate" with only "Record anyway", which booked the purchase and its credit
+ * twice (row 29). Each purchase being typed now carries one key, sent with every Save of it: the server answers a second
+ * Save with the purchase on file (`already_booked`).
+ *
+ * RW-5: refused as a duplicate, the number corrected to another bill's on file, the button, still "Record anyway",
+ * booked it with no check (row 47). A duplicate warning now belongs to the fields it was shown for.
+ */
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import InwardBillAdd from "./InwardBillAdd";
+import { renderRoutes } from "@/test/renderRoutes";
+
+const { extract, save, toast } = vi.hoisted(() => ({
+  extract: vi.fn(),
+  toast: vi.fn(),
+  save: vi.fn<(fd: FormData) => Promise<object>>(),
+}));
+
+vi.mock("@/hooks/useDataStore", () => ({
+  useBusinesses: () => ({ items: [
+    { id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" },
+    { id: "2", name: "AARAV JEWELLERS", gst_number: "08AARAV1234A1ZM", state_name: "RAJASTHAN" },
+  ] }),
+}));
+vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: [] })), post: vi.fn() } }));
+vi.mock("@/hooks/useGstinLookup", () => ({ useGstinLookup: () => ({ status: "idle" }) }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
+vi.mock("@/hooks/useInwardBills", () => ({
+  extractInwardBill: extract, extractInwardCapture: vi.fn(), getCapture: vi.fn(), createInwardBill: save,
+}));
+
+// jsdom lays nothing out, so it has no scrollIntoView for the firm picker's option.
+Element.prototype.scrollIntoView ??= () => {};
+
+beforeEach(() => {
+  extract.mockReset();
+  // Answers queued by one test are never another's.
+  save.mockReset().mockResolvedValue({ id: 9, invoice_number: "P-15" });
+  toast.mockClear();
+});
+
+const MAY_BE_SAVED = "The purchase may already be saved. Save again is safe: if it was saved, the app says so and saves "
+  + "nothing twice.";
+const ALREADY = "Already saved: this is bill P-15 of 20-10-2026 for JAIPUR BULLION. Nothing was saved twice.";
+/** A proxy's own page for a lost answer, as nginx gives it: no JSON, no words of the app's. */
+const BAD_GATEWAY = { response: { status: 502, data: "<html><head><title>502 Bad Gateway</title></head><body><center>"
+  + "<h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>" } };
+/** The purchase typed below, as on file: 10 g at ₹7,622 and 3%, CGST and SGST, ₹78,506.60. */
+const ON_FILE = {
+  id: 9, invoice_number: "P-15", invoice_date: "2026-10-20", total_amount: "78506.60", business: 1,
+  supplier: { id: 4, name: "JAIPUR BULLION", gst_number: "08BBBBB0000B1Z5" }, already_booked: true, detail: ALREADY,
+};
+const REFUSED = { response: { status: 409, data: {
+  error: "duplicate", detail: "An inward bill #P-15 from JAIPUR BULLION already exists for KIRAN GOLD HOUSE.",
+  existing: { id: 7, invoice_number: "P/15", invoice_date: "2026-10-02", supplier: "JAIPUR BULLION", total_amount: "78506.60" },
+} } };
+
+/** The page under the app's routes, opened from the register, its firm picked. */
+function opened() {
+  const view = renderRoutes([
+    { path: "/billing/inward-bills", element: <p>The register</p> },
+    { path: "/billing/inward-bills/add", element: <InwardBillAdd /> },
+    { path: "/billing/inward-bills/:id", element: <p>The bill on file</p> },
+  ], ["/billing/inward-bills", "/billing/inward-bills/add"], 1);
+  pickFirm("KIRAN GOLD HOUSE");
+  return view;
+}
+/** The firm picker is the page's first box. */
+function pickFirm(name: string) {
+  fireEvent.keyDown(screen.getAllByRole("combobox")[0], { key: "Enter" });
+  fireEvent.click(screen.getByRole("option", { name }));
+}
+const field = (label: string) => screen.getByText(label).parentElement!.querySelector("input")!;
+const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } });
+const dateBox = () => document.querySelector('input[type="date"]')!;
+/** A purchase typed in full. */
+function typed() {
+  fireEvent.click(screen.getByRole("button", { name: /Enter details manually/ }));
+  type(field("Supplier name"), "JAIPUR BULLION");
+  type(field("Supplier GSTIN"), "08BBBBB0000B1Z5");
+  type(field("Invoice #"), "P-15");
+  type(dateBox(), "2026-10-20");
+  type(screen.getByPlaceholderText("Qty"), "10");
+  type(screen.getByPlaceholderText("Rate"), "7622");
+  type(screen.getByLabelText("GST rate"), "3");
+}
+const saveButton = () => screen.getByRole("button", { name: /Save inward bill|Record anyway/ });
+/** The form the nth Save sent (from 0). */
+const sent = (n: number) => save.mock.calls[n][0];
+const toasted = (title: string) => toast.mock.calls.map(([t]) => t).find((t) => t.title === title);
+const said = () => JSON.stringify(toast.mock.calls);
+
+describe("a Save whose answer was lost (RW-3)", () => {
+  it("row 29: a 502 page says the purchase may be saved, and Save again opens it, saved once", async () => {
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE);
+    opened();
+    typed();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(toasted("The server's answer was lost (502)")).toEqual(
+      { title: "The server's answer was lost (502)", description: MAY_BE_SAVED }));
+    expect(said()).not.toMatch(/check the fields|Could not save/);
+    // Nothing to record anyway: the same Save, ready.
+    expect(saveButton()).toHaveTextContent("Save inward bill");
+    expect(screen.queryByText(/already exists/)).toBeNull();
+    const key = sent(0).get("intent_key");
+    expect(key).toMatch(/^[A-Za-z0-9-]{8,64}$/);
+
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(sent(1).get("intent_key")).toBe(key);
+    expect(sent(1).get("override_warnings")).toBeNull();
+    expect(toasted("Already saved")).toEqual({ title: "Already saved", description: ALREADY });
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it("no answer at all says the same", async () => {
+    save.mockRejectedValueOnce(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }))
+      .mockResolvedValueOnce(ON_FILE);
+    opened();
+    typed();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(toasted("No answer from the server")).toEqual(
+      { title: "No answer from the server", description: MAY_BE_SAVED }));
+    expect(said()).not.toMatch(/check the fields/);
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
+    expect(toasted("Already saved")).toEqual({ title: "Already saved", description: ALREADY });
+  });
+
+  it("a change made since is said to be not on the bill on file", async () => {
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE);
+    opened();
+    typed();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(toasted("The server's answer was lost (502)")).toBeTruthy());
+    type(field("Invoice #"), "P-16");
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
+    expect(toasted("Already saved")).toMatchObject(
+      { description: `${ALREADY} The change made since isn't on it: open the bill and edit it.` });
+  });
+
+  it("the total and the supplier are a change too, and a form as on file isn't", async () => {
+    for (const [change, differs] of [
+      [() => type(screen.getByPlaceholderText("Rate"), "7623"), true],
+      [() => type(field("Supplier GSTIN"), "08CCCCC0000C1Z5"), true],
+      [() => type(field("Supplier name"), "Jaipur Bullion"), false],
+    ] as const) {
+      toast.mockClear();
+      save.mockClear().mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE);
+      const { unmount } = opened();
+      typed();
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(toasted("The server's answer was lost (502)")).toBeTruthy());
+      change();
+      fireEvent.click(saveButton());
+      expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+      expect(toasted("Already saved")!.description.endsWith("open the bill and edit it.")).toBe(differs);
+      unmount();
+    }
+  });
+
+  it("a refusal with words keeps them, and the key", async () => {
+    save.mockRejectedValueOnce({ response: { status: 400, data: { error: "Line 1: the rate can't be less than 0." } } });
+    opened();
+    typed();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(toasted("Could not save")).toEqual(
+      { title: "Could not save", description: "Line 1: the rate can't be less than 0.", variant: "destructive" }));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(sent(0).get("intent_key")).toMatch(/^[A-Za-z0-9-]{8,64}$/);
+    expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
+  });
+
+  it("a page opened again is another purchase, with another key", async () => {
+    const first = opened();
+    typed();
+    fireEvent.click(saveButton());
+    await screen.findByText("The bill on file");
+    first.unmount();
+    opened();
+    typed();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(sent(1).get("intent_key")).not.toBe(sent(0).get("intent_key"));
+  });
+});
+
+describe("the duplicate's refusal names the bill on file", () => {
+  it("row 44: its number, date, supplier and total, the firm, Open and Record anyway", async () => {
+    save.mockRejectedValueOnce(REFUSED);
+    opened();
+    typed();
+    fireEvent.click(saveButton());
+    const panel = (await screen.findByText(/already exists for KIRAN GOLD HOUSE/)).closest("div.rounded-lg") as HTMLElement;
+    expect(panel).toHaveTextContent("An inward bill #P-15 from JAIPUR BULLION already exists for KIRAN GOLD HOUSE. "
+      + "Saving will record a second copy.");
+    expect(panel).toHaveTextContent("On file: bill P/15 of 02-10-2026 from JAIPUR BULLION, ₹78,506.60. Open");
+    expect(saveButton()).toHaveTextContent("Record anyway");
+    // Inside the app, so the typing isn't dropped without a word (W-6).
+    fireEvent.click(within(panel).getByRole("link", { name: "Open" }));
+    expect(await screen.findByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Leave Page" }));
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(screen.queryByText("The register")).toBeNull();
+  });
+
+  it("Record anyway for the same purchase sends override_warnings, and the same key", async () => {
+    save.mockRejectedValueOnce(REFUSED);
+    opened();
+    typed();
+    fireEvent.click(saveButton());
+    await screen.findByText(/On file: bill P\/15/);
+    fireEvent.click(screen.getByRole("button", { name: /Record anyway/ }));
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(sent(0).get("override_warnings")).toBeNull();
+    expect(sent(1).get("override_warnings")).toBe("true");
+    expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
+  });
+});
+
+describe("Record anyway belongs to what it was about (RW-5)", () => {
+  const changes: [string, () => void][] = [
+    ["the number", () => type(field("Invoice #"), "P-16")],
+    ["the supplier's name", () => type(field("Supplier name"), "SHREE JEWELS")],
+    ["the supplier's GSTIN", () => type(field("Supplier GSTIN"), "08CCCCC0000C1Z5")],
+    ["the date", () => type(dateBox(), "2026-10-21")],
+    ["the firm", () => pickFirm("AARAV JEWELLERS")],
+  ];
+  it.each(changes)("row 47: %s changed after a refusal is checked again", async (_what, change) => {
+    save.mockRejectedValueOnce(REFUSED);
+    opened();
+    typed();
+    fireEvent.click(saveButton());
+    await screen.findByText(/On file: bill P\/15/);
+    change();
+    expect(saveButton()).toHaveTextContent("Save inward bill");
+    expect(screen.queryByText(/already exists/)).toBeNull();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(sent(1).get("override_warnings")).toBeNull();
+  });
+
+  it("changed back, it is the purchase refused again", async () => {
+    save.mockRejectedValueOnce(REFUSED);
+    opened();
+    typed();
+    fireEvent.click(saveButton());
+    await screen.findByText(/On file: bill P\/15/);
+    type(field("Invoice #"), "P-16");
+    type(field("Invoice #"), "P-15");
+    expect(saveButton()).toHaveTextContent("Record anyway");
+  });
+});
+
+/** A photo's read: the purchase typed above, as read. */
+const read = (warnings: object) => ({
+  supplier: { name: "JAIPUR BULLION", gstin: "08BBBBB0000B1Z5", address: "", pan: "", mobile: "" },
+  invoice_number: "P-15", invoice_date: "20-10-2026", tax_type: "cgst_sgst", total_amount: null,
+  line_items: [{ product_name: "Gold Bar 999", hsn_code: "7108", quantity: 10, rate: 7622, gst_tax_rate: 0.03, unit: "gms" }],
+  warnings: { gstin_mismatch: false, duplicate: false, extraction_failed: false, ...warnings },
+});
+async function readPhoto(warnings: object) {
+  extract.mockResolvedValueOnce(read(warnings));
+  const { container } = opened();
+  fireEvent.change(container.querySelector('input[type="file"]')!,
+    { target: { files: [new File(["jpeg"], "bill.jpg", { type: "image/jpeg" })] } });
+  await screen.findByDisplayValue("P-15");
+}
+
+describe("a read's own warnings", () => {
+  it("a read's duplicate keeps today's words, and its Record anyway sends override_warnings", async () => {
+    await readPhoto({ duplicate: true });
+    expect(screen.getByText("An inward bill with this number already exists for this firm. Saving will record a second copy."))
+      .toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Record anyway/ }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(sent(0).get("override_warnings")).toBe("true");
+  });
+
+  it("a read's duplicate goes with a change of what it was for", async () => {
+    await readPhoto({ duplicate: true });
+    type(field("Invoice #"), "P-16");
+    expect(screen.queryByText(/already exists/)).toBeNull();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(sent(0).get("override_warnings")).toBeNull();
+  });
+
+  it("a GSTIN mismatch ticked and saved sends no override_warnings: the tick is the page's", async () => {
+    await readPhoto({ gstin_mismatch: true });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Record anyway" }));
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(sent(0).get("override_warnings")).toBeNull();
+    expect(sent(0).get("intent_key")).toMatch(/^[A-Za-z0-9-]{8,64}$/);
+  });
+});

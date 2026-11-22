@@ -2,7 +2,7 @@ import { useId, useMemo, useRef, useState, useEffect } from "react";
 import { isIntraState } from "@/utils/taxRules";
 import { useGstinLookup } from "@/hooks/useGstinLookup";
 import GstinStatus from "@/components/GstinStatus";
-import { useSearchParams, useNavigate } from "react-router-dom";
+import { Link, useSearchParams, useNavigate } from "react-router-dom";
 import {
   Upload, Loader2, AlertTriangle, Trash2, Plus, ArrowLeft, Save, FileCheck, PenLine } from "lucide-react";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -26,9 +26,10 @@ import { formatMoney, formatRoundOff, isRounding, purchaseLine, round2 } from "@
 import { hasGstin } from "@/utils/gstin";
 import { typedNumber } from "@/utils/invoiceDraft";
 import { cn, pluralize } from "@/utils/utils";
+import { newIntentKey } from "@/utils/intentKey";
 import {
   extractInwardBill, createInwardBill, extractInwardCapture, getCapture,
-  type ExtractResult, type InwardCaptureRow,
+  type ExtractResult, type InwardBillOnFile, type InwardBillSaved, type InwardCaptureRow,
 } from "@/hooks/useInwardBills";
 
 interface FormLine {
@@ -84,6 +85,18 @@ export default function InwardBillAdd() {
     gstin_mismatch: false, duplicate: false, extraction_failed: false,
   });
   const [ackMismatch, setAckMismatch] = useState(false);
+  // One key for the purchase being typed, made when the page opens and sent with every Save of it (the re-walk's RW-3;
+  // contract §7): a Save whose answer was lost (a proxy's 502 page), saved again, is answered with the purchase on file,
+  // not booked twice. In memory only, as W-6 keeps nothing on the device: a refresh is a new purchase, met by the
+  // duplicate's refusal naming the bill on file. Never changed on an error; the page leaves once it is on file.
+  const intentKey = useRef<string | null>(null);
+  if (intentKey.current === null) intentKey.current = newIntentKey();
+  // A duplicate warning, a refusal's or a read's, and the firm, supplier, number and date it was shown for (RW-5): any of
+  // them changed, it is gone, and the next Save is checked again. Derived from the fields: an effect clearing it on a
+  // change would clear a read's own warning as the read fills them.
+  const [duplicate, setDuplicate] = useState<{ fields: string; detail?: string; existing?: InwardBillOnFile } | null>(null);
+  const fields = fieldsOf(business, supplierName, supplierGstin, invoiceNumber, invoiceDate);
+  const shownDuplicate = duplicate?.fields === fields ? duplicate : null;
   // The supplier's printed total (board 5, I5): the read's figure, the box as typed, and whether the box is as read.
   const [readTotal, setReadTotal] = useState<number | null>(null);
   const [printedTyped, setPrintedTyped] = useState("");
@@ -189,7 +202,7 @@ export default function InwardBillAdd() {
           try {
             const res = await extractInwardCapture(captureId, cap.business ? String(cap.business) : "");
             if (!alive) return;
-            applyExtract(res, () => void readCapture());
+            applyExtract(res, { firm: cap.business ? String(cap.business) : "", hint: cap.supplier_hint }, () => void readCapture());
             if (cap.supplier_hint && !res.supplier.name) setSupplierName(cap.supplier_hint);
           } catch (e) {
             // Left meanwhile: nothing to say it to (G5c's concern 3).
@@ -210,7 +223,8 @@ export default function InwardBillAdd() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [captureId]);
 
-  function applyExtract(res: ExtractResult, readAgain?: () => void) {
+  // `readFor`: the firm the read was asked for, and a capture's hint, the name the form takes when the read has none.
+  function applyExtract(res: ExtractResult, readFor: { firm: string; hint?: string }, readAgain?: () => void) {
     setSupplierName(res.supplier.name || "");
     setSupplierGstin((res.supplier.gstin || "").toUpperCase());
     setSupplierAddress(res.supplier.address || "");
@@ -239,6 +253,9 @@ export default function InwardBillAdd() {
     setAsRead(true);
     setPrintedTyped("");
     setWarnings(res.warnings);
+    // The read's duplicate warning is for what it read (RW-5), as the form now holds it.
+    setDuplicate(res.warnings.duplicate ? { fields: fieldsOf(readFor.firm, res.supplier.name || readFor.hint || "",
+      (res.supplier.gstin || "").toUpperCase(), res.invoice_number || "", normalizeDate(res.invoice_date)) } : null);
     setAckMismatch(false);
     setReady(true);
     // "Read again" only when trying again can help: not for reads used up for the day (review of P2-G4, S-5).
@@ -287,7 +304,7 @@ export default function InwardBillAdd() {
     try {
       const res = await extractInwardBill(f, business);
       if (!mounted.current) return;
-      applyExtract(res, () => void handleFile(f));
+      applyExtract(res, { firm: business }, () => void handleFile(f));
       return;
     } catch (e) {
       if (mounted.current) readFailed(failureOf(e), () => void handleFile(f));
@@ -299,6 +316,19 @@ export default function InwardBillAdd() {
 
   function setLine(i: number, patch: Partial<FormLine>) {
     setLines((ls) => ls.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+  }
+
+  // Whether the purchase on file isn't what the form holds: its firm, number, date, supplier (by GSTIN when the form
+  // has one, as the server finds it) or total, to the paisa.
+  function differsFromForm(bill: InwardBillSaved) {
+    const paise = (n: number | string) => Math.round(Number(n) * 100);
+    const spaceless = (s: string | null | undefined) => (s || "").replace(/\s/g, "").toUpperCase();
+    const supplierDiffers = hasGstin(supplierGstin)
+      ? spaceless(bill.supplier?.gst_number) !== spaceless(supplierGstin)
+      : (bill.supplier?.name || "").trim().toLowerCase() !== supplierName.trim().toLowerCase();
+    return String(bill.business) !== business || bill.invoice_number !== invoiceNumber.trim()
+      || bill.invoice_date !== invoiceDate || supplierDiffers
+      || savedTotal === null || paise(bill.total_amount) !== paise(savedTotal);
   }
 
   async function save(override = false) {
@@ -356,16 +386,34 @@ export default function InwardBillAdd() {
           })),
         ),
       );
-      if (override || warnings.gstin_mismatch) fd.append("override_warnings", "true");
+      // Only the duplicate's own Record anyway, for the fields it was shown for (RW-5): the GSTIN mismatch's tick sent it
+      // too, and it skips the server's duplicate check. That tick is the page's alone.
+      if (override) fd.append("override_warnings", "true");
+      fd.append("intent_key", intentKey.current!);
       if (file) fd.append("file", file, file.name);
       if (captureId) fd.append("capture_id", captureId);
       const bill = await createInwardBill(fd);
-      toast({ title: "Inward bill saved", description: `#${bill.invoice_number} recorded.` });
+      if (bill.already_booked) {
+        // Saved by an earlier Save of this purchase, whose answer was lost: nothing was booked now, and the bill on
+        // file opens. The server keeps it as first sent, so a change made since isn't on it.
+        const changed = differsFromForm(bill);
+        const words = bill.detail || `#${bill.invoice_number} was saved before. Nothing was saved twice.`;
+        toast(changed
+          ? { title: "Already saved", description: `${words} ${CHANGE_NOT_ON_IT}`, duration: Infinity }
+          : { title: "Already saved", description: words });
+      } else toast({ title: "Inward bill saved", description: `#${bill.invoice_number} recorded.` });
       leave(`/billing/inward-bills/${bill.id}`);
     } catch (e: any) {
-      if (e?.response?.status === 409) {
-        setWarnings((w) => ({ ...w, duplicate: true }));
+      const status: number | undefined = e?.response?.status;
+      if (status === 409) {
+        // For the fields sent, as this Save's render held them (RW-5), naming the bill on file where the server does (RW-3).
+        const refusal = e.response.data && typeof e.response.data === "object" ? e.response.data : {};
+        setDuplicate({ fields, detail: refusal.detail, existing: refusal.existing });
         toast({ title: "Possible duplicate", description: e?.response?.data?.detail || "This invoice # already exists. Save again to record anyway.", variant: "destructive" });
+      } else if (!status || status >= 500) {
+        // No answer, or the server's or its proxy's own failure (RW-3: a 502 page after the purchase was booked): it may
+        // be on file. Not "check the fields": under the same key, Save again is safe.
+        toast({ title: status ? `The server's answer was lost (${status})` : "No answer from the server", description: MAY_BE_SAVED });
       } else {
         toast({ title: "Could not save", description: e?.response?.data?.detail || e?.response?.data?.error || "Please check the fields.", variant: "destructive" });
       }
@@ -462,10 +510,23 @@ export default function InwardBillAdd() {
               </div>
             </div>
           )}
-          {warnings.duplicate && (
+          {shownDuplicate && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm flex gap-2">
               <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
-              <span>An inward bill with this number already exists for this firm. Saving will record a second copy.</span>
+              {shownDuplicate.existing ? (
+                // The refusal's bill on file, named in full, and a way to it inside the app, so the typing isn't left
+                // without the question (RW-3; W-6).
+                <div>
+                  <div>{shownDuplicate.detail || "An inward bill with this number already exists for this firm."} Saving will record a second copy.</div>
+                  <div className="mt-1 text-muted-foreground">
+                    On file: bill {shownDuplicate.existing.invoice_number} of {dayWords(shownDuplicate.existing.invoice_date)} from{" "}
+                    {shownDuplicate.existing.supplier}, {formatMoney(Number(shownDuplicate.existing.total_amount))}.{" "}
+                    <Link to={`/billing/inward-bills/${shownDuplicate.existing.id}`} className="font-medium text-foreground underline underline-offset-4">Open</Link>
+                  </div>
+                </div>
+              ) : (
+                <span>An inward bill with this number already exists for this firm. Saving will record a second copy.</span>
+              )}
             </div>
           )}
 
@@ -621,9 +682,9 @@ export default function InwardBillAdd() {
 
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => navigate("/billing/inward-bills")}>Cancel</Button>
-              <Button onClick={() => save(warnings.duplicate)} disabled={saving}>
-                {saving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : warnings.duplicate ? <FileCheck className="h-4 w-4 mr-1.5" /> : <Save className="h-4 w-4 mr-1.5" />}
-                {warnings.duplicate ? "Record anyway" : "Save inward bill"}
+              <Button onClick={() => save(!!shownDuplicate)} disabled={saving}>
+                {saving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : shownDuplicate ? <FileCheck className="h-4 w-4 mr-1.5" /> : <Save className="h-4 w-4 mr-1.5" />}
+                {shownDuplicate ? "Record anyway" : "Save inward bill"}
               </Button>
             </div>
           </div>
@@ -698,6 +759,22 @@ function sent(text: string): string {
 function figureText(n: number | null): string {
   return n === null ? "" : new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
 }
+
+/** What a duplicate warning was shown for (RW-5): the firm, the supplier's name and GSTIN, the number and the date. */
+function fieldsOf(...values: string[]): string {
+  return JSON.stringify(values);
+}
+
+/** A date as the server words it, 02-10-2026. */
+function dayWords(date: string): string {
+  return date.split("-").reverse().join("-");
+}
+
+/** A Save with no answer, or the server's or its proxy's failure (RW-3): the purchase may be on file, and the key it was
+ * sent with makes Save again safe. */
+const MAY_BE_SAVED = "The purchase may already be saved. Save again is safe: if it was saved, the app says so and saves nothing twice.";
+/** PR 3's words for a change made after a lost answer, which the bill on file, kept as first sent, doesn't carry. */
+const CHANGE_NOT_ON_IT = "The change made since isn't on it: open the bill and edit it.";
 
 /** AI may return "14-05-2026" or "2026-05-14"; the date input needs YYYY-MM-DD. */
 function normalizeDate(raw: string): string {

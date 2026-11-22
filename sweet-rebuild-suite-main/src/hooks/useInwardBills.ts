@@ -49,6 +49,21 @@ export interface InwardBillDetail extends InwardBillRow {
   source_file_url: string | null;
 }
 
+/** A Save's answer: the purchase booked, or the one on file for its key, booked before, and its words (contract §7). */
+export interface InwardBillSaved extends InwardBillDetail {
+  already_booked?: boolean;
+  detail?: string;
+}
+
+/** The bill on file the duplicate's refusal names (contract §2), so the page names it in full and opens it (RW-3). */
+export interface InwardBillOnFile {
+  id: number;
+  invoice_number: string;
+  invoice_date: string;
+  supplier: string;
+  total_amount: string;
+}
+
 export interface ExtractLine {
   product_name: string;
   quantity: number;
@@ -153,9 +168,9 @@ export async function extractInwardBill(file: File, businessId: string): Promise
   return res.data as ExtractResult;
 }
 
-export async function createInwardBill(payload: FormData): Promise<InwardBillDetail> {
+export async function createInwardBill(payload: FormData): Promise<InwardBillSaved> {
   const res = await api.post("inward-bills/", payload);
-  return res.data as InwardBillDetail;
+  return res.data as InwardBillSaved;
 }
 
 
