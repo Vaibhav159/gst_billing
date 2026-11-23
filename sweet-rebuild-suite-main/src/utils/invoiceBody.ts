@@ -8,8 +8,14 @@ export type InvoiceToSend = Partial<Invoice> & { intentKey?: string; overrideWar
  * The body of a bill's create, as POST invoices/ is sent it: one function, so the bill form sets what is on file
  * against exactly what it sends (CHECK-3's C3-1; billIntent.ts BODY_FIELDS and LINE_FIELDS name each field).
  */
+// A line as the create is given it: the bill form's (productName, hsn, qty) or a stored one's (product_name, …).
+type SentItem = {
+  productName?: string; product_name?: string; hsn?: string; hsn_code?: string; gstRate?: unknown; gst_tax_rate?: unknown;
+  qty?: unknown; quantity?: unknown; rate?: unknown; unit?: string; cgst?: number; sgst?: number; igst?: number; amount?: number;
+};
+
 export function invoiceCreateBody(data: InvoiceToSend): Record<string, unknown> {
-  const apiPayload: Record<string, any> = {};
+  const apiPayload: Record<string, unknown> = {};
   if (data.intentKey) apiPayload.intent_key = data.intentKey;
   if (data.overrideWarnings) apiPayload.override_warnings = true;
 
@@ -23,7 +29,7 @@ export function invoiceCreateBody(data: InvoiceToSend): Record<string, unknown> 
   if (data.total !== undefined) apiPayload.total_amount = data.total;
 
   if (data.items && data.items.length > 0) {
-    apiPayload.line_items = data.items.map((it: any) => {
+    apiPayload.line_items = (data.items as unknown as SentItem[]).map((it) => {
       // gstRate is percent (3), gst_tax_rate is the stored fraction (0.03).
       // Resolve by which key is present, not by magnitude — the magnitude
       // test stored 0.25% as 25% and 1% as 100%.
