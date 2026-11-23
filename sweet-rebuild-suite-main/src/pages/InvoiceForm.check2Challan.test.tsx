@@ -24,7 +24,8 @@ type Challan = Body & { id: number; party_name: string };
 type How = "now" | "502" | "never" | "held" | "lost before" | "held409";
 
 const { get, post, toast, server } = vi.hoisted(() => {
-  const server = { challans: [] as Challan[], answers: [] as How[], lookups: [] as string[], hanging: [] as Array<() => void>, held: [] as Array<() => void> };
+  // `failLookups`: that many look-ups by key fail first (offline).
+  const server = { failLookups: 0, challans: [] as Challan[], answers: [] as How[], lookups: [] as string[], hanging: [] as Array<() => void>, held: [] as Array<() => void> };
   const unanswered = () => new Promise((_, reject) => {
     server.hanging.push(() => reject(Object.assign(new Error("Request aborted"), { code: "ECONNABORTED" })));
   });
@@ -37,6 +38,7 @@ const { get, post, toast, server } = vi.hoisted(() => {
       if (path === "delivery-challans/" && q.has("intent_key")) {
         const key = q.get("intent_key")!;
         server.lookups.push(key);
+        if (server.failLookups > 0) { server.failLookups -= 1; return Promise.reject(new Error("Network Error")); }
         const found = server.challans.filter((c) => c.intent_key === key);
         return Promise.resolve({ data: { count: found.length, next: null, previous: null, results: found } });
       }
@@ -91,7 +93,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   sessionStorage.clear();
-  Object.assign(server, { challans: [], answers: [], lookups: [], hanging: [], held: [] });
+  Object.assign(server, { failLookups: 0, challans: [], answers: [], lookups: [], hanging: [], held: [] });
   get.mockClear(); post.mockClear(); toast.mockClear();
 });
 
@@ -366,6 +368,64 @@ describe("CHECK-3's C3-1: the challan on file set against the body sent, as the 
     await send("now");
     expect(await screen.findByText("Landed on /billing/challan/31")).toBeInTheDocument();
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Challan already saved" }));
+    expect(server.challans).toHaveLength(1);
+  }, 30000);
+});
+
+// The scoped review's FD-2 and FD-3: a challan restored keeps what the opening check knew of it.
+describe("the scoped review's FD-2, FD-3: a restored challan's stop and number", () => {
+  const qty = () => screen.getByRole("textbox", { name: "Quantity, line 1" });
+
+  it("FD-2: restored as 'differs', the stop says what differs and follows the form: typed back, Create challan is on and 'Already saved'", async () => {
+    const page = await lostAnswer();
+    fireEvent.change(qty(), { target: { value: "12" } });
+    await send("never");
+    await refresh(page);
+    renderNew();
+    const offer = (await screen.findByText(/isn't saved: challan DC\/2026-27\/15 .* What differs: the line's quantity \(10 on file, 12 here\)\.$/)).closest("[role=alert]") as HTMLElement;
+    fireEvent.click(within(offer).getByRole("button", { name: /Restore/ }));
+    expect(await screen.findByText(notSaved(`LOCAL BUYER, ${day()}, 1 line`) + " What differs: the line's quantity (10 on file, 12 here).", { exact: false })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Create challan/ })).toBeDisabled();
+    fireEvent.change(qty(), { target: { value: "10" } });
+    expect(await screen.findByText(/This form now holds what challan DC\/2026-27\/15 holds: saving it opens challan DC\/2026-27\/15/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Create challan/ })).toBeEnabled();
+    await send("now");
+    expect(await screen.findByText("Landed on /billing/challan/31")).toBeInTheDocument();
+    expect(server.challans).toHaveLength(1);
+  }, 30000);
+
+  it("FD-3: a number only suggested, restored after a look-up that failed: not set against challan C's, 'Already saved'", async () => {
+    const page = await lostAnswer();
+    const first = server.challans[0].challan_date;
+    fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-11-20" } });
+    fireEvent.change(screen.getByLabelText("Date"), { target: { value: first } });
+    await waitFor(() => expect(numberIn()).toHaveValue("DC/2026-27/16"));
+    await send("never");
+    await refresh(page);
+    expect(onlyCopy()).toEqual(expect.objectContaining({ numberTyped: false }));
+    server.failLookups = 1;
+    renderNew();
+    await screen.findByText(/got no answer\. It couldn't be checked just now\./);
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(numberIn()).toHaveValue("DC/2026-27/16"));
+    await send("now");
+    expect(await screen.findByText("Landed on /billing/challan/31")).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Challan already saved" }));
+    expect(server.challans).toHaveLength(1);
+  }, 30000);
+
+  it("FD-3: a number typed after Restore is set against challan C's", async () => {
+    const page = await lostAnswer();
+    await send("never");
+    await refresh(page);
+    server.failLookups = 1;
+    renderNew();
+    await screen.findByText(/got no answer\. It couldn't be checked just now\./);
+    fireEvent.click(screen.getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(numberIn()).toHaveValue("DC/2026-27/15"));
+    fireEvent.change(numberIn(), { target: { value: "DC/2026-27/99" } });
+    await send("now");
+    expect(await within(review()).findByText(/What differs: the number \(DC\/2026-27\/15 on file, DC\/2026-27\/99 here\)\./)).toBeInTheDocument();
     expect(server.challans).toHaveLength(1);
   }, 30000);
 });

@@ -27,7 +27,9 @@ const sent = (over: Partial<BillHeader> = {}, items: DraftLine[] = [PIECE], note
 
 describe("CHALLAN_FIELDS: every field Create challan sends is compared or left out on purpose", () => {
   it("names every field of the body and of its lines, and every name is a field the body sends", () => {
-    const every = { ...sent(), intent_key: "key-of-challan-15" };
+    // With its key, as Create challan sends it (the scoped review's FS-1: the create is given this body itself).
+    const every = challanBody(FORM, [PIECE], "By hand", "key-of-challan-15");
+    expect(every.intent_key).toBe("key-of-challan-15");
     expect(Object.keys(every).filter((k) => !(k in CHALLAN_FIELDS))).toEqual([]);
     expect(Object.keys(CHALLAN_FIELDS).filter((k) => !(k in every))).toEqual([]);
     expect(Object.keys(every.lines![0]).filter((k) => !(k in LINE_FIELDS))).toEqual([]);
@@ -69,7 +71,7 @@ describe("a challan saved as typed is always 'Already saved', whatever the serve
   it("a piece with no product named, kept as Item; a blank HSN; the lines in another order", () => {
     expect(challanDiffers(sent({}, [{ ...PIECE, productName: "", productId: "" } as unknown as DraftLine]), onFile({}, [kept({ product_name: "Item" })]))).toEqual([]);
     expect(challanDiffers(sent({}, [{ ...PIECE, hsn: "" } as unknown as DraftLine]), onFile({}, [kept({ hsn_code: "" })]))).toEqual([]);
-    const two = onFile({}, [kept({ product_name: "Silver Utensils", hsn_code: "711411", quantity: "2.000", rate: "90.000" }), kept()]);
+    const two = onFile({}, [kept({ id: 302, position: 1, product_name: "Silver Utensils", hsn_code: "711411", quantity: "2.000", rate: "90.000" }), kept()]);
     expect(challanDiffers(sent({}, [PIECE, SILVER]), two)).toEqual([]);
   });
 
@@ -115,5 +117,30 @@ describe("what differs, said with both sides", () => {
     expect(challanDiffers(sent(), onFile({ challan_number: undefined as never }))).toEqual(["the number (not known on file, DC/2026-27/15 here)"]);
     expect(challanDiffers(sent(), onFile({ lines: undefined as never }))).toEqual(["the lines (not known)"]);
     expect(challanDiffers(sent(), onFile({}, [kept({ unit: undefined })]))).not.toEqual([]);
+  });
+});
+
+// The scoped review's FD-7: a piece billed in part since its lost answer is split on file, one position on two lines.
+describe("a challan billed in part since is the same challan (the scoped review's FD-7)", () => {
+  it("the lines of one position are one piece, their weights added up", () => {
+    const split = onFile({}, [kept({ id: 301, quantity: "4.000", amount: "24720.00" }), kept({ id: 305, quantity: "6.000", amount: "37080.00" })]);
+    expect(challanDiffers(sent(), split)).toEqual([]);
+    expect(challanDiffers(sent({}, [{ ...PIECE, qty: "9" } as unknown as DraftLine]), split)).toEqual(["the line's quantity (10 on file, 9 here)"]);
+  });
+
+  it("pieces at other positions stay apart", () => {
+    const two = onFile({}, [kept({ position: 0 }), kept({ id: 302, position: 1, product_name: "Silver Utensils", hsn_code: "711411", quantity: "2.000", rate: "90.000" })]);
+    expect(challanDiffers(sent({}, [PIECE, SILVER]), two)).toEqual([]);
+    expect(challanDiffers(sent(), two)).toEqual(["the lines (2 on file, 1 here)"]);
+  });
+});
+
+// The scoped review's FS-3: a challan line's money is left out because it follows from what is compared.
+describe("a challan line's money follows from its compared fields (the scoped review's FS-3)", () => {
+  it("two pieces alike in product, HSN, unit, weight, rate and GST rate send the same money", () => {
+    const [a, b] = sent({}, [PIECE, { ...PIECE, _key: "k9", productId: "77" } as unknown as DraftLine]).lines!;
+    for (const f of ["cgst", "sgst", "igst", "amount"] as const) expect(a[f], f).toEqual(b[f]);
+    const [c, d] = sent({ isIGST: true, placeOfSupply: "27" }, [PIECE, { ...PIECE, _key: "k9" } as unknown as DraftLine]).lines!;
+    for (const f of ["cgst", "sgst", "igst", "amount"] as const) expect(c[f], f).toEqual(d[f]);
   });
 });

@@ -531,3 +531,150 @@ describe("CHECK-2's review: drafts", () => {
     }
   }, 30000);
 });
+
+// The scoped review of CHECK-3's fixes (notes/features/check3fix/REVIEW.md), the drafts' four.
+describe("the scoped review's FD-1: on a key two places share, a draft is this form's own only when it holds what its create sent", () => {
+  const KEY_DD = `${KEY_D}-d`;
+  /** Draft 4 open on a form, deleted meanwhile; its Save draft says so (P1). */
+  const deletedHere = async (scope: ReturnType<typeof within>) => {
+    fireEvent.click(scope.getAllByRole("button", { name: /^Save draft$/ })[0]);
+    return scope.findByText("This draft was deleted from Drafts. Save as a new draft keeps your typing.");
+  };
+  const keepNewDraft = (words: HTMLElement) =>
+    fireEvent.click(within(words.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Save as a new draft" }));
+  /**
+   * Draft 4 open in A and B, deleted; A keeps its typing as a new draft (K-d, ₹61,800); B, its rate corrected (₹63,860),
+   * keeps it too, and its create meets A's draft (already_booked), the answer as `how` says.
+   */
+  async function twoOnOneKey(how: "never" | "lost after") {
+    server.drafts["4"] = draft(4);
+    const tabA = open([{ pathname: ADD, search: "?draft=4", state: { intentKey: KEY_D } }]);
+    const tabB = open([{ pathname: ADD, search: "?draft=4", state: { intentKey: KEY_D } }]);
+    const inA = within(tabA.container), inB = within(tabB.container);
+    await waitFor(() => expect(inA.getByText(/Draft saved by/)).toHaveTextContent("Draft saved by Kiran,"));
+    await waitFor(() => expect(inB.getByText(/Draft saved by/)).toHaveTextContent("Draft saved by Kiran,"));
+    delete server.drafts["4"];
+    const goneA = await deletedHere(inA);
+    fireEvent.change(inB.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6200" } });
+    const goneB = await deletedHere(inB);
+    keepNewDraft(goneA);
+    expect(await inA.findByText("On the list")).toBeInTheDocument();
+    const aDraft = Object.values(server.drafts)[0];
+    server.answer = how;
+    keepNewDraft(goneB);
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    return { tabB, inB, aDraft };
+  }
+  const refreshB = (tabB: { unmount: () => void }) => {
+    pageGone.add(KEY_DD);
+    window.dispatchEvent(new Event("pagehide"));
+    tabB.unmount();
+    cleanup();
+  };
+
+  it("B refreshed before its create's answer, restored and Created: not its own (draft_own false), S5 names A's draft, nothing booked", async () => {
+    const { tabB, aDraft } = await twoOnOneKey("never");
+    refreshB(tabB);
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(rate()).toHaveValue("6200"));
+    await save();
+    expect(sent(0)).toEqual(expect.objectContaining({ intentKey: KEY_DD, draftOwn: false }));
+    expect(await screen.findByText(/saved a draft under this bill's save key/)).toBeInTheDocument();
+    expect(server.bills).toHaveLength(0);
+    expect(server.drafts[String(aDraft.id)]).toEqual(expect.objectContaining({ total: "61800.00", version: 1 }));
+  }, 30000);
+
+  it("restored and Save draft again: S5 names A's draft, which isn't saved over", async () => {
+    const { tabB, aDraft } = await twoOnOneKey("never");
+    refreshB(tabB);
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(rate()).toHaveValue("6200"));
+    // The two Save drafts over the deleted draft 4 (each tab's P1) are the setup's.
+    const patched = patch.mock.calls.length;
+    fireEvent.click(saveDraftButton());
+    expect(await screen.findByText(/saved a draft under this bill's save key/)).toBeInTheDocument();
+    expect(patch).toHaveBeenCalledTimes(patched);
+    expect(server.drafts[String(aDraft.id)]).toEqual(expect.objectContaining({ total: "61800.00", version: 1 }));
+  }, 30000);
+
+  it("its answer lost on the page (502), then Create: the draft under the key is asked first; not its own, S5 names it", async () => {
+    const { inB, aDraft } = await twoOnOneKey("lost after");
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft may be saved" })));
+    fireEvent.click(inB.getAllByRole("button", { name: /Create Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(sent(0)).toEqual(expect.objectContaining({ intentKey: KEY_DD, draftOwn: false }));
+    expect(await screen.findByText(/saved a draft under this bill's save key/)).toBeInTheDocument();
+    expect(server.drafts[String(aDraft.id)]).toEqual(expect.objectContaining({ total: "61800.00" }));
+  }, 30000);
+});
+
+describe("the scoped review's FD-5, FD-6, FD-8: the drafts' marks say what is so", () => {
+  it("FD-5: Back while an opened draft's Save draft (a save over it) is on its way: another tab says it is being saved as a draft", async () => {
+    server.drafts["4"] = draft(4);
+    const page = open([{ pathname: ADD, search: "?draft=4", state: { intentKey: KEY_D } }]);
+    await waitFor(() => expect(screen.getByText(/Draft saved by/)).toHaveTextContent("Draft saved by Kiran,"));
+    fireEvent.change(rate(), { target: { value: "6100" } });
+    patch.mockImplementationOnce(() => new Promise(() => {}));
+    fireEvent.click(saveDraftButton());
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    page.unmount();
+    pageGone.add(KEY_D);
+    open();
+    expect(await screen.findByText("A bill for LOCAL BUYER, ₹62,830.00, is being saved as a draft in another tab of this browser. Once saved, it is in Drafts.")).toBeInTheDocument();
+  }, 30000);
+
+  it("FD-6: a plain bill's own Create on file, then a Save draft cut off by a refresh: offered in a bill's words, not D4's", async () => {
+    const real = get.getMockImplementation()!;
+    let failLookup = 1;
+    get.mockImplementation(((url: string) => {
+      if (url.startsWith("invoices/?") && url.includes("intent_key") && failLookup > 0) { failLookup -= 1; return Promise.reject(new Error("Network Error")); }
+      const one = url.match(/^invoices\/(\d+)\/$/);
+      const row = one && server.bills.find((b) => String(b.id) === one[1]);
+      if (row) return Promise.resolve({ data: { ...row, business: 1, type_of_invoice: "OUTWARD", payment_mode: "", place_of_supply: "08",
+        is_igst_applicable: false, line_items: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", unit: "gms", quantity: "5.000", rate: "6000.000", gst_tax_rate: "0.0300" }] } });
+      return real(url);
+    }) as never);
+    try {
+      const page = await typedOwnerForm();
+      server.answer = "lost after";
+      await save();
+      await waitFor(() => expect(server.bills).toHaveLength(1));
+      await screen.findByText(/couldn't be checked just now/i);
+      fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+      fireEvent.change(rate(), { target: { value: "6100" } });
+      post.mockImplementationOnce(() => new Promise(() => {}));
+      fireEvent.click(saveDraftButton());
+      await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+      pageGone.add(KEY_O);
+      window.dispatchEvent(new Event("pagehide"));
+      page.unmount();
+      open();
+      const said = await screen.findByText(/^Typing kept on this device isn't saved:|isn't what is on file under its save key/);
+      expect(said).not.toHaveTextContent(/This draft was already made/);
+      fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+      expect(await screen.findByText(/is on file under this bill's save key/)).toBeInTheDocument();
+      expect(screen.queryByText(/under this draft's save key/)).toBeNull();
+    } finally {
+      get.mockImplementation(real);
+    }
+  }, 30000);
+
+  it("FD-8: a copy restored after a refresh mid-Save-draft: another tab says its Save draft got no answer, not that it is being saved", async () => {
+    const page = await typedOwnerForm();
+    server.answer = "never";
+    fireEvent.click(saveDraftButton());
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    pageGone.add(KEY_O);
+    window.dispatchEvent(new Event("pagehide"));
+    page.unmount();
+    const restored = open();
+    fireEvent.click(await within(restored.container).findByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(within(restored.container).getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("6000"));
+    expect(deviceCopy()).not.toHaveProperty("draftSendingAt");
+    const other = open();
+    expect(await within(other.container).findByText("A bill for LOCAL BUYER, ₹30,900.00, is open in another tab, where its Save draft got no answer: finish it there.")).toBeInTheDocument();
+  }, 30000);
+});
