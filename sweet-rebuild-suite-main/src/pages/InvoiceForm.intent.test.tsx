@@ -902,10 +902,10 @@ describe("CHECK-4's C4-1: a copy holding only what it sent, its bill not holding
   // Bill 81 corrected on its own page five minutes after it was saved: the rate ₹6,100 (the server's own times).
   const correctedOnFile = () => Object.assign(server.booked[0], { total_amount: "62830.00", created_at: "2026-09-14T10:00:00Z",
     updated_at: "2026-09-14T10:05:00Z", line_items: [{ ...server.booked[0].line_items![0], rate: "6100.000" }] });
-  const OFFER_ED1 = new RegExp("^A bill for LOCAL BUYER, ₹61,800\\.00, sent from here at .+, isn't what is on file under its save key now: "
+  const OFFER_ED1 = new RegExp("^A bill for LOCAL BUYER, ₹61,800\\.00, sent from here, isn't what is on file under its save key now: "
     + "bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER, ₹62,830\\.00, last changed at 3:35 pm, 14 Sept\\. Nothing was typed here after it was sent\\. "
     + "What differs: the total \\(₹62,830\\.00 on file, ₹61,800\\.00 here\\); the line's rate \\(₹6,100\\.00 on file, ₹6,000\\.00 here\\)\\. "
-    + "If bill KGH/2026-27/81 is this sale, open it to check, and discard this\\.$");
+    + "If bill KGH/2026-27/81 is this sale, open it and check what differs: make there any change it lacks, then discard this\\.$");
 
   it("A ed1: its answer lost, the tab closed, the bill corrected on its page: said so, bill N the way, Restore lesser; Discard the person's", async () => {
     await lostThenClosed();
@@ -960,9 +960,165 @@ describe("CHECK-4's C4-1: a copy holding only what it sent, its bill not holding
       const tab4 = within(open().container);
       expect(await tab4.findByText(new RegExp("^A bill for LOCAL BUYER, ₹61,800\\.00, sent from here at .+, wasn't saved: bill KGH/2026-27/81 of 14-09-2026 "
         + "for LOCAL BUYER, ₹62,830\\.00, was on file under its save key already, saved elsewhere\\. Nothing was typed here after it was sent\\. "
-        + "What differs: .*the line's rate \\(₹6,100\\.00 on file, ₹6,000\\.00 here\\)\\. If bill KGH/2026-27/81 is this sale, open it to check, and discard this\\."))).toBeInTheDocument();
+        + "What differs: .*the line's rate \\(₹6,100\\.00 on file, ₹6,000\\.00 here\\)\\. If bill KGH/2026-27/81 is this sale, open it and check what differs: make there any change it lacks, then discard this\\."))).toBeInTheDocument();
       expect(tab4.queryByRole("button", { name: "Restore" })).toBeNull();
       expect(tab4.getByRole("link", { name: "Open bill KGH/2026-27/81" })).toBeInTheDocument();
+      expect(server.booked).toHaveLength(1);
+    } finally {
+      back();
+    }
+  }, 30000);
+
+  // The scoped review's C4R-1: saved again after the lost answer, the bill corrected between, then closed. Its own send,
+  // not "saved elsewhere"; and with the buyer corrected on file (T1b) bill N is still the way, not "another sale".
+  const resentAfterCorrection = async (correct: () => void, again: () => void = () => fireEvent.click(screen.getByRole("button", { name: "Confirm & Save" }))) => {
+    const page = open();
+    await typeBill();
+    server.answer = "late";
+    server.lookupFails = true;
+    await save();
+    await screen.findByText(/couldn't be checked just now/);
+    correct();
+    server.answer = "now";
+    server.lookupFails = false;
+    again();
+    await notice();
+    fireEvent(window, new Event("pagehide"));
+    await ended(page);
+    open();
+  };
+  const buyerCorrected = () => Object.assign(server.booked[0], { customer: 13, party_name: "ROHIT VERMA", customer_name: "ROHIT VERMA",
+    created_at: "2026-09-14T10:00:00Z", updated_at: "2026-09-14T10:05:00Z" });
+
+  it("C4R-1: saved again after the lost answer, the bill corrected between: its own send, not \"saved elsewhere\"", async () => {
+    await resentAfterCorrection(correctedOnFile);
+    expect(await screen.findByText(/sent from here, isn't what is on file under its save key now: bill KGH\/2026-27\/81 .*, last changed at 3:35 pm, 14 Sept\./)).toBeInTheDocument();
+    expect(screen.queryByText(/saved elsewhere/)).toBeNull();
+    expect(screen.getByRole("link", { name: "Open bill KGH/2026-27/81" })).toBeInTheDocument();
+  }, 30000);
+
+  it("C4R-1 (T1b): the same with the buyer corrected on file: bill N the way, Restore lesser", async () => {
+    await resentAfterCorrection(buyerCorrected);
+    expect(await screen.findByText(/What differs: the buyer \(ROHIT VERMA on file, LOCAL BUYER here\)\. If bill KGH\/2026-27\/81 is this sale, open it and check what differs/)).toBeInTheDocument();
+    expect(screen.queryByText(/saved elsewhere/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Open bill KGH/2026-27/81" })).toBeInTheDocument();
+  }, 30000);
+
+  it("C4R-1 (T7): Check if saved after the correction: its own send, not \"saved elsewhere\"", async () => {
+    await resentAfterCorrection(correctedOnFile, () => fireEvent.click(screen.getByRole("button", { name: "Check if saved" })));
+    expect(await screen.findByText(/sent from here, isn't what is on file under its save key now: bill KGH\/2026-27\/81/)).toBeInTheDocument();
+    expect(screen.queryByText(/saved elsewhere/)).toBeNull();
+  }, 30000);
+
+  // C4R-2: ed1 with the date corrected on file (a paper bill's date typo): bill N the way, not Restore.
+  it("C4R-2: ed1 with the date corrected on file: bill N the way, Restore a lesser link", async () => {
+    await lostThenClosed();
+    Object.assign(server.booked[0], { invoice_date: "2026-09-15", created_at: "2026-09-14T10:00:00Z", updated_at: "2026-09-14T10:05:00Z" });
+    open();
+    expect(await screen.findByText(/What differs: the date \(15-09-2026 on file, 14-09-2026 here\)\. If bill KGH\/2026-27\/81 is this sale, open it/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open bill KGH/2026-27/81" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  }, 30000);
+
+  // C4R-4: the first send never reached the server, a change booked unheard, then typed back to the first: not what
+  // was last sent, so typing, offered as before.
+  it("C4R-4: typed back to its first send after another send was booked: offered as typing, Restore the way", async () => {
+    const page = open();
+    await typeBill();
+    server.answer = "lost before";
+    server.lookupFails = true;
+    await save();
+    await endRequests();
+    await screen.findByText(/couldn't be checked just now/);
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
+    server.answer = "late";
+    await save();
+    await screen.findByText(/couldn't be checked just now/);
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6000" } });
+    await settle();
+    fireEvent(window, new Event("pagehide"));
+    await ended(page);
+    server.answer = "now";
+    server.lookupFails = false;
+    open();
+    expect(await screen.findByText(/typed here isn't what is on file under its save key/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restore" })).toBeInTheDocument();
+  }, 30000);
+
+  // C4R-6 (T6): restored by the lesser link and closed unchanged, it is still a copy of what it sent.
+  it("C4R-6: restored by the lesser link, then closed unchanged: offered again with bill N the way", async () => {
+    await lostThenClosed();
+    correctedOnFile();
+    const page = open();
+    fireEvent.click(await screen.findByRole("button", { name: "Not bill KGH/2026-27/81's sale? Restore it" }));
+    await notice();
+    await settle();
+    fireEvent(window, new Event("pagehide"));
+    await ended(page);
+    open();
+    expect(await screen.findByText(OFFER_ED1)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open bill KGH/2026-27/81" })).toBeInTheDocument();
+  }, 30000);
+
+  // C4R-6: a purchase typed on the bill form is named so.
+  it("C4R-6: a purchase on the bill form: \"this purchase\", and \"Not bill N's purchase? Restore it\"", async () => {
+    const page = open();
+    await typeBill();
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "INWARD" } });
+    fireEvent.change(numberBox(), { target: { value: "SUP-7" } });
+    server.answer = "late";
+    server.lookupFails = true;
+    await save();
+    await screen.findByText(/couldn't be checked just now/);
+    fireEvent(window, new Event("pagehide"));
+    await ended(page);
+    server.answer = "now";
+    server.lookupFails = false;
+    correctedOnFile();
+    open();
+    expect(await screen.findByText(/If bill SUP-7 is this purchase, open it and check what differs/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Not bill SUP-7's purchase? Restore it" })).toBeInTheDocument();
+  }, 30000);
+
+  // C4R-5: on a phone, the lesser link is a full tap's height.
+  it("C4R-5: on a phone the lesser link is a full tap's height", async () => {
+    device.phone = true;
+    await lostThenClosed();
+    correctedOnFile();
+    open();
+    expect(await screen.findByRole("button", { name: "Not bill KGH/2026-27/81's sale? Restore it" })).toHaveClass("min-h-11");
+  }, 30000);
+
+  // C4R-3 (T8), without Web Locks: tab 1, woken, typed a change of its own after tab 2 saved bill N, sent it and was told:
+  // the offer doesn't say to discard it bare, it says to carry the change over.
+  it("C4R-3 without Web Locks: a change typed in the woken tab before its send: named, and the ask says to carry it over", async () => {
+    const back = noLocks();
+    try {
+      const tab1 = open();
+      await typeBill();
+      hide();
+      const slot = slotOf();
+      localStorage.setItem(`gst-bill-alive:${slot}`, String(Date.now() - 60_000));
+      const tab2 = open();
+      const t2 = within(tab2.container);
+      fireEvent.click(await t2.findByRole("button", { name: /Restore/ }));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft Restored" })));
+      fireEvent.change(t2.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
+      fireEvent.click(t2.getAllByRole("button", { name: /Create Invoice/ })[0]);
+      fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+      await waitFor(() => expect(server.booked).toHaveLength(1));
+      tab2.unmount();
+      fireEvent.change(within(tab1.container).getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "11" } });
+      fireEvent.click(within(tab1.container).getAllByRole("button", { name: /Create Invoice/ })[0]);
+      fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+      await notice();
+      fireEvent(window, new Event("pagehide"));
+      await ended(tab1);
+      const tab4 = within(open().container);
+      expect(await tab4.findByText(/the line's quantity \(10 on file, 11 here\).*If bill KGH\/2026-27\/81 is this sale, open it and check what differs: make there any change it lacks, then discard this\./)).toBeInTheDocument();
       expect(server.booked).toHaveLength(1);
     } finally {
       back();

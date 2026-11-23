@@ -62,9 +62,12 @@ type DeviceCopy = {
   unheardAt?: unknown; onFile?: BillOnFile; newBeside?: BillOnFile; restoredAt?: unknown; restoredBy?: unknown;
   // When its send, after one that got no answer, was refused (CHECK-3's C3-6): not "being saved" any more.
   refusedAt?: unknown;
-  // What its first send under its key held (`holdsKey`), kept until another key or a refusal that booked nothing
-  // (CHECK-4's C4-1): a copy still holding just that has nothing typed after it was sent.
+  // What its first send under its key held (`holdsKey`), kept until another key, a refusal that booked nothing, or a send
+  // of anything else (CHECK-4's C4-1): a copy still holding just that has nothing typed after it was sent.
   sentHolds?: unknown;
+  // A send of it went unanswered here, or it was restored as sent: bill N under its key may be its own first send (DR2-3),
+  // not "saved elsewhere" (the scoped review's C4R-1: a resend clears unheardAt).
+  mayBeOwn?: unknown;
 };
 
 // The bill's device copy as it stands, with its key and when its Save was sent (W-1), its total, to set against the bill
@@ -115,6 +118,13 @@ const whatOf = (copy: DeviceCopy) => (copy.form?.type === "INWARD" ? "purchase" 
 // The copy's party and date are its bill's: likely this sale (DR2-4), so its bill is the way.
 const sameSaleAs = (copy: DeviceCopy, bill: BillOnFile) =>
   bill.customer === String(copy.form?.customerId ?? "") && bill.date === copy.form?.date;
+// Its own send was answered with a bill under its key that didn't hold it, and no send of it went unheard nor was it
+// restored as sent (`mayBeOwn`, which every unheard send sets with its unheardAt): bill N was saved elsewhere, from another
+// form under the key (DR2-13 c).
+const toldElsewhere = (copy: DeviceCopy) => !!copy.onFile && !copy.mayBeOwn;
+// A first-sent copy's bill is its way (C4-1): for its party and date (DR2-4); or whatever they are, when its own send may
+// be that bill, corrected on its page since (the scoped review's C4R-2: a date or buyer corrected there).
+const billFirst = (copy: DeviceCopy, bill: BillOnFile) => asFirstSent(copy) && (sameSaleAs(copy, bill) || !toldElsewhere(copy));
 
 /**
  * What the review says of a save that didn't end in a bill: a purchase the server calls a duplicate (W-2); no answer or
@@ -148,16 +158,18 @@ const offerWords = (kind: OfferKind, who: string, copy: DeviceCopy, bill?: BillO
     const differs = whatDiffers(bill, heldIn(copy, firmOf?.(String(copy.form?.businessId ?? ""))), byNumberOf(copy));
     const differ = differs.length ? ` What differs: ${differs.join("; ")}.` : "";
     if (asFirstSent(copy)) {
-      // Nothing typed after it was sent (CHECK-4's C4-1): said so, with what its send was told, if it was (DR2-13 c: met
-      // as not its bill's, by a send of its own answered, not one that went unheard).
-      const told = !!copy.onFile && !copy.unheardAt;
-      const sent = `${who}${total} sent from here at ${whenWords(copy.sentAt)},`;
+      // Nothing typed after it was sent (CHECK-4's C4-1): said so, with what its send was told, if it was. One clock to a
+      // sentence (C4R-7): the bill's last change is the server's, so the send's time, this device's, isn't beside it.
+      const told = toldElsewhere(copy);
       const onFile = told
-        ? `${sent} wasn't saved: ${billWords(bill)}, was on file under its save key already, saved elsewhere.`
-        : `${sent} isn't what is on file under its save key now: ${billWords(bill)}${bill.changedAt ? `, last changed at ${whenWords(bill.changedAt)}` : ""}.`;
+        ? `${who}${total} sent from here at ${whenWords(copy.sentAt)}, wasn't saved: ${billWords(bill)}, was on file under its save key already, saved elsewhere.`
+        : bill.changedAt
+          ? `${who}${total} sent from here, isn't what is on file under its save key now: ${billWords(bill)}, last changed at ${whenWords(bill.changedAt)}.`
+          : `${who}${total} sent from here at ${whenWords(copy.sentAt)}, isn't what is on file under its save key now: ${billWords(bill)}.`;
       const what = whatOf(copy);
-      const ask = sameSaleAs(copy, bill)
-        ? ` If bill ${bill.number} is this ${what}, open it to check, and discard this.`
+      // Not "discard" bare (C4R-3): what differs may be a change of this one's that bill N lacks.
+      const ask = billFirst(copy, bill)
+        ? ` If bill ${bill.number} is this ${what}, open it and check what differs: make there any change it lacks, then discard this.`
         : ` If it is another ${what}, restore it and save it as a new bill. If it is bill ${bill.number}'s ${what}, discard this.`;
       return `${onFile} Nothing was typed here after it was sent.${differ}${ask}`;
     }
@@ -745,6 +757,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     return deviceCopy(l.form, l.items, numberTyped.current, intentKey.current, sentAt.current, l.total, {
       owner: draftOwner.current, partyName: l.party || undefined, unheardAt: unheardAt.current || undefined, refusedAt: refusedAt.current || undefined,
       onFile: onFileMark.current || undefined, newBeside: newBeside.current || undefined, sentHolds: sentHolds.current || undefined,
+      mayBeOwn: unheardHere.current || undefined,
     });
   };
 
@@ -921,7 +934,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       newBeside.current = draft.newBeside ?? null;
       copyEnded.current = false;
       keepCopy(JSON.stringify({ ...draft, owner: draftOwner.current, intentKey: intentKey.current, sentAt: sentAt.current,
-        unheardAt: unheardAt.current || undefined, refusedAt: refusedAt.current || undefined,
+        unheardAt: unheardAt.current || undefined, refusedAt: refusedAt.current || undefined, mayBeOwn: unheardHere.current || undefined,
         onFile: onFileMark.current || undefined, restoredAt: undefined, restoredBy: undefined, savedAt: now }));
       // The restored copy's own trouble, and only its (the code review's CF-1): a notice left from this form's typing named
       // another bill and kept Save off.
@@ -1508,8 +1521,11 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       setSaveTrouble(null);
       // The device copy says the bill was sent, as it was sent (W-1): autosave is off from here, and a copy that outlives
       // the answer is looked up before it is offered back, and keeps its number.
-      // What its first send under the key holds; a later send of the key keeps it (CHECK-4's C4-1).
-      if (!sentAt.current) sentHolds.current = holdsKey(form, items, total);
+      // What its first send under the key holds; a later send of the key keeps it (CHECK-4's C4-1), unless it holds
+      // anything else (C4R-4: typed back to the first after another was booked, it isn't what was last sent).
+      const holds = holdsKey(form, items, total);
+      if (!sentAt.current) sentHolds.current = holds;
+      else if (sentHolds.current !== holds) sentHolds.current = null;
       sentAt.current = new Date().toISOString();
       unheardAt.current = null;
       refusedAt.current = null;
@@ -1715,10 +1731,11 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         <DraftRestoreBanner message={[offerWords(draftOffer, whoOf(offered.current.copy), offered.current.copy, offered.current.bill,
           (firmId) => effectiveBusinesses.find((b) => String(b.id) === firmId)?.name), offerTail].filter(Boolean).join(" ")}
           onRestore={restoreDraft} onDiscard={discardDraft}
-          // A copy holding only what it sent, for its bill's party and date (CHECK-4's C4-1): the bill is the way, and
-          // Restore, toward a second bill, a lesser link.
-          openBill={draftOffer === "differs" && offered.current.bill && asFirstSent(offered.current.copy) && sameSaleAs(offered.current.copy, offered.current.bill)
-            ? { to: `/billing/invoice/${offered.current.bill.id}`, number: offered.current.bill.number, what: whatOf(offered.current.copy) } : undefined} />
+          // A copy holding only what it sent (CHECK-4's C4-1; billFirst): the bill is the way, and Restore, toward a second
+          // bill, a lesser link.
+          openBill={draftOffer === "differs" && offered.current.bill && billFirst(offered.current.copy, offered.current.bill)
+            ? { to: `/billing/invoice/${offered.current.bill.id}`, number: offered.current.bill.number, what: whatOf(offered.current.copy) } : undefined}
+          tall={isMobile} />
       )}
       {typedElsewhere && (
         // Not offered: another live tab of this browser holds it (DESIGN.md §2.4), and is saving it (§3.1, DR2-8).
