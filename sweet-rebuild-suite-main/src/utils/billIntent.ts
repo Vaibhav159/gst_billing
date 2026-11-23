@@ -56,7 +56,7 @@ export const LINE_FIELDS: Record<string, true | string> = {
 // a quantity and a rate to the 3 places the server keeps, a GST rate as the 4-place fraction it stores.
 // A figure to `places`, rounded on its decimal text half away from zero, as Postgres's numeric column keeps it: through
 // floats, 2.0035 × 1000 rounds to 2003 where the column keeps 2.004 (the helper's places3 on Add Inward Bill).
-const figure = (places: number) => (v: unknown): string | null => {
+export const figure = (places: number) => (v: unknown): string | null => {
   if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) return null;
   const n = Number(v);
   if (!Number.isFinite(n)) return null;

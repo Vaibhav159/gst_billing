@@ -1,8 +1,9 @@
 /**
  * CHECK-2's fixes, 10.4 with 10.8's DR2-2 and DR2-4: the credit note. Its key is made per opening and never leaves the
- * form, so a resend answered `already_booked` is this form's own first note. It is set against what the form sent: the
- * date, the typed number, the line count, each line's piece and quantity to the thousandth, and the total to the paisa;
- * a field missing on either side differs. It holds: the note opens, as before. It differs: the form stays as typed, the
+ * form, so a resend answered `already_booked` is this form's own first note. It is set against the body the form sends
+ * (utils/noteBody.ts, CHECK-3's C3-1): the bill, the date, the typed number, and the lines as a set by piece and quantity
+ * to the thousandth; not the total, which the body doesn't carry. A field missing on file differs. It holds: the note
+ * opens, as before. It differs: the form stays as typed, the
  * note is named with Open credit note CN as the only button, Confirm & Save is off for the key, and the link "Save this
  * as a new note" gives a key derived from this one and closes the review.
  */
@@ -64,9 +65,9 @@ const bill = {
 const LOST = "The answer didn't come back, so the note may be saved. Confirm & Save again: it won't be saved twice.";
 const DETAIL = "Already saved: this is credit note CN/2026-27/3 of 21-11-2026 on bill 208 for Sona Ornaments. Nothing was saved twice.";
 const FIRST_SAVE = /is on file from this form's first save/;
-// The necklace back whole, as the server answers it: what the form sends in `resend`.
+// The necklace back whole, as the server answers it (CreditNoteSerializer: its bill too): what the form sends in `resend`.
 const LINE = { id: 31, source_line_id: 501, product_name: "Gold necklace 22K", quantity: "18.400", amount: "140244.800" };
-const NOTE: Record<string, unknown> = { id: 3, note_number: "CN/2026-27/3", note_date: "2026-11-21", total_amount: "140245.00", lines: [LINE] };
+const NOTE: Record<string, unknown> = { id: 3, invoice: 208, invoice_number: "208", note_number: "CN/2026-27/3", note_date: "2026-11-21", total_amount: "140245.00", lines: [LINE] };
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-21T10:00:00+05:30") });
@@ -118,6 +119,16 @@ describe("a credit note resent and answered with the note on file (CHECK-2's 10.
     await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/3"));
   });
 
+  // CHECK-3's C3-1: the body doesn't carry the total; the server works it out from the bill's lines and the quantities,
+  // each compared. Before, a total a paisa off read as another note (the form's figure for a line's last rest can be).
+  it.each<[string, Record<string, unknown>]>([
+    ["a paisa off", { total_amount: "140245.01" }],
+    ["missing", { total_amount: undefined }],
+  ])("doesn't compare the total, which the form doesn't send: its total %s still holds", async (_what, change) => {
+    const { router } = await resend({ ...NOTE, ...change });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/3"));
+  });
+
   it("holds with the typed number the note carries", async () => {
     const { router } = await resend({ ...NOTE, note_number: "CN-17" }, () => typeNumber("CN-17"));
     await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/3"));
@@ -126,16 +137,16 @@ describe("a credit note resent and answered with the note on file (CHECK-2's 10.
 
   // 10.8's DR2-2: each field alone, and each missing.
   it.each<[string, Record<string, unknown>]>([
+    ["its bill", { invoice: 207, invoice_number: "207" }],
     ["its date", { note_date: "2026-11-20" }],
     ["its line count", { lines: [LINE, { id: 32, source_line_id: 502, quantity: "1.000", amount: "97.850" }] }],
     ["a line's piece", { lines: [{ ...LINE, source_line_id: 502 }] }],
     ["a line's quantity, by a thousandth", { lines: [{ ...LINE, quantity: "18.401" }] }],
-    ["its total, by a paisa", { total_amount: "140245.01" }],
     ["its date missing", { note_date: undefined }],
     ["its lines missing", { lines: undefined }],
     ["a line's piece missing", { lines: [{ ...LINE, source_line_id: null }] }],
     ["a line's quantity missing", { lines: [{ ...LINE, quantity: undefined }] }],
-    ["its total missing", { total_amount: undefined }],
+    ["its bill missing", { invoice: undefined }],
   ])("differs by %s: the note is named, the form stays, and Confirm & Save is off", async (_what, change) => {
     const { router, sheet } = await resend({ ...NOTE, ...change });
     expect(await within(sheet).findByText(FIRST_SAVE)).toBeInTheDocument();
@@ -164,7 +175,7 @@ describe("a credit note resent and answered with the note on file (CHECK-2's 10.
   });
 
   it("keeps Confirm & Save off for the key when the review is opened again, and sends nothing", async () => {
-    const { sheet } = await resend({ ...NOTE, total_amount: "140245.01" });
+    const { sheet } = await resend({ ...NOTE, lines: [{ ...LINE, quantity: "18.401" }] });
     await within(sheet).findByText(FIRST_SAVE);
     fireEvent.click(within(sheet).getAllByRole("button", { name: "Go back" }).at(-1)!);
     await waitFor(() => expect(sheetOf()).toBeNull());
@@ -329,5 +340,49 @@ describe("the note on file's notice follows what the form holds (the review's FC
     const again = await screen.findByRole("dialog", { name: "Review credit note before saving" });
     expect(within(again).getByRole("alert")).toHaveTextContent(FIRST_SAVE);
     expect(within(again).getByRole("button", { name: /Confirm & Save/ })).toBeDisabled();
+  });
+});
+
+// CHECK-3's C3-1: what differs is read from the body Confirm & Save sends (utils/noteBody.ts), field by field, and said
+// with both sides, as the bill form's notice says it. FC-14 still: typed back, the notice goes.
+describe("the notice names what differs from the body the form sends (CHECK-3's C3-1)", () => {
+  // CN on file: the necklace whole and 1.5 g of the payal.
+  const TWO = { ...NOTE, total_amount: "140392.00", lines: [LINE, { id: 32, source_line_id: 502, product_name: "Silver payal", quantity: "1.500", amount: "146.780" }] };
+  const weigh = (piece: string, value: string) => fireEvent.change(screen.getByRole("textbox", { name: `Came back, ${piece}` }), { target: { value } });
+
+  it("a lost answer, then one line's quantity corrected: named with both sides, Save off; typed back, the notice goes and it is Already saved", async () => {
+    server.answers = [{ reject: { response: { status: 502, data: "" } } }];
+    const { router } = renderForm();
+    await screen.findByRole("textbox", { name: "Came back, Gold necklace 22K" });
+    weigh("Gold necklace 22K", "18.4");
+    weigh("Silver payal", "1.5");
+    const sheet = await reviewAndConfirm();
+    await within(sheet).findByText(LOST);
+    await goBack(sheet);
+    // The payal weighed again: 1.25 g came back, not 1.5.
+    weigh("Silver payal", "1.25");
+    server.answers = [{ data: { ...TWO, already_booked: true, detail: DETAIL } }];
+    const again = await reviewAndConfirm();
+    const said = "Credit note CN/2026-27/3 of 21-11-2026, ₹1,40,392.00, is on file from this form's first save. What differs: a line's quantity (1.500 on file, 1.250 here). This form holds 21-11-2026, ";
+    expect(await within(again).findByText(FIRST_SAVE)).toHaveTextContent(said);
+    expect(within(again).getByRole("button", { name: /Confirm & Save/ })).toBeDisabled();
+    expect(router.state.location.pathname).toBe("/billing/invoice/208/credit-note");
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Credit note not saved: CN/2026-27/3 is on file", description: expect.stringContaining(said) }));
+    // Typed back to what CN holds: the notice goes, and Confirm & Save is answered with CN, already saved.
+    await goBack(again);
+    weigh("Silver payal", "1.5");
+    fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
+    const back = await screen.findByRole("dialog", { name: "Review credit note before saving" });
+    expect(within(back).queryByRole("alert")).toBeNull();
+    server.answers = [{ data: { ...TWO, already_booked: true, detail: DETAIL } }];
+    press(back, /Confirm & Save/);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/billing/credit-note/3"));
+    expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Credit note already saved", description: DETAIL }));
+    expect(server.posts.map((p) => p.lines)).toEqual([
+      [{ source_line_id: 501, quantity: "18.400" }, { source_line_id: 502, quantity: "1.500" }],
+      [{ source_line_id: 501, quantity: "18.400" }, { source_line_id: 502, quantity: "1.250" }],
+      [{ source_line_id: 501, quantity: "18.400" }, { source_line_id: 502, quantity: "1.500" }],
+    ]);
+    expect(new Set(server.posts.map((p) => p.intent_key)).size).toBe(1);
   });
 });

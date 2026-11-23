@@ -121,7 +121,7 @@ describe("the credit-note form, one note per intent (W-3)", () => {
   it("opens the note on file, in the server's words, when the key was booked already", async () => {
     const words = "Already saved: this is credit note CN/2026-27/5 of 21-11-2026 on bill 208 for Sona Ornaments. Nothing was saved twice.";
     // The note as the server answers it, holding what the form sent (CHECK-2's 10.4).
-    server.answers = [{ data: { id: 5, note_number: "CN/2026-27/5", note_date: "2026-11-21", total_amount: "140245.00",
+    server.answers = [{ data: { id: 5, invoice: 208, invoice_number: "208", note_number: "CN/2026-27/5", note_date: "2026-11-21", total_amount: "140245.00",
       lines: [{ id: 51, source_line_id: 501, quantity: "18.400" }], already_booked: true, detail: words } }];
     const { router } = renderForm();
     press(await review(), /Confirm & Save/);
@@ -139,7 +139,7 @@ describe("the credit-note form, one note per intent (W-3)", () => {
     const words = "Already saved: this is credit note CN/2026-27/3 of 21-11-2026 on bill 208 for Sona Ornaments. Nothing was saved twice.";
     server.answers = [
       { reject: { response: { status: 502, data: "<html><title>502 Bad Gateway</title></html>" } } },
-      { data: { id: 3, note_number: "CN/2026-27/3", note_date: "2026-11-21", total_amount: "140245.00",
+      { data: { id: 3, invoice: 208, invoice_number: "208", note_number: "CN/2026-27/3", note_date: "2026-11-21", total_amount: "140245.00",
         lines: [{ id: 31, source_line_id: 501, quantity: "18.400" }], already_booked: true, detail: words } },
     ];
     const { router } = renderForm();
@@ -152,8 +152,9 @@ describe("the credit-note form, one note per intent (W-3)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review & save" }));
     const again = await screen.findByRole("dialog", { name: "Review credit note before saving" });
     press(again, /Confirm & Save/);
-    // ₹B is the form's total as the review shows it: 9.2 g of the necklace, ₹70,122.40, to the rupee.
-    const onFile = "Credit note CN/2026-27/3 of 21-11-2026, ₹1,40,245.00, is on file from this form's first save. This form holds 21-11-2026, ₹70,122.00, which isn't on it. A note isn't edited: to correct it, delete CN/2026-27/3 on its page, then save this as a new note.";
+    // ₹B is the form's total as the review shows it: 9.2 g of the necklace, ₹70,122.40, to the rupee. What differs is
+    // named after the first sentence, with both sides (CHECK-3's C3-1).
+    const onFile = "Credit note CN/2026-27/3 of 21-11-2026, ₹1,40,245.00, is on file from this form's first save. What differs: the line's quantity (18.400 on file, 9.200 here). This form holds 21-11-2026, ₹70,122.00, which isn't on it. A note isn't edited: to correct it, delete CN/2026-27/3 on its page, then save this as a new note.";
     const alert = await within(again).findByText(/from this form's first save/);
     expect(alert).toHaveTextContent(onFile);
     expect(within(again).getByText("Credited").nextSibling).toHaveTextContent("₹70,122.00");
