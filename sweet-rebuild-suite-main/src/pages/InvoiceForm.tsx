@@ -123,6 +123,12 @@ type DeviceCopy = {
   draftSendingAt?: unknown; draftUnheardAt?: unknown; draftSentHolds?: unknown;
   // When its send, after one that got no answer, was refused (CHECK-3's C3-6): not "being saved" any more.
   refusedAt?: unknown;
+  // What its first send under its key held (`holdsKey`), kept until another key, a refusal that booked nothing, or a send
+  // of anything else (CHECK-4's C4-1): a copy still holding just that has nothing typed after it was sent.
+  sentHolds?: unknown;
+  // A send of it went unanswered here, or it was restored as sent: bill N under its key may be its own first send (DR2-3),
+  // not "saved elsewhere" (the scoped review's C4R-1: a resend clears unheardAt).
+  mayBeOwn?: unknown;
 };
 
 // The bill's device copy as it stands, with its key and when its Save was sent (W-1), its total, to set against the bill
@@ -160,6 +166,27 @@ const heldIn = (copy: DeviceCopy, firm?: string): BillHeld => ({
 });
 // A copy's number is set against its bill's when it was sent with it, or typed (RV-1): a suggested one isn't a change.
 const byNumberOf = (copy: DeviceCopy) => !!copy.sentAt || copy.numberTyped === true;
+// What a form or copy holds of its bill, as one string to tell two apart (CHECK-4's C4-1).
+const holdsKey = (form: DeviceCopy["form"], items: DeviceCopy["items"], total: unknown) =>
+  JSON.stringify(heldOf(form, items, typeof total === "number" ? total : undefined));
+// A sent copy holding only what its first send held (CHECK-4's C4-1, A ed1, na2): nothing was typed after it was sent,
+// so a bill under its key that doesn't hold it was changed since (an edit on its page), or was booked elsewhere from
+// this same typing changed there. Not new typing to restore by default; maybe another sale all the same, so said, not
+// decided. By the copy's own mark, not by time: a device's clock and the server's needn't agree.
+const asFirstSent = (copy: DeviceCopy) =>
+  !!copy.sentAt && typeof copy.sentHolds === "string" && copy.sentHolds === holdsKey(copy.form, copy.items, copy.total);
+// A copy's bill is a sale or, typed on this form, a purchase: named so, as the form's notice names it.
+const whatOf = (copy: DeviceCopy) => (copy.form?.type === "INWARD" ? "purchase" : "sale");
+// The copy's party and date are its bill's: likely this sale (DR2-4), so its bill is the way.
+const sameSaleAs = (copy: DeviceCopy, bill: BillOnFile) =>
+  bill.customer === String(copy.form?.customerId ?? "") && bill.date === copy.form?.date;
+// Its own send was answered with a bill under its key that didn't hold it, and no send of it went unheard nor was it
+// restored as sent (`mayBeOwn`, which every unheard send sets with its unheardAt): bill N was saved elsewhere, from another
+// form under the key (DR2-13 c).
+const toldElsewhere = (copy: DeviceCopy) => !!copy.onFile && !copy.mayBeOwn;
+// A first-sent copy's bill is its way (C4-1): for its party and date (DR2-4); or whatever they are, when its own send may
+// be that bill, corrected on its page since (the scoped review's C4R-2: a date or buyer corrected there).
+const billFirst = (copy: DeviceCopy, bill: BillOnFile) => asFirstSent(copy) && (sameSaleAs(copy, bill) || !toldElsewhere(copy));
 
 /**
  * What the review says of a save that didn't end in a bill: a purchase the server calls a duplicate (W-2); no answer or
@@ -194,7 +221,24 @@ const offerWords = (kind: OfferKind, who: string, copy: DeviceCopy, bill?: BillO
   const total = typeof copy.total === "number" ? `, ${formatMoney(copy.total)},` : "";
   if (kind === "differs" && bill) {
     const differs = whatDiffers(bill, heldIn(copy, firmOf?.(String(copy.form?.businessId ?? ""))), byNumberOf(copy));
-    return `${who}${total} typed here isn't what is on file under its save key: ${billWords(bill)}.${differs.length ? ` What differs: ${differs.join("; ")}.` : ""} Restore it to compare, or discard it.`;
+    const differ = differs.length ? ` What differs: ${differs.join("; ")}.` : "";
+    if (asFirstSent(copy)) {
+      // Nothing typed after it was sent (CHECK-4's C4-1): said so, with what its send was told, if it was. One clock to a
+      // sentence (C4R-7): the bill's last change is the server's, so the send's time, this device's, isn't beside it.
+      const told = toldElsewhere(copy);
+      const onFile = told
+        ? `${who}${total} sent from here at ${whenWords(copy.sentAt)}, wasn't saved: ${billWords(bill)}, was on file under its save key already, saved elsewhere.`
+        : bill.changedAt
+          ? `${who}${total} sent from here, isn't what is on file under its save key now: ${billWords(bill)}, last changed at ${whenWords(bill.changedAt)}.`
+          : `${who}${total} sent from here at ${whenWords(copy.sentAt)}, isn't what is on file under its save key now: ${billWords(bill)}.`;
+      const what = whatOf(copy);
+      // Not "discard" bare (C4R-3): what differs may be a change of this one's that bill N lacks.
+      const ask = billFirst(copy, bill)
+        ? ` If bill ${bill.number} is this ${what}, open it and check what differs: make there any change it lacks, then discard this.`
+        : ` If it is another ${what}, restore it and save it as a new bill. If it is bill ${bill.number}'s ${what}, discard this.`;
+      return `${onFile} Nothing was typed here after it was sent.${differ}${ask}`;
+    }
+    return `${who}${total} typed here isn't what is on file under its save key: ${billWords(bill)}.${differ} Restore it to compare, or discard it.`;
   }
   if (kind === "notOnFile") return `${who}${total} was sent to be saved at ${whenWords(copy.sentAt)} and isn't on file yet. Restore it to save it? Saving it again can't book it twice.`;
   if (kind === "unchecked") return `${who}${total} was sent to be saved at ${whenWords(copy.sentAt)}. It couldn't be checked just now. Restore it? Saving checks first, so it can't be saved twice.`;
@@ -503,6 +547,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // When this form's send last ended with no answer, kept with its copy (CHECK-2's fixes, DESIGN.md §9b DR2-8).
   const unheardAt = useRef<string | null>(null);
   const refusedAt = useRef<string | null>(null);
+  // What this bill's first send under its key held, kept with its copy (CHECK-4's C4-1).
+  const sentHolds = useRef<string | null>(null);
   // The bill met under this form's key that doesn't hold what it holds (§1), and the bill this one was made a new bill
   // beside (DR2-13 h): kept with the copy.
   const onFileMark = useRef<BillOnFile | null>(null);
@@ -539,8 +585,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       draftUnheardAt: draftUnheard.current?.key === k ? draftUnheard.current.at : undefined };
   };
   const startBill = () => {
-    intentKey.current = newIntentKey(); sentAt.current = null; unheardHere.current = false; unheardAt.current = null; refusedAt.current = null;
-    onFileMark.current = null; newBeside.current = null; copyEnded.current = false; draftSentUnder.current = null;
+    intentKey.current = newIntentKey(); sentAt.current = null; sentHolds.current = null; unheardHere.current = false; unheardAt.current = null;
+    refusedAt.current = null; onFileMark.current = null; newBeside.current = null; copyEnded.current = false; draftSentUnder.current = null;
     draftSending.current = null; draftUnheard.current = null; draftSentHolds.current = null;
   };
   // The saved draft's key this form holds, when it was opened from one (the root fix's D1): handed by Drafts with
@@ -1152,7 +1198,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     const l = live.current;
     return deviceCopy(l.form, l.items, numberTyped.current, intentKey.current, sentAt.current, l.total, {
       ...copySource(), owner: draftOwner.current, partyName: l.party || undefined, unheardAt: unheardAt.current || undefined,
-      refusedAt: refusedAt.current || undefined, onFile: onFileMark.current || undefined, newBeside: newBeside.current || undefined, ...extra,
+      refusedAt: refusedAt.current || undefined, onFile: onFileMark.current || undefined, newBeside: newBeside.current || undefined,
+      sentHolds: sentHolds.current || undefined, mayBeOwn: unheardHere.current || undefined, ...extra,
     });
   };
 
@@ -1494,6 +1541,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       if (inDrafts && intentKey.current === key) draftKeyOf.current = key;
       if (inDrafts?.notOwn && intentKey.current === key) { draftSentUnder.current = null; draftSentHolds.current = null; }
       sentAt.current = wasSent ? String(draft.sentAt) : null;
+      sentHolds.current = wasSent && typeof draft.sentHolds === "string" ? draft.sentHolds : null;
       unheardHere.current = wasSent;
       // Its send is over: restored here, it is no tab's send until this form sends it, and a refusal stays said (the
       // scoped review's C3S-3: another tab said "being saved").
@@ -1519,7 +1567,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         deletedKey.current = { from, to: intentKey.current };
       }
       keepCopy(JSON.stringify({ ...draft, owner: draftOwner.current, intentKey: intentKey.current, sentAt: sentAt.current,
-        unheardAt: unheardAt.current || undefined, refusedAt: refusedAt.current || undefined,
+        unheardAt: unheardAt.current || undefined, refusedAt: refusedAt.current || undefined, mayBeOwn: unheardHere.current || undefined,
         onFile: onFileMark.current || undefined, restoredAt: undefined, restoredBy: undefined, savedAt: now, ...draftMarks(),
         ...(d4 ? { serverDraft: undefined, draftKey: intentKey.current, draftDeleted: undefined } : {}),
         ...(deletedKey.current ? { draftKey: draftKeyOf.current ?? undefined, draftDeleted: deletedKey.current.from } : {}) }));
@@ -2471,6 +2519,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     setServerDraft(null);
     intentKey.current = keyBeside(intentKey.current);
     sentAt.current = null;
+    sentHolds.current = null;
     unheardHere.current = false;
     unheardAt.current = null;
     refusedAt.current = null;
@@ -2622,6 +2671,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       // the answer is looked up before it is offered back, and keeps its number.
       // Not a practice bill's: it is kept on this device alone, and the bill's copy is never its.
       if (!isPractice) {
+        // What its first send under the key holds; a later send of the key keeps it (CHECK-4's C4-1), unless it holds
+        // anything else (C4R-4: typed back to the first after another was booked, it isn't what was last sent).
+        const holds = holdsKey(form, items, total);
+        if (!sentAt.current) sentHolds.current = holds;
+        else if (sentHolds.current !== holds) sentHolds.current = null;
         sentAt.current = new Date().toISOString();
         unheardAt.current = null;
         refusedAt.current = null;
@@ -2731,7 +2785,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           // A refusal booked nothing now. After a send that got no answer the bill may still be on file (RF-2), so the copy
           // stays sent, marked refused: another tab names it so, not "being saved" (CHECK-3's C3-6). Written now, as this
           // form may be gone, and so is a copy no longer sent.
-          if (!unheardHere.current) sentAt.current = null;
+          if (!unheardHere.current) { sentAt.current = null; sentHolds.current = null; }
           else refusedAt.current = new Date().toISOString();
           if (!copyEnded.current) keepCopy(copyNow());
         }
@@ -3201,7 +3255,12 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           // Named, with its bill when one is under its key (W-1; C2-10, DESIGN.md §7).
           <DraftRestoreBanner message={[offerWords(draftOffer, whoOf(offered.current.copy), offered.current.copy, offered.current.bill,
             (firmId) => effectiveBusinesses.find((b) => String(b.id) === firmId)?.name), offerTail].filter(Boolean).join(" ")}
-            onRestore={restoreDraft} onDiscard={discardDraft} />
+            onRestore={restoreDraft} onDiscard={discardDraft}
+            // A copy holding only what it sent (CHECK-4's C4-1; billFirst): the bill is the way, and Restore, toward a second
+            // bill, a lesser link.
+            openBill={draftOffer === "differs" && offered.current.bill && billFirst(offered.current.copy, offered.current.bill)
+              ? { to: `/billing/invoice/${offered.current.bill.id}`, number: offered.current.bill.number, what: whatOf(offered.current.copy) } : undefined}
+            tall={isMobile} />
         ))}
       {typedElsewhere && (
         // Not offered: another live tab of this browser holds it (DESIGN.md §2.4), and is saving it (§3.1, DR2-8).
