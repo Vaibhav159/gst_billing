@@ -15,7 +15,8 @@ import { useInvoices, useBusinesses, useCustomers, useProducts, generateId, mapD
 import { invoiceCreateBody, type InvoiceToSend } from "@/utils/invoiceBody";
 import api from "@/utils/api";
 import type { AlreadyBooked, BillDocuments, BillUnderKey, DjangoBillDraft, DjangoChallan, DjangoInvoice, DraftChanged } from "@/types/api";
-import { challansApi, draftsApi, type ChallanBody } from "@/hooks/useDocuments";
+import { challansApi, draftsApi } from "@/hooks/useDocuments";
+import { challanBody, challanDiffers } from "@/utils/challanBody";
 import BillLock from "@/components/documents/BillLock";
 import { billLocked } from "@/components/documents/documentWords";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -40,7 +41,7 @@ import { pushNotification } from "@/hooks/useNotifications";
 import { todayLocal, invoiceDateWarning, fyBounds } from "@/utils/localDate";
 import { round2, formatMoney, formatRate, billTotal, formatRoundOff, roundOffLabel } from "@/utils/money";
 import {
-  draftFromChallanLine, draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, linePayload, lineQty, lineRate,
+  draftFromChallanLine, draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate,
   lineToSave, storedLineKey, typedNumber, withProduct, type BillHeader, type ChallanSource, type DraftLine, type SavedForm,
 } from "@/utils/invoiceDraft";
 import {
@@ -95,30 +96,6 @@ const DRAFT_UNHEARD = "The answer didn't come back, so the draft may be saved. S
 const CHALLAN_UNHEARD = "The answer didn't come back, so the challan may be saved. Create challan again: it won't be saved twice.";
 // A challan's edit whose answer didn't come back (review RW-5): it may have gone in, and it is a whole replace.
 const CHALLAN_EDIT_UNHEARD = "The answer didn't come back, so the change may already be saved. Update challan again: it is the same change.";
-
-/**
- * Whether the challan on file isn't the one this form sends now (review RW-4): the server keeps a challan as first
- * sent, so a change made after a lost answer isn't on it. Its firm, party, number, date, place and note, and each
- * piece's name, HSN, unit, weight, rate and GST rate, in order; the money follows from these.
- */
-function challanDiffers(sent: ChallanBody, onFile: DjangoChallan): boolean {
-  const by = (places: number) => (n: unknown) => Math.round(Number(n) * 10 ** places);
-  const thou = by(3), rate = by(4);
-  const kept = [...(onFile.lines ?? [])].sort((a, b) => a.position - b.position);
-  const lines = sent.lines ?? [];
-  return [[onFile.business, sent.business], [onFile.customer, sent.customer], [onFile.challan_number, sent.challan_number],
-    [onFile.challan_date, sent.challan_date], [onFile.place_of_supply, sent.place_of_supply], [onFile.note, sent.note]]
-    .some(([had, now]) => String(had ?? "") !== String(now ?? ""))
-    || kept.length !== lines.length
-    || lines.some((l, i) => l.product_name !== kept[i].product_name || l.hsn_code !== kept[i].hsn_code || l.unit !== kept[i].unit
-      || thou(l.quantity) !== thou(kept[i].quantity) || thou(l.rate) !== thou(kept[i].rate) || rate(l.gst_tax_rate) !== rate(kept[i].gst_tax_rate));
-}
-
-/** A challan as Create challan sends it, and as its sent copy holds it (the scoped review's FV-3): the bill form's lines. */
-const challanBody = (form: BillHeader, items: DraftLine[], note: string): ChallanBody => ({
-  business: form.businessId, customer: form.customerId, challan_number: form.invoiceNumber.trim(), challan_date: form.date,
-  place_of_supply: form.placeOfSupply, note: note.trim(), lines: items.map((it) => linePayload(lineToSave(it, form.isIGST))),
-});
 
 /** What the challan's page hands a bill for its kept pieces. */
 type FromChallan = { challanId: number; challanNumber: string; lines: { id: number; quantity: string | number }[] };
@@ -276,6 +253,8 @@ const isChallanNamed = (mark: unknown): mark is ChallanNamed =>
 // `restoredBy`: another tab restored it into a slot of its own (DR2-1, FC-1).
 type ChallanCopy = {
   form?: Partial<BillHeader>; items?: SavedForm["items"]; note?: unknown; intentKey?: unknown; sentAt?: unknown; owner?: unknown; party?: unknown;
+  // Whether its number was typed, not only suggested (CHECK-3's fixes): only a typed one is set against the challan on file.
+  numberTyped?: unknown;
   onFile?: unknown; unheardAt?: unknown; refused?: unknown; restoredAt?: unknown; restoredBy?: unknown;
 };
 const CHALLAN_SLOT = `${USER_KEYS.challanSent}:`;
@@ -323,7 +302,7 @@ const challanSentWords = (c: { party: string; date: string; sentAt: string }) =>
 // What the offer of a challan's sent copy found on opening says: not on file, not checked, or another under its key (RW-2,
 // 10.4); or refused after its form had gone (FC-4), in the server's words.
 const challanOfferWords = (o: { kind: "notOnFile" | "unchecked" | "differs" | "refused"; onFile?: ChallanNamed; party: string; date: string; sentAt: string;
-  refused?: string }) => {
+  refused?: string; differs?: string[] }) => {
   if (o.kind === "refused") {
     const why = (o.refused || "it was refused").trim();
     return `A challan${o.party ? ` for ${o.party}` : ""}${o.date ? `, ${asOnFile(o.date)}` : ""}, wasn't saved: ${/[.!?]$/.test(why) ? why : `${why}.`} Restore it?`;
@@ -333,19 +312,22 @@ const challanOfferWords = (o: { kind: "notOnFile" | "unchecked" | "differs" | "r
   if (o.kind === "notOnFile") return `${sent}, got no answer, and it isn't on file yet. Restore puts it back to send again: it won't be saved twice.`;
   if (o.kind === "unchecked") return `${sent}, got no answer. It couldn't be checked just now. Create challan checks first, so it can't be saved twice.`;
   const c = o.onFile!;
-  return `${sent}, isn't saved: ${challanCWords(c)} is on file under its save key, and doesn't hold it.`;
+  return `${sent}, isn't saved: ${challanCWords(c)} is on file under its save key, and doesn't hold it.${differsWords(o.differs)}`;
 };
 /**
  * A challan form stopped by a challan on file under its key that isn't what it holds (10.4): both named, and the two
  * ways, "another challan" first when the party or the date isn't challan C's (as DR-4 orders a bill's).
  */
-const challanStopWords = (c: ChallanNamed, holds: { party: string; date: string; lines: number }, partyOrDate: boolean) => {
+const challanStopWords = (c: ChallanNamed, holds: { party: string; date: string; lines: number }, partyOrDate: boolean, differs?: string[]) => {
   const same = `If it is the same challan, open challan ${c.number} and make the change there.`;
   const another = "If it is another challan, save it as a new challan.";
   return `Not saved: ${challanCWords(c)} is on file under this challan's save key. This form holds ${
-    [holds.party || "no party yet", holds.date ? asOnFile(holds.date) : "", `${holds.lines} line${holds.lines === 1 ? "" : "s"}`].filter(Boolean).join(", ")}. ${
+    [holds.party || "no party yet", holds.date ? asOnFile(holds.date) : "", `${holds.lines} line${holds.lines === 1 ? "" : "s"}`].filter(Boolean).join(", ")}.${differsWords(differs)} ${
     partyOrDate ? `${another} ${same}` : `${same} ${another}`}`;
 };
+// What differs, named with both sides (CHECK-3's C3-1, as the bill form's notice names it): only when the challan on
+// file was read.
+const differsWords = (differs?: string[]) => (differs?.length ? ` What differs: ${differs.join("; ")}.` : "");
 
 /** A saved draft whose key a bill is on file under, opened (the re-walk's RW-4; the root fix's P2), and whether the page removed it from Drafts. */
 const draftBilledWords = (bill: BillOnFile, removed: boolean) =>
@@ -1111,7 +1093,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // The copy offered, by its slot; what the offer says of it; the copies live forms hold (named, not offered), and
   // whether each one's send got no answer (FC-13).
   type ChallanOffer = { kind: "notOnFile" | "unchecked" | "differs" | "refused"; onFile?: ChallanNamed; party: string; customerId: string; date: string;
-    sentAt: string; tail: string; refused?: string };
+    sentAt: string; tail: string; refused?: string; differs?: string[] };
   const [challanOffer, setChallanOffer] = useState<ChallanOffer | null>(null);
   const challanOffered = useRef<{ slot: string; copy: ChallanCopy } | null>(null);
   const [challanOnFile, setChallanOnFile] = useState<{ id: number; words: string } | null>(null);
@@ -1121,7 +1103,9 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // Storage full at this form's send: its sent copy isn't kept (CHECK-2's review, FC-3, C2-5's twin).
   const [challanUnkept, setChallanUnkept] = useState(false);
   // This form stopped by a challan under its key that isn't what it holds (10.4): Create challan is off for that key.
-  const [challanStop, setChallanStop] = useState<{ onFile: ChallanNamed; key: string } | null>(null);
+  // `challan`: the challan on file, when its answer was read, so the notice follows the form (CHECK-3's fixes, as PR 3's
+  // C3R-3 and the credit note's FC-14).
+  const [challanStop, setChallanStop] = useState<{ onFile: ChallanNamed; key: string; challan?: DjangoChallan } | null>(null);
   useEffect(() => {
     if (!isChallan || mode !== "create" || duplicateFrom) return;
     setChallansElsewhere([]);
@@ -1160,9 +1144,9 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         const chosen = free[n];
         const key = chosen.copy.intentKey as string;
         const refused = typeof chosen.copy.refused === "string" ? chosen.copy.refused : undefined;
-        const offer = (kind: ChallanOffer["kind"], onFile?: ChallanNamed) => {
+        const offer = (kind: ChallanOffer["kind"], onFile?: ChallanNamed, differs?: string[]) => {
           challanOffered.current = chosen;
-          setChallanOffer({ kind, onFile, ...named(chosen.copy), date: String(chosen.copy.form?.date ?? ""), sentAt: String(chosen.copy.sentAt ?? ""), refused,
+          setChallanOffer({ kind, onFile, differs, ...named(chosen.copy), date: String(chosen.copy.form?.date ?? ""), sentAt: String(chosen.copy.sentAt ?? ""), refused,
             tail: [
               // Without Web Locks: restored in another tab, or its form's mark gone stale (DR2-1, §4; FC-1).
               !locks && chosen.copy.restoredAt ? `It was restored in another tab at ${whenWords(chosen.copy.restoredAt)}: if that tab is still open, finish it there.`
@@ -1178,15 +1162,16 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           if (!alive) return;
           // Refused after its form had gone: nothing of it on file, and the server's words (FC-4).
           if (!ch) { offer(refused ? "refused" : "notOnFile"); return; }
-          // The challan on file is the one first sent (FV-3): it holds this copy only when everything it carries matches
-          // (DR2-2). A copy it can't read isn't known to be on it.
-          let differs = true;
+          // The challan on file is the one first sent (FV-3): it holds this copy only when everything its create sends
+          // matches, each field as the server keeps it (DR2-2; CHECK-3's C3-1). A copy it can't read isn't known to be on it.
+          let differs: string[] | null = null;
           try {
             const header: BillHeader = { businessId: "", customerId: "", invoiceNumber: "", date: "", type: "OUTWARD", paymentMode: "", isIGST: false,
               placeOfSupply: "", ...chosen.copy.form };
-            differs = challanDiffers(challanBody(header, (chosen.copy.items ?? []) as DraftLine[], typeof chosen.copy.note === "string" ? chosen.copy.note : ""), ch);
+            differs = challanDiffers(challanBody(header, (chosen.copy.items ?? []) as DraftLine[], typeof chosen.copy.note === "string" ? chosen.copy.note : ""), ch,
+              { party: named(chosen.copy).party }, chosen.copy.numberTyped !== false);
           } catch { /* unreadable: kept, as it differs */ }
-          if (differs) { offer("differs", challanNamed(ch)); return; }
+          if (!differs || differs.length) { offer("differs", challanNamed(ch), differs ?? undefined); return; }
           dropChallanSlot(chosen.slot, key);
           // The first such challan stays said, when there are more.
           setChallanOnFile((had) => had ?? { id: ch.id, words: challanOnFileWords(ch) });
@@ -1660,7 +1645,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // typing, Create challan is off for the key, and its copy is kept with the challan named (`onFile`), so a closed tab's
   // New delivery challan offers it back with both named. Gone from the page, the copy only while no form has restored it
   // since, and a toast.
-  const challanOnFileHere = (onFile: ChallanNamed, key: string) => {
+  const challanOnFileHere = (onFile: ChallanNamed, key: string, challan?: DjangoChallan) => {
     const slot = copyId.current;
     const mark = () => {
       const copy = readChallanSlot(slot);
@@ -1678,7 +1663,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       return;
     }
     mark();
-    setChallanStop({ onFile, key });
+    setChallanStop({ onFile, key, challan });
     setDirty(true);
     setIsSaving(false);
   };
@@ -2092,7 +2077,12 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   const underKeyStops = saveTrouble?.kind === "underKey" && underKeyDiffers?.length !== 0;
   // D4 stops Create only while something differs, as §1's notice stops Save (C3R-3): typed back, Create's answer is
   // "Already saved".
-  const saveOff = (underKeyStops && saveTrouble?.kind === "underKey" && !!saveTrouble.draft) || draftGone === "unchecked" || (!!challanStop && challanStop.key === intentKey.current);
+  // A challan stopped by another under its key (10.4): what differs as the form stands, when the challan on file was
+  // read; typed back to it, nothing does, Create challan is on and its answer is "Already saved" (as C3R-3).
+  const challanDiffersNow = challanStop?.challan && challanStop.key === intentKey.current
+    ? challanDiffers(challanBody(form, items, challanNote), challanStop.challan, { party: selectedCustomer?.name }, numberTyped.current) : null;
+  const challanStops = !!challanStop && challanStop.key === intentKey.current && challanDiffersNow?.length !== 0;
+  const saveOff = (underKeyStops && saveTrouble?.kind === "underKey" && !!saveTrouble.draft) || draftGone === "unchecked" || challanStops;
   // A deleted draft's Save as a new draft is off too while a send under its key is unanswered (FC-10).
   const draftOff = saveOff || saveTrouble?.kind === "underKey" || (draftGone === "deleted" && unheardHere.current);
   // While a save with no answer is looked up, the saves wait for the check (W-7).
@@ -2398,7 +2388,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       const key = intentKey.current;
       const sentHere = mode === "create";
       if (sentHere) {
-        const kept = writeUserKey(CHALLAN_SLOT + copyId.current, JSON.stringify({ form, items, note: challanNote, intentKey: key,
+        const kept = writeUserKey(CHALLAN_SLOT + copyId.current, JSON.stringify({ form, items, note: challanNote, numberTyped: numberTyped.current, intentKey: key,
           sentAt: new Date().toISOString(), owner: draftOwner.current, party: selectedCust?.name ?? "" }), draftOwner.current);
         // Storage full: said, and leaving asks while it is sent (CHECK-2's review, FC-3; PR 3's §5 for the bill).
         setChallanUnkept(!kept && signedInHere() === draftOwner.current);
@@ -2414,8 +2404,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           ? await challansApi.update(Number(id), body) : await whileSending(key, challansApi.create({ ...body, intent_key: key }));
         // The challan on file is the one first sent (RW-4): one that isn't what this form sends now is another under its
         // key, and nothing is dropped (10.4).
-        if (saved.already_booked && challanDiffers(body, saved)) {
-          challanOnFileHere(challanNamed(saved), key);
+        if (saved.already_booked && challanDiffers(body, saved, {}, numberTyped.current).length) {
+          challanOnFileHere(challanNamed(saved), key, saved);
           return;
         }
         // On file, as sent: the copy goes, while it is still this challan's.
@@ -2913,8 +2903,10 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           <button type="button" onClick={saveAsNewChallan} disabled={isSaving} className="premium-btn-outline !h-9 !px-3 text-[12px] !border-primary/50 !text-primary">Save as a new challan</button>
         )}
       </>}>
-        {challanStopWords(c, { party: selectedCustomer?.name ?? "", date: form.date, lines: items.length }, partyOrDate)}
-        {!partyOrDate && (
+        {challanDiffersNow?.length === 0
+          ? `${challanCWords(c)[0].toUpperCase()}${challanCWords(c).slice(1)} is on file under this challan's save key. This form now holds what challan ${c.number} holds: saving it opens challan ${c.number}, and nothing is saved twice.`
+          : challanStopWords(c, { party: selectedCustomer?.name ?? "", date: form.date, lines: items.length }, partyOrDate, challanDiffersNow ?? undefined)}
+        {!partyOrDate && challanDiffersNow?.length !== 0 && (
           <button type="button" onClick={saveAsNewChallan} disabled={isSaving} className="block mt-1 text-left font-semibold text-primary hover:underline">
             Not challan {c.number}&apos;s goods? Save this as a new challan
           </button>

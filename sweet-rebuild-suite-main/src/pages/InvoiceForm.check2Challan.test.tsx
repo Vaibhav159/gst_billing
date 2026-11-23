@@ -58,7 +58,9 @@ const { get, post, toast, server } = vi.hoisted(() => {
         reply = { ...had, already_booked: true,
           detail: `Already saved: this is challan ${had.challan_number} of ${had.challan_date.split("-").reverse().join("-")} for LOCAL BUYER. Nothing was saved twice.` };
       } else {
+        // A piece's name as the line builder keeps it: cut at 255, a blank one "Item" (services/line_items.py).
         const lines = (body.lines ?? []).map((l, i) => ({ ...l, id: 301 + i, position: i, state: "with_buyer",
+          product_name: Array.from(String(l.product_name ?? "")).slice(0, 255).join("") || "Item", hsn_code: String(l.hsn_code ?? ""),
           quantity: Number(l.quantity).toFixed(3), rate: Number(l.rate).toFixed(3), gst_tax_rate: Number(l.gst_tax_rate).toFixed(4) }));
         const made: Challan = { ...JSON.parse(JSON.stringify(body)), id: 31 + server.challans.length, business: Number(body.business),
           customer: Number(body.customer), party_name: "LOCAL BUYER", lines };
@@ -285,7 +287,7 @@ describe("10.4: the challan on file under the key isn't what was sent", () => {
     fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-11-20" } });
     await send("now");
     const words = await within(review()).findByText(/^Not saved: challan DC\/2026-27\/15 of /);
-    expect(words).toHaveTextContent(`This form holds LOCAL BUYER, 20-11-2026, 1 line. ${ANOTHER_FIRST}`);
+    expect(words).toHaveTextContent(`This form holds LOCAL BUYER, 20-11-2026, 1 line. What differs: the date (${day()} on file, 20-11-2026 here). ${ANOTHER_FIRST}`);
     const notice = words.closest("[role=alert]") as HTMLElement;
     expect(within(notice).getByRole("link", { name: "Open challan DC/2026-27/15" })).toBeInTheDocument();
     expect(within(notice).queryByRole("button", { name: THE_LINK })).toBeNull();
@@ -313,7 +315,7 @@ describe("10.4: the challan on file under the key isn't what was sent", () => {
     await send("never");
     await refresh(page);
     renderNew();
-    const words = await screen.findByText(new RegExp(`^A challan for LOCAL BUYER, ${day()}, sent from here at .+, isn't saved: challan DC/2026-27/15 of ${day()} for LOCAL BUYER is on file under its save key, and doesn't hold it\\.$`));
+    const words = await screen.findByText(new RegExp(`^A challan for LOCAL BUYER, ${day()}, sent from here at .+, isn't saved: challan DC/2026-27/15 of ${day()} for LOCAL BUYER is on file under its save key, and doesn't hold it\\. What differs: the line's quantity \\(10 on file, 12 here\\)\\.$`));
     const offer = words.closest("[role=alert]") as HTMLElement;
     expect(within(offer).getByRole("link", { name: "Open challan DC/2026-27/15" })).toHaveAttribute("target", "_blank");
     expect(within(offer).getByRole("button", { name: "Discard" })).toBeInTheDocument();
@@ -324,6 +326,46 @@ describe("10.4: the challan on file under the key isn't what was sent", () => {
     expect(screen.getByRole("textbox", { name: "Quantity, line 1" })).toHaveValue("12");
     expect(screen.getByRole("button", { name: /Create challan/ })).toBeDisabled();
     expect(onlyCopy()).toEqual(expect.objectContaining({ onFile: expect.objectContaining({ id: 31 }) }));
+    expect(server.challans).toHaveLength(1);
+  }, 30000);
+});
+
+// CHECK-3's C3-1, the challan's half: the challan on file is set against the body Create challan sends, every field of it,
+// each as the server keeps it (utils/challanBody.ts; its shaping is tested there: a piece the form can't send without a
+// product). A correction to a piece is named with both sides; typed back, the notice says so; a number only suggested
+// isn't set against challan C's (RV-1).
+describe("CHECK-3's C3-1: the challan on file set against the body sent, as the server keeps it", () => {
+  const unitBox = () => screen.getByRole("combobox", { name: "Unit, line 1" });
+
+  it("a piece's unit corrected after a lost answer: named with both sides, and Create challan off; typed back, the notice says so, and Create challan is 'Already saved'", async () => {
+    await lostAnswer();
+    fireEvent.change(unitBox(), { target: { value: "tola" } });
+    await send("now");
+    const words = await within(review()).findByText(notSaved(`LOCAL BUYER, ${day()}, 1 line`), { exact: false });
+    expect(words).toHaveTextContent(`This form holds LOCAL BUYER, ${day()}, 1 line. What differs: the line's unit (gms on file, tola here). ${SAME_FIRST}`);
+    expect(within(review()).getByRole("button", { name: /Confirm & Save/ })).toBeDisabled();
+    fireEvent.click(within(review()).getAllByRole("button", { name: "Go back" })[0]);
+    expect(screen.getByRole("button", { name: /Create challan/ })).toBeDisabled();
+    // Typed back to what challan C holds.
+    fireEvent.change(unitBox(), { target: { value: "gms" } });
+    expect(await screen.findByText(`Challan DC/2026-27/15 of ${day()} for LOCAL BUYER is on file under this challan's save key. This form now holds what challan DC/2026-27/15 holds: saving it opens challan DC/2026-27/15, and nothing is saved twice.`)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: THE_LINK })).toBeNull();
+    expect(screen.getByRole("button", { name: /Create challan/ })).toBeEnabled();
+    await send("now");
+    expect(await screen.findByText("Landed on /billing/challan/31")).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Challan already saved" }));
+    expect(server.challans).toHaveLength(1);
+  }, 30000);
+
+  it("a number only suggested, suggested again after a lost answer (the date changed and back), isn't set against challan C's: 'Already saved'", async () => {
+    await lostAnswer();
+    const today = numberIn().value && server.challans[0].challan_date;
+    fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-11-20" } });
+    fireEvent.change(screen.getByLabelText("Date"), { target: { value: today } });
+    await waitFor(() => expect(numberIn()).toHaveValue("DC/2026-27/16"));
+    await send("now");
+    expect(await screen.findByText("Landed on /billing/challan/31")).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Challan already saved" }));
     expect(server.challans).toHaveLength(1);
   }, 30000);
 });
