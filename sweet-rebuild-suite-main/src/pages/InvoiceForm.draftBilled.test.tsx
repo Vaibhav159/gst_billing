@@ -12,7 +12,7 @@ import { renderRoutes } from "@/test/renderRoutes";
 import InvoiceForm from "./InvoiceForm";
 
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string };
-type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Line = { quantity: string; rate: string; gst_tax_rate: string; product_name?: string; hsn_code?: string; unit?: string };
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number;
   business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
 type Sent = { intentKey?: string; draftId?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
@@ -124,7 +124,7 @@ const draft = (id: number, extra: Partial<Draft> = {}): Draft => ({
 // Whole, as the server keeps it: draft 7's sale (CHECK-2's DR2-2; the review's FC-11 reads it before removing the draft).
 const BILL_96: Row = { id: 96, invoice_number: "96", invoice_date: "2026-11-08", party_name: "REWALK-Buyer One", customer_name: "REWALK-Buyer One",
   total_amount: "61800.00", customer: 5, business: 1, type_of_invoice: "outward", payment_mode: "", place_of_supply: "08", is_igst_applicable: false,
-  line_items: [{ quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] };
+  line_items: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", unit: "gms", quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] };
 
 afterEach(() => {
   // The forms go first: a form going writes its copy (CHECK-2's fixes, DESIGN.md §3.2), which mustn't reach the next test.
@@ -294,7 +294,7 @@ describe("CHECK-2's review, FC-11: a draft opened whose key has a bill that does
   const notice = (words: RegExp) => screen.findByText((_, el) => el?.getAttribute("role") === "alert" && words.test(el.textContent ?? ""));
   it("opens as the draft's form with D4's notice, both named, Create and Save draft off; the draft stays in Drafts", async () => {
     server.drafts["7"] = draft(7);
-    const corrected: Row = { ...BILL_96, total_amount: "62830.00", line_items: [{ quantity: "10.000", rate: "6100.000", gst_tax_rate: "0.0300" }] };
+    const corrected: Row = { ...BILL_96, total_amount: "62830.00", line_items: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", unit: "gms", quantity: "10.000", rate: "6100.000", gst_tax_rate: "0.0300" }] };
     server.bills.push(corrected);
     server.billsByKey[KEY] = corrected;
     open();

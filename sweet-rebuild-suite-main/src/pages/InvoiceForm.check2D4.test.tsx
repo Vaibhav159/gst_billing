@@ -20,11 +20,11 @@ import { deviceCopies, deviceCopy } from "@/test/deviceCopies";
 import { heldCopies } from "@/utils/billCopies";
 import InvoiceForm from "./InvoiceForm";
 
-type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Line = { quantity: string; rate: string; gst_tax_rate: string; product_name?: string; hsn_code?: string; unit?: string };
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number;
   business: number; type_of_invoice: string; payment_mode: string; place_of_supply: string; is_igst_applicable: boolean; line_items: Line[] };
 type Sent = { intentKey?: string; draftId?: number; draftVersion?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string;
-  businessId?: string; type?: string; paymentMode?: string; placeOfSupply?: string; isIGST?: boolean; items?: { qty: number; rate: number; gstRate: number }[] };
+  businessId?: string; type?: string; paymentMode?: string; placeOfSupply?: string; isIGST?: boolean; items?: { qty: number; rate: number; gstRate: number; productName?: string; hsn?: string; unit?: string }[] };
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string };
 type Body = Record<string, unknown> & { intent_key?: string; version?: number };
 // How a create is answered: at once; lost after the server did its work (a 502); or held until the test gives it.
@@ -60,7 +60,7 @@ const { get, post, patch, create, toast, server } = vi.hoisted(() => {
       customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId), business: Number(sent.businessId),
       type_of_invoice: String(sent.type ?? "OUTWARD").toLowerCase(), payment_mode: sent.paymentMode ?? "", place_of_supply: sent.placeOfSupply ?? "",
       is_igst_applicable: !!sent.isIGST,
-      line_items: (sent.items ?? []).map((it) => ({ quantity: Number(it.qty).toFixed(3), rate: Number(it.rate).toFixed(3), gst_tax_rate: (it.gstRate / 100).toFixed(4) })) };
+      line_items: (sent.items ?? []).map((it) => ({ product_name: it.productName || "Item", hsn_code: it.hsn || "", unit: it.unit, quantity: Number(it.qty).toFixed(3), rate: Number(it.rate).toFixed(3), gst_tax_rate: (it.gstRate / 100).toFixed(4) })) };
     server.bills.push(row);
     server.billsByKey[key] = row;
     return clone(row);
@@ -172,9 +172,9 @@ const draft = (id: number): Draft => ({
 });
 // Bills as the server keeps them, whole: ROHIT VERMA's, another sale; and draft 4's sale as it was saved.
 const ROHIT = { party_name: "ROHIT VERMA", customer_name: "ROHIT VERMA", customer: 13, total_amount: "2997.30",
-  line_items: [{ quantity: "1.000", rate: "2910.000", gst_tax_rate: "0.0300" }] };
+  line_items: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", unit: "gms", quantity: "1.000", rate: "2910.000", gst_tax_rate: "0.0300" }] };
 const AS_SAVED = { party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", customer: 5, total_amount: "61800.00",
-  line_items: [{ quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] };
+  line_items: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", unit: "gms", quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] };
 /** Bill 80 booked under `key` somewhere else, its drafts gone with it: ROHIT VERMA's sale, or `over`. */
 const billedElsewhere = (key: string, over: Partial<Row> = {}) => {
   const row: Row = { id: 390, invoice_number: "KGH/2026-27/80", invoice_date: "2026-11-16", business: 1, type_of_invoice: "outward", payment_mode: "",
@@ -368,9 +368,10 @@ describe("10.1: a draft's form meets a bill under its key through §1's rule, at
 });
 
 describe("10.2: D4's offer and Restore (C2-7)", () => {
-  // What differs named with both sides, as §1's own offer names it (PR 3's code review, CF-4).
+  // What differs named with both sides, as §1's own offer names it (PR 3's code review, CF-4), each line field too (C3-1).
   const OFFER = "Typing kept on this device isn't saved: a bill for LOCAL BUYER, ₹61,800.00. This draft was already made into bill KGH/2026-27/80: ROHIT VERMA, 16-11-2026, ₹2,997.30."
-    + " What differs: the buyer (ROHIT VERMA on file, LOCAL BUYER here); the total (₹2,997.30 on file, ₹61,800.00 here); a line's quantity, rate or GST rate.";
+    + " What differs: the buyer (ROHIT VERMA on file, LOCAL BUYER here); the total (₹2,997.30 on file, ₹61,800.00 here);"
+    + " the line's quantity (1 on file, 10 here); the line's rate (₹2,910.00 on file, ₹6,000.00 here).";
 
   it("the D4 tab closed, then Add bill, Restore, Save as a new bill, Create, Confirm & Save: the other sale booked under K-n, one bill each", async () => {
     const tab = await draftTab();

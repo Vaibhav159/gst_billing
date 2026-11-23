@@ -223,6 +223,13 @@ export const BODY_FIELDS: Record<string, true | string> = {
   place_of_supply: true, total_amount: true, line_items: true,
   intent_key: "the key the bill on file was found under: the same, by how it was found",
   override_warnings: "the person's choice to record a purchase over the server's duplicate warning: not on the bill",
+  // The features' (CHECK-3's fixes): what the bill is made from, not what it holds.
+  draft_id: "the saved draft the bill is made from, removed with it: which draft the bill takes, not what the bill holds",
+  draft_version: "the version of that draft the form holds, checked by the server (S3): not on the bill",
+  draft_own: "whether a draft under the key may be this form's own lost Save draft (10.3): which draft the bill takes, not what it holds",
+  // Not compared: the server sends no bill's pieces back (InvoiceSerializer), so it could only differ, sending a bill
+  // saved as typed toward Save as a new bill.
+  challan_lines: "the challan pieces the bill takes, each the line that carries it: its product, HSN, unit, weight and rate are the line's, each compared",
 };
 
 /** What a create holds of its bill, read from its body (C3-1), with the party's name and the tax heads beside it. */
