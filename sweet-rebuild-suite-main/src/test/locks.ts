@@ -10,14 +10,25 @@ export class TestLocks {
   private held = new Set<string>();
   private waiting = new Map<string, Array<() => void>>();
 
-  request(name: string, a: Callback | { ifAvailable?: boolean }, b?: Callback): Promise<unknown> {
+  request(name: string, a: Callback | { ifAvailable?: boolean; signal?: AbortSignal }, b?: Callback): Promise<unknown> {
     const options = typeof a === "function" ? {} : a;
     const callback = (typeof a === "function" ? a : b) as Callback;
+    const aborted = () => Object.assign(new Error("The request was aborted."), { name: "AbortError" });
+    if (options.signal?.aborted) return Promise.reject(aborted());
     if (this.held.has(name)) {
       if (options.ifAvailable) return Promise.resolve().then(() => callback(null));
       return new Promise((resolve, reject) => {
         const queue = this.waiting.get(name) ?? [];
-        queue.push(() => { this.run(name, callback).then(resolve, reject); });
+        const turn = () => { options.signal?.removeEventListener("abort", onAbort); this.run(name, callback).then(resolve, reject); };
+        // As the browser does: a request still waiting when its signal aborts leaves the queue, rejected.
+        const onAbort = () => {
+          const left = this.waiting.get(name) ?? [];
+          const at = left.indexOf(turn);
+          if (at >= 0) left.splice(at, 1);
+          reject(aborted());
+        };
+        options.signal?.addEventListener("abort", onAbort, { once: true });
+        queue.push(turn);
         this.waiting.set(name, queue);
       });
     }

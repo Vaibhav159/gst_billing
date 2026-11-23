@@ -135,12 +135,14 @@ export function linesDiffer(onFile: BillLine[] | undefined, sent: BillLine[] | u
 export type BillOnFile = {
   id: string; number: string; date: string; party: string; total?: string; customer?: string;
   business?: string; type?: string; paymentMode?: string; placeOfSupply?: string; igst?: boolean; lines?: BillLine[];
+  // The firm's name, for the words (CHECK-3's "the firm" naming neither).
+  firm?: string;
 };
 
 type Ref = string | number | { id: string | number; name?: string } | null | undefined;
 type BillRow = {
   id: string | number; invoice_number?: string; invoice_date?: string; party_name?: string | null; customer_name?: string | null;
-  total_amount?: string | number | null; customer?: Ref; business?: Ref; type_of_invoice?: string | null;
+  total_amount?: string | number | null; customer?: Ref; business?: Ref; business_name?: string | null; type_of_invoice?: string | null;
   payment_mode?: string | null; place_of_supply?: string | null; is_igst_applicable?: boolean | null;
   line_items?: BillLine[] | null;
 };
@@ -151,6 +153,7 @@ const idOf = (ref: Ref) => (ref == null ? undefined : String(typeof ref === "obj
 export const billOnFile = (row: BillRow): BillOnFile => ({
   id: String(row.id), number: row.invoice_number ?? "", date: row.invoice_date ?? "", party: row.party_name || row.customer_name || "",
   total: row.total_amount == null ? undefined : String(row.total_amount), customer: idOf(row.customer), business: idOf(row.business),
+  firm: row.business_name || (typeof row.business === "object" && row.business?.name) || undefined,
   type: row.type_of_invoice ? row.type_of_invoice.toLowerCase() : undefined,
   paymentMode: row.payment_mode == null ? undefined : row.payment_mode,
   placeOfSupply: row.place_of_supply === undefined ? undefined : row.place_of_supply ?? "",
@@ -184,7 +187,7 @@ export function onFileWords(bill: BillOnFile): string {
 export type BillHeld = {
   number: string; date: string; customerId: string; total?: number; party?: string;
   business?: string; type?: string; paymentMode?: string; placeOfSupply?: string; igst?: boolean; lines?: BillLine[];
-  unknown?: string[];
+  unknown?: string[]; firm?: string;
 };
 
 /**
@@ -200,7 +203,7 @@ export const BODY_FIELDS: Record<string, true | string> = {
 };
 
 /** What a create holds of its bill, read from its body (C3-1), with the party's name and the tax heads beside it. */
-export function heldFromBody(body: Record<string, unknown>, beside: { party?: string; igst?: boolean } = {}): BillHeld {
+export function heldFromBody(body: Record<string, unknown>, beside: { party?: string; igst?: boolean; firm?: string } = {}): BillHeld {
   const text = (v: unknown) => (v === undefined || v === null ? undefined : String(v));
   return {
     number: String(body.invoice_number ?? ""), date: String(body.invoice_date ?? ""), customerId: String(body.customer ?? ""),
@@ -230,7 +233,9 @@ export function whatDiffers(bill: BillOnFile, held: BillHeld, byNumber = true): 
   if (byNumber && bill.number !== held.number.trim()) out.push(`the number (${bill.number} on file, ${held.number.trim() || "none"} here)`);
   if (bill.date !== held.date) out.push(`the date (${dayWords(bill.date)} on file, ${dayWords(held.date)} here)`);
   if (!same(bill.customer, String(held.customerId))) out.push(held.party ? `the buyer (${bill.party || "not known"} on file, ${held.party} here)` : "the buyer");
-  if (!same(bill.business, held.business)) out.push("the firm");
+  if (!same(bill.business, held.business)) {
+    out.push(bill.firm ? `the firm (${bill.firm} on file${held.firm ? `, ${held.firm} here` : ""})` : "the firm");
+  }
   if (!same(bill.type, held.type?.toLowerCase())) out.push("the kind of bill");
   if (!same(mode(bill.paymentMode), mode(held.paymentMode))) out.push(`the payment (${said(mode(bill.paymentMode))} on file, ${said(mode(held.paymentMode))} here)`);
   if (!same(bill.placeOfSupply, held.placeOfSupply)) out.push("the place of supply");
