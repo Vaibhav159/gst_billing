@@ -312,6 +312,30 @@ describe("C3-5: a Save draft is marked this form's own as it is sent, so the mar
   }, 30000);
 });
 
+describe("C3-6's A sdb: another tab names a Save draft in the air truly", () => {
+  // The other tab is another page: this one's sends aren't its own (pageGone), as in a real second tab.
+  it("Back while Save draft is on its way, then Add bill in another tab: 'being saved as a draft', not 'offered here once closed'", async () => {
+    const page = await typedOwnerForm();
+    server.answer = "never";
+    fireEvent.click(saveDraftButton());
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    page.unmount();
+    pageGone.add(KEY_O);
+    open();
+    expect(await screen.findByText("A bill for LOCAL BUYER, ₹30,900.00, is being saved as a draft in another tab of this browser. Once saved, it is in Drafts.")).toBeInTheDocument();
+    expect(screen.queryByText(/Once that tab is closed, Add bill offers it here/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Restore/ })).toBeNull();
+  }, 30000);
+
+  it("its answer lost, the form still open: 'its Save draft got no answer: finish it there'", async () => {
+    await typedOwnerForm();
+    await lostSaveDraft();
+    pageGone.add(KEY_O);
+    open();
+    expect(await screen.findByText("A bill for LOCAL BUYER, ₹30,900.00, is open in another tab, where its Save draft got no answer: finish it there.")).toBeInTheDocument();
+  }, 30000);
+});
+
 describe("draft_own on Create (10.3, S1)", () => {
   it("a form that sent no Save draft under its key sends false: a draft there is S5's at Create, named; Create mine books it with the draft", async () => {
     // Another place's Save draft under this key (two places on one derived key).

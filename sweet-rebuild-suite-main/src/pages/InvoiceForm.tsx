@@ -118,6 +118,8 @@ type DeviceCopy = {
   // The key this form sent a Save draft create under that got no answer, or none yet (CHECK-2's fixes, 10.3; CHECK-3's
   // C3-5): `draftSentUnder`.
   draftSent?: unknown;
+  // When that Save draft got no answer (CHECK-3's C3-6, A sdb): another tab says so, not "being saved as a draft".
+  draftUnheardAt?: unknown;
   // When its send, after one that got no answer, was refused (CHECK-3's C3-6): not "being saved" any more.
   refusedAt?: unknown;
 };
@@ -402,7 +404,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     ...(live.current.serverDraft ? { serverDraft: live.current.serverDraft } : {}),
     ...(draftKeyOf.current && draftKeyOf.current === intentKey.current ? { draftKey: draftKeyOf.current } : {}),
     ...(deletedKey.current && deletedKey.current.to === intentKey.current ? { draftDeleted: deletedKey.current.from } : {}),
-    ...(draftSentUnder.current && draftSentUnder.current === intentKey.current ? { draftSent: draftSentUnder.current } : {}) });
+    ...(draftSentUnder.current && draftSentUnder.current === intentKey.current
+      ? { draftSent: draftSentUnder.current, ...(draftUnheardAt.current ? { draftUnheardAt: draftUnheardAt.current } : {}) } : {}) });
   // The draft saved since this form opened it (the root fix's S5): theirs beside this form's, Reload it, or Create mine
   // or Save mine over it.
   const [draftConflict, setDraftConflict] = useState<DraftSavedSince | null>(null);
@@ -486,9 +489,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // it. Set as the create is sent and kept in the copy (`draftSent`), so it outlives a refresh before the answer (C3-5);
   // cleared once a create under that key is answered, and put back as it was when one is refused.
   const draftSentUnder = useRef<string | null>(null);
+  // When its answer was lost, so another tab doesn't call it "being saved as a draft" (CHECK-3's C3-6, A sdb).
+  const draftUnheardAt = useRef<string | null>(null);
   const startBill = () => {
     intentKey.current = newIntentKey(); sentAt.current = null; unheardHere.current = false; unheardAt.current = null; refusedAt.current = null;
-    onFileMark.current = null; newBeside.current = null; copyEnded.current = false; draftSentUnder.current = null;
+    onFileMark.current = null; newBeside.current = null; copyEnded.current = false; draftSentUnder.current = null; draftUnheardAt.current = null;
   };
   // The saved draft's key this form holds, when it was opened from one (the root fix's D1): handed by Drafts with
   // ?draft=, the draft's own once it opens, or a restored copy's. Kept with the device copy (`draftKey`), so a form
@@ -818,7 +823,9 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // as being saved there while its send is on its way (CHECK-2's fixes, DESIGN.md §3.1, §9b DR2-8). `stopped`: the bill
   // met under its key there (the code review's CF-5); `draft`: on a draft's form, D4, whose words name its draft made into
   // that bill (the features' C2-8); `refused`: its send after one with no answer refused there (CHECK-3's C3-6).
-  const [typedElsewhere, setTypedElsewhere] = useState<{ who: string; total?: number; saving: boolean; unheard: boolean; refused?: boolean; stopped?: string; draft?: boolean } | null>(null);
+  // `draftSaving`, `draftUnheard`: a Save draft sent there, on its way or its answer lost (CHECK-3's C3-6, A sdb).
+  const [typedElsewhere, setTypedElsewhere] = useState<{ who: string; total?: number; saving: boolean; unheard: boolean; refused?: boolean; stopped?: string; draft?: boolean;
+    draftSaving?: boolean; draftUnheard?: boolean } | null>(null);
   // Where this form's copy last landed: on the device, in this tab only (storage full, C2-5), or nowhere (DESIGN.md §5).
   const [copyWhere, setCopyWhere] = useState<"device" | "tab" | null | undefined>(undefined);
   // The draft the offered copy's typing is in, found by its key (the root fix's P5, DR-13): its Save draft went
@@ -984,9 +991,12 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         // Nor is one whose send was refused (CHECK-3's C3-6).
         const refused = !!busy.copy.sentAt && !!busy.copy.refusedAt && !stopped;
         const sending = !!busy.copy.sentAt && !busy.copy.unheardAt && !refused && !stopped;
+        // A Save draft sent from there, its form gone or not (CHECK-3's C3-6, A sdb): it goes to Drafts, not back to Add
+        // bill, so not "open there, offered here once closed"; once its answer was lost, it waits there.
+        const draftSent = !busy.copy.sentAt && !stopped && isIntentKey(busy.copy.intentKey) && busy.copy.draftSent === busy.copy.intentKey;
         setTypedElsewhere({ who: whoOf(busy.copy), total: typeof busy.copy.total === "number" ? busy.copy.total : undefined,
           saving: sending, unheard: !!busy.copy.sentAt && !!busy.copy.unheardAt && !refused && !stopped, refused, stopped,
-          draft: !!stopped && isDraftCopy(busy.copy) });
+          draft: !!stopped && isDraftCopy(busy.copy), draftSaving: draftSent && !busy.copy.draftUnheardAt, draftUnheard: draftSent && !!busy.copy.draftUnheardAt });
         // Looked at again once its form lets it go (DR2-8).
         if (locks) copyFreed(busy.slot, stop.signal).then(() => { if (alive) setRecheck((n) => n + 1); }, () => {});
       }
@@ -1257,6 +1267,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     // Its Save draft unanswered, said again (10.3): a draft under that key may be its own.
     const sentUnder = (draft as DeviceCopy).draftSent;
     draftSentUnder.current = isIntentKey(sentUnder) ? sentUnder : null;
+    const unheardDraft = (draft as DeviceCopy).draftUnheardAt;
+    draftUnheardAt.current = draftSentUnder.current && typeof unheardDraft === "string" ? unheardDraft : null;
     // A copy marked as it sent its Save draft, refreshed before the answer, is that draft's form too, as the lost answer
     // makes it (RF-2, CHECK-3's C3-5).
     draftKeyOf.current = isIntentKey(keyOf) ? keyOf : isIntentKey(sentUnder) && sentUnder === (draft as DeviceCopy).intentKey ? sentUnder : null;
@@ -2757,9 +2769,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     // draft wasn't its own (`draft_own` false), and one's own draft was met as someone else's (CHECK-3's C3-5). A heard
     // answer puts the mark back as it was, or clears it once the draft under the key is known.
     const before = draftSentUnder.current;
+    const beforeUnheard = draftUnheardAt.current;
     let answered = false;
     if (!target) {
       draftSentUnder.current = copyKey;
+      draftUnheardAt.current = null;
       keepCopy(copyNow());
     }
     // Its copy stays held until this ends and is handled, even if the form goes first (CHECK-2's fixes, DESIGN.md §3.1,
@@ -2774,6 +2788,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         // Answered: the draft under the key is known from here.
         answered = true;
         draftSentUnder.current = null;
+        draftUnheardAt.current = null;
         if (made.already_booked) {
           // Saved over only when it is this form's own lost create, at version 1 (S4); else S5's words for it (10.3).
           if (made.version > 1 || !own) {
@@ -2804,6 +2819,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       // The create refused: it made no draft, so the form and its copy say what they said before it was sent (C3-5).
       if (!target && !answered && !maybeBooked(err)) {
         draftSentUnder.current = before;
+        draftUnheardAt.current = beforeUnheard;
         rewriteOwnCopy(copyKey);
       }
       // A bill is on file under this key (review RW-7): no draft was kept. The one rule (DESIGN.md §1; the features'
@@ -2839,6 +2855,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       if (!target && maybeBooked(err) && intentKey.current === copyKey) {
         draftKeyOf.current = copyKey;
         draftSentUnder.current = copyKey;
+        // Said with the copy, so another tab doesn't call it "being saved as a draft" (C3-6, A sdb).
+        draftUnheardAt.current = new Date().toISOString();
         keepCopy(copyNow({ draftKey: copyKey }));
       }
       // No answer in the time limit, or the server's own failure (W-9, W-7): the draft may be on file, and its key makes
@@ -3023,6 +3041,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
             ? typedElsewhere.draft ? `is open in another tab, where it isn't saved: its draft was already made into bill ${typedElsewhere.stopped}. Finish it in that tab.`
               : `is open in another tab, where it isn't saved: bill ${typedElsewhere.stopped} is on file under its save key. Finish it in that tab.`
             : typedElsewhere.saving ? "is being saved in another tab of this browser."
+              : typedElsewhere.draftSaving ? "is being saved as a draft in another tab of this browser. Once saved, it is in Drafts."
+              : typedElsewhere.draftUnheard ? "is open in another tab, where its Save draft got no answer: finish it there."
               : typedElsewhere.refused ? "is open in another tab, where its save was refused: finish it there."
               : typedElsewhere.unheard ? "is open in another tab, where its save got no answer: finish it there."
                 : "is open in another tab of this browser. Once that tab is closed, Add bill offers it here."}
