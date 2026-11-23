@@ -11,7 +11,7 @@
  * (DR-5); the draft create's `already_booked`; the PATCH's `draft_changed` with the draft on file.
  */
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderRoutes } from "@/test/renderRoutes";
 import { deviceCopies, deviceCopy } from "@/test/deviceCopies";
 import InvoiceForm from "./InvoiceForm";
@@ -725,3 +725,92 @@ describe("C4-2: a draft saved over elsewhere, then Create on a phone: the notice
   }, 30000);
 });
 
+
+// The scoped review of C4-2 (notes/features/check4fix/REVIEW.md): FE-1 to FE-5.
+describe("C4-2's review: the toast follows its notice, a deleted draft is said too, and the scroll is once per answer", () => {
+  const seen: Array<{ el: Element; how: unknown }> = [];
+  let was: typeof Element.prototype.scrollIntoView;
+  const dismissed: string[] = [];
+  beforeEach(() => {
+    device.phone = true;
+    seen.length = 0;
+    dismissed.length = 0;
+    was = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, how?: unknown) { seen.push({ el: this, how }); };
+    // Each toast with a handle that says when it was dismissed, by its title and turn.
+    let n = 0;
+    toast.mockImplementation((t: { title?: string }) => { const id = `${t.title} #${++n}`; return { id, dismiss: () => dismissed.push(id) }; });
+  });
+  afterEach(() => {
+    Element.prototype.scrollIntoView = was;
+    toast.mockReset();
+  });
+  const scrolledTo = (words: RegExp) => seen.filter(({ el, how }) => words.test(el.textContent ?? "") && (how as { block?: string })?.block === "nearest").length;
+  /** Draft 4 opened on the phone; `meanwhile` happens elsewhere; then the weight corrected. */
+  async function openedThen(meanwhile: () => void) {
+    server.drafts["4"] = draft(4);
+    open([{ pathname: ADD, search: "?draft=4", state: { intentKey: KEY_D } }]);
+    await waitFor(() => expect(screen.getByText(/Draft saved by/)).toHaveTextContent("Draft saved by Kiran,"));
+    await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/22"));
+    meanwhile();
+    fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "11" } });
+  }
+  const savedOver = (over: Partial<Draft> = {}) => () => Object.assign(server.drafts["4"], { version: 3, total: "62830.00", updated_by_name: "Asha", updated_at: "2026-11-23T15:33:00Z", ...over });
+  async function pressCreate() {
+    const calls = create.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: /^\s*Create$/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(calls + 1));
+  }
+  const notSaved = () => toast.mock.calls.filter(([t]) => /not saved$/.test((t as { title?: string }).title ?? ""));
+
+  it("FE-1: a second Create's toast replaces the first; Reload it takes it away", async () => {
+    await openedThen(savedOver());
+    await pressCreate();
+    await screen.findByText(/after it was opened here/);
+    await pressCreate();
+    await waitFor(() => expect(notSaved()).toHaveLength(2));
+    expect(dismissed).toEqual(["Bill not saved #1"]);
+    fireEvent.click(screen.getByRole("button", { name: "Reload it" }));
+    await waitFor(() => expect(dismissed).toEqual(["Bill not saved #1", "Bill not saved #2"]));
+  }, 30000);
+
+  it("FE-1: Create mine books the bill, and the toast goes with the form", async () => {
+    await openedThen(savedOver());
+    await pressCreate();
+    await screen.findByText(/after it was opened here/);
+    fireEvent.click(screen.getByRole("button", { name: "Create mine" }));
+    expect(await screen.findByText(/^Landed on \/billing\/invoice\/401/)).toBeInTheDocument();
+    expect(server.bills).toHaveLength(1);
+    expect(dismissed).toContain("Bill not saved #1");
+  }, 30000);
+
+  it("FE-2: the draft deleted elsewhere, then Create on a phone: said in a toast, and the notice brought into view", async () => {
+    await openedThen(() => { delete server.drafts["4"]; });
+    await pressCreate();
+    expect(await screen.findByText("This draft was deleted from Drafts. Save as a new draft keeps your typing.")).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill not saved", variant: "destructive",
+      description: "This draft was deleted from Drafts. Save as a new draft keeps your typing: at the top of the form." }));
+    await waitFor(() => expect(scrolledTo(/This draft was deleted from Drafts/)).toBe(1));
+    expect(server.bills).toHaveLength(0);
+  }, 30000);
+
+  it("FE-3: the review opened and closed again with the notice up doesn't scroll to it again", async () => {
+    await openedThen(savedOver());
+    await pressCreate();
+    await waitFor(() => expect(scrolledTo(/after it was opened here/)).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: /^\s*Create$/ }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Go back" }))[0]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm & Save" })).toBeNull());
+    expect(scrolledTo(/after it was opened here/)).toBe(1);
+  }, 30000);
+
+  it("FE-4, FE-5: Save draft over a draft saved since, another date there: 'Draft not saved', its three ways, the notice in view", async () => {
+    await openedThen(savedOver({ invoice_date: "2026-11-17" }));
+    fireEvent.click(saveDraftButton());
+    expect(await screen.findByText(/after it was opened here/)).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft not saved",
+      description: expect.stringMatching(/ Reload it, Save mine over it or Open draft: at the top of the form\.$/) }));
+    await waitFor(() => expect(scrolledTo(/after it was opened here/)).toBe(1));
+  }, 30000);
+});

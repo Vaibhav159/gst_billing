@@ -706,6 +706,9 @@ describe("the review's fixes", () => {
     patch.mockImplementationOnce(async () => { delete server.drafts["50"]; throw { response: { status: 404, data: { detail: "No BillDraft matches the given query." } } }; });
     fireEvent.click(saveDraftButton());
     expect(await screen.findByText("This draft was deleted from Drafts. Save as a new draft keeps your typing.")).toBeInTheDocument();
-    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Draft not saved/) }));
+    // Not the plain error's toast: the only "Draft not saved" is P1's own words (C4-2's review, FE-2).
+    const notSaved = toast.mock.calls.map((c) => c[0] as { title?: string }).filter((t) => /^Draft not saved/.test(t.title ?? ""));
+    expect(notSaved).toEqual([expect.objectContaining({ title: "Draft not saved",
+      description: "This draft was deleted from Drafts. Save as a new draft keeps your typing: at the top of the form." })]);
   }, 30000);
 });
