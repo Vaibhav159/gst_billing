@@ -152,6 +152,18 @@ describe("the bill on file, set against what the form or its copy holds", () => 
     expect(billOnFile(row).lines).toBeUndefined();
   });
 
+  // CHECK-4's C4-1: its last change, from the server's own two times, said only when a minute or more after its saving.
+  it("carries when it was last changed, if a minute or more after it was saved, by the server's two times only", () => {
+    const at = (created_at: string | null, updated_at: string | null) => billOnFile({ ...row, created_at, updated_at }).changedAt;
+    expect(at("2026-09-14T10:00:00Z", "2026-09-14T10:05:00Z")).toBe("2026-09-14T10:05:00Z");
+    expect(at("2026-09-14T10:00:00Z", "2026-09-14T10:01:00Z")).toBe("2026-09-14T10:01:00Z");
+    // The save itself moves updated_at a moment after created_at.
+    expect(at("2026-09-14T10:00:00.000Z", "2026-09-14T10:00:00.120Z")).toBeUndefined();
+    expect(at("2026-09-14T10:00:00Z", "2026-09-14T10:00:59Z")).toBeUndefined();
+    expect(at(null, "2026-09-14T10:05:00Z")).toBeUndefined();
+    expect(billOnFile(row).changedAt).toBeUndefined();
+  });
+
   // C3-1: a field the create gains that is neither compared nor left out on purpose fails here, and differs meanwhile.
   it("names every field the create sends, and every field of its lines, as compared or left out on purpose", () => {
     const every = invoiceCreateBody({ ...sale, intentKey: "key-of-bill-81", overrideWarnings: true });

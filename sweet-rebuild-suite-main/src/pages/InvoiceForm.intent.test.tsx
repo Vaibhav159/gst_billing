@@ -15,7 +15,8 @@ import { invoiceCreateBody } from "@/utils/invoiceBody";
 
 type Line = { quantity: string; rate: string; gst_tax_rate: string; product_name?: string; hsn_code?: string; unit?: string };
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount?: string; customer?: number;
-  business?: number; business_name?: string; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
+  business?: number; business_name?: string; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[];
+  created_at?: string; updated_at?: string };
 type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string; overrideWarnings?: boolean; total: number; customerId: string;
   businessId?: string; type?: string; paymentMode?: string; placeOfSupply?: string; isIGST?: boolean; items?: { qty: number; rate: number; gstRate: number }[] };
 
@@ -645,13 +646,15 @@ describe("CHECK-3's C3-1: a correction to a line's product, purity, HSN or unit 
 });
 
 // CHECK-3's C3-3, C3-4, C3-6 and the phone slip (A pw1, pw2): each test fails without its change.
+// A browser without Web Locks (plain http, an iPhone before iOS 15.4), and the slot of the one copy on the device.
+const noLocks = () => {
+  const locks = Object.getOwnPropertyDescriptor(navigator, "locks")!;
+  Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+  return () => Object.defineProperty(navigator, "locks", locks);
+};
+const slotOf = () => Object.keys({ ...localStorage }).find((k) => k.startsWith("gst_invoice_draft:"))!.slice("gst_invoice_draft:".length);
+
 describe("CHECK-3's C3-3, C3-4, C3-6 and the phone slip", () => {
-  const noLocks = () => {
-    const locks = Object.getOwnPropertyDescriptor(navigator, "locks")!;
-    Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
-    return () => Object.defineProperty(navigator, "locks", locks);
-  };
-  const slotOf = () => Object.keys({ ...localStorage }).find((k) => k.startsWith("gst_invoice_draft:"))!.slice("gst_invoice_draft:".length);
 
   // A lc1: Restore left the closed tab's copy behind; offered again once the sale was corrected and saved, its Restore and
   // "Save as a new bill" made one sale two bills.
@@ -875,6 +878,118 @@ describe("CHECK-3's C3-3, C3-4, C3-6 and the phone slip", () => {
     } finally {
       Element.prototype.scrollIntoView = was;
     }
+  }, 30000);
+});
+
+// CHECK-4's C4-1 (A ed1, na2): a sale corrected after it was sent (on its bill's page after a lost answer; or, without
+// Web Locks, by another tab while the typing tab slept) came back at Add bill as typing that "isn't what is on file",
+// Restore its main way; Restore and "Save this as a new bill" put one sale on two bills. A copy holding only what its
+// first send sent is no new typing: said so, bill N the way for its party and date, Restore a lesser link, Discard the
+// person's.
+describe("CHECK-4's C4-1: a copy holding only what it sent, its bill not holding it", () => {
+  const lostThenClosed = async () => {
+    const page = open();
+    await typeBill();
+    server.answer = "late";
+    server.lookupFails = true;
+    await save();
+    await screen.findByText(/couldn't be checked just now/);
+    fireEvent(window, new Event("pagehide"));
+    await ended(page);
+    server.answer = "now";
+    server.lookupFails = false;
+  };
+  // Bill 81 corrected on its own page five minutes after it was saved: the rate ₹6,100 (the server's own times).
+  const correctedOnFile = () => Object.assign(server.booked[0], { total_amount: "62830.00", created_at: "2026-09-14T10:00:00Z",
+    updated_at: "2026-09-14T10:05:00Z", line_items: [{ ...server.booked[0].line_items![0], rate: "6100.000" }] });
+  const OFFER_ED1 = new RegExp("^A bill for LOCAL BUYER, ₹61,800\\.00, sent from here at .+, isn't what is on file under its save key now: "
+    + "bill KGH/2026-27/81 of 14-09-2026 for LOCAL BUYER, ₹62,830\\.00, last changed at 3:35 pm, 14 Sept\\. Nothing was typed here after it was sent\\. "
+    + "What differs: the total \\(₹62,830\\.00 on file, ₹61,800\\.00 here\\); the line's rate \\(₹6,100\\.00 on file, ₹6,000\\.00 here\\)\\. "
+    + "If bill KGH/2026-27/81 is this sale, open it to check, and discard this\\.$");
+
+  it("A ed1: its answer lost, the tab closed, the bill corrected on its page: said so, bill N the way, Restore lesser; Discard the person's", async () => {
+    await lostThenClosed();
+    correctedOnFile();
+    open();
+    expect(await screen.findByText(OFFER_ED1)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open bill KGH/2026-27/81" })).toHaveAttribute("href", "/billing/invoice/401");
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Not bill KGH/2026-27/81's sale? Restore it" })).toBeInTheDocument();
+    // Nothing goes by itself: the copy stays until Discard is pressed.
+    expect(copy()).toEqual(expect.objectContaining({ total: 61800 }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(copy()).toBeNull());
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
+  it("A ed1, the lesser link: restored, the notice keeps bill N the way and the new bill a link; nothing booked", async () => {
+    await lostThenClosed();
+    correctedOnFile();
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Not bill KGH/2026-27/81's sale? Restore it" }));
+    const said = await notice();
+    expect(within(said).getByRole("link", { name: "Open bill KGH/2026-27/81" })).toBeInTheDocument();
+    expect(within(said).getByRole("button", { name: /^Not bill KGH\/2026-27\/81's sale .*\? Save this as a new bill$/ })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("6000");
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
+  it("A na2 without Web Locks: an asleep tab's sale corrected and saved elsewhere, sent and told so, then closed: said so, bill N the way", async () => {
+    const back = noLocks();
+    try {
+      const tab1 = open();
+      await typeBill();
+      hide();
+      const slot = slotOf();
+      localStorage.setItem(`gst-bill-alive:${slot}`, String(Date.now() - 60_000));
+      const tab2 = open();
+      const t2 = within(tab2.container);
+      fireEvent.click(await t2.findByRole("button", { name: /Restore/ }));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft Restored" })));
+      fireEvent.change(t2.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
+      fireEvent.click(t2.getAllByRole("button", { name: /Create Invoice/ })[0]);
+      fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+      await waitFor(() => expect(server.booked).toHaveLength(1));
+      tab2.unmount();
+      // Tab 1 woken: its Confirm & Save is told bill 81 was saved elsewhere; then it is closed.
+      fireEvent.click(within(tab1.container).getAllByRole("button", { name: /Create Invoice/ })[0]);
+      fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+      expect(await notice()).toHaveTextContent("Not saved: bill KGH/2026-27/81 is on file under this bill's save key, saved elsewhere.");
+      fireEvent(window, new Event("pagehide"));
+      await ended(tab1);
+      const tab4 = within(open().container);
+      expect(await tab4.findByText(new RegExp("^A bill for LOCAL BUYER, ₹61,800\\.00, sent from here at .+, wasn't saved: bill KGH/2026-27/81 of 14-09-2026 "
+        + "for LOCAL BUYER, ₹62,830\\.00, was on file under its save key already, saved elsewhere\\. Nothing was typed here after it was sent\\. "
+        + "What differs: .*the line's rate \\(₹6,100\\.00 on file, ₹6,000\\.00 here\\)\\. If bill KGH/2026-27/81 is this sale, open it to check, and discard this\\."))).toBeInTheDocument();
+      expect(tab4.queryByRole("button", { name: "Restore" })).toBeNull();
+      expect(tab4.getByRole("link", { name: "Open bill KGH/2026-27/81" })).toBeInTheDocument();
+      expect(server.booked).toHaveLength(1);
+    } finally {
+      back();
+    }
+  }, 30000);
+
+  // The other side: typing after the first send is new typing, offered as before (C3-1's prodc), and a bill for another
+  // party keeps Restore the way (DR2-4), for it may be another sale.
+  it("typed after its first send, then closed: offered as typing, Restore the way (a guard)", async () => {
+    const page = open();
+    await typeBill();
+    server.answer = "late";
+    server.lookupFails = true;
+    await save();
+    await screen.findByText(/couldn't be checked just now/);
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    fireEvent.change(screen.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
+    server.answer = "now";
+    server.lookupFails = false;
+    await save();
+    await notice();
+    fireEvent(window, new Event("pagehide"));
+    await ended(page);
+    open();
+    expect(await screen.findByText(/typed here isn't what is on file under its save key: bill KGH\/2026-27\/81 .* Restore it to compare, or discard it\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restore" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Open bill/ })).toBeNull();
   }, 30000);
 });
 
@@ -1359,7 +1474,9 @@ describe("a bill under this form's key that isn't what it holds", () => {
     expect(copy()).toEqual(expect.objectContaining({ intentKey: HANDED, onFile: expect.objectContaining({ number: "KGH/2026-27/80" }) }));
     page.unmount();
     open();
-    expect(await screen.findByText(/^A bill for LOCAL BUYER, ₹61,800\.00, typed here isn't what is on file under its save key: bill KGH\/2026-27\/80 of 14-09-2026 for ROHIT VERMA, ₹2,997\.00\. What differs: .*the buyer \(ROHIT VERMA on file, LOCAL BUYER here\).* Restore it to compare, or discard it\.$/)).toBeInTheDocument();
+    // Sent and told so (CHECK-4's C4-1): said, and for another party Restore stays the way (DR2-4).
+    expect(await screen.findByText(/^A bill for LOCAL BUYER, ₹61,800\.00, sent from here at .+, wasn't saved: bill KGH\/2026-27\/80 of 14-09-2026 for ROHIT VERMA, ₹2,997\.00, was on file under its save key already, saved elsewhere\. Nothing was typed here after it was sent\. What differs: .*the buyer \(ROHIT VERMA on file, LOCAL BUYER here\).* If it is another sale, restore it and save it as a new bill\. If it is bill KGH\/2026-27\/80's sale, discard this\.$/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restore" })).toBeInTheDocument();
     expect(server.booked).toHaveLength(1);
   }, 30000);
 
@@ -1460,7 +1577,7 @@ describe("a bill under this form's key that isn't what it holds", () => {
     expect(copy()).toEqual(expect.objectContaining({ intentKey: HANDED, onFile: expect.objectContaining({ number: "KGH/2026-27/80" }) }));
     page.unmount();
     open();
-    expect(await screen.findByText(/typed here isn't what is on file under its save key: bill KGH\/2026-27\/80/)).toBeInTheDocument();
+    expect(await screen.findByText(/sent from here at .+, wasn't saved: bill KGH\/2026-27\/80 .*, was on file under its save key already, saved elsewhere\./)).toBeInTheDocument();
   }, 30000);
 });
 

@@ -137,6 +137,9 @@ export type BillOnFile = {
   business?: string; type?: string; paymentMode?: string; placeOfSupply?: string; igst?: boolean; lines?: BillLine[];
   // The firm's name, for the words (CHECK-3's "the firm" naming neither).
   firm?: string;
+  // When it was last changed, if a minute or more after it was saved (an edit, CHECK-4's C4-1): from the server's own two
+  // times, so no device's clock is set against the server's. Only said, never decided by.
+  changedAt?: string;
 };
 
 type Ref = string | number | { id: string | number; name?: string } | null | undefined;
@@ -144,7 +147,15 @@ type BillRow = {
   id: string | number; invoice_number?: string; invoice_date?: string; party_name?: string | null; customer_name?: string | null;
   total_amount?: string | number | null; customer?: Ref; business?: Ref; business_name?: string | null; type_of_invoice?: string | null;
   payment_mode?: string | null; place_of_supply?: string | null; is_igst_applicable?: boolean | null;
-  line_items?: BillLine[] | null;
+  line_items?: BillLine[] | null; created_at?: string | null; updated_at?: string | null;
+};
+
+// A bill's last change, when a minute or more after its saving: the save itself moves updated_at a moment after.
+const CHANGED_AFTER_MS = 60_000;
+const changedAt = (row: BillRow) => {
+  const made = Date.parse(String(row.created_at ?? ""));
+  const changed = Date.parse(String(row.updated_at ?? ""));
+  return changed - made >= CHANGED_AFTER_MS ? String(row.updated_at) : undefined;
 };
 
 // The list sends an id; a bill's own page may nest it.
@@ -162,6 +173,7 @@ export const billOnFile = (row: BillRow): BillOnFile => ({
   lines: Array.isArray(row.line_items)
     ? row.line_items.map((l) => Object.fromEntries(COMPARED_LINE.map((f) => [f, l?.[f]])))
     : undefined,
+  changedAt: changedAt(row),
 });
 
 /** A date as the server words it: 14-09-2026. */
