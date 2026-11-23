@@ -24,7 +24,7 @@ type Row = { id: number; invoice_number: string; invoice_date: string; party_nam
 type Sent = { intentKey?: string; draftId?: number; draftVersion?: number; draftOwn?: boolean; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
 type Body = Record<string, unknown> & { intent_key?: string; version?: number; total?: string; customer?: number | null };
 
-const { get, post, patch, create, toast, server, pageGone } = vi.hoisted(() => {
+const { get, post, patch, create, toast, server, pageGone, device } = vi.hoisted(() => {
   const server = {
     drafts: {} as Record<string, Draft>,
     bills: [] as Row[],
@@ -77,6 +77,8 @@ const { get, post, patch, create, toast, server, pageGone } = vi.hoisted(() => {
     server,
     // The keys whose page went with its request (a refresh): this tab's own sends of them are nothing to wait for.
     pageGone: new Set<string>(),
+    // A phone's width (CHECK-4's C4-2), or not.
+    device: { phone: false },
     toast: vi.fn(),
     get: vi.fn((url: string) => {
       const [path, query = ""] = url.split("?");
@@ -134,7 +136,7 @@ vi.mock("@/utils/billIntent", async (importOriginal) => {
   return { ...real, isSending: (key: string) => !pageGone.has(key) && real.isSending(key),
     sendEnded: (key: string) => (pageGone.has(key) ? Promise.resolve() : real.sendEnded(key)) };
 });
-vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => device.phone }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: true }) }));
 
@@ -160,6 +162,7 @@ afterEach(() => {
   sessionStorage.clear();
   Object.assign(server, { drafts: {}, bills: [], billsByKey: {}, answer: "now", nextDraft: 50 });
   pageGone.clear();
+  device.phone = false;
   get.mockClear(); post.mockClear(); patch.mockClear(); create.mockClear(); toast.mockClear();
 });
 
@@ -678,3 +681,47 @@ describe("the scoped review's FD-5, FD-6, FD-8: the drafts' marks say what is so
     expect(await within(other.container).findByText("A bill for LOCAL BUYER, ₹30,900.00, is open in another tab, where its Save draft got no answer: finish it there.")).toBeInTheDocument();
   }, 30000);
 });
+
+// CHECK-4's C4-2 (A pdc, pdc2): on a phone, Confirm & Save on a draft someone saved over elsewhere closed the review on
+// the middle of the form and said nothing; the notice was 900–1,200 px above.
+describe("C4-2: a draft saved over elsewhere, then Create on a phone: the notice is brought into view, and a toast says it", () => {
+  it("the review closes, a toast says the bill wasn't saved, the notice is scrolled to; a second Create the same", async () => {
+    device.phone = true;
+    const seen: Array<{ el: Element; how: unknown }> = [];
+    const was = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, how?: unknown) { seen.push({ el: this, how }); };
+    try {
+      server.drafts["4"] = draft(4);
+      open([{ pathname: ADD, search: "?draft=4", state: { intentKey: KEY_D } }]);
+      await waitFor(() => expect(screen.getByText(/Draft saved by/)).toHaveTextContent("Draft saved by Kiran,"));
+      await waitFor(() => expect(numberBox()).toHaveValue("KGH/2026-27/22"));
+      // The laptop saves the draft over (the rate corrected), after it was opened here.
+      Object.assign(server.drafts["4"], { version: 3, total: "62830.00", updated_by_name: "Asha", updated_at: "2026-11-23T15:33:00Z" });
+      // The phone corrects the weight, Create, Confirm & Save.
+      fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "11" } });
+      const press = async () => {
+        const calls = create.mock.calls.length;
+        fireEvent.click(screen.getByRole("button", { name: /^\s*Create$/ }));
+        fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+        await waitFor(() => expect(create).toHaveBeenCalledTimes(calls + 1));
+      };
+      const seenNotice = () => seen.filter(({ el, how }) => /after it was opened here/.test(el.textContent ?? "") && (how as { block?: string })?.block === "nearest"
+        && /5rem/.test((el as HTMLElement).style.scrollMarginTop) && /9rem/.test((el as HTMLElement).style.scrollMarginBottom)).length;
+      await press();
+      expect(await screen.findByText(/after it was opened here/)).toBeInTheDocument();
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: /Review/ })).toBeNull());
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill not saved", variant: "destructive",
+        description: expect.stringMatching(/after it was opened here.* Reload it or Create mine: at the top of the form\.$/) }));
+      await waitFor(() => expect(seenNotice()).toBe(1));
+      expect(server.bills).toHaveLength(0);
+      // A second Create: the same answer, said and shown again.
+      await press();
+      await waitFor(() => expect(toast.mock.calls.filter(([t]) => (t as { title?: string }).title === "Bill not saved")).toHaveLength(2));
+      await waitFor(() => expect(seenNotice()).toBe(2));
+      expect(server.bills).toHaveLength(0);
+    } finally {
+      Element.prototype.scrollIntoView = was;
+    }
+  }, 30000);
+});
+
