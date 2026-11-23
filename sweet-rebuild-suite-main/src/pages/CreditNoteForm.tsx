@@ -11,7 +11,7 @@ import { ArrowLeft, Loader2, Save, Undo2, X } from "lucide-react";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { monthName } from "@/components/documents/documentWords";
-import { creditNotesApi, useLoaded, type CreditNoteBody } from "@/hooks/useDocuments";
+import { creditNotesApi, useLoaded } from "@/hooks/useDocuments";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -27,6 +27,7 @@ import { lineShare, type Share } from "@/utils/lineShare";
 import { todayLocal } from "@/utils/localDate";
 import { formatDate } from "@/utils/mockData";
 import { formatMoney, formatRate, formatRoundOff, roundedBill, roundOffLabel } from "@/utils/money";
+import { noteBody, noteDiffers, type NoteForm } from "@/utils/noteBody";
 import { gstr1Of } from "@/utils/taxRules";
 import { cn } from "@/utils/utils";
 import type { CreditNoteOnFile, DjangoBusiness, DjangoCreditNote, DjangoInvoice, DjangoLineItem } from "@/types/api";
@@ -44,29 +45,14 @@ type Trouble =
   | { kind: "onFile"; note: DjangoCreditNote; look?: "asking" | "onFile" | "unchecked" };
 
 /**
- * Whether the note on file under this form's key isn't what the form sent again (CHECK-2's 10.4, 10.8's DR2-2): its
- * date, the typed number, the line count, each line's piece and quantity to the thousandth, and the total to the
- * paisa. A field missing on either side differs. A number the form only suggested isn't compared: the server numbers
- * a note sent without one.
+ * 10.4's words: the note on file is this form's own first save, never "another note" (10.8's DR2-4), and what differs
+ * from what this form sends (noteDiffers, CHECK-3's C3-1), as the bill form's notice names it.
  */
-function noteDiffers(note: DjangoCreditNote, sent: CreditNoteBody, total: number): boolean {
-  const paise = (n: unknown) => (n == null || n === "" ? NaN : Math.round(Number(n) * 100));
-  const lines = Array.isArray(note.lines) ? note.lines : null;
-  return !note.note_date || note.note_date !== sent.note_date
-    || (sent.note_number !== undefined && note.note_number !== sent.note_number)
-    || !lines || lines.length !== sent.lines.length
-    || sent.lines.some((line) => {
-      const on = lines.find((l) => l.source_line_id === line.source_line_id);
-      return !on || on.quantity == null || on.quantity === "" || thou(on.quantity) !== thou(line.quantity);
-    })
-    || !(paise(note.total_amount) === paise(total));
-}
-
-/** 10.4's words: the note on file is this form's own first save, never "another note" (10.8's DR2-4). */
-function onFileWords(note: DjangoCreditNote, holds: { date: string; total: number }): string {
+function onFileWords(note: DjangoCreditNote, holds: { date: string; total: number }, differs: string[]): string {
   const of = note.note_date ? ` of ${dayWords(note.note_date)}` : "";
   const worth = note.total_amount == null || note.total_amount === "" ? "" : `, ${formatMoney(Number(note.total_amount))},`;
-  return `Credit note ${note.note_number}${of}${worth} is on file from this form's first save. This form holds `
+  return `Credit note ${note.note_number}${of}${worth} is on file from this form's first save.`
+    + `${differs.length ? ` What differs: ${differs.join("; ")}.` : ""} This form holds `
     + `${holds.date ? `${dayWords(holds.date)}, ` : ""}${formatMoney(holds.total)}, which isn't on it. A note isn't edited: to correct it, delete ${note.note_number} on its `
     + "page, then save this as a new note.";
 }
@@ -216,15 +202,16 @@ export default function CreditNoteForm() {
       .finally(() => { if (turn === askTurn.current) setAsking(false); });
   };
 
-  // What the form would send now, for Confirm & Save and for the note on file's test (the review's FC-14).
-  const sentNow = (override = false): CreditNoteBody => ({
-    invoice: inv.id, note_date: date, ...(typed.current && number.trim() ? { note_number: number.trim() } : {}),
-    lines: chosen.map((r) => ({ source_line_id: r.line.id, quantity: r.quantity })),
-    intent_key: intentKey.current, ...(override ? { override_warnings: true } : {}),
+  // What the form holds now: Confirm & Save sends its noteBody, and the note on file is set against that body (the
+  // review's FC-14; CHECK-3's C3-1).
+  const formNow = (override = false): NoteForm => ({
+    invoice: inv.id, date, number, typed: typed.current, intentKey: intentKey.current, override,
+    lines: chosen.map((r) => ({ id: r.line.id, quantity: r.quantity })),
   });
   // The note on file named, and Save off, only while the form doesn't hold it (FC-14): weights put back to CN's, the
   // next Confirm & Save is answered with CN, "already saved".
-  const onFile = trouble?.kind === "onFile" && noteDiffers(trouble.note, sentNow(), total) ? trouble : null;
+  const onFileDiffers = trouble?.kind === "onFile" ? noteDiffers(trouble.note, noteBody(formNow())) : [];
+  const onFile = trouble?.kind === "onFile" && onFileDiffers.length ? trouble : null;
 
   // 10.4's other way, a link (10.8's DR2-4): CN deleted on its page, this typing is saved as a new note under a key
   // derived from this one. The review closes, so booking it takes the review again and Confirm & Save. A typed number
@@ -265,16 +252,17 @@ export default function CreditNoteForm() {
     const override = trouble?.kind === "duplicate";
     setSaving(true);
     setTrouble(null);
-    const body = sentNow(override);
+    const body = noteBody(formNow(override));
     try {
       const note = await creditNotesApi.create(body);
       // A second send of this note, the first one's answer lost: nothing was made. The note on file is this form's own
       // first save (CHECK-2's 10.4). Not what the form sent: nothing is dropped, the form stays as typed, and Save is
       // off for this key; the note is named beside what the form holds.
-      if (note.already_booked && noteDiffers(note, body, total)) {
+      const differs = note.already_booked ? noteDiffers(note, body) : [];
+      if (differs.length) {
         mayBeOnFile.current = true;
         setTrouble({ kind: "onFile", note });
-        toast({ title: `Credit note not saved: ${note.note_number} is on file`, description: onFileWords(note, { date, total }), variant: "destructive" });
+        toast({ title: `Credit note not saved: ${note.note_number} is on file`, description: onFileWords(note, { date, total }, differs), variant: "destructive" });
         setSaving(false);
         return;
       }
@@ -498,7 +486,7 @@ export default function CreditNoteForm() {
             </div>
             {onFile ? (
               <div role="alert" className="mx-5 mt-4 px-3 py-2 rounded-lg text-[12px] space-y-2 bg-destructive/10 text-destructive">
-                <p>{onFileWords(onFile.note, { date, total })}</p>
+                <p>{onFileWords(onFile.note, { date, total }, onFileDiffers)}</p>
                 {/* Its only button, in a tab of its own: the weights typed here stay as they are. */}
                 <Link to={`/billing/credit-note/${onFile.note.id}`} target="_blank" rel="noopener"
                   className={cn("premium-btn-outline !px-3 text-[12px] w-fit", isMobile ? "!h-11" : "!h-9")}>
