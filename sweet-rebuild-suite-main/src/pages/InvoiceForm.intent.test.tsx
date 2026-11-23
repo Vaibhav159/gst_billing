@@ -15,7 +15,7 @@ import { invoiceCreateBody } from "@/utils/invoiceBody";
 
 type Line = { quantity: string; rate: string; gst_tax_rate: string; product_name?: string; hsn_code?: string; unit?: string };
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount?: string; customer?: number;
-  business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
+  business?: number; business_name?: string; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
 type Sent = { intentKey?: string; invoiceNumber: string; invoice_date: string; overrideWarnings?: boolean; total: number; customerId: string;
   businessId?: string; type?: string; paymentMode?: string; placeOfSupply?: string; isIGST?: boolean; items?: { qty: number; rate: number; gstRate: number }[] };
 
@@ -749,9 +749,115 @@ describe("CHECK-3's C3-3, C3-4, C3-6 and the phone slip", () => {
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ description: "That bill is open in another tab now: finish it there." }));
   }, 30000);
 
+  // The scoped review's C3S-1: tab 1 only asleep, its copy restored and saved elsewhere, then written back as it was.
+  it("C3S-1 without Web Locks: an asleep tab's copy, restored and saved elsewhere, isn't written back and offered again", async () => {
+    const back = noLocks();
+    try {
+      open();
+      await typeBill();
+      hide();
+      const slot = slotOf();
+      localStorage.setItem(`gst-bill-alive:${slot}`, String(Date.now() - 60_000));
+      const tab2 = open();
+      const t2 = within(tab2.container);
+      fireEvent.click(await t2.findByRole("button", { name: /Restore/ }));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft Restored" })));
+      fireEvent.change(t2.getByRole("textbox", { name: "Rate, line 1" }), { target: { value: "6100" } });
+      fireEvent.click(t2.getAllByRole("button", { name: /Create Invoice/ })[0]);
+      fireEvent.click(await screen.findByRole("button", { name: "Confirm & Save" }));
+      await waitFor(() => expect(server.booked).toHaveLength(1));
+      tab2.unmount();
+      // Tab 1 looked at once, then hidden again: its autosave and its going write as they did.
+      hide();
+      fireEvent(window, new Event("pagehide"));
+      expect(JSON.parse(localStorage.getItem(`gst_invoice_draft:${slot}`) ?? "{}").restoredAt).toBeTruthy();
+      localStorage.setItem(`gst-bill-alive:${slot}`, String(Date.now() - 60_000));
+      const tab3 = open();
+      await settle();
+      await settle();
+      expect(within(tab3.container).queryByRole("button", { name: /Restore/ })).toBeNull();
+      expect(within(tab3.container).queryByText(/isn't what is on file under its save key/)).toBeNull();
+    } finally {
+      back();
+    }
+  }, 30000);
+
+  // C3S-2: the leave question for a tab-only copy was drawn under the review, and a phone asks nothing at a swipe.
+  it("C3S-2 storage full, kept in this tab only: the review says to keep the tab open, and the leave question is drawn above it", async () => {
+    const real = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (this === localStorage && k.startsWith("gst_invoice_draft")) throw new DOMException("full", "QuotaExceededError");
+      return real.call(this, k, v);
+    });
+    try {
+      const page = open(["/elsewhere", ADD], 1);
+      await typeBill();
+      hide();
+      await screen.findByText(/kept in this tab only/);
+      server.hold = true;
+      await save();
+      const review = screen.getByRole("dialog", { name: "Review invoice before saving" });
+      expect(within(review).getByText("Keep this tab open until it is saved: this device's storage is full, and the bill is kept in this tab only.")).toBeInTheDocument();
+      act(() => { void page.router.navigate(-1); });
+      const asked = await screen.findByRole("dialog", { name: "Unsaved changes" });
+      expect(asked).toHaveClass("z-[80]");
+    } finally {
+      full.mockRestore();
+    }
+  }, 30000);
+
+  // C3S-3: a restored sent copy was "being saved" in another tab, though nothing was being sent.
+  it("C3S-3: a sent copy restored here isn't said to be being saved in another tab", async () => {
+    // A page killed while its save was out: its copy is sent, with no word of how the send ended.
+    const sent = new Date().toISOString();
+    localStorage.setItem("gst_invoice_draft:killed-1", JSON.stringify({
+      form: { businessId: "1", customerId: "5", invoiceNumber: "KGH/2026-27/81", date: "2026-09-14", type: "OUTWARD", paymentMode: "", isIGST: false, placeOfSupply: "08" },
+      items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
+      numberTyped: true, intentKey: "killed-key-0001", sentAt: sent, total: 61800, savedAt: sent }));
+    const tab2 = open();
+    expect(await within(tab2.container).findByText(SENT)).toBeInTheDocument();
+    fireEvent.click(within(tab2.container).getByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Bill restored" })));
+    hide();
+    const tab3 = open();
+    expect(await within(tab3.container).findByText(/is open in another tab, where its save got no answer: finish it there\./)).toBeInTheDocument();
+    expect(within(tab3.container).queryByText(/is being saved in another tab/)).toBeNull();
+  }, 30000);
+
+  // C3S-5: Discard while another tab held the copy a moment said "open in another tab" of a copy gone as asked.
+  it("C3S-5: Discard while another tab's Discard holds the copy says nothing of a copy gone as asked", async () => {
+    const tab1 = open();
+    await typeBill();
+    hide();
+    const slot = slotOf();
+    tab1.unmount();
+    const tab2 = open();
+    const t2 = within(tab2.container);
+    expect(await t2.findByText(UNSENT)).toBeInTheDocument();
+    const release = holdCopy(slot);
+    fireEvent.click(t2.getByRole("button", { name: "Discard" }));
+    await settle();
+    localStorage.removeItem(`gst_invoice_draft:${slot}`);
+    release();
+    await act(() => new Promise((r) => setTimeout(r, 1200)));
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Not discarded" }));
+  }, 30000);
+
+  // C3S-6: a copy's offer named only the firm on file.
+  it("C3S-6: a copy's offer names the copy's firm beside the bill's", async () => {
+    const key = "0b6f3c1e-1111-4222-8333-444455556666";
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({
+      form: { businessId: "1", customerId: "5", invoiceNumber: "KGH/2026-27/81", date: "2026-09-14", type: "OUTWARD", paymentMode: "", isIGST: false, placeOfSupply: "08" },
+      items: [{ productId: "7", productName: "Gold Ornaments 22K", hsn: "711319", gstRate: 3, qty: "10", rate: "6000", unit: "gms" }],
+      numberTyped: true, intentKey: key, sentAt: "2026-09-14T10:00:00.000Z", total: 61800 }));
+    onFile(key, { business: 2, business_name: "MEERA ORNAMENTS" });
+    open();
+    expect(await screen.findByText(/What differs: the firm \(MEERA ORNAMENTS on file, KIRAN GOLD HOUSE here\)\./)).toBeInTheDocument();
+  }, 30000);
+
   // A pw1, pw2: on a phone the form's notice sat under the fixed Cancel / Create bar, its link seen through it, a tap on
   // the bar.
-  it("on a phone the form's notice is brought to the middle of the screen as it shows", async () => {
+  it("on a phone the form's notice is scrolled as it shows so its end, with its ways, is above the fixed bar (C3S-4)", async () => {
     device.phone = true;
     const seen: Array<{ el: Element; how: unknown }> = [];
     const was = Element.prototype.scrollIntoView;
@@ -765,7 +871,7 @@ describe("CHECK-3's C3-3, C3-4, C3-6 and the phone slip", () => {
       await notice();
       fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
       await waitFor(() => expect(seen.some(({ el, how }) => /under this bill's save key/.test(el.textContent ?? "")
-        && (how as { block?: string })?.block === "center")).toBe(true));
+        && (how as { block?: string })?.block === "end" && /9rem/.test((el as HTMLElement).style.scrollMarginBottom))).toBe(true));
     } finally {
       Element.prototype.scrollIntoView = was;
     }
@@ -971,7 +1077,7 @@ describe("the save key's root fix: one form at a time holds a device copy", () =
     expect(await t3.findByText(UNSENT)).toBeInTheDocument();
     fireEvent.click(t2.getByRole("button", { name: /Restore/ }));
     fireEvent.click(t3.getByRole("button", { name: "Discard" }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Not discarded" })));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Not discarded" })), { timeout: 3000 });
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Draft Restored" })));
   }, 30000);
 });

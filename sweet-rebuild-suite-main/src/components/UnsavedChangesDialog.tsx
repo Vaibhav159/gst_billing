@@ -1,3 +1,4 @@
+import { cn } from "@/utils/utils";
 import { useRef } from "react";
 import { createPortal } from "react-dom";
 import type { Blocker } from "react-router-dom";
@@ -14,7 +15,8 @@ import { useDialogFocus } from "@/hooks/useDialogFocus";
  * `words` say what leaving costs where the form knows better than "will be lost" (CHECK-2's fixes, DESIGN.md §7, §9b
  * DR2-13 d): a bill kept on this device, or one that may already be saved. The dialog looks the same.
  */
-export default function UnsavedChangesDialog({ blocker, words = LOST }: { blocker: Blocker; words?: string }) {
+// `above`: asked over a dialog of the page's own (the bill form's review), so drawn above it (CHECK-3's review, C3S-2).
+export default function UnsavedChangesDialog({ blocker, words = LOST, above = false }: { blocker: Blocker; words?: string; above?: boolean }) {
   const open = blocker.state === "blocked";
   const card = useRef<HTMLDivElement>(null);
   const stay = useRef<HTMLButtonElement>(null);
@@ -29,7 +31,7 @@ export default function UnsavedChangesDialog({ blocker, words = LOST }: { blocke
           initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
           role="dialog" aria-modal="true" aria-label="Unsaved changes"
           onClick={(e) => { if (e.target === e.currentTarget) blocker.reset?.(); }}
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          className={cn("fixed inset-0 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm", above ? "z-[80]" : "z-[60]")}
         >
           <motion.div
             ref={card}
