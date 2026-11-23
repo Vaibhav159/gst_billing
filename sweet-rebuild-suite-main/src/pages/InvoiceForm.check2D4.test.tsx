@@ -330,6 +330,23 @@ describe("10.1: a draft's form meets a bill under its key through §1's rule, at
     expect(deviceCopy()).toEqual(expect.objectContaining({ onFile: expect.objectContaining({ number: "KGH/2026-27/80" }) }));
   }, 30000);
 
+  // CHECK-3's fixes, the move onto PR 3's C3R-3: D4 stops Create only while something differs.
+  it("D4 typed back to what bill N holds: the notice says so in a draft's words, Create is on, and its answer is \"Already saved\"", async () => {
+    const { t } = await draftTab();
+    billedElsewhere(KEY_D, { ...AS_SAVED, payment_mode: "cash" });
+    await createIn(t);
+    await notice(t, /^This draft was already made into bill KGH\/2026-27\/80: /);
+    // The review (at the page's foot) closed, if it is open.
+    for (const back of screen.queryAllByRole("button", { name: "Go back" }).slice(0, 1)) fireEvent.click(back);
+    expect(createButton(t)).toBeDisabled();
+    fireEvent.change(t.getByLabelText("Payment"), { target: { value: "cash" } });
+    expect(await notice(t, /^Bill KGH\/2026-27\/80 is on file under this draft's save key: LOCAL BUYER, 16-11-2026, ₹61,800\.00\. This form now holds what bill KGH\/2026-27\/80 holds: saving it opens bill KGH\/2026-27\/80, and nothing is saved twice\./)).toBeInTheDocument();
+    expect(createButton(t)).toBeEnabled();
+    await createIn(t);
+    expect(await t.findByText("Landed on /billing/invoice/390")).toBeInTheDocument();
+    expect(server.bills).toHaveLength(1);
+  }, 30000);
+
   it("DR2-4: the party and date bill N's: Open bill N is the only button; the link gives K-n and closes the review; Create and Confirm & Save book it", async () => {
     const { t } = await draftTab();
     billedElsewhere(KEY_D, AS_SAVED);

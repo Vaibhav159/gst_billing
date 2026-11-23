@@ -131,7 +131,7 @@ describe("FV-3: after a refresh, a copy that holds a change that isn't on the ch
     await refresh(page);
     renderNew();
     const day = server.challans[0].challan_date.split("-").reverse().join("-");
-    expect(await screen.findByText(new RegExp(`isn't saved: challan DC/2026-27/15 of ${day} for LOCAL BUYER is on file under its save key, and doesn't hold it\\.$`))).toBeInTheDocument();
+    expect(await screen.findByText(new RegExp(`isn't saved: challan DC/2026-27/15 of ${day} for LOCAL BUYER is on file under its save key, and doesn't hold it\\. What differs: the line's quantity \\(10 on file, 12 here\\)\\.$`))).toBeInTheDocument();
     expect(screen.queryByText(onFileWords())).toBeNull();
     expect(server.challans).toHaveLength(1);
     expect(Number(server.challans[0].lines?.[0].quantity)).toBe(10);
