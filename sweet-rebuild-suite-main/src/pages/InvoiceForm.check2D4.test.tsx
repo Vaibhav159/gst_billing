@@ -489,7 +489,7 @@ describe("10.7: a draft's key on three forms", () => {
     expect(await b.t.findByText("On the list")).toBeInTheDocument();
     await createIn(c.t);
     // No longer the draft's form: §1's own words, bill M named.
-    const said = await notice(screen, /^Not saved: another bill is under this bill's save key\. On file: bill KGH\/2026-27\/22 of 16-11-2026 for LOCAL BUYER, ₹61,800\.00\. This form holds LOCAL BUYER, 16-11-2026, ₹63,860\.00\. Nothing here was saved\./);
+    const said = await notice(screen, /^Not saved: bill KGH\/2026-27\/22 is on file under this bill's save key, saved elsewhere\. On file: LOCAL BUYER, 16-11-2026, ₹61,800\.00\. This form holds LOCAL BUYER, 16-11-2026, ₹63,860\.00\. Nothing here was saved\./);
     fireEvent.click(within(said).getByRole("button", { name: "Not bill KGH/2026-27/22's sale (LOCAL BUYER, ₹61,800.00)? Save this as a new bill" }));
     await waitFor(() => expect(deviceCopies().find((copy) => copy.total === 63860)?.intentKey).toBe(`${KEY_D}-n-n`));
     expect(server.bills).toHaveLength(2);

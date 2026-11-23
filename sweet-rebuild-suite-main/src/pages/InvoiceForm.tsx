@@ -118,6 +118,8 @@ type DeviceCopy = {
   // The key this form sent a Save draft create under that got no answer, or none yet (CHECK-2's fixes, 10.3; CHECK-3's
   // C3-5): `draftSentUnder`.
   draftSent?: unknown;
+  // When its send, after one that got no answer, was refused (CHECK-3's C3-6): not "being saved" any more.
+  refusedAt?: unknown;
 };
 
 // The bill's device copy as it stands, with its key and when its Save was sent (W-1), its total, to set against the bill
@@ -462,6 +464,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   const unheardHere = useRef(false);
   // When this form's send last ended with no answer, kept with its copy (CHECK-2's fixes, DESIGN.md §9b DR2-8).
   const unheardAt = useRef<string | null>(null);
+  const refusedAt = useRef<string | null>(null);
   // The bill met under this form's key that doesn't hold what it holds (§1), and the bill this one was made a new bill
   // beside (DR2-13 h): kept with the copy.
   const onFileMark = useRef<BillOnFile | null>(null);
@@ -484,7 +487,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // cleared once a create under that key is answered, and put back as it was when one is refused.
   const draftSentUnder = useRef<string | null>(null);
   const startBill = () => {
-    intentKey.current = newIntentKey(); sentAt.current = null; unheardHere.current = false; unheardAt.current = null;
+    intentKey.current = newIntentKey(); sentAt.current = null; unheardHere.current = false; unheardAt.current = null; refusedAt.current = null;
     onFileMark.current = null; newBeside.current = null; copyEnded.current = false; draftSentUnder.current = null;
   };
   // The saved draft's key this form holds, when it was opened from one (the root fix's D1): handed by Drafts with
@@ -814,8 +817,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // A bill being typed in another tab of this browser, whose copy that tab holds: named, not offered (DESIGN.md §2.4),
   // as being saved there while its send is on its way (CHECK-2's fixes, DESIGN.md §3.1, §9b DR2-8). `stopped`: the bill
   // met under its key there (the code review's CF-5); `draft`: on a draft's form, D4, whose words name its draft made into
-  // that bill (the features' C2-8).
-  const [typedElsewhere, setTypedElsewhere] = useState<{ who: string; total?: number; saving: boolean; unheard: boolean; stopped?: string; draft?: boolean } | null>(null);
+  // that bill (the features' C2-8); `refused`: its send after one with no answer refused there (CHECK-3's C3-6).
+  const [typedElsewhere, setTypedElsewhere] = useState<{ who: string; total?: number; saving: boolean; unheard: boolean; refused?: boolean; stopped?: string; draft?: boolean } | null>(null);
   // Where this form's copy last landed: on the device, in this tab only (storage full, C2-5), or nowhere (DESIGN.md §5).
   const [copyWhere, setCopyWhere] = useState<"device" | "tab" | null | undefined>(undefined);
   // The draft the offered copy's typing is in, found by its key (the root fix's P5, DR-13): its Save draft went
@@ -978,9 +981,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         // Stopped there by a bill under its key isn't "being saved" (the code review's CF-5). A draft's form D4 stopped:
         // its words name the bill its draft was made into (CHECK-2's C2-8, the features' 10.2).
         const stopped = busy.copy.onFile?.number;
-        const sending = !!busy.copy.sentAt && !busy.copy.unheardAt && !stopped;
+        // Nor is one whose send was refused (CHECK-3's C3-6).
+        const refused = !!busy.copy.sentAt && !!busy.copy.refusedAt && !stopped;
+        const sending = !!busy.copy.sentAt && !busy.copy.unheardAt && !refused && !stopped;
         setTypedElsewhere({ who: whoOf(busy.copy), total: typeof busy.copy.total === "number" ? busy.copy.total : undefined,
-          saving: sending, unheard: !!busy.copy.sentAt && !!busy.copy.unheardAt && !stopped, stopped,
+          saving: sending, unheard: !!busy.copy.sentAt && !!busy.copy.unheardAt && !refused && !stopped, refused, stopped,
           draft: !!stopped && isDraftCopy(busy.copy) });
         // Looked at again once its form lets it go (DR2-8).
         if (locks) copyFreed(busy.slot, stop.signal).then(() => { if (alive) setRecheck((n) => n + 1); }, () => {});
@@ -988,7 +993,12 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       // Main's copy: its tab may still be typing it, so not while it is fresh (DESIGN.md §2.6), and said so (RF-11).
       const mainsFresh = (c: { slot: string; copy: DeviceCopy }) => c.slot === OLD_SLOT && !isIntentKey(c.copy.intentKey) && age(c.copy) < 10 * 60 * 1000;
       if (mine.some((c) => !busyNow(c.slot) && mainsFresh(c))) setOldKept(true);
-      const free = [...ownLeft, ...mine.filter((c) => !busyNow(c.slot) && !mainsFresh(c) && !dismissed.has(c.slot))]
+      // Without Web Locks a copy another tab restored is that tab's typing now (DR2-1): left only for its own tab, while
+      // that is open, and offered nowhere again; once its tab is surely gone, it goes (CHECK-3's C3-3: offered again after
+      // the restoring tab had corrected and saved the sale, Restore and "Save as a new bill" made one sale two bills).
+      const restoredAway = (c: { slot: string; copy: DeviceCopy }) => !locks && !!c.copy.restoredAt;
+      for (const c of mine) if (restoredAway(c) && !busyNow(c.slot)) removeCopy(c.slot);
+      const free = [...ownLeft, ...mine.filter((c) => !busyNow(c.slot) && !mainsFresh(c) && !dismissed.has(c.slot) && !restoredAway(c))]
         .sort((a, b) => (a.copy.sentAt ? 0 : 1) - (b.copy.sentAt ? 0 : 1) || newest(a, b));
       // Each free copy in turn, a sent one first (RF-4): one on file holding what it holds is said so and goes, and the
       // next is looked at; the first not on file, not shown to hold it, or not checked, is offered.
@@ -1002,9 +1012,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           setOfferTail([
             // Main's copy, from before the app was updated: its tab may still be open, and it has no lock (§2.6).
             chosen.slot === OLD_SLOT && !isIntentKey(draft.intentKey) ? "It is from before the app was updated: if it is still open in another tab, finish it there." : "",
-            // Without Web Locks: restored in another tab, or its form's mark gone stale (DR2-1, §4).
-            !locks && draft.restoredAt ? `It was restored in another tab at ${whenWords(draft.restoredAt)}: if that tab is still open, finish it there.`
-              : !locks && aliveAgo(chosen.slot) !== null ? "If the tab that typed it is still open, finish it there." : "",
+            // Without Web Locks: its form's mark gone stale (DR2-1, §4).
+            !locks && aliveAgo(chosen.slot) !== null ? "If the tab that typed it is still open, finish it there." : "",
             free.length - n > 1 ? `${free.length - n - 1} more to look at after this one.` : "",
           ].filter(Boolean).join(" "));
           setDraftOffer(kind);
@@ -1066,7 +1075,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     const l = live.current;
     return deviceCopy(l.form, l.items, numberTyped.current, intentKey.current, sentAt.current, l.total, {
       ...copySource(), owner: draftOwner.current, partyName: l.party || undefined, unheardAt: unheardAt.current || undefined,
-      onFile: onFileMark.current || undefined, newBeside: newBeside.current || undefined, ...extra,
+      refusedAt: refusedAt.current || undefined, onFile: onFileMark.current || undefined, newBeside: newBeside.current || undefined, ...extra,
     });
   };
 
@@ -1297,7 +1306,17 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     const release = await takeCopy(chosen.slot);
     if (!onPage.current) { release?.(); return; }
     if (!release) {
-      toast({ title: "Not restored", description: "That bill is open in another tab now: finish it there." });
+      // Held there: by a live form, or for a moment by a Discard or a Restore (CHECK-3's C3-6: discarded there, it was
+      // said to be open). A moment's wait tells them apart.
+      const wait = new AbortController();
+      const timer = setTimeout(() => wait.abort(), 1000);
+      const freed = await copyFreed(chosen.slot, wait.signal).then(() => true, () => false);
+      clearTimeout(timer);
+      if (!onPage.current) return;
+      const gone = freed && !readCopy(chosen.slot);
+      toast({ title: "Not restored", description: !freed ? "That bill is open in another tab now: finish it there."
+        : gone ? "That bill was saved or removed meanwhile, in another tab." : "That bill was busy in another tab a moment ago: it is offered again." });
+      if (freed && !gone) setRecheck((n) => n + 1);
       return;
     }
     let adopted = false;
@@ -1920,6 +1939,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     lines: items.map((it) => ({ name: it.productName, hsn: it.hsn })),
   }).filter((w) => !isChallan || w.key === "hsn");
   const selectedBusiness = effectiveBusinesses.find((b) => String(b.id) === String(form.businessId));
+  // The buyer and the firm by name, for what differs (CHECK-3: "What differs: the firm." named neither).
+  held.current = { ...held.current, party: selectedCustomer?.name || undefined, firm: selectedBusiness?.name || undefined };
   // Same rule as billing/tax_rules.py (GSTIN state codes first, state_name
   // fallback) so the chip below, the client math, and the server's re-derived
   // heads can never disagree.
@@ -2020,15 +2041,19 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // The last save's refusal, or its missing answer, on the review until it is opened again.
   const [saveTrouble, setSaveTrouble] = useState<SaveTrouble | null>(null);
   // While a save's fate is unknown and nothing is kept on the device, leaving asks too, in words that say so (CHECK-2's
-  // fixes, DESIGN.md §5, §9b DR2-13 d). Where the copy is kept, the dialog says so (C2-9).
+  // fixes, DESIGN.md §5, §9b DR2-13 d). Where the copy is kept, the dialog says so (C2-9). Kept in this tab only, it
+  // goes with the tab as surely (CHECK-3's C3-4: the tab closed mid-save asked nothing, and the bill on file was typed
+  // again from paper).
   const fateUnknown = isSaving || saveTrouble?.kind === "noAnswer";
-  // A new bill's only: a challan and a practice bill keep no bill copy.
+  // A new bill's only: a challan and a practice bill keep no bill copy. Kept in this tab only, it asks too (CHECK-3's C3-4).
   // A new challan sent with nothing kept likewise, while its send is in the air (CHECK-2's review, FC-3).
   const challanAsks = isChallan && mode === "create" && isSaving && challanUnkept;
-  const askOverReview = (newBill && fateUnknown && copyWhere === null) || challanAsks;
+  const askOverReview = (newBill && fateUnknown && (copyWhere === null || copyWhere === "tab")) || challanAsks;
   const hasTyping = !!(form.businessId || form.customerId || items.some((it) => typedNumber(it.rate) > 0));
   const { blocker, leave } = useUnsavedChanges(dirty || askOverReview);
   const leaveWords = challanAsks ? "This challan may already be saved, and isn't kept on this device. Leave anyway?"
+    : askOverReview && copyWhere === "tab"
+    ? "This bill may already be saved, and is kept in this tab only: closing the tab loses it. Leave anyway?"
     : askOverReview ? "This bill may already be saved, and isn't kept on this device. Leave anyway?"
     // Only for typing Add bill would offer: a firm, a buyer or a rate (CF-11 d).
     : newBill && copyWhere === "device" && hasTyping ? "This bill is kept on this device: Add bill offers it back."
@@ -2290,14 +2315,14 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     const back = landed ? " Add bill offers it back." : "";
     const party = `${bill.party}, ${dayWords(bill.date)}${bill.total !== undefined ? `, ${formatMoney(Number(bill.total))}` : ""}`;
     toast({ title: "Bill not saved", duration: Infinity, variant: "destructive", description: !read
-      ? `Bill ${bill.number} is on file under the save key of a ${draft ? "draft" : "bill"} typed here, and couldn't be read just now to compare it with that typing (${typingWords()}).${landed ? " Add bill looks at it again." : ""}`
+      ? `Bill ${bill.number} is on file under the save key of a ${draft ? "draft" : "bill"} typed in this tab, and couldn't be read just now to compare it with that typing (${typingWords()}).${landed ? " Add bill looks at it again." : ""}`
       : draft
         ? own
-          ? `Bill ${bill.number} is on file under the save key of a draft typed here: ${party}. The typing (${typingWords()}) isn't on it.${back}`
+          ? `Bill ${bill.number} is on file under the save key of a draft typed in this tab: ${party}. The typing (${typingWords()}) isn't on it.${back}`
           : `This draft was already made into bill ${bill.number}: ${party}. The typing here (${typingWords()}) isn't on it. Nothing was saved.${back}`
         : own
-          ? `Bill ${bill.number} is on file under the save key of a bill typed here: ${billWords(bill)}. The typing (${typingWords()}) isn't on it.${back}`
-          : `Not saved: ${billWords(bill)} is on file under the save key of a bill typed here, and isn't it: ${typingWords()}. Nothing was saved.${back}` });
+          ? `Bill ${bill.number} is on file under the save key of a bill typed in this tab: ${billWords(bill)}. The typing (${typingWords()}) isn't on it.${back}`
+          : `Not saved: ${billWords(bill)} is on file under the save key of a bill typed in this tab, and isn't it: ${typingWords()}. Nothing was saved.${back}` });
   };
 
   // "It's another sale": a new key, derived from this one so two places choosing it meet again (the features' 10.3), and
@@ -2314,6 +2339,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     sentAt.current = null;
     unheardHere.current = false;
     unheardAt.current = null;
+    refusedAt.current = null;
     onFileMark.current = null;
     newBeside.current = beside;
     if (form.invoiceNumber.trim() === beside.number) {
@@ -2454,6 +2480,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       if (!isPractice) {
         sentAt.current = new Date().toISOString();
         unheardAt.current = null;
+        refusedAt.current = null;
         keepCopy(copyNow());
       }
       // A reload of a duplicated bill copied it again, from the history entry, with a new key and the next number. A key
@@ -2556,7 +2583,14 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
           // Said with the copy, so another tab doesn't call it "being saved" (DR2-8); written now, as this form may be gone.
           unheardAt.current = new Date().toISOString();
           if (!copyEnded.current) keepCopy(copyNow());
-        } else if (!unheardHere.current) sentAt.current = null;
+        } else {
+          // A refusal booked nothing now. After a send that got no answer the bill may still be on file (RF-2), so the copy
+          // stays sent, marked refused: another tab names it so, not "being saved" (CHECK-3's C3-6). Written now, as this
+          // form may be gone, and so is a copy no longer sent.
+          if (!unheardHere.current) sentAt.current = null;
+          else refusedAt.current = new Date().toISOString();
+          if (!copyEnded.current) keepCopy(copyNow());
+        }
         // A purchase for a supplier bill on file (W-2): said as Add Inward Bill says it, and on the review with its one
         // way on. Nothing was booked.
         const refusal = err?.response?.status === 409 && err.response.data?.error === "duplicate" ? err.response.data : null;
@@ -2666,6 +2700,13 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       onNewBill={saveAsNewBill} onCheck={() => void billUnderKey(saveTrouble.bill, intentKey.current)}
       what={form.type === "INWARD" ? "purchase" : "sale"} tall={isMobile} />
   ) : null;
+
+  // On a phone the form's own notice is at its end, where it showed through the fixed Cancel / Create bar and a tap on
+  // its link landed on the bar (CHECK-3's A pw1, pw2): brought to the middle of the screen as it shows.
+  const phoneNotice = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (isMobile && !showReview && saveTrouble?.kind === "underKey") phoneNotice.current?.scrollIntoView?.({ block: "center" });
+  }, [isMobile, showReview, saveTrouble]);
 
   const changedNote = changedSince && (
     <div role="alert" aria-label={changedSince.label} className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2.5 text-[12px] text-warning">
@@ -2982,6 +3023,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
             ? typedElsewhere.draft ? `is open in another tab, where it isn't saved: its draft was already made into bill ${typedElsewhere.stopped}. Finish it in that tab.`
               : `is open in another tab, where it isn't saved: bill ${typedElsewhere.stopped} is on file under its save key. Finish it in that tab.`
             : typedElsewhere.saving ? "is being saved in another tab of this browser."
+              : typedElsewhere.refused ? "is open in another tab, where its save was refused: finish it there."
               : typedElsewhere.unheard ? "is open in another tab, where its save got no answer: finish it there."
                 : "is open in another tab of this browser. Once that tab is closed, Add bill offers it here."}
         </p>
@@ -2990,7 +3032,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         <p role="status" className="text-[12px] text-muted-foreground">A bill typed before the app was updated is kept on this device, and offered here once it has been left for 10 minutes.</p>
       )}
       {copyWhere === null && (
-        <p role="status" className="text-[12px] text-warning">This device&apos;s storage is full: this bill isn&apos;t kept on it if the tab closes.</p>
+        <p role="status" className="text-[12px] text-warning">This device&apos;s storage is full: this bill isn&apos;t kept on it if the tab closes or the page reloads.</p>
       )}
       {copyWhere === "tab" && (
         // Kept in this tab's own storage (CHECK-2's C2-5, DESIGN.md §5).
@@ -3445,7 +3487,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
             The submit button joins the form by id from there. Just above the tab bar, as PR 3's save bars: at
             bottom-16 the buttons' lower edge sat 2 px under it, the inset's padding replacing py-3's. */}
         {/* On a phone, at the form's end, just above the bar's Create (CF-10). */}
-        {isMobile && !showReview && underKeyNotice}
+        {isMobile && !showReview && underKeyNotice && <div ref={phoneNotice}>{underKeyNotice}</div>}
         {isMobile && createPortal(
           <div className="fixed above-tab-bar left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3">
             <div className="flex items-center gap-2">
@@ -3717,7 +3759,8 @@ function BillUnderKeyNotice({ trouble, holds, sameParties, differs, holdsNow, on
             ) : own ? (
               <p><span className="font-semibold">Bill {bill.number} is on file under this bill&apos;s save key:</span> {bill.party}, {dayWords(bill.date)}{total}. This form holds {holds}, which isn&apos;t on bill {bill.number}.{differ}</p>
             ) : (
-              <p><span className="font-semibold">Not saved: another bill is under this bill&apos;s save key.</span> On file: bill {bill.number} of {dayWords(bill.date)} for {bill.party}{total}. This form holds {holds}. Nothing here was saved.{differ}</p>
+              // Saved elsewhere under this key: maybe this same sale, maybe another (CHECK-3: "another bill" was said of the same sale).
+              <p><span className="font-semibold">Not saved: bill {bill.number} is on file under this bill&apos;s save key, saved elsewhere.</span> On file: {bill.party}, {dayWords(bill.date)}{total}. This form holds {holds}. Nothing here was saved.{differ}</p>
             )}
             {sameParties ? (
               <>
