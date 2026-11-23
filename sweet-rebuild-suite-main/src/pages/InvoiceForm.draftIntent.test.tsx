@@ -15,11 +15,11 @@ import InvoiceForm from "./InvoiceForm";
 import { deviceCopy } from "@/test/deviceCopies";
 
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string };
-type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Line = { quantity: string; rate: string; gst_tax_rate: string; product_name?: string; hsn_code?: string; unit?: string };
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number;
   business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
 type Sent = { intentKey?: string; draftId?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string;
-  businessId?: string; type?: string; paymentMode?: string; placeOfSupply?: string; isIGST?: boolean; items?: { qty: number; rate: number; gstRate: number }[] };
+  businessId?: string; type?: string; paymentMode?: string; placeOfSupply?: string; isIGST?: boolean; items?: { qty: number; rate: number; gstRate: number; productName?: string; hsn?: string; unit?: string }[] };
 type How = "now" | "502" | "never" | "held";
 
 const { get, post, patch, create, toast, server } = vi.hoisted(() => {
@@ -109,7 +109,7 @@ const { get, post, patch, create, toast, server } = vi.hoisted(() => {
         customer_name: "LOCAL BUYER", total_amount: sent.total.toFixed(2), customer: Number(sent.customerId),
         business: Number(sent.businessId), type_of_invoice: String(sent.type ?? "OUTWARD").toLowerCase(), payment_mode: sent.paymentMode ?? "",
         place_of_supply: sent.placeOfSupply ?? "", is_igst_applicable: !!sent.isIGST,
-        line_items: (sent.items ?? []).map((it) => ({ quantity: Number(it.qty).toFixed(3), rate: Number(it.rate).toFixed(3), gst_tax_rate: (it.gstRate / 100).toFixed(4) })) };
+        line_items: (sent.items ?? []).map((it) => ({ product_name: it.productName || "Item", hsn_code: it.hsn || "", unit: it.unit, quantity: Number(it.qty).toFixed(3), rate: Number(it.rate).toFixed(3), gst_tax_rate: (it.gstRate / 100).toFixed(4) })) };
       server.bills.push(row);
       if (sent.intentKey) server.billsByKey[sent.intentKey] = row;
       return row;
@@ -374,7 +374,7 @@ describe("Save draft under a key a bill is on file under (review RW-7)", () => {
   const onFile = (bill: { id: number; invoice_number: string; invoice_date: string }) => {
     server.bills.push({ ...bill, party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER", total_amount: "61800.00", customer: 5, business: 1,
       type_of_invoice: "outward", payment_mode: "", place_of_supply: "08", is_igst_applicable: false,
-      line_items: [{ quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] });
+      line_items: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", unit: "gms", quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] });
     return bill;
   };
   const refusal = (bill: { id: number; invoice_number: string; invoice_date: string }) => ({

@@ -184,7 +184,12 @@ describe("the bill on file, set against what the form or its copy holds", () => 
 
   // C3-1: a field the create gains that is neither compared nor left out on purpose fails here, and differs meanwhile.
   it("names every field the create sends, and every field of its lines, as compared or left out on purpose", () => {
-    const every = invoiceCreateBody({ ...sale, intentKey: "key-of-bill-81", overrideWarnings: true });
+    // With the draft it is made from and the challan pieces it bills, and without a draft, whether one under its key
+    // may be its own (the features' four, CHECK-3's fixes): draft_own is sent only without draft_id.
+    const every = {
+      ...invoiceCreateBody({ ...sale, intentKey: "key-of-bill-81", overrideWarnings: true, draftId: 4, draftVersion: 2, challanLines: [{ id: 9, quantity: "10" }] }),
+      ...invoiceCreateBody({ ...sale, intentKey: "key-of-bill-81", draftOwn: false }),
+    };
     expect(Object.keys(every).filter((k) => !(k in BODY_FIELDS))).toEqual([]);
     const lines = every.line_items as Record<string, unknown>[];
     expect(Object.keys(lines[0]).filter((k) => !(k in LINE_FIELDS))).toEqual([]);
@@ -199,6 +204,10 @@ describe("the bill on file, set against what the form or its copy holds", () => 
     const line2: object = new Proxy({}, { get: () => "1", has: () => true });
     const body = invoiceCreateBody(every as InvoiceToSend);
     expect(Object.keys(body).filter((k) => !(k in BODY_FIELDS))).toEqual([]);
+    // And a field sent only when another isn't (draft_own, without draft_id).
+    const without: object = new Proxy({}, { get: (_, k) => (k === "items" ? [line2] : k === "draftId" ? undefined : "1"), has: () => true });
+    expect(Object.keys(invoiceCreateBody(without as InvoiceToSend)).filter((k) => !(k in BODY_FIELDS))).toEqual([]);
+    expect(invoiceCreateBody(without as InvoiceToSend)).toHaveProperty("draft_own");
     expect(Object.keys((body.line_items as Record<string, unknown>[])[0]).filter((k) => !(k in LINE_FIELDS))).toEqual([]);
   });
 

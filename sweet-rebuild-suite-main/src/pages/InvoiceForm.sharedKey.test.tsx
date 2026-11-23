@@ -17,7 +17,7 @@ import InvoiceForm from "./InvoiceForm";
 
 type Draft = Record<string, unknown> & { id: number; version: number; intent_key: string | null; label: string; customer: number | null;
   invoice_date: string | null; total: string; invoice_number: string; data?: Record<string, unknown> };
-type Line = { quantity: string; rate: string; gst_tax_rate: string };
+type Line = { quantity: string; rate: string; gst_tax_rate: string; product_name?: string; hsn_code?: string; unit?: string };
 type Row = { id: number; invoice_number: string; invoice_date: string; party_name: string; customer_name: string; total_amount: string; customer: number;
   business?: number; type_of_invoice?: string; payment_mode?: string; place_of_supply?: string; is_igst_applicable?: boolean; line_items?: Line[] };
 type Sent = { intentKey?: string; draftId?: number; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
@@ -181,7 +181,7 @@ const saleB = (id: number): Draft => draftOf(id, { customer: 13, label: "ROHIT V
 // Whole, as the server keeps it: sale A (CHECK-2's DR2-2; the review's FC-11 reads it before removing a draft).
 const BILL_A: Row = { id: 401, invoice_number: "KGH/2026-27/22", invoice_date: "2026-11-16", party_name: "LOCAL BUYER", customer_name: "LOCAL BUYER",
   total_amount: "61800.00", customer: 5, business: 1, type_of_invoice: "outward", payment_mode: "", place_of_supply: "08", is_igst_applicable: false,
-  line_items: [{ quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] };
+  line_items: [{ product_name: "Gold Ornaments 22K", hsn_code: "711319", unit: "gms", quantity: "10.000", rate: "6000.000", gst_tax_rate: "0.0300" }] };
 const onFile = (bill: Row, key = KEY) => { server.bills.push(bill); server.billsByKey[key] = bill; };
 const BILLED_A = "This draft was already made into bill KGH/2026-27/22: LOCAL BUYER, 16-11-2026, ₹61,800.00. It's gone from Drafts.";
 
