@@ -618,6 +618,23 @@ describe("CHECK-3's C3-1: a correction to a line's product, purity, HSN or unit 
     expect(server.booked).toHaveLength(1);
   }, 30000);
 
+  // The scoped review's C3R-3: the notice follows the form. Typed back to what bill N holds, nothing differs: Save is on,
+  // and its answer is "Already saved", the bill opened, booked once.
+  it("typed back after the notice: it says the form holds bill N now, Save is on, and saving opens bill N", async () => {
+    await lostThenCorrected(() => product("Silver Utensils"));
+    await save();
+    await notice();
+    expect(screen.getByRole("button", { name: "Confirm & Save" })).toBeDisabled();
+    fireEvent.click(screen.getAllByRole("button", { name: "Go back" })[0]);
+    pick("Product, line 1: Silver Utensils", "Gold Ornaments 22K");
+    const said = await notice();
+    expect(said).toHaveTextContent("This form now holds what bill KGH/2026-27/81 holds: saving it opens bill KGH/2026-27/81, and nothing is saved twice.");
+    expect(within(said).queryByRole("button", { name: /Save this as a new bill|Save as a new bill/ })).toBeNull();
+    await save();
+    expect(await screen.findByText("Landed on /billing/invoice/401")).toBeInTheDocument();
+    expect(server.booked).toHaveLength(1);
+  }, 30000);
+
   // The other side (the director's brief): saved again exactly as typed, it is still "Already saved", the bill opened.
   it("nothing corrected: saved again, it is the bill on file, opened, once", async () => {
     await lostThenCorrected(() => {});

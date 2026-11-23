@@ -40,8 +40,8 @@ export const LINE_FIELDS: Record<string, true | string> = {
 };
 
 // Each compared field as the server keeps it (services/line_items.py build_line_items), so a line saved as typed holds:
-// a name cut at 255 characters, a blank one "Item"; a blank HSN ""; a unit's case and a trailing dot don't count (the
-// form sends only the app's own unit codes, which the server keeps as sent; any other spelling differs, never drops);
+// a name cut at 255 characters, a blank one "Item"; a blank HSN ""; a unit as the server spells it (UNIT_ALIASES), its
+// case and a trailing dot not counted;
 // a quantity and a rate to the 3 places the server keeps, a GST rate as the 4-place fraction it stores.
 // A figure to `places`, rounded on its decimal text half away from zero, as Postgres's numeric column keeps it: through
 // floats, 2.0035 × 1000 rounds to 2003 where the column keeps 2.004 (the helper's places3 on Add Inward Bill).
@@ -55,10 +55,29 @@ const figure = (places: number) => (v: unknown): string | null => {
   const units = Number(`${whole || "0"}${frac.padEnd(places, "0").slice(0, places)}`) + (Number(frac[places] ?? 0) >= 5 ? 1 : 0);
   return `${sign && units ? "-" : ""}${units}`;
 };
+// The server's unit spellings (billing/constants.py UNIT_ALIASES, a mirror: billIntent.test.ts reads that file and fails
+// when the two part). A duplicated old bill's line can carry "Cts" or "Gram", which the server keeps as "ct" and "gms"
+// (the scoped review's C3R-7).
+export const UNIT_ALIASES: Record<string, string> = {
+  ...Object.fromEntries(["gms", "g", "kg", "pcs", "unit", "nos", "mtr", "ltr", "ml", "box", "pair", "ct", "oz", "tola", "set", "dozen"].map((u) => [u, u])),
+  gm: "gms", gram: "gms", grams: "gms", grm: "gms", grms: "gms",
+  carat: "ct", carats: "ct", cts: "ct", crt: "ct",
+  no: "nos", number: "nos", numbers: "nos",
+  pc: "pcs", piece: "pcs", pieces: "pcs",
+  kgs: "kg", kilogram: "kg", kilograms: "kg",
+  tolas: "tola", pairs: "pair", prs: "pair", sets: "set", doz: "dozen", dzn: "dozen",
+  gr: "gms", units: "unit", u: "unit", ounce: "oz", ounces: "oz", ozs: "oz",
+  meter: "mtr", meters: "mtr", metre: "mtr", metres: "mtr",
+  litre: "ltr", litres: "ltr", liter: "ltr", liters: "ltr",
+};
 const SHAPED: Record<string, (v: unknown) => string | null> = {
   product_name: (v) => Array.from(String(v ?? "")).slice(0, 255).join("") || "Item",
   hsn_code: (v) => String(v ?? ""),
-  unit: (v) => String(v ?? "").trim().toLowerCase().replace(/\.+$/, ""),
+  // As known_unit spells it, else as given (cut at 20), its case and a trailing dot not counted.
+  unit: (v) => {
+    const given = String(v ?? "").trim().toLowerCase().replace(/\.+$/, "");
+    return UNIT_ALIASES[given] ?? given.slice(0, 20);
+  },
   quantity: figure(3), rate: figure(3), gst_tax_rate: figure(4),
 };
 const LINE_WORDS: Record<string, string> = {

@@ -71,17 +71,20 @@ const deviceCopy = (form: object, items: DraftLine[], numberTyped: boolean, inte
 // The bill as Save sends it, from a form's fields and lines: Save sends this, and the form and its copies are set
 // against the bill on file by it, so the two can't drift apart (CHECK-3's C3-1: a product, HSN or unit changed alone
 // was taken as held). The place of supply none for a purchase. A copy written before a field was kept lacks it.
-const billToSend = (form: DeviceCopy["form"] = {}, items: DeviceCopy["items"] = [], total: number | undefined) => ({
+// `beside`: what the create is given beside the form's fields (the component's besideFields), so it is sent and set
+// against the bill on file alike (the scoped review's C3R-2).
+type Beside = { intentKey?: string; overrideWarnings?: boolean };
+const billToSend = (form: DeviceCopy["form"] = {}, items: DeviceCopy["items"] = [], total: number | undefined, beside: Beside = {}) => ({
   invoiceNumber: String(form.invoiceNumber ?? "").trim(), invoice_date: form.date, customerId: form.customerId,
   businessId: form.businessId, type: form.type as "OUTWARD" | "INWARD" | undefined, paymentMode: form.paymentMode,
-  placeOfSupply: (form.type || "OUTWARD") !== "INWARD" ? form.placeOfSupply : "",
-  items: items.map((it) => lineToSave(it as DraftLine, !!form.isIGST)), total,
+  placeOfSupply: (form.type || "OUTWARD") !== "INWARD" ? form.placeOfSupply : "", isIGST: !!form.isIGST,
+  items: items.map((it) => lineToSave(it as DraftLine, !!form.isIGST)), total, ...beside,
 });
 
 // What a form or its copy holds of its bill, worked out alike for both (DESIGN.md §9b DR2-2): what its create sends
 // (heldFromBody), and the tax heads.
-const heldOf = (form: DeviceCopy["form"] = {}, items: DeviceCopy["items"] = [], total: number | undefined): BillHeld =>
-  heldFromBody(invoiceCreateBody(billToSend(form, items, total)), { igst: typeof form.isIGST === "boolean" ? form.isIGST : undefined });
+const heldOf = (form: DeviceCopy["form"] = {}, items: DeviceCopy["items"] = [], total: number | undefined, beside: Beside = {}): BillHeld =>
+  heldFromBody(invoiceCreateBody(billToSend(form, items, total, beside)), { igst: typeof form.isIGST === "boolean" ? form.isIGST : undefined });
 const heldIn = (copy: DeviceCopy): BillHeld => ({
   ...heldOf(copy.form, copy.items, typeof copy.total === "number" ? copy.total : undefined),
   party: typeof copy.partyName === "string" ? copy.partyName : undefined,
@@ -997,7 +1000,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // What this form holds, set against a bill found on file after its send (review R1-1): read when the bill is found, as
   // the form may be changed while it is looked up.
   const held = useRef<BillHeld>({ number: "", date: "", customerId: "", total: 0 });
-  held.current = heldOf(form, items, total);
+  // What the create is given beside the form's fields: the bill's key, and Record anyway (W-1, W-2). Save sends it, and
+  // the held bill is built with it: a field added here is sent and compared alike, and BODY_FIELDS must name it (C3R-2).
+  const besideFields = (override = false): Beside => ({ intentKey: intentKey.current, overrideWarnings: override });
+  held.current = heldOf(form, items, total, besideFields());
   const viewCGST = round2(savedHeads.reduce((s, l) => s + l.cgst, 0));
   const viewSGST = round2(savedHeads.reduce((s, l) => s + l.sgst, 0));
 
@@ -1398,9 +1404,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     const totalIGST = round2(invoiceItems.reduce((s, it) => s + it.igst, 0));
 
     if (mode === "create") {
-      const key = intentKey.current;
       // Recorded anyway: the person chose it, on the server's refusal (W-2).
-      const override = saveTrouble?.kind === "duplicate";
+      const beside = besideFields(saveTrouble?.kind === "duplicate");
+      const key = beside.intentKey!;
       setSaveTrouble(null);
       // The device copy says the bill was sent, as it was sent (W-1): autosave is off from here, and a copy that outlives
       // the answer is looked up before it is offered back, and keeps its number.
@@ -1412,27 +1418,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       const handed = (location.state as { intentKey?: unknown } | null)?.intentKey !== undefined;
       if (duplicateFrom || handed) navigate(location.pathname, { replace: true });
       const newId = generateId("inv-");
-      const newInvoice = {
-        id: newId,
-        ...sending,
-        customerName: selectedCust?.name || "",
-        businessName: selectedBiz?.name || "",
-        type: form.type as "OUTWARD" | "INWARD",
-        isIGST: form.isIGST,
-        subtotal,
-        totalCGST,
-        totalSGST,
-        totalIGST,
-        totalTax,
-        total,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
       // Its copy stays held until this ends and is handled, even if the form goes first (CHECK-2's fixes, DESIGN.md §3.1).
       const ended = startSend();
       try {
         // Kept as on its way, by its key, until it ends: an Add bill opened meanwhile waits for it (review R1-2).
-        const created = await whileSending(key, createInvoice({ ...newInvoice, intentKey: key, overrideWarnings: override }));
+        // Exactly what the held bill is built from (C3R-2): the form's fields, the key and Record anyway.
+        const created = await whileSending(key, createInvoice(billToSend(form, items, total, beside)));
         if (created?.already_booked) {
           // The server had this key's bill already: nothing was made. The one rule decides what it is (DESIGN.md §1).
           await billUnderKey(billOnFile(created), key, created.detail);
@@ -1560,9 +1551,14 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
 
   // The notice for a bill under this key that isn't this one (DESIGN.md §1): above Create on the form, and on the review
   // (the code review's CF-10).
+  // What differs now, as the form stands (the scoped review's C3R-3): typed back to what bill N holds, nothing does, and
+  // Save is on, its answer then "Already saved". Not known while the bill couldn't be read: Save stays off.
+  const underKeyDiffers = saveTrouble?.kind === "underKey" && !saveTrouble.unread
+    ? whatDiffers(saveTrouble.bill, held.current, numberTyped.current) : null;
+  const underKeyStops = saveTrouble?.kind === "underKey" && underKeyDiffers?.length !== 0;
   const underKeyNotice = saveTrouble?.kind === "underKey" ? (
     <BillUnderKeyNotice trouble={saveTrouble} holds={typingWords()} sameParties={sameParties(saveTrouble.bill)}
-      differs={saveTrouble.unread ? [] : whatDiffers(saveTrouble.bill, held.current, numberTyped.current)}
+      differs={underKeyDiffers ?? []} holdsNow={underKeyDiffers?.length === 0}
       onNewBill={saveAsNewBill} onCheck={() => void billUnderKey(saveTrouble.bill, intentKey.current)}
       what={form.type === "INWARD" ? "purchase" : "sale"} tall={isMobile} />
   ) : null;
@@ -2120,7 +2116,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 Go back
               </button>
               {saveAndNext && saveTrouble?.kind !== "duplicate" && (
-                <button onClick={() => performSave(true)} disabled={isSaving || checking || saveTrouble?.kind === "underKey"}
+                <button onClick={() => performSave(true)} disabled={isSaving || checking || underKeyStops}
                   className="premium-btn-outline flex-1 h-11 text-[13px] !font-semibold !border-primary/50 !text-primary disabled:opacity-50 disabled:cursor-not-allowed">
                   {isSaving && savingNext ? "Saving…" : "Save & next bill"}
                 </button>
@@ -2130,7 +2126,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 onClick={() => performSave()}
                 // A held Enter (from Rate, which opened the review) repeats: only a fresh press saves.
                 onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
-                disabled={isSaving || checking || saveTrouble?.kind === "underKey"}
+                disabled={isSaving || checking || underKeyStops}
                 className="premium-btn-primary flex-1 h-11 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Save className="w-4 h-4" /> {isSaving && !savingNext ? "Saving…" : saveTrouble?.kind === "duplicate" ? "Record anyway" : "Confirm & Save"}
@@ -2150,9 +2146,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
  * form's. For the same party and date, likely this sale: Open bill N, and "another sale" a link beneath it; else both
  * ways side by side. The new-bill way closes the review, so a second bill takes Create and Confirm & Save after it.
  */
-function BillUnderKeyNotice({ trouble, holds, sameParties, differs, onNewBill, onCheck, what, tall }: {
+function BillUnderKeyNotice({ trouble, holds, sameParties, differs, holdsNow, onNewBill, onCheck, what, tall }: {
   trouble: { bill: BillOnFile; own: boolean; unread?: boolean }; holds: string; sameParties: boolean; differs: string[];
-  onNewBill: () => void; onCheck: () => void; what: "sale" | "purchase"; tall: boolean;
+  holdsNow: boolean; onNewBill: () => void; onCheck: () => void; what: "sale" | "purchase"; tall: boolean;
 }) {
   const { bill, own, unread } = trouble;
   const total = bill.total !== undefined ? `, ${formatMoney(Number(bill.total))}` : "";
@@ -2177,6 +2173,12 @@ function BillUnderKeyNotice({ trouble, holds, sameParties, differs, onNewBill, o
               <button type="button" onClick={onCheck} className={cn("premium-btn-outline px-3 text-[12px]", tall ? "h-11" : "h-8")}>Check again</button>
               {open}
             </div>
+          </>
+        ) : holdsNow ? (
+          // Typed back to what bill N holds (C3R-3): saving it is that bill, and nothing is saved twice.
+          <>
+            <p><span className="font-semibold">Bill {bill.number} is on file under this bill&apos;s save key:</span> {bill.party}, {dayWords(bill.date)}{total}. This form now holds what bill {bill.number} holds: saving it opens bill {bill.number}, and nothing is saved twice.</p>
+            <div>{open}</div>
           </>
         ) : (
           <>

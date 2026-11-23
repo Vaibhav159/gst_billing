@@ -16,7 +16,8 @@ import { renderRoutes } from "@/test/renderRoutes";
 import { LINE_FIELDS } from "@/utils/billIntent";
 import { purchaseLine } from "@/utils/money";
 
-const { extract, extractCapture, getCapture, save, toast } = vi.hoisted(() => ({
+const { extract, extractCapture, getCapture, phone, save, toast } = vi.hoisted(() => ({
+  phone: { on: false },
   extract: vi.fn(),
   extractCapture: vi.fn(),
   getCapture: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock("@/hooks/useDataStore", () => ({
 }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: [] })), post: vi.fn() } }));
 vi.mock("@/hooks/useGstinLookup", () => ({ useGstinLookup: () => ({ status: "idle" }) }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
 vi.mock("@/hooks/useInwardBills", () => ({
   extractInwardBill: extract, extractInwardCapture: extractCapture, getCapture, createInwardBill: save,
@@ -40,6 +42,7 @@ vi.mock("@/hooks/useInwardBills", () => ({
 Element.prototype.scrollIntoView ??= () => {};
 
 beforeEach(() => {
+  phone.on = false;
   extract.mockReset();
   extractCapture.mockReset();
   getCapture.mockReset();
@@ -87,16 +90,16 @@ const type = (el: Element, value: string) => fireEvent.change(el, { target: { va
 const dateBox = () => document.querySelector('input[type="date"]')!;
 const payment = () => screen.getByText("Payment").parentElement!.querySelector("select")!;
 /** A purchase typed in full: Jaipur Bullion's P-15 of 20 Oct, Gold Bar 24K (710813) 10 g at ₹7,622 and 3%. */
-function typed(as: Partial<Record<"name" | "gstin" | "number" | "product" | "hsn" | "qty" | "rate" | "gst" | "printed", string>> = {}) {
-  const at = { name: "JAIPUR BULLION", gstin: "08BBBBB0000B1Z5", number: "P-15", product: "Gold Bar 24K", hsn: "710813",
-    qty: "10", rate: "7622", gst: "3", ...as };
+function typed(as: Partial<Record<"name" | "gstin" | "number" | "date" | "product" | "hsn" | "qty" | "rate" | "gst" | "printed", string>> = {}) {
+  const at = { name: "JAIPUR BULLION", gstin: "08BBBBB0000B1Z5", number: "P-15", date: "2026-10-20", product: "Gold Bar 24K",
+    hsn: "710813", qty: "10", rate: "7622", gst: "3", ...as };
   const view = opened();
   pickFirm();
   fireEvent.click(screen.getByRole("button", { name: /Enter details manually/ }));
   type(field("Supplier name"), at.name);
   type(field("Supplier GSTIN"), at.gstin);
   type(field("Invoice #"), at.number);
-  type(dateBox(), "2026-10-20");
+  type(dateBox(), at.date);
   type(screen.getByPlaceholderText("Product"), at.product);
   type(screen.getByPlaceholderText("HSN"), at.hsn);
   type(screen.getByPlaceholderText("Qty"), at.qty);
@@ -134,6 +137,13 @@ const READ = {
   line_items: [{ product_name: "Gold Bar 999", hsn_code: "7108", quantity: 10, rate: 7622, gst_tax_rate: 0.03, unit: "gms", amount: 0 }],
   warnings: { gstin_mismatch: false, duplicate: false, extraction_failed: false },
 };
+/** Another bill's photo: Shree Jewels' SJ-77. */
+const SJ_77 = { ...READ, supplier: { ...READ.supplier, name: "SHREE JEWELS", gstin: "08CCCCC0000C1Z5", address: "" },
+  invoice_number: "SJ-77", invoice_date: "21-10-2026", total_amount: null, payment_mode: "" };
+function pickPhoto(container: HTMLElement, name = "bill.jpg") {
+  fireEvent.change(container.querySelector('input[type="file"]')!,
+    { target: { files: [new File(["jpeg"], name, { type: "image/jpeg" })] } });
+}
 const CAPTURE = { id: 5, status: "new", business: 1, business_name: "KIRAN GOLD HOUSE", supplier_hint: "JAIPUR BULLION",
   note: "", image_url: "/media/captures/5.jpg", invoice: null, created_at: "2026-10-20T10:00:00Z" };
 
@@ -310,11 +320,12 @@ describe("saved again as typed is Already saved, whatever the server keeps of it
   });
 });
 
+const CORRECTED = "Is this the bill on file, corrected?";
+const asked = (holds: string, differs: string) => `${ON_FILE_WORDS} This form holds ${holds}, which isn't saved. `
+  + `${differs} If it is that purchase corrected, open that bill and make the change there.`;
+const anotherPurchase = () => screen.getByRole("button", { name: /Save as another purchase/ });
+
 describe("a corrected number or GSTIN after a lost answer is asked about, not booked again (C3-2)", () => {
-  const CORRECTED = "Is this the bill on file, corrected?";
-  const asked = (holds: string, differs: string) => `${ON_FILE_WORDS} This form holds ${holds}, which isn't saved. `
-    + `${differs} If it is that purchase corrected, open that bill and make the change there.`;
-  const anotherPurchase = () => screen.getByRole("button", { name: /Save as another purchase/ });
 
   it("B P22: the number's typo corrected: both named and what differs, Open that bill first, Save off, no new key", async () => {
     await savedAgainAfterLost(() => type(field("Invoice #"), "P-15A"));
@@ -396,40 +407,34 @@ describe("a corrected number or GSTIN after a lost answer is asked about, not bo
     expect(toasted("Already saved")).toEqual({ title: "Already saved", description: ALREADY });
   });
 
-  it("RWC-1's case: another bill's photo read over the form after a lost answer has a new key, and its Save books it", async () => {
-    // Told apart at the read: another number or supplier than the form held. A typed one keeps the key, and is asked.
-    extract.mockResolvedValueOnce({ ...READ, supplier: { ...READ.supplier, name: "SHREE JEWELS", gstin: "08CCCCC0000C1Z5" },
-      invoice_number: "SJ-77", total_amount: null });
-    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce({ id: 12, invoice_number: "SJ-77" });
-    const { container } = typed();
-    fireEvent.click(saveButton());
-    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
-    fireEvent.change(container.querySelector('input[type="file"]')!,
-      { target: { files: [new File(["jpeg"], "sj-77.jpg", { type: "image/jpeg" })] } });
-    await screen.findByDisplayValue("SJ-77");
-    fireEvent.click(saveButton());
-    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
-    expect(screen.queryByText(CORRECTED)).toBeNull();
-    expect(sent(1).get("intent_key")).toMatch(/^[A-Za-z0-9-]{8,64}$/);
-    expect(sent(1).get("intent_key")).not.toBe(sent(0).get("intent_key"));
-    expect(toasted("Inward bill saved")).toBeTruthy();
-  });
+  it("RWC-1's case: another bill's photo read over the form after a lost answer keeps the key, is asked about, and another purchase books it",
+    async () => {
+      // Told apart only by asking: the read keeps the key (the review's C3R-1), so its Save meets the bill on file.
+      extract.mockResolvedValueOnce(SJ_77);
+      save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE).mockResolvedValueOnce({ id: 12, invoice_number: "SJ-77" });
+      const { container } = typed();
+      fireEvent.click(saveButton());
+      expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+      pickPhoto(container, "sj-77.jpg");
+      await screen.findByDisplayValue("SJ-77");
+      fireEvent.click(saveButton());
+      expect(await screen.findByText(CORRECTED)).toBeInTheDocument();
+      expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
+      fireEvent.click(anotherPurchase());
+      fireEvent.click(saveButton());
+      expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+      expect(sent(2).get("intent_key")).toBe(`${sent(0).get("intent_key")}-n`);
+      expect(toasted("Inward bill saved")).toBeTruthy();
+    });
 
-  it("asked, then another bill's photo read: a new key, the words go, and Save books it as its own", async () => {
-    extract.mockResolvedValueOnce({ ...READ, supplier: { ...READ.supplier, name: "SHREE JEWELS", gstin: "08CCCCC0000C1Z5" },
-      invoice_number: "SJ-77", total_amount: null });
+  it("asked, then another bill's photo read: the key kept, the words are of the bill read", async () => {
+    extract.mockResolvedValueOnce(SJ_77);
     const { container } = await savedAgainAfterLost(() => type(field("Invoice #"), "P-15A"));
     await screen.findByText(CORRECTED);
-    fireEvent.change(container.querySelector('input[type="file"]')!,
-      { target: { files: [new File(["jpeg"], "sj-77.jpg", { type: "image/jpeg" })] } });
+    pickPhoto(container, "sj-77.jpg");
     await screen.findByDisplayValue("SJ-77");
-    expect(screen.queryByText(CORRECTED)).toBeNull();
-    expect(saveButton()).toBeEnabled();
-    save.mockResolvedValueOnce({ id: 12, invoice_number: "SJ-77" });
-    fireEvent.click(saveButton());
-    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
-    expect(sent(2).get("intent_key")).not.toBe(sent(0).get("intent_key"));
-    expect(sent(2).get("intent_key")).not.toBe(`${sent(0).get("intent_key")}-n`);
+    expect(words()).toHaveTextContent("This form holds bill #SJ-77 of 21-10-2026 from SHREE JEWELS");
+    expect(saveButton()).toBeDisabled();
   });
 
   it("an answer that comes after the page was left is said in a toast: the correction isn't on the bill", async () => {
@@ -445,5 +450,201 @@ describe("a corrected number or GSTIN after a lost answer is asked about, not bo
     answer(ON_FILE);
     await waitFor(() => expect(toasted("Already saved")).toEqual({ title: "Already saved", duration: Infinity,
       description: `${ALREADY} The change made since isn't on it: open the bill and edit it.` }));
+  });
+});
+
+describe("the review's fixes on Add Inward Bill (notes/pr3/check3fix/REVIEW.md)", () => {
+  /** The bill's own photo, read as typed but for what `as` says. */
+  const own = (as: object = {}) => ({ ...READ, total_amount: null, payment_mode: "",
+    supplier: { ...READ.supplier, address: "" },
+    line_items: [{ ...READ.line_items[0], product_name: "Gold Bar 24K", hsn_code: "710813" }], ...as });
+
+  it("C3R-1: the bill's own photo after a lost answer, read P-15 where 15 was typed, keeps the key: its Save meets bill 15 and asks", async () => {
+    extract.mockResolvedValueOnce(own());
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce({ ...ON_FILE, invoice_number: "15" });
+    const { container } = typed({ number: "15" });
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+    pickPhoto(container);
+    await screen.findByDisplayValue("P-15");
+    // The lost answer's words stand, and are true: the next Save goes under the same key.
+    expect(words()).toHaveTextContent("Save again is safe");
+    fireEvent.click(saveButton());
+    expect(await screen.findByText(CORRECTED)).toBeInTheDocument();
+    expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
+    expect(words()).toHaveTextContent("Bill #15 of 20-10-2026 from JAIPUR BULLION is on file from this page's earlier Save: "
+      + "₹78,506.60. This form holds bill #P-15 of 20-10-2026 from JAIPUR BULLION, ₹78,506.60, which isn't saved. This "
+      + "form's number, P-15, isn't on it.");
+    expect(saveButton()).toBeDisabled();
+    expect(toasted("Inward bill saved")).toBeUndefined();
+  });
+
+  it("C3R-1: no GSTIN typed, and the photo names the supplier otherwise, with its GSTIN: the key kept, and asked", async () => {
+    extract.mockResolvedValueOnce(own({ supplier: { ...READ.supplier, name: "JAIPUR BULLION PVT LTD", address: "" } }));
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce({ ...ON_FILE, total_amount: "76220.000",
+      supplier: { id: 4, name: "Jaipur Bullion", gst_number: "" },
+      line_items: [{ ...LINE, gst_tax_rate: "0.0000", cgst: "0.000", sgst: "0.000", amount: "76220.000" }] });
+    const { container } = typed({ name: "Jaipur Bullion", gstin: "", gst: "0" });
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+    pickPhoto(container);
+    await screen.findByDisplayValue("JAIPUR BULLION PVT LTD");
+    fireEvent.click(saveButton());
+    expect(await screen.findByText(CORRECTED)).toBeInTheDocument();
+    expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it("C3R-3: DR2-7's words follow the form, and typed back, they go, Save is on, and its answer is Already saved", async () => {
+    await savedAgainAfterLost(() => type(screen.getByPlaceholderText("Product"), "Gold Coin 24K"));
+    expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
+    expect(words()).toHaveTextContent("This form's lines aren't on it: the line's product (Gold Bar 24K on file, Gold Coin 24K here).");
+    // A change more is said at once, with no Save between.
+    type(screen.getByPlaceholderText("Rate"), "7623");
+    expect(words()).toHaveTextContent("This form's total, ₹78,516.90, and its lines aren't on it: the line's product (Gold Bar "
+      + "24K on file, Gold Coin 24K here); the line's rate (₹7,622.00 on file, ₹7,623.00 here).");
+    type(screen.getByPlaceholderText("Rate"), "7622");
+    type(screen.getByPlaceholderText("Product"), "Gold Bar 24K");
+    expect(screen.queryByText(WITHOUT_CHANGE)).toBeNull();
+    expect(saveButton()).toBeEnabled();
+    save.mockResolvedValueOnce(ON_FILE);
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(sent(2).get("intent_key")).toBe(sent(0).get("intent_key"));
+    expect(toasted("Already saved")).toEqual({ title: "Already saved", description: ALREADY });
+  });
+
+  it("C3R-3: C3-2's words follow the form too, and become DR2-7's once the number is the bill's again", async () => {
+    await savedAgainAfterLost(() => {
+      type(field("Invoice #"), "P-15A");
+      type(screen.getByPlaceholderText("Rate"), "7623");
+    });
+    expect(await screen.findByText(CORRECTED)).toBeInTheDocument();
+    type(screen.getByPlaceholderText("Rate"), "7622");
+    expect(words()).toHaveTextContent(asked("bill #P-15A of 20-10-2026 from JAIPUR BULLION, ₹78,506.60",
+      "This form's number, P-15A, isn't on it."));
+    type(field("Invoice #"), "P-15B");
+    expect(words()).toHaveTextContent("This form holds bill #P-15B of 20-10-2026");
+    expect(words()).toHaveTextContent("This form's number, P-15B, isn't on it.");
+    type(field("Invoice #"), "P-15");
+    type(screen.getByPlaceholderText("Rate"), "7623");
+    expect(screen.queryByText(CORRECTED)).toBeNull();
+    expect(screen.getByText(WITHOUT_CHANGE)).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Save as another purchase/ })).toBeNull();
+  });
+
+  it("C3R-4: a printed total that no longer fits the lines is set against the bill's total, named only when it differs", async () => {
+    await savedAgainAfterLost(() => type(screen.getByPlaceholderText("Rate"), "7700"),
+      { ...ON_FILE, total_amount: "78507.000", round_off: "0.400" }, { printed: "78,507" });
+    expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
+    expect(words()).toHaveTextContent("earlier Save: ₹78,507.00. This form's lines aren't on it: the line's rate (₹7,622.00 on "
+      + "file, ₹7,700.00 here). Open the bill");
+    type(screen.getByLabelText("Total as printed on the bill"), "80,000");
+    expect(words()).toHaveTextContent("This form's total as printed, ₹80,000.00, and its lines aren't on it:");
+  });
+
+  it("C3R-5: a photo picked since, the bill having none: Already saved says it isn't kept with it, and the page goes", async () => {
+    extract.mockResolvedValueOnce(own());
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE);
+    const { container } = typed();
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+    pickPhoto(container);
+    await waitFor(() => expect(screen.getByText("bill.jpg")).toBeInTheDocument());
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(sent(1).get("file")).toBeTruthy();
+    expect(toasted("Already saved")).toEqual({ title: "Already saved", duration: Infinity,
+      description: `${ALREADY} The photo picked since isn't kept with it.` });
+  });
+
+  it("C3R-5: a supplier's address filled in since: Already saved says it isn't kept, and where it is changed", async () => {
+    extract.mockResolvedValueOnce(own({ supplier: { ...READ.supplier, address: "MI Road, Jaipur" } }));
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce({ ...ON_FILE, has_file: true });
+    const { container } = typed();
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+    pickPhoto(container);
+    await waitFor(() => expect(screen.getByText("bill.jpg")).toBeInTheDocument());
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(sent(1).get("supplier_address")).toBe("MI Road, Jaipur");
+    expect(toasted("Already saved")).toEqual({ title: "Already saved", duration: Infinity, description: `${ALREADY} `
+      + "The supplier's address filled in since isn't kept with it: a supplier's address is changed in Customers." });
+  });
+
+  it("C3R-5: with a change that holds the page, DR2-7's words say the photo isn't kept too", async () => {
+    extract.mockResolvedValueOnce(own({ invoice_date: "21-10-2026" }));
+    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE);
+    const { container } = typed();
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+    pickPhoto(container);
+    await waitFor(() => expect(screen.getByText("bill.jpg")).toBeInTheDocument());
+    fireEvent.click(saveButton());
+    expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
+    expect(words()).toHaveTextContent("This form's date, 21-10-2026, isn't on it. Open the bill to make the change there. "
+      + "The photo picked since isn't kept with it.");
+  });
+
+  it("C3R-6: on a phone the lesser link has the bill form's tap height; on a laptop it doesn't", async () => {
+    phone.on = true;
+    await savedAgainAfterLost(() => type(field("Invoice #"), "P-15A"));
+    await screen.findByText(CORRECTED);
+    expect(anotherPurchase()).toHaveClass("min-h-11");
+  });
+
+  it("C3R-6: on a laptop the lesser link keeps its size", async () => {
+    await savedAgainAfterLost(() => type(field("Invoice #"), "P-15A"));
+    await screen.findByText(CORRECTED);
+    expect(anotherPurchase()).not.toHaveClass("min-h-11");
+  });
+
+  it("C3R-6: after Save as another purchase, a line above Save says what it books, until the next Save", async () => {
+    await savedAgainAfterLost(() => type(field("Invoice #"), "P-15A"));
+    await screen.findByText(CORRECTED);
+    fireEvent.click(anotherPurchase());
+    const line = screen.getByText("Save books this as its own purchase, beside bill #P-15.");
+    expect(line.compareDocumentPosition(saveButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    save.mockRejectedValueOnce(BAD_GATEWAY);
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+    expect(screen.queryByText(/Save books this as its own purchase/)).toBeNull();
+  });
+
+  it("C3R-8: the same supplier and number in another financial year is another bill: asked, not DR2-7's", async () => {
+    await savedAgainAfterLost(() => type(dateBox(), "2027-04-05"));
+    expect(await screen.findByText(CORRECTED)).toBeInTheDocument();
+    expect(words()).toHaveTextContent("This form holds bill #P-15 of 05-04-2027 from JAIPUR BULLION, ₹78,506.60, which isn't "
+      + "saved. This form's date, 05-04-2027, isn't on it.");
+    expect(anotherPurchase()).toBeInTheDocument();
+  });
+
+  it("C3R-8: a date in the same financial year stays DR2-7's, the same supplier bill", async () => {
+    await savedAgainAfterLost(() => type(dateBox(), "2027-03-31"));
+    expect(await screen.findByText(WITHOUT_CHANGE)).toBeInTheDocument();
+  });
+});
+
+describe("what the bill on file was sent, for C3R-5's words", () => {
+  it("a refused Save books nothing: the address is set against the Save after it, which may have booked", async () => {
+    // Typed with no address and refused as a duplicate; the photo then fills the address in; Record anyway's answer is
+    // lost, and its Save again meets the bill that Save booked, address and all: nothing is said not kept.
+    extract.mockResolvedValueOnce({ ...READ, total_amount: null, payment_mode: "",
+      line_items: [{ ...READ.line_items[0], product_name: "Gold Bar 24K", hsn_code: "710813" }] });
+    save.mockRejectedValueOnce(REFUSED).mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce({ ...ON_FILE, has_file: true });
+    const { container } = typed();
+    fireEvent.click(saveButton());
+    await screen.findByText(/On file: bill P\/15/);
+    pickPhoto(container);
+    await waitFor(() => expect(screen.getByText("bill.jpg")).toBeInTheDocument());
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The server's answer was lost (502)")).toBeInTheDocument();
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+    expect(sent(1).get("supplier_address")).toBe("MI Road, Jaipur");
+    expect(sent(2).get("intent_key")).toBe(sent(0).get("intent_key"));
+    expect(toasted("Already saved")).toEqual({ title: "Already saved", description: ALREADY });
   });
 });
