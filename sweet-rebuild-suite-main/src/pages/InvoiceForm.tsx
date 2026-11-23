@@ -1873,6 +1873,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       toast({ title: at === "create" ? "Bill not saved" : "Draft not saved", duration: Infinity, variant: "destructive", description: draftSavedSinceWords(answer) });
       return true;
     }
+    // Said in a toast as well, and the notice brought into view (below): on a phone the review closed on the middle of
+    // the form, the notice 900–1,200 px above, and the closing looked like a saved bill (CHECK-4's C4-2). Each answer
+    // again, a second press too.
+    toast({ title: at === "create" ? "Bill not saved" : "Draft not saved", variant: "destructive", duration: 12000,
+      description: `${draftSavedSinceWords(answer)} Reload it or ${at === "create" ? "Create mine" : "Save mine over it"}: at the top of the form.` });
     setDraftConflict(answer);
     return true;
   };
@@ -2811,6 +2816,13 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // On a phone the form's own notice is at its end, where it showed through the fixed Cancel / Create bar and a tap on
   // its link landed on the bar (CHECK-3's A pw1, pw2): scrolled as it shows so its end, with its ways, is above the bar.
   const phoneNotice = useRef<HTMLDivElement | null>(null);
+  // A draft saved since (S5), at the top of the form: brought into view once the review has closed, whatever the screen
+  // (CHECK-4's C4-2: on a phone it was 900–1,200 px above, and nothing scrolled to it). "nearest": a notice already in
+  // view stays where it is; its margins keep it clear of the sticky header and the phone's bar.
+  const conflictNotice = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (draftConflict && !showReview) conflictNotice.current?.scrollIntoView?.({ block: "nearest" });
+  }, [draftConflict, showReview]);
   useEffect(() => {
     if (isMobile && !showReview && saveTrouble?.kind === "underKey") phoneNotice.current?.scrollIntoView?.({ block: "end" });
   }, [isMobile, showReview, saveTrouble]);
@@ -3259,6 +3271,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         </FormNotice>
       )}
       {draftConflict && (
+        <div ref={conflictNotice} style={{ scrollMarginTop: "5rem", scrollMarginBottom: "calc(9rem + env(safe-area-inset-bottom, 0px))" }}>
         <FormNotice icon={AlertTriangle} tone="warning" actions={<>
           <button type="button" onClick={() => reloadDraft(draftConflict.theirs.id)} disabled={isSaving} className="premium-btn-outline !h-9 !px-3 text-[12px]">Reload it</button>
           {draftConflict.at === "create"
@@ -3274,6 +3287,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
             {draftConflict.partyOrDate && ` If they are two sales, open ${draftConflict.theirs.updated_by_name || "their"}'s draft (Open draft, new tab) and type this one as a new bill.`}
           </p>
         </FormNotice>
+        </div>
       )}
       {draftGone && (
         <FormNotice icon={AlertTriangle} tone="warning" actions={draftGone === "unchecked"
