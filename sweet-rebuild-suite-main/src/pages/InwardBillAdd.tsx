@@ -27,6 +27,7 @@ import { hasGstin } from "@/utils/gstin";
 import { typedNumber } from "@/utils/invoiceDraft";
 import { cn, pluralize } from "@/utils/utils";
 import { newIntentKey } from "@/utils/intentKey";
+import { fyOf } from "@/utils/pdfFileName";
 import { keyBeside, linesDiffer, type BillLine } from "@/utils/billIntent";
 import {
   extractInwardBill, createInwardBill, extractInwardCapture, getCapture,
@@ -119,23 +120,19 @@ export default function InwardBillAdd() {
   // The failed-read toast, while it stands, and whether the page does: the toast outlived the page and a later good
   // read, and its "Read again" then spent a paid read whose answer went nowhere (R2-M2).
   const failure = useRef<{ dismiss: () => void } | null>(null);
-  // A Save's words that stay until closed or the next Save (the re-check's RWC-1): no answer or a lost one (RW-3), or
-  // another bill typed over the one booked. Said on the page, just above the Save button they name: a toast sat over
-  // that button on a laptop (the final check's CK-3; the root fix's review, RF-6).
-  // `key` and `onFile`: the bill on file under that key is from this page's earlier Save, without what the form holds
-  // since. Either the same supplier bill with a change (CHECK-2's DR2-7), or, `another`, another number or supplier than
-  // the bill on file's (CHECK-3's C3-2): most likely that purchase corrected, so it is asked, not booked. Save is off
-  // while the form's key is still that one and the form holds what the words are about, as it would only be answered
-  // with that bill again; the words stay with it, with no Close, so Save being off is never left unexplained. Typed off
-  // it, the words go and Save is on, and the next Save's answer is met afresh. Another bill's photo read has a new key
-  // (RWC-1), and "Save as another purchase" gives one: the words go too. `open`: the bill in a new tab, as leaving for it
-  // would lose the typing these words keep (the page keeps no copy, W-6).
-  const [unheard, setUnheard] = useState<{
-    title: string; words: string; open?: string; key?: string; onFile?: BillId; another?: boolean;
-  } | null>(null);
-  const heldBack = !!unheard?.key && unheard.key === intentKey.current && !!unheard.onFile
-    && anotherBill(unheard.onFile, { gstin: supplierGstin, name: supplierName, number: invoiceNumber }) === !!unheard.another;
-  const shownUnheard = unheard?.key && !heldBack ? null : unheard;
+  // A Save's words that stay until closed or the next Save (the re-check's RWC-1): no answer or a lost one (RW-3). Said
+  // on the page, just above the Save button they name: a toast sat over that button on a laptop (the final check's
+  // CK-3; the root fix's review, RF-6).
+  const [unheard, setUnheard] = useState<Said | null>(null);
+  // The bill on file under `key`, from this page's earlier Save, as a later Save under that key was answered with it
+  // (`already_booked`) while the form held what it doesn't (CHECK-2's DR2-7; CHECK-3's C3-2). Its words are worked out
+  // from it and the form as it stands, on each change (the review's C3R-3): `box`, below the totals.
+  const [onFile, setOnFile] = useState<{ key: string; bill: InwardBillSaved } | null>(null);
+  // The first Save sent under the form's key, the one a bill on file under it was made from: what it sent, so a field
+  // left out of the comparison and typed since is said not to be kept (C3R-5).
+  const firstSent = useRef<{ key: string; body: InwardBody } | null>(null);
+  // "Save as another purchase" chosen: the bill on file it goes beside, said above Save until the next Save (C3R-6).
+  const [beside, setBeside] = useState<string | null>(null);
   const mounted = useRef(true);
   const clearFailure = () => {
     failure.current?.dismiss();
@@ -197,6 +194,15 @@ export default function InwardBillAdd() {
   const printedFigure = /^(\d+\.?\d*|\.\d+)$/.test(printedSent) ? Number(printedSent) : null;
   const roundOff = printedFigure === null ? null : round2(printedFigure - computed.total);
   const savedTotal = !printedSent ? computed.total : roundOff !== null && isRounding(roundOff) ? printedFigure : null;
+  // The bill on file's words while the form's key is still the one it is under, from the form as it stands (C3R-3):
+  // none once the form holds all it does, and Save is on again, its answer "Already saved". Save is off while they
+  // stand, as it would only be answered with that bill again; with no Close, so Save being off is never unexplained.
+  const box = onFile && onFile.key === intentKey.current
+    ? onFileBox(onFile.bill, inwardBody({ business, supplierName, supplierGstin, supplierAddress, invoiceNumber,
+      invoiceDate, paymentMode, printedSent, lines, registered, override: !!shownDuplicate, key: onFile.key, file, captureId }))
+    : null;
+  const heldBack = !!box;
+  const shown = box ?? unheard;
   const readGap = readTotal === null ? 0 : round2(readTotal - computed.total);
   const readOff = !printedSent && readTotal !== null && !readFits
     ? `The bill shows ${formatMoney(readTotal)}, ${formatMoney(Math.abs(readGap))} ${readGap > 0
@@ -305,8 +311,7 @@ export default function InwardBillAdd() {
     });
   }
 
-  // `again`: the failed read's own Read again, of the photo the form held before it.
-  async function handleFile(f: File | null, again = false) {
+  async function handleFile(f: File | null) {
     setFile(f);
     if (!f) return;
     if (!business) {
@@ -326,17 +331,14 @@ export default function InwardBillAdd() {
     try {
       const res = await extractInwardBill(f, business);
       if (!mounted.current) return;
-      // Another bill's photo read over the form is another purchase (the re-check's RWC-1): after a lost answer, under the
-      // first's key, it was answered as the first and never booked. So a photo is told apart here, at its read: another
-      // number or supplier than the form held is a new key. A number or GSTIN typed over the form keeps the key, as most
-      // likely the same purchase corrected, and its Save's answer asks (CHECK-3's C3-2). The same bill read again keeps
-      // the key, as Read again does: a misread there is met by those words, the bill on file named.
-      if (!again && anotherBill({ gstin: res.supplier.gstin || "", name: res.supplier.name || "", number: res.invoice_number || "" },
-        { gstin: supplierGstin, name: supplierName, number: invoiceNumber })) intentKey.current = newIntentKey();
-      applyExtract(res, { firm: business }, () => void handleFile(f, true));
+      // A read keeps the key, whatever it reads (the review's C3R-1). A new key here took the bill's own photo, read "P-15"
+      // where "15" was typed, as another bill, and its Save booked the purchase twice under "Save again is safe". Before
+      // any Save nothing is under the key, so a new one changed nothing; after one, the next Save meets the bill on file
+      // under it, and the page asks: that bill corrected, or another bill's photo (RWC-1), "Save as another purchase".
+      applyExtract(res, { firm: business }, () => void handleFile(f));
       return;
     } catch (e) {
-      if (mounted.current) readFailed(failureOf(e), () => void handleFile(f, true));
+      if (mounted.current) readFailed(failureOf(e), () => void handleFile(f));
       return;
     } finally {
       setExtracting(false);
@@ -360,8 +362,10 @@ export default function InwardBillAdd() {
     // Blank is "not recorded", as the server keeps it (normalize_payment_mode); one the answer lacks isn't known.
     const mode = (m: string | null | undefined) => (m === undefined ? undefined : (m ?? "").trim().toLowerCase());
     const byGstin = hasGstin(body.supplier_gstin);
-    // The total the server keeps for this Save: the printed one to its 3 places, else the lines'; none past the rupee.
-    const total = savedTotal === null ? null : body.bill_total !== undefined ? Number(places3(body.bill_total)) : savedTotal;
+    // The total the server keeps for this Save: the printed one to its 3 places, else the lines'. A printed one past the
+    // rupee from the lines is set against the bill's total all the same (C3R-4): the bill may hold it, and the lines are
+    // what differ then. One that isn't a figure can't be.
+    const total = body.bill_total === undefined ? savedTotal : printedFigure === null ? null : Number(places3(body.bill_total));
     const differs: Record<Difference, boolean> = {
       firm: String(bill.business) !== body.business_id,
       supplier: byGstin ? spaceless(bill.supplier?.gst_number) !== spaceless(body.supplier_gstin)
@@ -377,8 +381,8 @@ export default function InwardBillAdd() {
       number: `number, ${body.invoice_number.trim()},`,
       date: `date, ${dayWords(body.invoice_date.trim())},`,
       payment: `payment, ${PAYMENT_WORDS[mode(body.payment_mode)!] ?? body.payment_mode.trim()},`,
-      // A printed total past the rupee saves as nothing: the total as typed is what the form holds then.
-      total: total !== null ? `total, ${formatMoney(total)},`
+      // A printed total past the rupee saves as nothing: the total as printed is what the form holds then.
+      total: savedTotal !== null && total !== null ? `total, ${formatMoney(total)},`
         : `total as printed, ${printedFigure !== null ? formatMoney(printedFigure) : printedText.trim()},`,
     };
     // A field sent that is neither compared nor left out: never taken as held.
@@ -400,11 +404,54 @@ export default function InwardBillAdd() {
       + `${ofLines.length ? `: ${ofLines.join("; ")}` : ""}.`;
   }
 
+  // The words for the bill on file under the form's key, from the form as it stands (C3R-3), or null when it holds all
+  // the form does. Another number, supplier or financial year than the bill on file's is most likely that purchase
+  // corrected, or another bill's photo read over it (CHECK-3's C3-2; RWC-1): not known, so asked, both named and what
+  // differs, that bill the main way, another purchase the lesser (`another`, the bill on file's number). The same
+  // supplier bill is never another purchase (W-2): it is corrected on the bill (DR2-7). `open`: the bill in a new tab,
+  // as leaving for it would lose the typing these words keep (the page keeps no copy, W-6).
+  function onFileBox(bill: InwardBillSaved, body: InwardBody): Said | null {
+    const differs = differsFromForm(bill, body);
+    if (!differs.named.length && !differs.lines.length) return null;
+    const onFileWords = `Bill #${bill.invoice_number} of ${dayWords(bill.invoice_date)} from `
+      + `${bill.supplier?.name || "its supplier"} is on file from this page's earlier Save: ${formatMoney(Number(bill.total_amount))}.`;
+    const open = `/billing/inward-bills/${bill.id}`;
+    if (anotherBill(billIdOf(bill), { gstin: body.supplier_gstin, name: body.supplier_name, number: body.invoice_number,
+      date: body.invoice_date })) {
+      const supplier = body.supplier_name.trim() || body.supplier_gstin.trim() || "no supplier";
+      return {
+        title: "Is this the bill on file, corrected?", open, another: bill.invoice_number,
+        words: `${onFileWords} This form holds bill #${body.invoice_number.trim()} of ${dayWords(body.invoice_date.trim())} `
+          + `from ${supplier}${savedTotal !== null ? `, ${formatMoney(savedTotal)}` : ""}, which isn't saved. `
+          + `${notOnItWords(differs)} If it is that purchase corrected, open that bill and make the change there.`,
+      };
+    }
+    return {
+      title: "Already saved, without the change", open,
+      words: [onFileWords, notOnItWords(differs), "Open the bill to make the change there.", notKeptWords(bill, body)]
+        .filter(Boolean).join(" "),
+    };
+  }
+
+  // What a Save sends that the bill on file doesn't keep and a bill's page can't take, said with "Already saved" but not
+  // holding the page (C3R-5): a photo, the bill having none (its answer's has_file), and a supplier's address filled in
+  // since the first Save under this key (by a read or the GSTIN's look-up), which the server keeps only on a supplier it
+  // adds.
+  function notKeptWords(bill: InwardBillSaved, body: InwardBody): string {
+    const first = firstSent.current?.key === body.intent_key ? firstSent.current.body : undefined;
+    return [
+      body.file && bill.has_file === false
+        ? first?.file ? "The photo isn't kept with it." : "The photo picked since isn't kept with it." : "",
+      first && first.supplier_address.trim() !== body.supplier_address.trim()
+        ? "The supplier's address filled in since isn't kept with it: a supplier's address is changed in Customers." : "",
+    ].filter(Boolean).join(" ");
+  }
+
   // "It is another purchase" (C3-2's lesser way): a key beside this one, as the bill form's "Save as a new bill" takes
-  // (keyBeside), the typing kept. The words go and Save is on: it books the form as its own purchase.
-  const saveAsAnother = () => {
+  // (keyBeside), the typing kept. The words go and Save is on, said to book the form beside that bill (C3R-6).
+  const saveAsAnother = (number: string) => {
     intentKey.current = keyBeside(intentKey.current!);
-    setUnheard(null);
+    setBeside(number);
   };
 
   async function save(override = false) {
@@ -437,59 +484,42 @@ export default function InwardBillAdd() {
     }
     setSaving(true);
     setUnheard(null);
+    setBeside(null);
+    // The key this Save went with: the answer is for it, whatever the form's key is by then.
+    const key = intentKey.current!;
+    const body = inwardBody({
+      business, supplierName, supplierGstin, supplierAddress, invoiceNumber, invoiceDate, paymentMode, printedSent,
+      lines, registered, override, key, file, captureId,
+    });
+    // The first Save under this key that may have booked: what a bill on file under it was sent (C3R-5).
+    if (firstSent.current?.key !== key) firstSent.current = { key, body };
     try {
-      // The key this Save went with: the answer is for it, whatever the form's key is by then.
-      const key = intentKey.current!;
-      const body = inwardBody({
-        business, supplierName, supplierGstin, supplierAddress, invoiceNumber, invoiceDate, paymentMode, printedSent,
-        lines, registered, override, key, file, captureId,
-      });
       const bill = await createInwardBill(formDataOf(body));
       if (bill.already_booked) {
         // Saved by an earlier Save of this purchase, whose answer was lost: nothing was booked now. The server keeps it
         // as first sent, so a change made since isn't on it.
-        const differs = differsFromForm(bill, body);
-        const changed = differs.named.length + differs.lines.length > 0;
+        const changed = onFileBox(bill, body) !== null;
         if (changed && mounted.current) {
           // The page stays with the change, which leaving for the bill dropped (CHECK-2's DR2-7), and no new key: Save
-          // is off for this key, as it would only be answered with that bill again. Said on the page, by the button it
-          // names (the root fix's review, RF-6).
-          const onFile = { gstin: bill.supplier?.gst_number || "", name: bill.supplier?.name || "", number: bill.invoice_number };
-          const onFileWords = `Bill #${bill.invoice_number} of ${dayWords(bill.invoice_date)} from `
-            + `${bill.supplier?.name || "its supplier"} is on file from this page's earlier Save: ${formatMoney(Number(bill.total_amount))}.`;
-          const open = `/billing/inward-bills/${bill.id}`;
-          if (anotherBill(onFile, { gstin: body.supplier_gstin, name: body.supplier_name, number: body.invoice_number })) {
-            // Another number or supplier than the bill on file's, typed over it (a photo's has a new key, RWC-1): most
-            // likely that purchase corrected, its number's or GSTIN's typo, which booked as its own was one supplier bill
-            // on two purchases, its credit twice (CHECK-3's C3-2). Not known, so asked: both named and what differs,
-            // that bill the main way, another purchase the lesser.
-            const supplier = body.supplier_name.trim() || body.supplier_gstin.trim() || "no supplier";
-            setUnheard({
-              title: "Is this the bill on file, corrected?",
-              words: `${onFileWords} This form holds bill #${body.invoice_number.trim()} of ${dayWords(body.invoice_date.trim())} `
-                + `from ${supplier}${savedTotal !== null ? `, ${formatMoney(savedTotal)}` : ""}, which isn't saved. `
-                + `${notOnItWords(differs)} If it is that purchase corrected, open that bill and make the change there.`,
-              open, key, onFile, another: true,
-            });
-            return;
-          }
-          // The same supplier bill is never another purchase (W-2): it is corrected on the bill.
-          setUnheard({
-            title: "Already saved, without the change",
-            words: `${onFileWords} ${notOnItWords(differs)} Open the bill to make the change there.`,
-            open, key, onFile,
-          });
+          // is off for this key while the form holds what the bill doesn't. Said on the page, by the button it names
+          // (the root fix's review, RF-6), and worked out afresh as the form changes (C3R-3).
+          setOnFile({ key, bill });
           return;
         }
         // The bill on file opens; once the page is gone, a toast says the change isn't on it, as nothing is left to stay.
+        // What it can't keep is said with it (C3R-5), as long as it takes to read.
         const words = bill.detail || `#${bill.invoice_number} was saved before. Nothing was saved twice.`;
+        const notKept = notKeptWords(bill, body);
         toast(changed
           ? { title: "Already saved", description: `${words} ${CHANGE_NOT_ON_IT}`, duration: Infinity }
+          : notKept ? { title: "Already saved", description: `${words} ${notKept}`, duration: Infinity }
           : { title: "Already saved", description: words });
       } else toast({ title: "Inward bill saved", description: `#${bill.invoice_number} recorded.` });
       leave(`/billing/inward-bills/${bill.id}`);
     } catch (e: any) {
       const status: number | undefined = e?.response?.status;
+      // A refusal: the server found nothing under the key, so a later Save under it is the first that may book.
+      if (status && status < 500 && firstSent.current?.key === key) firstSent.current = null;
       if (status === 409) {
         // For the fields sent, as this Save's render held them (RW-5), naming the bill on file where the server does (RW-3).
         const refusal = e.response.data && typeof e.response.data === "object" ? e.response.data : {};
@@ -791,22 +821,24 @@ export default function InwardBillAdd() {
               </div>
             </div>
 
-            {shownUnheard && (
+            {shown && (
               <div role="status" className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-warning flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="flex-1 space-y-1">
-                  <p className="font-semibold">{shownUnheard.title}</p>
-                  <p>{shownUnheard.words}</p>
-                  {shownUnheard.open && (
-                    <a href={shownUnheard.open} target="_blank" rel="noopener" className="font-semibold underline underline-offset-4">
-                      {shownUnheard.another ? "Open that bill" : "Open"}<span className="sr-only"> in a new tab</span>
+                  <p className="font-semibold">{shown.title}</p>
+                  <p>{shown.words}</p>
+                  {shown.open && (
+                    <a href={shown.open} target="_blank" rel="noopener" className="font-semibold underline underline-offset-4">
+                      {shown.another ? "Open that bill" : "Open"}<span className="sr-only"> in a new tab</span>
                     </a>
                   )}
-                  {shownUnheard.another && (
-                    // The lesser way, a link beneath the main one, so habit doesn't press it (as the bill form's DR2-4).
+                  {shown.another && (
+                    // The lesser way, a link beneath the main one, so habit doesn't press it, a phone's height to tap
+                    // (as the bill form's DR2-4).
                     <p>
-                      <button type="button" onClick={saveAsAnother} className="text-left underline underline-offset-4">
-                        Not bill #{shownUnheard.onFile?.number} corrected? Save as another purchase
+                      <button type="button" onClick={() => saveAsAnother(shown.another!)}
+                        className={cn("text-left underline underline-offset-4", isMobile && "min-h-11")}>
+                        Not bill #{shown.another} corrected? Save as another purchase
                       </button>
                     </p>
                   )}
@@ -818,6 +850,10 @@ export default function InwardBillAdd() {
                   </button>
                 )}
               </div>
+            )}
+            {/* What Save does now, after "Save as another purchase" (C3R-6): one press books it. */}
+            {beside && (
+              <p role="status" className="text-sm text-warning">Save books this as its own purchase, beside bill #{beside}.</p>
             )}
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => navigate("/billing/inward-bills")}>Cancel</Button>
@@ -965,6 +1001,7 @@ const INWARD_FIELDS: Record<string, true | string> = {
   // With the lines, as the purchase's total: blank, the lines' total is the total.
   bill_total: true,
   lines: true,
+  // These two are said, where they changed since, as not kept with the bill on file (notKeptWords, C3R-5).
   supplier_address: "kept only on a supplier the Save adds, never on one found, and the answer doesn't carry it",
   intent_key: "the key the purchase on file was found under: the same, by how it was found",
   override_warnings: "the choice to record a purchase over the duplicate warning: not on the bill",
@@ -1011,20 +1048,32 @@ type Differs = { named: string[]; lines: string[] };
 /** A payment as the Payment box words it. */
 const PAYMENT_WORDS: Record<string, string> = { "": "not recorded", bank: "Bank", cash: "Cash", credit: "Credit", mixed: "Mixed" };
 
-/** What tells one supplier bill from another on this page: its supplier's GSTIN and name, and its number. */
-interface BillId { gstin: string; name: string; number: string }
+/** Words said on the page by the Save button: a lost answer's, or the bill on file's (`open`, and `another`, its number,
+ * when another purchase is a way). */
+interface Said { title: string; words: string; open?: string; another?: string }
+
+/** What tells one supplier bill from another on this page: its supplier's GSTIN and name, its number and its date. */
+interface BillId { gstin: string; name: string; number: string; date: string }
+
+/** A purchase on file as told from another (BillId): its supplier as on the bill, its number and date. */
+function billIdOf(bill: InwardBillSaved): BillId {
+  return { gstin: bill.supplier?.gst_number || "", name: bill.supplier?.name || "", number: bill.invoice_number,
+    date: bill.invoice_date };
+}
 
 /**
- * Whether two bills are another supplier's or carry another number (the re-check's RWC-1): the supplier by GSTIN where
- * both have one, else by name; a side that has none of a figure isn't compared on it. ponytail: case and spaces aside,
- * as typed; the server's number rule (SJ-101 is SJ/101) isn't mirrored, so a number spelt another way is another bill.
+ * Whether two bills are another supplier's, carry another number, or are of another financial year (the re-check's
+ * RWC-1; the review's C3R-8: a supplier's series restarts in April, and the server's duplicate check reads the year as
+ * find_duplicate does): the supplier by GSTIN where both have one, else by name; a side that has none of a figure isn't
+ * compared on it. ponytail: case and spaces aside, as typed; the server's number rule (SJ-101 is SJ/101) isn't
+ * mirrored, so a number spelt another way is another bill.
  */
 function anotherBill(a: BillId, b: BillId): boolean {
   const differ = (x: string, y: string) => !!x && !!y && x !== y;
   const number = (n: string) => n.trim().toUpperCase();
   const name = (n: string) => n.trim().toLowerCase();
   const gstin = (g: string) => g.replace(/\s/g, "").toUpperCase();
-  return differ(number(a.number), number(b.number))
+  return differ(number(a.number), number(b.number)) || differ(fyOf(a.date.trim()), fyOf(b.date.trim()))
     || (hasGstin(a.gstin) && hasGstin(b.gstin) ? gstin(a.gstin) !== gstin(b.gstin) : differ(name(a.name), name(b.name)));
 }
 
@@ -1039,7 +1088,8 @@ function dayWords(date: string): string {
 }
 
 /** A Save with no answer, or the server's or its proxy's failure (RW-3): the purchase may be on file, and the key it was
- * sent with makes Save again safe. */
+ * sent with makes Save again safe. True as long as the key changes only by "Save as another purchase", a choice made
+ * once the bill on file is named: a photo read keeps it (the review's C3R-1). */
 const MAY_BE_SAVED = "The purchase may already be saved. Save again is safe: if it was saved, the app says so and saves nothing twice.";
 /** PR 3's words for a change made after a lost answer, which the bill on file, kept as first sent, doesn't carry: said in
  * a toast once the page is gone (on the page, DR2-7's words say it). */

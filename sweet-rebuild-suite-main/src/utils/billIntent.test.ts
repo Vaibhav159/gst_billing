@@ -3,7 +3,9 @@
  * lookup by it, and which failed saves may still have booked the bill.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { billOnFile, BODY_FIELDS, dropDeviceCopy, heldFromBody, holdsTyping, isIntentKey, isSending, keyBeside, LINE_FIELDS, linesDiffer, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whatDiffers, whileSending, withLines } from "./billIntent";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { billOnFile, BODY_FIELDS, UNIT_ALIASES, dropDeviceCopy, heldFromBody, holdsTyping, isIntentKey, isSending, keyBeside, LINE_FIELDS, linesDiffer, lookUpIntent, maybeBooked, newIntentKey, onFileWords, sendEnded, whatDiffers, whileSending, withLines } from "./billIntent";
 import { invoiceCreateBody, type InvoiceToSend } from "./invoiceBody";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
@@ -160,6 +162,36 @@ describe("the bill on file, set against what the form or its copy holds", () => 
     expect(holdsTyping(bill, heldFromBody(every, { igst: false }))).toBe(true);
   });
 
+  // The scoped review's C3R-2: a field sent only when set (if (data.x) …) showed up in no fixture. Asked of an object
+  // that answers every property, every field the create can send shows up.
+  it("names every field the create can send, asked of an object that has every field", () => {
+    const every: object = new Proxy({}, { get: (_, k) => (k === "items" ? [line2] : "1"), has: () => true });
+    const line2: object = new Proxy({}, { get: () => "1", has: () => true });
+    const body = invoiceCreateBody(every as InvoiceToSend);
+    expect(Object.keys(body).filter((k) => !(k in BODY_FIELDS))).toEqual([]);
+    expect(Object.keys((body.line_items as Record<string, unknown>[])[0]).filter((k) => !(k in LINE_FIELDS))).toEqual([]);
+  });
+
+  // C3R-2: a field named as compared is compared: changed alone, it differs.
+  it("finds each field named as compared different when it alone is changed", () => {
+    const body = invoiceCreateBody(sale);
+    const other: Record<string, unknown> = { invoice_number: "KGH/2026-27/99", invoice_date: "2026-09-15", customer: "13", business: "2",
+      type_of_invoice: "inward", payment_mode: "upi", place_of_supply: "27", total_amount: 61801 };
+    for (const [field, how] of Object.entries(BODY_FIELDS)) {
+      if (how !== true || field === "line_items") continue;
+      expect(field in other, field).toBe(true);
+      expect(whatDiffers(bill, heldFromBody({ ...body, [field]: other[field] }, { igst: false })), field).not.toEqual([]);
+    }
+    const sentLine = (body.line_items as Record<string, unknown>[])[0];
+    const otherLine: Record<string, unknown> = { product_name: "Silver Utensils", hsn_code: "711411", unit: "tola", quantity: 9, rate: 5000, gst_tax_rate: 0.05 };
+    for (const [field, how] of Object.entries(LINE_FIELDS)) {
+      if (how !== true) continue;
+      expect(field in otherLine, field).toBe(true);
+      expect(linesDiffer(bill.lines, [{ ...sentLine, [field]: otherLine[field] }]), field).not.toEqual([]);
+    }
+    expect(whatDiffers(bill, heldFromBody({ ...body, line_items: [] }, { igst: false }))).not.toEqual([]);
+  });
+
   it("takes a field neither compared nor left out as differing, never as held", () => {
     expect(whatDiffers(bill, heldFromBody({ ...invoiceCreateBody(sale), discount: 100 }, { igst: false }))).toEqual(["the discount (not compared)"]);
     const lines = invoiceCreateBody(sale).line_items as Record<string, unknown>[];
@@ -188,6 +220,19 @@ describe("the bill on file, set against what the form or its copy holds", () => 
     // A tie at the third place, as the column rounds it (half away from zero), not as floats do.
     expect(linesDiffer([{ ...stored, quantity: "2.004", rate: "7622.001" }], [{ ...stored, quantity: 2.0035, rate: "7622.0005" }])).toEqual([]);
     expect(linesDiffer([{ ...stored, quantity: "2.003" }], [{ ...stored, quantity: 2.0035 }])).toHaveLength(1);
+  });
+
+  // C3R-7: a duplicated old bill's line in an old spelling, kept by the server the app's way, is the same line.
+  it("holds a unit in an old spelling as the server spells it, and keeps the mirror of the server's list", () => {
+    expect(linesDiffer([{ ...stored, unit: "ct" }], [{ ...stored, unit: "Cts" }])).toEqual([]);
+    expect(linesDiffer([{ ...stored, unit: "gms" }], [{ ...stored, unit: "Gram." }])).toEqual([]);
+    expect(linesDiffer([{ ...stored, unit: "Pkt" }], [{ ...stored, unit: "Pkt" }])).toEqual([]);
+    expect(linesDiffer([{ ...stored, unit: "ct" }], [{ ...stored, unit: "gms" }])).toHaveLength(1);
+    const py = readFileSync(resolve(__dirname, "../../../billing/constants.py"), "utf8");
+    const codes = [...py.slice(py.indexOf("UNIT_CHOICES = ("), py.indexOf("UNIT_ALIASES = {")).matchAll(/\("([a-z]+)",/g)].map((m) => m[1]);
+    const block = py.slice(py.indexOf("UNIT_ALIASES = {"), py.indexOf("\n}", py.indexOf("UNIT_ALIASES = {")));
+    const aliases = Object.fromEntries([...block.matchAll(/"([a-z]+)": "([a-z]+)"/g)].map((m) => [m[1], m[2]]));
+    expect(UNIT_ALIASES).toEqual({ ...Object.fromEntries(codes.map((c) => [c, c])), ...aliases });
   });
 
   it("words a rate's third place, and a blank name as none", () => {

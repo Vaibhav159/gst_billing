@@ -12,8 +12,9 @@
  *
  * The re-check's RWC-1: after a lost answer, another bill's photo read onto the page went under the first's key, was
  * answered as the first, and was never booked; the words then said to edit the first into it. Another bill read is
- * another purchase, with a new key. Another number or supplier typed over the first is kept, and asked about: most
- * likely the first corrected, which as its own purchase was one supplier bill booked twice (CHECK-3's C3-2).
+ * another purchase. Another number or supplier typed or read over the first is kept, and asked about: most likely the
+ * first corrected, which as its own purchase was one supplier bill booked twice (CHECK-3's C3-2). A photo read keeps the
+ * key too (the review's C3R-1): its own bill's photo, read "P-15" where "15" was typed, booked it twice under a new one.
  *
  * CHECK-2's DR2-7: a change made since the lost answer (its date, total, firm or lines) was said not to be on the bill on
  * file, and the page left for that bill, the change gone with it. The page now stays with the change and names the bill,
@@ -280,19 +281,23 @@ describe("another bill on the page after a lost answer (RWC-1)", () => {
     return view;
   }
 
-  it("another bill's photo read is another purchase: its Save sends another key", async () => {
-    save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce({ id: 12, invoice_number: "SJ-77" });
-    extract.mockResolvedValueOnce(OTHER_READ);
-    const { container } = await savedUnheard();
-    pickPhoto(container);
-    await screen.findByDisplayValue("SJ-77");
-    fireEvent.click(saveButton());
-    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
-    expect(sent(1).get("invoice_number")).toBe("SJ-77");
-    expect(sent(1).get("intent_key")).toMatch(/^[A-Za-z0-9-]{8,64}$/);
-    expect(sent(1).get("intent_key")).not.toBe(sent(0).get("intent_key"));
-    expect(toasted("Inward bill saved")).toBeTruthy();
-  });
+  it("another bill's photo read keeps the key: its Save meets the bill on file, which asks, and another purchase books it",
+    async () => {
+      save.mockRejectedValueOnce(BAD_GATEWAY).mockResolvedValueOnce(ON_FILE).mockResolvedValueOnce({ id: 12, invoice_number: "SJ-77" });
+      extract.mockResolvedValueOnce(OTHER_READ);
+      const { container } = await savedUnheard();
+      pickPhoto(container);
+      await screen.findByDisplayValue("SJ-77");
+      fireEvent.click(saveButton());
+      expect(await screen.findByText(CORRECTED)).toBeInTheDocument();
+      expect(sent(1).get("intent_key")).toBe(sent(0).get("intent_key"));
+      fireEvent.click(anotherPurchase());
+      fireEvent.click(saveButton());
+      expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+      expect(sent(2).get("invoice_number")).toBe("SJ-77");
+      expect(sent(2).get("intent_key")).toBe(`${sent(0).get("intent_key")}-n`);
+      expect(toasted("Inward bill saved")).toBeTruthy();
+    });
 
   it("the same bill's photo read again keeps the key", async () => {
     // On file as the photo reads it: its product and HSN are compared (CHECK-3's C3-1).
@@ -472,48 +477,47 @@ describe("a change made since the lost answer, met by the bill on file (CHECK-2'
     expect(saveButton()).toBeDisabled();
   });
 
-  it("another bill's photo read gives a new key: the words go, and Save is on again, as its own purchase", async () => {
+  it("another bill's photo read keeps the key: the words become C3-2's, and another purchase books it", async () => {
     extract.mockResolvedValueOnce(OTHER_READ);
     const { container } = await changedAndSavedAgain(() => type(dateBox(), "2026-10-21"));
     await screen.findByText(WITHOUT_CHANGE);
-    save.mockResolvedValueOnce({ id: 12, invoice_number: "SJ-77" });
     pickPhoto(container);
     await screen.findByDisplayValue("SJ-77");
+    // At once, from the form as it stands (C3R-3): another supplier and number than the bill on file's, so asked.
     expect(screen.queryByText(WITHOUT_CHANGE)).toBeNull();
-    expect(saveButton()).toBeEnabled();
+    expect(screen.getByText(CORRECTED)).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+    fireEvent.click(anotherPurchase());
+    save.mockResolvedValueOnce({ id: 12, invoice_number: "SJ-77" });
     fireEvent.click(saveButton());
     expect(await screen.findByText("The bill on file")).toBeInTheDocument();
     expect(sent(2).get("invoice_number")).toBe("SJ-77");
-    expect(sent(2).get("intent_key")).toMatch(/^[A-Za-z0-9-]{8,64}$/);
-    expect(sent(2).get("intent_key")).not.toBe(sent(0).get("intent_key"));
+    expect(sent(2).get("intent_key")).toBe(`${sent(0).get("intent_key")}-n`);
     expect(toasted("Inward bill saved")).toBeTruthy();
   });
 
-  it("another bill typed by hand over it: Save is on again, and is asked about, as C3-2's", async () => {
-    await changedAndSavedAgain(() => type(dateBox(), "2026-10-21"));
-    await screen.findByText(WITHOUT_CHANGE);
-    type(field("Invoice #"), "P-16");
-    // The words were about bill P-15 on this form; the form now holds another bill.
-    expect(screen.queryByText(WITHOUT_CHANGE)).toBeNull();
-    expect(saveButton()).toBeEnabled();
-    // Typed back, it is P-15 again, still not on file as typed.
-    type(field("Invoice #"), "P-15");
-    expect(screen.getByText(WITHOUT_CHANGE)).toBeInTheDocument();
-    expect(saveButton()).toBeDisabled();
-    type(field("Invoice #"), "P-16");
-    // Under the same key the server answers with P-15, which has another number: asked, not booked (C3-2).
-    save.mockResolvedValueOnce(ON_FILE).mockResolvedValueOnce({ id: 13, invoice_number: "P-16" });
-    fireEvent.click(saveButton());
-    expect(await screen.findByText(CORRECTED)).toBeInTheDocument();
-    expect(sent(2).get("intent_key")).toBe(sent(0).get("intent_key"));
-    expect(saveButton()).toBeDisabled();
-    fireEvent.click(anotherPurchase());
-    fireEvent.click(saveButton());
-    expect(await screen.findByText("The bill on file")).toBeInTheDocument();
-    expect(sent(3).get("invoice_number")).toBe("P-16");
-    expect(sent(3).get("intent_key")).toBe(`${sent(0).get("intent_key")}-n`);
-    expect(toasted("Inward bill saved")).toBeTruthy();
-  });
+  it("another bill typed by hand over it: the words become C3-2's at once, Save stays off, and are DR2-7's typed back",
+    async () => {
+      await changedAndSavedAgain(() => type(dateBox(), "2026-10-21"));
+      await screen.findByText(WITHOUT_CHANGE);
+      type(field("Invoice #"), "P-16");
+      // The words follow the form (C3R-3): another number than the bill on file's, so asked, with no Save between.
+      expect(screen.queryByText(WITHOUT_CHANGE)).toBeNull();
+      expect(screen.getByText(CORRECTED)).toBeInTheDocument();
+      expect(saveButton()).toBeDisabled();
+      // Typed back, it is P-15 again, still not on file as typed.
+      type(field("Invoice #"), "P-15");
+      expect(screen.getByText(WITHOUT_CHANGE)).toBeInTheDocument();
+      expect(saveButton()).toBeDisabled();
+      type(field("Invoice #"), "P-16");
+      save.mockResolvedValueOnce({ id: 13, invoice_number: "P-16" });
+      fireEvent.click(anotherPurchase());
+      fireEvent.click(saveButton());
+      expect(await screen.findByText("The bill on file")).toBeInTheDocument();
+      expect(sent(2).get("invoice_number")).toBe("P-16");
+      expect(sent(2).get("intent_key")).toBe(`${sent(0).get("intent_key")}-n`);
+      expect(toasted("Inward bill saved")).toBeTruthy();
+    });
 
   it("an answer that comes after the page was left is said in a toast, as before: the change isn't on it", async () => {
     let answer: (bill: object) => void = () => {};
