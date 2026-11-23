@@ -154,7 +154,7 @@ describe("the credit-note form, one note per intent (W-3)", () => {
     press(again, /Confirm & Save/);
     // ₹B is the form's total as the review shows it: 9.2 g of the necklace, ₹70,122.40, to the rupee. What differs is
     // named after the first sentence, with both sides (CHECK-3's C3-1).
-    const onFile = "Credit note CN/2026-27/3 of 21-11-2026, ₹1,40,245.00, is on file from this form's first save. What differs: the line's quantity (18.400 on file, 9.200 here). This form holds 21-11-2026, ₹70,122.00, which isn't on it. A note isn't edited: to correct it, delete CN/2026-27/3 on its page, then save this as a new note.";
+    const onFile = "Credit note CN/2026-27/3 of 21-11-2026, ₹1,40,245.00, is on file from this form's first save. What differs: the line's quantity (18.400 on file, 9.200 here). This form holds 21-11-2026, ₹70,122.00. A note isn't edited: to correct it, delete CN/2026-27/3 on its page, then save this as a new note.";
     const alert = await within(again).findByText(/from this form's first save/);
     expect(alert).toHaveTextContent(onFile);
     expect(within(again).getByText("Credited").nextSibling).toHaveTextContent("₹70,122.00");

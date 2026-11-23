@@ -53,7 +53,9 @@ function onFileWords(note: DjangoCreditNote, holds: { date: string; total: numbe
   const worth = note.total_amount == null || note.total_amount === "" ? "" : `, ${formatMoney(Number(note.total_amount))},`;
   return `Credit note ${note.note_number}${of}${worth} is on file from this form's first save.`
     + `${differs.length ? ` What differs: ${differs.join("; ")}.` : ""} This form holds `
-    + `${holds.date ? `${dayWords(holds.date)}, ` : ""}${formatMoney(holds.total)}, which isn't on it. A note isn't edited: to correct it, delete ${note.note_number} on its `
+    // "which isn't on it" only when nothing is named: the date and total may be CN's own, the number or a thousandth
+    // differing (the scoped review's FD-4).
+    + `${holds.date ? `${dayWords(holds.date)}, ` : ""}${formatMoney(holds.total)}${differs.length ? "" : ", which isn't on it"}. A note isn't edited: to correct it, delete ${note.note_number} on its `
     + "page, then save this as a new note.";
 }
 

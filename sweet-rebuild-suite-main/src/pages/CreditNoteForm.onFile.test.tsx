@@ -386,3 +386,13 @@ describe("the notice names what differs from the body the form sends (CHECK-3's 
     expect(new Set(server.posts.map((p) => p.intent_key)).size).toBe(1);
   });
 });
+
+// The scoped review's FD-4: after "What differs", "which isn't on it" was untrue when CN holds the form's date and total.
+describe("the notice's last sentence follows its 'What differs' (the scoped review's FD-4)", () => {
+  it("only the typed number differs: 'This form holds DATE, ₹B.', not 'which isn't on it'", async () => {
+    const { sheet } = await resend({ ...NOTE, note_number: "CN-17" }, () => typeNumber("CN-18"));
+    const said = await within(sheet).findByText(FIRST_SAVE);
+    expect(said).toHaveTextContent("What differs: the number (CN-17 on file, CN-18 here). This form holds 21-11-2026, ₹1,40,245.00. A note isn't edited");
+    expect(said).not.toHaveTextContent("which isn't on it");
+  });
+});

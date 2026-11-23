@@ -8,9 +8,12 @@ import { linePayload, lineToSave, type BillHeader, type DraftLine } from "@/util
  * One function, so the challan on file is set against exactly what the form sends (CHECK-3's C3-1, as the bill form's
  * invoiceCreateBody).
  */
-export const challanBody = (form: BillHeader, items: DraftLine[], note: string): ChallanBody => ({
+// `key`: a new challan's, sent with it (W-8), so the create is given exactly what is compared (the scoped review's FS-1,
+// as the bill form's billToSend and the note's noteBody). An edit sends none.
+export const challanBody = (form: BillHeader, items: DraftLine[], note: string, key?: string): ChallanBody => ({
   business: form.businessId, customer: form.customerId, challan_number: form.invoiceNumber.trim(), challan_date: form.date,
   place_of_supply: form.placeOfSupply, note: note.trim(), lines: items.map((it) => linePayload(lineToSave(it, form.isIGST))),
+  ...(key ? { intent_key: key } : {}),
 });
 
 /**
@@ -19,6 +22,10 @@ export const challanBody = (form: BillHeader, items: DraftLine[], note: string):
  * is dropped as "Already saved"). A field the body gains that is neither is named as differing, never taken as held;
  * challanBody.test.ts fails on it too. A line's fields are billIntent.ts's LINE_FIELDS: a challan's lines are built by
  * the bill form's line builder (billing/api/documents.py `_challan_lines`, services/line_items.py, source "form").
+ * A challan's line money (`cgst`, `sgst`, `igst`, `amount`) is left out for its own reason, not the bill's (the scoped
+ * review's FS-3): a challan has no total or tax heads to compare, but a new challan's line is built with no kept money
+ * (`lineToSave`), so its amount and heads follow from the compared quantity, rate and GST rate, the place and the party;
+ * challanBody.test.ts shows two lines alike in those send the same money.
  */
 export const CHALLAN_FIELDS: Record<string, true | string> = {
   // The number only when typed (`byNumber`): one only suggested is suggested again as the date changes (RV-1, as a bill's).
@@ -60,6 +67,27 @@ export function challanDiffers(sent: ChallanBody, onFile: DjangoChallan, here: C
   }
   both("place of supply", text(onFile.place_of_supply ?? ""), text(sent.place_of_supply ?? ""));
   both("note", text(onFile.note ?? ""), text(sent.note ?? ""));
-  out.push(...linesDiffer(onFile.lines as unknown as BillLine[] | undefined, sent.lines as unknown as BillLine[] | undefined));
+  out.push(...linesDiffer(byPiece(onFile.lines), sent.lines as unknown as BillLine[] | undefined));
   return out;
+}
+
+/**
+ * The challan's lines on file, one per piece as it was sent (the scoped review's FD-7): a piece billed in part since is
+ * split (documents.py `bill_challan_lines`), the kept part billed and the rest a new line at the same position with the
+ * same goods, so the lines of one position are one piece again, their quantities added up on the column's 3 places.
+ * A line with no position is a piece of its own.
+ */
+function byPiece(lines: DjangoChallan["lines"] | undefined): BillLine[] | undefined {
+  if (!Array.isArray(lines)) return undefined;
+  const pieces = new Map<string, BillLine>();
+  lines.forEach((line, i) => {
+    const at = typeof line.position === "number" ? `p${line.position}` : `i${i}`;
+    const had = pieces.get(at);
+    const units = (v: unknown) => Math.round(Number(v) * 1000);
+    if (had && Number.isFinite(units(had.quantity)) && Number.isFinite(units(line.quantity))) {
+      pieces.set(at, { ...had, quantity: ((units(had.quantity) + units(line.quantity)) / 1000).toFixed(3) });
+    } else if (!had) pieces.set(at, { ...(line as unknown as BillLine) });
+    else pieces.set(at, { ...had, quantity: undefined });
+  });
+  return [...pieces.values()];
 }
