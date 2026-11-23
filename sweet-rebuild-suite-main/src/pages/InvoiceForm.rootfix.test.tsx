@@ -648,7 +648,7 @@ describe("the review's fixes", () => {
     await typedOwnerForm();
     billedElsewhere(KEY_O);
     await save();
-    expect(await screen.findByText(/^Not saved: another bill is under this bill's save key\./)).toBeInTheDocument();
+    expect(await screen.findByText(/^Not saved: bill \S+ is on file under this bill's save key, saved elsewhere\./)).toBeInTheDocument();
     expect(saveDraftButton()).toBeDisabled();
   }, 30000);
 
