@@ -235,6 +235,15 @@ describe("the bill on file, set against what the form or its copy holds", () => 
     expect(UNIT_ALIASES).toEqual({ ...Object.fromEntries(codes.map((c) => [c, c])), ...aliases });
   });
 
+  // CHECK-3, seen on the way: "What differs: the firm." named neither firm.
+  it("names the firm on file, and the form's when it is known", () => {
+    const aarav = billOnFile({ ...whole, business_name: "AARAV JEWELLERS (SANDBOX)" });
+    expect(whatDiffers(aarav, { ...sent({ businessId: "2" }), firm: "MEERA ORNAMENTS (SANDBOX)" }))
+      .toEqual(["the firm (AARAV JEWELLERS (SANDBOX) on file, MEERA ORNAMENTS (SANDBOX) here)"]);
+    expect(whatDiffers(aarav, sent({ businessId: "2" }))).toEqual(["the firm (AARAV JEWELLERS (SANDBOX) on file)"]);
+    expect(whatDiffers(bill, sent({ businessId: "2" }))).toEqual(["the firm"]);
+  });
+
   it("words a rate's third place, and a blank name as none", () => {
     expect(linesDiffer([{ ...stored, rate: "7622.000" }], [{ ...stored, rate: 7622.001 }])).toEqual(["the line's rate (₹7,622.00 on file, ₹7,622.001 here)"]);
     expect(linesDiffer([{ ...stored, product_name: "" }], [{ ...stored, product_name: "Gold Bar" }])).toEqual(["the line's product (none on file, Gold Bar here)"]);
