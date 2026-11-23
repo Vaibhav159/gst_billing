@@ -137,7 +137,8 @@ type DeviceCopy = {
   // When its send ended with no answer (DR2-8); the bill met under its key that isn't it (§1); the bill it was made a new
   // bill beside (DR2-13 h); and, without Web Locks, when another tab restored it and into which slot (DR2-1).
   unheardAt?: unknown; onFile?: BillOnFile; newBeside?: BillOnFile; restoredAt?: unknown; restoredBy?: unknown;
-  // The key this form sent a Save draft create under that got no answer (CHECK-2's fixes, 10.3): `draftSentUnder`.
+  // The key this form sent a Save draft create under that got no answer, or none yet (CHECK-2's fixes, 10.3; CHECK-3's
+  // C3-5): `draftSentUnder`.
   draftSent?: unknown;
 };
 
@@ -217,7 +218,8 @@ const recordWords = (party: string, date: string | null | undefined, total: stri
  * under such a key is met in D4's words (the features' 10.1, 10.2), as every form opened from the draft holds the key.
  */
 const isDraftCopy = (copy: DeviceCopy) =>
-  !!(copy as { serverDraft?: unknown }).serverDraft || (isIntentKey(copy.intentKey) && (copy as { draftKey?: unknown }).draftKey === copy.intentKey);
+  !!(copy as { serverDraft?: unknown }).serverDraft || (isIntentKey(copy.intentKey)
+    && ((copy as { draftKey?: unknown }).draftKey === copy.intentKey || copy.draftSent === copy.intentKey));
 /**
  * A draft's form's copy offered with the bill under its key that doesn't hold it (D4 on opening; CHECK-2's C2-7, 10.2):
  * "Typing kept on this device isn't saved: a bill for PARTY', ₹B. This draft was already made into bill N: PARTY, DATE, ₹A."
@@ -491,7 +493,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // The key under which this form, or the copy it restored, sent a Save draft create that got no answer (CHECK-2's fixes,
   // 10.3): only a draft under that key may be this form's own lost one. Two places on one derived key (Save as a new
   // draft of one deleted draft, in two tabs) met on it, and the second took the first's draft for its own and saved over
-  // it. Kept in the copy (`draftSent`); cleared once a create under that key is answered.
+  // it. Set as the create is sent and kept in the copy (`draftSent`), so it outlives a refresh before the answer (C3-5);
+  // cleared once a create under that key is answered, and put back as it was when one is refused.
   const draftSentUnder = useRef<string | null>(null);
   const startBill = () => {
     intentKey.current = newIntentKey(); sentAt.current = null; unheardHere.current = false; unheardAt.current = null;
@@ -1252,10 +1255,12 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     setServerDraft(draft.serverDraft ?? null);
     // A copy of a form opened from a draft is that draft's form again (the root fix's D1).
     const keyOf = (draft as { draftKey?: unknown }).draftKey;
-    draftKeyOf.current = isIntentKey(keyOf) ? keyOf : null;
     // Its Save draft unanswered, said again (10.3): a draft under that key may be its own.
     const sentUnder = (draft as DeviceCopy).draftSent;
     draftSentUnder.current = isIntentKey(sentUnder) ? sentUnder : null;
+    // A copy marked as it sent its Save draft, refreshed before the answer, is that draft's form too, as the lost answer
+    // makes it (RF-2, CHECK-3's C3-5).
+    draftKeyOf.current = isIntentKey(keyOf) ? keyOf : isIntentKey(sentUnder) && sentUnder === (draft as DeviceCopy).intentKey ? sentUnder : null;
     // Its draft deleted (P1), said again, so Save draft keeps it under a new key (RF-4): the draft's key, and the one the
     // form is on (FC-10). A copy from before that kept only `true`, on the draft's key.
     const was = (draft as { draftDeleted?: unknown; intentKey?: unknown });
@@ -2669,6 +2674,12 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // key (the create's already_booked) is saved over only at version 1, this form's own lost create; at version 2 or
   // more someone saved it since, and it is S5's choice (the root fix's S4). "Save as a new draft" is only for a draft
   // deleted while open (P1), under a new key.
+  // This form's copy written again as the form stands, while it is still `key`'s and this form's: on the page, or held
+  // by it while its request ends (DR2-11). Off the page and let go, another form may have restored it since.
+  const rewriteOwnCopy = (key: string) => {
+    if (intentKey.current !== key || copyEnded.current) return;
+    if (onPage.current || hold.current?.copyId === copyId.current) keepCopy(copyNow());
+  };
   const saveDraft = async (over?: { id: number; version: number }) => {
     if (isSaving || draftOff) return;
     setIsSaving(true);
@@ -2691,6 +2702,16 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     let savingOver = false;
     // Whether this form sent a Save draft create under the key that got no answer (10.3), as the press began.
     const own = draftSentUnder.current === copyKey;
+    // The create is marked this form's own as it is sent, in the form and its device copy, as a bill's create is marked
+    // sent (W-1): a refresh before the answer ended the page before any catch, the restored form's Create said the
+    // draft wasn't its own (`draft_own` false), and one's own draft was met as someone else's (CHECK-3's C3-5). A heard
+    // answer puts the mark back as it was, or clears it once the draft under the key is known.
+    const before = draftSentUnder.current;
+    let answered = false;
+    if (!target) {
+      draftSentUnder.current = copyKey;
+      keepCopy(copyNow());
+    }
     // Its copy stays held until this ends and is handled, even if the form goes first (CHECK-2's fixes, DESIGN.md §3.1,
     // DR2-11): Back while "Saving draft…" freed it, and another tab could restore the typing the draft was taking.
     const ended = startSend();
@@ -2701,7 +2722,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         // then Add bill in this tab, waits for it instead of naming the typing as open in another tab.
         const made = await whileSending(copyKey, draftsApi.create({ ...body, intent_key: copyKey }));
         // Answered: the draft under the key is known from here.
-        if (own) draftSentUnder.current = null;
+        answered = true;
+        draftSentUnder.current = null;
         if (made.already_booked) {
           // Saved over only when it is this form's own lost create, at version 1 (S4); else S5's words for it (10.3).
           if (made.version > 1 || !own) {
@@ -2711,6 +2733,8 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
             draftSavedSince({ response: { data: { version: made.version, draft: { id: made.id, version: made.version, label: made.label, customer: made.customer,
               invoice_date: made.invoice_date, total: made.total, updated_by_name: made.updated_by_name || made.created_by_name, updated_at: made.updated_at } } } },
             "draft", copyKey, own);
+            // Its copy no longer says it sent that draft (C3-5): the one under the key isn't this form's to take.
+            rewriteOwnCopy(copyKey);
             return;
           }
           // Its own create, whose answer was lost: this form is saved over it, with its version, so "Draft saved" is true
@@ -2727,6 +2751,11 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       toast({ title: "Draft saved: anyone in the shop can open it from Drafts" });
       leave("/billing/invoice/list?tab=drafts");
     } catch (err) {
+      // The create refused: it made no draft, so the form and its copy say what they said before it was sent (C3-5).
+      if (!target && !answered && !maybeBooked(err)) {
+        draftSentUnder.current = before;
+        rewriteOwnCopy(copyKey);
+      }
       // A bill is on file under this key (review RW-7): no draft was kept. The one rule (DESIGN.md §1; the features'
       // 10.1): the bill holds the typing, so it opens and this bill's device copy goes; or it doesn't, and both are named,
       // in D4's words on a draft's form. The 409 names the bill's customer and total, and no lines: they are read first.

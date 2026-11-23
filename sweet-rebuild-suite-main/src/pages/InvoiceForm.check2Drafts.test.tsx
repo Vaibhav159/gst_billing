@@ -24,13 +24,14 @@ type Row = { id: number; invoice_number: string; invoice_date: string; party_nam
 type Sent = { intentKey?: string; draftId?: number; draftVersion?: number; draftOwn?: boolean; invoiceNumber: string; invoice_date: string; total: number; customerId: string };
 type Body = Record<string, unknown> & { intent_key?: string; version?: number; total?: string; customer?: number | null };
 
-const { get, post, patch, create, toast, server } = vi.hoisted(() => {
+const { get, post, patch, create, toast, server, pageGone } = vi.hoisted(() => {
   const server = {
     drafts: {} as Record<string, Draft>,
     bills: [] as Row[],
     billsByKey: {} as Record<string, Row>,
-    // How the next create or draft create is answered: at once, or lost after the server did it.
-    answer: "now" as "now" | "lost after",
+    // How the next create or draft create is answered: at once, lost after the server did it, never (the page refreshed
+    // first), or refused (a 400, nothing done).
+    answer: "now" as "now" | "lost after" | "never" | "refused",
     nextDraft: 50,
   };
   const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -66,12 +67,16 @@ const { get, post, patch, create, toast, server } = vi.hoisted(() => {
   const answer = <T,>(made: () => T): T => {
     const how = server.answer;
     server.answer = "now";
+    if (how === "refused") throw { response: { status: 400, data: { detail: "Pick a firm." } } };
     const result = made();
     if (how === "lost after") throw lost();
+    if (how === "never") return new Promise(() => {}) as T;
     return result;
   };
   return {
     server,
+    // The keys whose page went with its request (a refresh): this tab's own sends of them are nothing to wait for.
+    pageGone: new Set<string>(),
     toast: vi.fn(),
     get: vi.fn((url: string) => {
       const [path, query = ""] = url.split("?");
@@ -123,6 +128,12 @@ vi.mock("@/hooks/useDataStore", () => ({
   generateId: (prefix: string) => `${prefix}1`,
 }));
 vi.mock("@/utils/api", () => ({ default: { get, post, patch, put: vi.fn(), delete: vi.fn(async () => ({})) } }));
+// A refresh ends the page and its requests: in this one test page, a send of a gone page's isn't waited for.
+vi.mock("@/utils/billIntent", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/utils/billIntent")>();
+  return { ...real, isSending: (key: string) => !pageGone.has(key) && real.isSending(key),
+    sendEnded: (key: string) => (pageGone.has(key) ? Promise.resolve() : real.sendEnded(key)) };
+});
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canCreate: true }) }));
@@ -148,6 +159,7 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   Object.assign(server, { drafts: {}, bills: [], billsByKey: {}, answer: "now", nextDraft: 50 });
+  pageGone.clear();
   get.mockClear(); post.mockClear(); patch.mockClear(); create.mockClear(); toast.mockClear();
 });
 
@@ -248,6 +260,55 @@ describe("S4's own check (10.3): Save draft's already_booked is saved over only 
     expect(await screen.findByText("On the list")).toBeInTheDocument();
     expect(server.bills).toHaveLength(1);
     expect(server.drafts).toEqual({});
+  }, 30000);
+});
+
+describe("C3-5: a Save draft is marked this form's own as it is sent, so the mark outlives a refresh", () => {
+  it("Save draft, a refresh before its answer (the server made the draft), Restore, Create: its own draft, one bill, the draft gone", async () => {
+    const page = await typedOwnerForm();
+    // The typing's own copy first, as CHECK-3 had it (the 2 s autosave): Save draft's press ends the autosave.
+    await waitFor(() => expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_O })), { timeout: 5000 });
+    expect(deviceCopy()).not.toHaveProperty("draftSent");
+    server.answer = "never";
+    fireEvent.click(saveDraftButton());
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    // Marked in the copy as it is sent, before any answer.
+    expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_O, draftSent: KEY_O }));
+    expect(Object.values(server.drafts)).toHaveLength(1);
+    // The refresh: the page goes with its request, and nothing of it runs again.
+    pageGone.add(KEY_O);
+    window.dispatchEvent(new Event("pagehide"));
+    page.unmount();
+    open();
+    expect(await screen.findByText(/^This typing is in Drafts: the draft for LOCAL BUYER, ₹30,900\.00/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+    await waitFor(() => expect(rate()).toHaveValue("6000"));
+    await save();
+    expect(sent(0)).toEqual(expect.objectContaining({ intentKey: KEY_O, draftOwn: true }));
+    expect(screen.queryByText(/saved a draft under this bill's save key/)).toBeNull();
+    expect(await screen.findByText("On the list")).toBeInTheDocument();
+    expect(server.bills).toHaveLength(1);
+    expect(server.drafts).toEqual({});
+  }, 30000);
+
+  it("a Save draft refused (nothing made): the mark is put back, in the form and its copy, and Create sends false", async () => {
+    await typedOwnerForm();
+    server.answer = "refused";
+    fireEvent.click(saveDraftButton());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/^Draft not saved/) })));
+    expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_O }));
+    expect(deviceCopy()).not.toHaveProperty("draftSent");
+    await save();
+    expect(sent(0)).toEqual(expect.objectContaining({ intentKey: KEY_O, draftOwn: false }));
+  }, 30000);
+
+  it("a draft under its key that isn't its own (S5): its copy no longer says it sent one", async () => {
+    server.drafts["9"] = draft(9, { intent_key: KEY_O, version: 1 });
+    await typedOwnerForm();
+    fireEvent.click(saveDraftButton());
+    expect(await screen.findByText(/^Kiran saved a draft under this bill's save key/)).toBeInTheDocument();
+    expect(deviceCopy()).toEqual(expect.objectContaining({ intentKey: KEY_O }));
+    expect(deviceCopy()).not.toHaveProperty("draftSent");
   }, 30000);
 });
 
