@@ -432,6 +432,18 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // The draft saved since this form opened it (the root fix's S5): theirs beside this form's, Reload it, or Create mine
   // or Save mine over it.
   const [draftConflict, setDraftConflict] = useState<DraftSavedSince | null>(null);
+  // The notice to bring into view once the review has closed, after an answer (CHECK-4's C4-2; FE-2, FE-3).
+  const [bringIntoView, setBringIntoView] = useState<"conflict" | "gone" | null>(null);
+  // The toast that says a save met one of those notices: one at a time, and gone with its notice and with the form
+  // (the scoped review's FE-1: a second stood over the notice on a phone, and one outlived the bill Create mine made).
+  const noticeToast = useRef<{ for: "conflict" | "gone"; dismiss: () => void } | null>(null);
+  const clearNoticeToast = () => { noticeToast.current?.dismiss(); noticeToast.current = null; };
+  const sayNotice = (which: "conflict" | "gone", said: Parameters<typeof toast>[0]) => {
+    clearNoticeToast();
+    const said_ = toast(said);
+    noticeToast.current = { for: which, dismiss: () => said_?.dismiss?.() };
+  };
+  useEffect(() => () => clearNoticeToast(), []);
   // A challan with a piece billed or back can't be changed.
   const [challanSettled, setChallanSettled] = useState(false);
   // Nor a bill something is filed against: its credit notes, or the challan pieces it billed (C1, I1).
@@ -1845,18 +1857,35 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // up first. A bill under it: the one rule (CHECK-2's fixes, DESIGN.md §1; the features' 10.1), its lines read first:
   // it holds the typing, "Already saved"; it doesn't, D4. None: deleted, kept as a new draft under a new key or created
   // without it. Not checked: said so, with Check again, and nothing saved until it is.
-  const draftIsGone = async (key: string) => {
+  // `pressed`: answered to a save (Create, Save draft), not to Check again: then it is said in a toast as well, and the
+  // notice brought into view, as the draft saved since is (the scoped review of C4-2's FE-2: on a phone the review closed
+  // on the middle of the form with the notice above it).
+  const draftIsGone = async (key: string, pressed?: "create" | "draft") => {
     setDraftConflict(null);
     let bill: BillOnFile | null;
     try {
       bill = await lookUpIntent(key);
     } catch {
-      if (onPage.current && intentKey.current === key) setDraftGone("unchecked");
+      if (onPage.current && intentKey.current === key) {
+        setDraftGone("unchecked");
+        if (pressed) {
+          sayNotice("gone", { title: pressed === "create" ? "Bill not saved" : "Draft not saved", variant: "destructive", duration: 12000,
+            description: "This draft is gone, and whether it was billed couldn't be checked. Check again: at the top of the form." });
+          setBringIntoView("gone");
+        }
+      }
       return;
     }
     if (!onPage.current || intentKey.current !== key) return;
     if (bill) await billUnderKey(bill, key);
-    else forgetServerDraft();
+    else {
+      forgetServerDraft();
+      if (pressed) {
+        sayNotice("gone", { title: pressed === "create" ? "Bill not saved" : "Draft not saved", variant: "destructive", duration: 12000,
+          description: `This draft was deleted from Drafts.${showSaveDraft ? " Save as a new draft keeps your typing: at the top of the form." : ""}` });
+        setBringIntoView("gone");
+      }
+    }
   };
   // A draft saved since this form opened it, or since its own Save draft (the root fix's S5): both records side by side.
   // Whether the answer named the draft (an older server's didn't).
@@ -1875,10 +1904,13 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
     }
     // Said in a toast as well, and the notice brought into view (below): on a phone the review closed on the middle of
     // the form, the notice 900–1,200 px above, and the closing looked like a saved bill (CHECK-4's C4-2). Each answer
-    // again, a second press too.
-    toast({ title: at === "create" ? "Bill not saved" : "Draft not saved", variant: "destructive", duration: 12000,
-      description: `${draftSavedSinceWords(answer)} Reload it or ${at === "create" ? "Create mine" : "Save mine over it"}: at the top of the form.` });
+    // again, a second press too, the toast before it gone (the scoped review's FE-1). Its ways as the notice has them,
+    // Open draft too when the two may be two sales (FE-4).
+    const mine = at === "create" ? "Create mine" : "Save mine over it";
+    sayNotice("conflict", { title: at === "create" ? "Bill not saved" : "Draft not saved", variant: "destructive", duration: 12000,
+      description: `${draftSavedSinceWords(answer)} ${answer.partyOrDate ? `Reload it, ${mine} or Open draft` : `Reload it or ${mine}`}: at the top of the form.` });
     setDraftConflict(answer);
+    setBringIntoView("conflict");
     return true;
   };
   const [showQuickProduct, setShowQuickProduct] = useState(false);
@@ -2733,7 +2765,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         }
         // The draft billed or deleted meanwhile: the form keeps its work, and its key is looked up (P1).
         if (conflictCode(err) === "draft_gone" && onPage.current) {
-          void draftIsGone(key);
+          void draftIsGone(key, "create");
           setShowReview(false);
           setDirty(true);
           setIsSaving(false);
@@ -2820,9 +2852,18 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
   // (CHECK-4's C4-2: on a phone it was 900–1,200 px above, and nothing scrolled to it). "nearest": a notice already in
   // view stays where it is; its margins keep it clear of the sticky header and the phone's bar.
   const conflictNotice = useRef<HTMLDivElement | null>(null);
+  const goneNotice = useRef<HTMLDivElement | null>(null);
+  // Once per answer, not at every close of the review (the scoped review's FE-3: Go back jumped a phone ~700 px up).
   useEffect(() => {
-    if (draftConflict && !showReview) conflictNotice.current?.scrollIntoView?.({ block: "nearest" });
-  }, [draftConflict, showReview]);
+    if (!bringIntoView || showReview) return;
+    (bringIntoView === "conflict" ? conflictNotice : goneNotice).current?.scrollIntoView?.({ block: "nearest" });
+    setBringIntoView(null);
+  }, [bringIntoView, showReview]);
+  // The toast goes with the notice it names: Reload it, Create mine, a new key (FE-1).
+  useEffect(() => {
+    const said = noticeToast.current;
+    if (said && ((said.for === "conflict" && !draftConflict) || (said.for === "gone" && !draftGone))) clearNoticeToast();
+  }, [draftConflict, draftGone]);
   useEffect(() => {
     if (isMobile && !showReview && saveTrouble?.kind === "underKey") phoneNotice.current?.scrollIntoView?.({ block: "end" });
   }, [isMobile, showReview, saveTrouble]);
@@ -2972,7 +3013,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
       if (conflictCode(err) === "draft_changed" && draftSavedSince(err, "draft", copyKey, own)) return;
       // Billed or deleted meanwhile: a 404 for the save over it, or the server's draft_gone (I3): its key looked up (P1).
       if ((target || savingOver) && (conflictCode(err) === "draft_gone" || (err as Refusal)?.response?.status === 404)) {
-        void draftIsGone(copyKey);
+        void draftIsGone(copyKey, "draft");
         return;
       }
       // Unanswered, its create may have made the draft under this key (W-9): this form is that draft's form from here
@@ -3290,6 +3331,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
         </div>
       )}
       {draftGone && (
+        <div ref={goneNotice} style={{ scrollMarginTop: "5rem", scrollMarginBottom: "calc(9rem + env(safe-area-inset-bottom, 0px))" }}>
         <FormNotice icon={AlertTriangle} tone="warning" actions={draftGone === "unchecked"
           ? <button type="button" onClick={() => void draftIsGone(intentKey.current)} className="premium-btn-outline !h-9 !px-3 text-[12px]">Check again</button>
           : showSaveDraft && (
@@ -3299,6 +3341,7 @@ export default function InvoiceForm({ mode, kind = "bill" }: InvoiceFormProps) {
             ? "This draft is gone, and whether it was billed couldn't be checked."
             : "This draft was deleted from Drafts. Save as a new draft keeps your typing."}
         </FormNotice>
+        </div>
       )}
       {draftLost && ((draftLost.party && !form.customerId) || (draftLost.firm && !form.businessId)) && (
         <FormNotice icon={AlertTriangle} tone="warning">
