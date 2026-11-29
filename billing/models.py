@@ -19,7 +19,6 @@ from simple_history.models import HistoricalRecords
 from billing.cache import invalidate
 from billing.constants import (
     BILLING_DECIMAL_PLACE_PRECISION,
-    GST_CODE,
     GST_TAX_RATE,
     HSN_CODE,
     INVOICE_TYPE_CHOICES,
@@ -33,9 +32,9 @@ from billing.tax_rules import (
     bill_total,
     line_taxable,
     line_taxable_expr,
-    normalize_state_name,
     normalize_tax_heads,
     rate_as_percent,
+    state_name_code,
     supply_direction_known,
     supply_interstate,
 )
@@ -52,14 +51,10 @@ class AbstractBaseModel(models.Model):
 
 def get_state_code_from_state_name(state_name):
     # invert the GST_CODE dict, on one spelling per name ("&" as "AND",
-    # whitespace collapsed) so "JAMMU & KASHMIR" is a state too (M16)
-    wanted = normalize_state_name(state_name)
-    if not wanted:
-        return ""
-
-    state_code = [k for k, v in GST_CODE.items() if normalize_state_name(v) == wanted]
-
-    return int(state_code[0]) if state_code else ""
+    # whitespace collapsed) so "JAMMU & KASHMIR" is a state too (M16), and
+    # an older name as today's ("ORISSA" is Odisha's 21, NEW 10)
+    state_code = state_name_code(state_name)
+    return int(state_code) if state_code else ""
 
 
 class Business(AbstractBaseModel):
@@ -397,6 +392,19 @@ class Invoice(AbstractBaseModel):
         null=True, blank=True,
         verbose_name="Source Preview",
         help_text="JPEG preview of source_file for in-browser display.",
+    )
+
+    # One intent, one bill (breaker walkthrough W-1, W-8): the key the bill form made when this bill began to be typed.
+    # A create sent again with it (a lost answer, a restored device copy, a second tab) finds this bill instead of
+    # booking another. Unique where set, which decides two at once; bills from before it, and from other doors, have
+    # none. Nullable with no default, so the image before it still saves a bill (the rollback rule of 0047).
+    intent_key = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        unique=True,
+        editable=False,
+        help_text="The bill form's key for the intent this bill was saved from; blank on bills from other doors.",
     )
 
     history = HistoricalRecords()

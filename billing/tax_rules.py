@@ -131,6 +131,24 @@ GST_SLABS = (
 )
 
 
+def slab_names():
+    """The slabs as a person reads them: "0%, 0.1%, ... or 40%"."""
+    names = [f"{slab.normalize():f}%" for slab in GST_SLABS]
+    return f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def slab_rate(value):
+    """A rate of either shape as the slab fraction it means, read as
+    normalize_rate reads a stored one (0.25 is 0.25%, 1 is 1%, 0.03 and 3 are
+    3%), or None when it isn't a slab (A-28: a backup's "0.0300" mapped as a
+    percent came as 0.0003)."""
+    try:
+        rate = normalize_rate(value, assume="fraction")
+    except (ArithmeticError, ValueError, TypeError):
+        return None
+    return rate if rate.is_finite() and rate * 100 in GST_SLABS else None
+
+
 def _resolve_percent(value):
     """Return the percent this value must mean, or None if it is off-slab.
 
@@ -269,6 +287,15 @@ def place_of_supply_problem(code):
     return ""
 
 
+def worked_out_place(code):
+    """A place of supply the app works out (from a bill's heads, a GSTIN or a State), as it is stored: one
+    place_of_supply_problem refuses, the Centre's 99 above all, is none, and the server goes by the parties, as PR 3's
+    form leaves a registered buyer of it. Stored, the GSTR-1 upload refused it (the place-99 ruling, full review of PR 2).
+    Apply it to the end of a chain, never inside it: an IGST bill's 99 dropped inside fell back to the counter's place
+    and was booked CGST + SGST. A place a file states is checked with place_of_supply_problem instead, and refused."""
+    return "" if place_of_supply_problem(code) else code
+
+
 def place_from_heads(business, customer, cgst, sgst, igst):
     """The place of supply a sale's own heads give (review of B-05), or "".
 
@@ -285,6 +312,69 @@ def place_from_heads(business, customer, cgst, sgst, igst):
         buyer = state_code(customer)
         return buyer if buyer and buyer != state_code(business) else ""
     return ""
+
+
+def default_place_of_supply(business, customer):
+    """Where a sale is supplied when its heads don't say (B-05), as a State code.
+    Goods handed over at the counter are supplied in the shop's State (IGST Act
+    s.10(1)(a)), so a buyer with no GSTIN is local whatever their address says: a
+    walk-in on file with another State's address was booked IGST (review of
+    P2-G2, M5). A registered dealer from another State has the goods sent.
+    Mirrors taxRules.ts defaultPlaceOfSupply."""
+    firm = state_code(business)
+    buyer = state_code(customer) if has_gstin(getattr(customer, "gst_number", "")) else ""
+    return buyer if buyer and buyer != firm else firm
+
+
+# Older and other names of today's States, as the GST list's code, keyed as state_name_code reads a name. Bills print
+# them (each fell back to the counter's State, review of P2-G4, S-8), and old records and files hold them: a customer
+# on file with "ORISSA" read as no State, so a bill to Odisha took the shop's, and C-41's check never named it (the
+# audit rerun's NEW 10). The merged UT is the list's 26; its two old halves keep their own, 25 and 26, as the list has
+# them (S-8). Mirrored by STATE_ALIASES in src/utils/taxRules.ts; src/test/fixtures/state-aliases.json holds both.
+STATE_ALIASES = {
+    "ORISSA": "21",
+    "PONDICHERRY": "34",
+    "UTTARANCHAL": "05",
+    "DADRA AND NAGAR HAVELI AND DAMAN AND DIU": "26",
+    "DAMAN AND DIU AND DADRA AND NAGAR HAVELI": "26",
+    "NCT OF DELHI": "07",
+    "NATIONAL CAPITAL TERRITORY OF DELHI": "07",
+    "NEW DELHI": "07",
+    "ANDAMAN AND NICOBAR": "35",
+    "JAMMU KASHMIR": "01",
+    "J AND K": "01",
+    "TAMILNADU": "33",
+    "CHATTISGARH": "22",
+    "CHHATISGARH": "22",
+    "TELENGANA": "36",
+    "ANDHRA PRADESH NEW": "37",
+}
+
+
+def state_name_code(name):
+    """A State's name as its 2-digit GST code, or "" for none: the GST list's
+    own name, "&" as "AND", case, spaces, brackets, dots, commas and dashes
+    aside; else an older or other name (STATE_ALIASES). Every reader of a
+    State name reads it through this. Mirrored by stateNameCode in taxRules.ts."""
+    from billing.constants import GST_CODE
+
+    key = normalize_state_name(re.sub(r"[().,\-]", " ", str(name or "")))
+    if not key:
+        return ""
+    return next((code for code, state in GST_CODE.items() if normalize_state_name(state) == key),
+                STATE_ALIASES.get(key, ""))
+
+
+def place_code(printed):
+    """A place of supply as a bill prints it ("Gujarat", "24", "24-Gujarat",
+    "Rajasthan (08)", "Orissa") as its 2-digit State code, or "" for none the GST list knows."""
+    from billing.constants import GST_CODE
+
+    text = str(printed or "").strip()
+    digits = re.search(r"(?<!\d)(\d{1,2})(?!\d)", text)
+    if digits and digits.group(1).zfill(2) in GST_CODE:
+        return digits.group(1).zfill(2)
+    return state_name_code(re.sub(r"[\d:]+", " ", text))
 
 
 def hsn_problem(code):
@@ -340,15 +430,32 @@ def classify_b2c(business, invoice):
             return "b2cl", True, pos, False
         return "b2cs", inter, pos, False
 
-    inter = is_interstate(business, customer)
-    cust_pos = state_code(customer)
-    # A State name that maps to no code ("ORISSA" from an import) is read as
-    # local, the safe default, and said rather than filed in silence (C-41).
-    # It tested inter-state first, which needs the code, so it never fired.
-    downgraded = bool((getattr(customer, "state_name", "") or "").strip()) and not cust_pos
+    # A sale that records no place files as it was booked, by its heads (the
+    # walkthrough re-check's WK-3). IGST was booked for another State: the
+    # party's, read with the aliases (NEW 10) as a new bill reads it. CGST +
+    # SGST was booked in the firm's own State, and files there: read through
+    # the aliases, a sale to a walk-in on file as "ORISSA", booked CGST + SGST,
+    # filed inter-state, its tax out of the file (the scoped re-check's RR-2),
+    # and by the parties' States so did one to a Gujarat walk-in. Read by the
+    # GST list's names alone, as RR-2 read every such sale, an IGST sale to
+    # "ORISSA" filed local and its IGST dropped out of the file. Heads that
+    # don't say (none, or both) still read the GST list's names, as RR-2 does.
+    booked = booked_interstate(invoice)
+    if booked is None:
+        firm, cust_pos = listed_state_code(business), listed_state_code(customer)
+    else:
+        firm, cust_pos = state_code(business), state_code(customer)
+    inter = booked is not False and bool(firm and cust_pos) and firm != cust_pos
+    # A State name that maps to no code ("KALINGA" from an import, or "ORISSA"
+    # with heads that don't say) is read as local, the safe default, and said
+    # rather than filed in silence (C-41). It tested inter-state first, which
+    # needs the code, so it never fired. So is a CGST + SGST sale to a party of
+    # another State, filed local as it was booked.
+    named = bool((getattr(customer, "state_name", "") or "").strip())
+    downgraded = named and (not cust_pos or (booked is False and bool(firm) and cust_pos != firm))
     if inter and (invoice.total_amount or 0) > B2CL_THRESHOLD:
         return "b2cl", True, cust_pos, False
-    return "b2cs", inter, (cust_pos if inter else state_code(business)), downgraded
+    return "b2cs", inter, (cust_pos if inter else firm), downgraded
 
 
 def normalize_tax_heads(cgst, sgst, igst, interstate):
@@ -471,6 +578,36 @@ def normalize_state_name(name):
     return " ".join((name or "").upper().replace("&", " AND ").split())
 
 
+def booked_interstate(invoice):
+    """How a stored sale was booked, by its lines' own heads (the walkthrough re-check's WK-3): True for IGST only,
+    False for CGST + SGST only, None when they carry both or neither, or when it has no lines to read (one not yet
+    saved, or a stand-in). Mirrors bookedInterstate in taxRules.ts."""
+    if getattr(invoice, "pk", 0) is None:
+        return None
+    lines = getattr(invoice, "lineitem_set", None)
+    if lines is None:
+        return None
+    rows = list(lines.all())
+    local = any(li.cgst or li.sgst for li in rows)
+    inter = any(li.igst for li in rows)
+    return None if local == inter else inter
+
+
+def listed_state_code(party):
+    """A party's 2-digit State code as a stored sale that records no place of
+    supply reads it (classify_b2c): its GSTIN's, else its State by the GST
+    list's own names only ("&" as "AND", case and spaces aside), as every State
+    was read before the aliases (NEW 10), so such a sale files as it was booked
+    (the scoped re-check's RR-2). Mirrors listedStateCode in taxRules.ts."""
+    from billing.constants import GST_CODE
+
+    gstin = clean_gstin(getattr(party, "gst_number", ""))
+    if gstin:
+        return gstin[:2]
+    name = normalize_state_name(getattr(party, "state_name", ""))
+    return next((code for code, state in GST_CODE.items() if name and normalize_state_name(state) == name), "")
+
+
 def state_code(party):
     """Two-digit GST state code for a Business or Customer.
 
@@ -497,6 +634,23 @@ def state_code(party):
 LINE_MONEY_TOLERANCE = Decimal("1.00")
 
 
+def slab_of_tax(taxable, tax):
+    """The GST slab, as the stored fraction, whose tax on `taxable` (to the
+    paisa) is nearest `tax`, when it is within LINE_MONEY_TOLERANCE of it, as
+    check_tax_rate allows; the lower slab on a tie. None when `taxable` is 0
+    or no slab is that near. A supplier's tax to the rupee is its slab: the
+    GSTR-2A import stored Rs 22 + 22 on Rs 245 at their ratio, 17.96%, and no
+    backup of that bill restored (re-review of P2-G3a's fix round 2, I-1).
+
+    A tax above 0 is at no 0% slab, and a taxable value below 0 is none, as 0
+    is: Rs 0.50 + 0.50 on Rs 10,000, or alone, was within a rupee of 0%'s none,
+    and booked as a 0% line carrying tax (re-review 3 of P2-G3a, S-b)."""
+    if taxable <= 0:
+        return None
+    gap, slab = min((abs(to_paise(taxable * slab / 100) - tax), slab) for slab in GST_SLABS if slab or tax <= 0)
+    return slab / 100 if gap <= LINE_MONEY_TOLERANCE else None
+
+
 def check_line_money(item_data, qty, rate, amount):
     """Refuse a line whose amount is not its own taxable plus its own tax.
 
@@ -518,6 +672,19 @@ def check_line_money(item_data, qty, rate, amount):
                 f"quantity x rate ({taxable}) plus tax ({heads})."
             )
         })
+
+
+def no_quantity(qty):
+    """Whether a line's quantity books nothing: 0 or less, or 0 at the 3 decimals its column keeps, as either store
+    rounds it (Postgres takes 0.0005 up, SQLite down). A line of -1 was booked with negative tax and a 0 as a Rs 0
+    line (walkthrough W-12); "0.0004", a slip for 0.4, was stored as 0.000 beside its Rs 40 (the walkthrough
+    re-check's WK-6). Mirrored on Add Inward Bill's page."""
+    return qty * 1000 <= Decimal("0.5")
+
+
+def no_quantity_words(lines):
+    """W-12's refusal, each line named: "Line 2, 4: the quantity must be more than 0." """
+    return f"Line {', '.join(str(n) for n in lines)}: the quantity must be more than 0."
 
 
 def within_weight_rounding(line):

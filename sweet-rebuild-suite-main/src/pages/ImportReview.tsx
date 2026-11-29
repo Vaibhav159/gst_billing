@@ -1,19 +1,26 @@
+import { logger } from "@/utils/logger";
 import { useState, useEffect, useMemo } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import {
   ArrowLeft, CheckCircle2, AlertTriangle, FileSpreadsheet, Plus, Pencil,
   Check, X, UserPlus, AlertCircle,
 } from "lucide-react";
-import { useBusinesses, useCustomers, useInvoices } from "@/hooks/useDataStore";
-import type { Business, Customer } from "@/hooks/useDataStore";
+import { useBusinesses, useCustomers, fetchAllInvoices } from "@/hooks/useDataStore";
+import type { Business, Customer, Invoice } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { motion } from "framer-motion";
-import { cn } from "@/utils/utils";
-import { useToast } from "@/hooks/use-toast";
-import type { ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
+import { cn, pluralize } from "@/utils/utils";
+import { toast } from "@/hooks/use-toast";
+import { isCalendarDate, isImportDate, matchFirm, sharedFirmProblem, type ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
-import { applyRowEdit } from "@/utils/importRowEdit";
+import { applyRowEdit, fileHeads } from "@/utils/importRowEdit";
+import { defaultPlaceOfSupply, stateCode } from "@/utils/taxRules";
+import { importHsnWarning } from "@/utils/taxWarnings";
+import { inwardNumberKey, partyKey } from "@/utils/billedTo";
+import { fyBounds } from "@/utils/localDate";
+import { fyOf } from "@/utils/pdfFileName";
+import { hasGstin, validateGstin } from "@/utils/gstin";
 
 interface LocationState {
   parsedInvoices: ImportReadyInvoice[];
@@ -26,8 +33,35 @@ interface ValidationResult {
   businessMatch: Business | null;
   customerMatch: Customer | null;
   isDuplicate: boolean;
-  status: "ready" | "missing_business" | "missing_customer" | "duplicate";
+  status: "ready" | "missing_business" | "bad_date" | "bad_gstin" | "no_rate" | "missing_customer" | "duplicate";
+  /** Why a row to fix can't be imported, in its status's title. */
+  why?: string;
 }
+
+const canImport = (v: ValidationResult) => v.status === "ready" || v.status === "missing_customer";
+
+// A GSTIN as the server compares two (clean_gstin): in capitals, and none for a placeholder.
+const gstinKey = (gstin?: string | null) => (hasGstin(gstin) ? gstin!.trim().toUpperCase() : "");
+
+/**
+ * Whether a bill on file is the row's party's, as the server's _same_party reads it: one GSTIN, or one name (case and
+ * runs of spaces aside) where the GSTINs don't disagree, a blank on one side being no disagreement. The bill's party is
+ * its own copy (B-27). By number, firm, date and type alone, another supplier's purchase and another party's sale of
+ * that number and date were "Duplicate", locked: the server books the one and refuses the other, saying so (review of
+ * P2-G3b, I-1).
+ */
+function sameParty(onFile: Invoice, name: string, gstin: string): boolean {
+  const party = onFile.party?.name ? onFile.party : { name: onFile.customerName, gst_number: "" };
+  const theirs = gstinKey(party.gst_number);
+  return (!!theirs && theirs === gstin) || (partyKey(party.name) === partyKey(name) && !(theirs && gstin));
+}
+
+/**
+ * Who issued a purchase, as the server's supplier_key reads it: the GSTIN the bill carries, else its party's record. A
+ * new party with no GSTIN has issued none on file (null).
+ */
+const supplierKey = (gstin: string, partyId?: string | number | null) =>
+  gstin ? `gstin:${gstin}` : partyId ? `id:${partyId}` : null;
 
 function roundAmount(val: number): number {
   return Math.round(val * 100) / 100;
@@ -47,6 +81,17 @@ function StatusChip({ label, count, className }: { label: string; count: number;
 }
 
 const LEDGER_NUM = "px-3 py-1.5 text-right tabular-nums whitespace-nowrap";
+
+/** A bill's rates as its Rate cell shows them: one with its unit, or their range. */
+function Rates({ rates, units }: { rates: number[]; units: string[] }) {
+  const shown = Array.from(new Set(rates)).filter(r => r > 0);
+  if (shown.length === 0) return <span className="text-muted-foreground/50">-</span>;
+  const kinds = Array.from(new Set(units));
+  const suffix = kinds.length === 1 ? `/${kinds[0]}` : "";
+  if (shown.length === 1) return <>{"₹"}{fmt(shown[0])}<span className="text-[9px] opacity-50">{suffix}</span></>;
+  const lo = Math.min(...shown), hi = Math.max(...shown);
+  return <span title={shown.map(r => `₹${fmt(r)}`).join(", ")}>{"₹"}{fmt(lo)}<span className="opacity-50">–</span>{fmt(hi)}</span>;
+}
 
 function SummaryLedgerRow({ label, dotClass, count, sums }: {
   label: string; dotClass: string; count: number;
@@ -186,33 +231,54 @@ const SUGGEST_THRESHOLD = 0.78;
 export default function ImportReview() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { toast } = useToast();
   const state = location.state as LocationState | null;
 
   const { items: businesses } = useBusinesses();
   const { items: customers, refetch: refetchCustomers } = useCustomers();
-  const { items: existingInvoices, refetch: refetchInvoices } = useInvoices(undefined, true);
 
   const [excelPreview] = useState<ImportReadyInvoice[]>(state?.parsedInvoices || []);
-  const [selectedInvoices, setSelectedInvoices] = useState<Set<string>>(new Set());
+  // The rows unticked, by their place in the sheet: ticked by firm and number, two bills of one number went together
+  // (A-03). Every row that can be imported is ticked but these, so a check coming in later keeps them.
+  const [unticked, setUnticked] = useState<Set<number>>(new Set());
   const [importing, setImporting] = useState(false);
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
-  const [editForm, setEditForm] = useState({ date: "", party: "", gst: "", qty: "", rate: "" });
+  // Every line's quantity and rate: the pencil edited a bill's first line only (A-38).
+  const [editForm, setEditForm] = useState<{ date: string; party: string; gst: string; lines: { qty: string; rate: string }[] }>(
+    { date: "", party: "", gst: "", lines: [] });
   const [newlyCreatedCustomers] = useState<string[]>([]);
   const [bizFilter] = useState(state?.bizFilter || "all");
-  // Bumped when a fuzzy suggestion is adopted (mutates excelPreview in
-  // place) — forces the validation memo to recompute against the new name.
+  // Bumped when a fuzzy suggestion is adopted or a row edited (both mutate
+  // excelPreview in place) — forces the validation memo to recompute.
   const [adoptTick, setAdoptTick] = useState(0);
 
-  // Redirect if no data
-  if (!state?.parsedInvoices || state.parsedInvoices.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center h-[60vh] gap-4">
-        <p className="text-muted-foreground">No import data. Please upload a file first.</p>
-        <Link to="/billing/invoice/import" className="premium-btn-primary">Go to Import</Link>
-      </div>
-    );
-  }
+  // Duplicates are looked for among every bill in the sheet's dates: the newest 50 alone let an old one through as
+  // "Ready" (A-23). The import waits for them.
+  const sheetDates = excelPreview.map(inv => inv.invoice_date).filter(isImportDate).sort();
+  const startDate = sheetDates[0], endDate = sheetDates[sheetDates.length - 1];
+  // And a purchase among the purchases of its financial year: the server's one inward rule finds it by its supplier,
+  // number and FY (M28), and a bill on file under the day it was first typed was "Ready", then skipped (full review of
+  // PR 2, R3-M3).
+  const purchaseYears = excelPreview.filter(inv => inv.type === "INWARD" && isImportDate(inv.invoice_date))
+    .map(inv => Number(fyOf(inv.invoice_date).slice(0, 4))).sort();
+  const fyFrom = purchaseYears.length ? fyBounds(purchaseYears[0]).start : undefined;
+  const fyTo = purchaseYears.length ? fyBounds(purchaseYears[purchaseYears.length - 1]).end : undefined;
+  const [existingInvoices, setExistingInvoices] = useState<Invoice[]>([]);
+  const [checkingDuplicates, setCheckingDuplicates] = useState(true);
+  useEffect(() => {
+    if (!startDate) { setCheckingDuplicates(false); return; }
+    let live = true;
+    setCheckingDuplicates(true);
+    Promise.all([fetchAllInvoices({ startDate, endDate }),
+                 fyFrom ? fetchAllInvoices({ typeFilter: "INWARD", startDate: fyFrom, endDate: fyTo }) : []])
+      .then(([rows, purchases]) => { if (live) setExistingInvoices([...rows, ...purchases]); })
+      .catch(e => {
+        logger.error("Could not load the invoices on file for the duplicate check", e);
+        if (live) toast({ title: "Couldn't check for duplicates", variant: "destructive",
+          description: "A bill already on file is still skipped when you import, and named." });
+      })
+      .finally(() => { if (live) setCheckingDuplicates(false); });
+    return () => { live = false; };
+  }, [startDate, endDate, fyFrom, fyTo]);
 
   // Build customer name map for matching
   const customerNameMap = useMemo(() => {
@@ -232,17 +298,8 @@ export default function ImportReview() {
   const validationResults: ValidationResult[] = useMemo(() => {
     if (!excelPreview || excelPreview.length === 0) return [];
     return excelPreview.map((inv) => {
-      // Business match
-      let businessMatch: Business | null = null;
-      if (bizFilter && bizFilter !== "all") {
-        businessMatch = businesses.find(b => String(b.id) === bizFilter) || null;
-      }
-      if (!businessMatch && inv.firmGSTIN) {
-        businessMatch = businesses.find(b => (b as any).gst_number?.toLowerCase() === inv.firmGSTIN.toLowerCase()) || null;
-      }
-      if (!businessMatch && inv.firmName) {
-        businessMatch = businesses.find(b => b.name.toLowerCase().includes(inv.firmName.toLowerCase())) || null;
-      }
+      // Business match, as the import page matched the sheet (review of P2-G3b's fix round, I-a)
+      const businessMatch = matchFirm(businesses, inv.firmName, inv.firmGSTIN, bizFilter);
 
       // Customer match
       let customerMatch = customerNameMap.get(inv.customerName.toLowerCase().trim()) || null;
@@ -252,20 +309,73 @@ export default function ImportReview() {
 
       // Duplicate check — must match on business + bill# + date AND TYPE.
       // Sales invoice #1 (outward) and purchase bill #1 (inward) are
-      // different documents, even when number/date/firm coincide.
-      const isDuplicate = existingInvoices.some(
+      // different documents, even when number/date/firm coincide. And the party: the row's GSTIN is the one its bill
+      // will carry, its own or its customer's on file (_bill_gstin).
+      const rowGstin = gstinKey(inv.customerGST) || gstinKey(customerMatch?.gst_number);
+
+      // Heads the parser worked out (the sheet gave none) were by the row's GSTIN alone: filed again by the GSTIN the
+      // bill will carry, a party's on file in another State made IGST, as the server would place it. Left, a B2B sale
+      // to Maharashtra went in as CGST + SGST and was booked at the firm's State (full review of PR 2, R3-I1). A
+      // sheet's own heads stay: the bill as issued (B-05).
+      const firmCode = stateCode(businessMatch?.gst_number || inv.firmGSTIN);
+      const interstate = !!firmCode && defaultPlaceOfSupply(rowGstin, stateCode(rowGstin), firmCode) !== firmCode;
+      const invoice = inv.headsFromSheet === false ? fileHeads(inv, interstate) : inv;
+      const sameDay = existingInvoices.some(
         ei => ei.invoiceNumber === inv.invoiceNumber &&
           String(ei.businessId) === String(businessMatch?.id) &&
           ei.invoice_date === inv.invoice_date &&
-          (ei.type || "OUTWARD").toUpperCase() === inv.type
+          (ei.type || "OUTWARD").toUpperCase() === inv.type &&
+          sameParty(ei, inv.customerName, rowGstin)
       );
+      // A purchase is also its supplier's bill by the one inward rule, as the server's _inward_identity: one firm, one
+      // supplier, its number spelt one way, one FY (M28; R3-M3).
+      const supplier = supplierKey(rowGstin, customerMatch?.id);
+      const number = inwardNumberKey(inv.invoiceNumber);
+      const inwardOnFile = inv.type === "INWARD" && !!supplier && !!number && isImportDate(inv.invoice_date) &&
+        existingInvoices.find(ei => (ei.type || "").toUpperCase() === "INWARD" &&
+          String(ei.businessId) === String(businessMatch?.id) &&
+          inwardNumberKey(ei.invoiceNumber) === number && fyOf(ei.invoice_date) === fyOf(inv.invoice_date) &&
+          supplierKey(gstinKey(ei.party?.gst_number), ei.customerId) === supplier);
+      const isDuplicate = sameDay || !!inwardOnFile;
+
+      // A line no one gave a rate (no GST Rate in the sheet, and a commodity not in the product list) the server refuses:
+      // ticked, an edit of its weight made it 0%, and it was booked at 0% GST (full review of PR 2, R3-C1).
+      const noRate = inv.items.filter(i => i.gstRate === null || i.gstRate === undefined).map(i => i.productName);
+
+      // A GSTIN whose check digit fails, typed from the bill book: Ready and ticked, a purchase's credit was booked under a
+      // GSTIN no supplier's return will match. Left to fix, in AI import's words, as its Create All leaves such a bill
+      // (A-11; full review of PR 2, R3-I4). A placeholder ("URP") is no GSTIN, not a misread one.
+      const gstinCheck = hasGstin(inv.customerGST) ? validateGstin(inv.customerGST) : { ok: true, reason: "" };
 
       let status: ValidationResult["status"] = "ready";
-      if (!businessMatch) status = "missing_business";
-      else if (isDuplicate) status = "duplicate";
+      let why: string | undefined;
+      if (!businessMatch) {
+        status = "missing_business";
+        // Two firms of the GSTIN, neither named so, are no firm's, as the server refuses the row (O-1).
+        why = sharedFirmProblem(businesses, inv.firmName, inv.firmGSTIN) || undefined;
+        if (!why && hasGstin(inv.firmGSTIN)) why = `No firm on file has GSTIN ${inv.firmGSTIN}.`;
+      }
+      // A date it couldn't read went through ticked, and the import was a 500 (A-02).
+      else if (!isImportDate(inv.invoice_date)) {
+        status = "bad_date";
+        if (isCalendarDate(inv.invoice_date)) why = "A bill's date is from 1 July 2017, when GST began, to today.";
+      }
+      else if (isDuplicate) {
+        status = "duplicate";
+        if (inwardOnFile && !sameDay) why = `On file as ${inwardOnFile.invoiceNumber} of ${inwardOnFile.invoice_date}.`;
+      }
+      else if (!gstinCheck.ok) {
+        status = "bad_gstin";
+        why = `This GSTIN looks misread: ${gstinCheck.reason} Check it against the bill, and correct it with the pencil.`;
+      }
+      else if (noRate.length) {
+        status = "no_rate";
+        why = `${noRate.join(", ")} ${noRate.length === 1 ? "has" : "have"} no GST rate: not in your Product list, and the `
+          + "sheet gives none. Add the product, or a GST Rate column, then upload the file again.";
+      }
       else if (!customerMatch) status = "missing_customer";
 
-      return { invoice: inv, businessMatch, customerMatch, isDuplicate, status };
+      return { invoice, businessMatch, customerMatch, isDuplicate, status, why };
     });
     // adoptTick: excelPreview rows are mutated in place when a suggestion
     // is adopted, so the reference doesn't change — the tick forces recompute.
@@ -275,6 +385,9 @@ export default function ImportReview() {
   const missingCustCount = validationResults.filter(v => v.status === "missing_customer").length;
   const duplicateCount = validationResults.filter(v => v.status === "duplicate").length;
   const missingBizCount = validationResults.filter(v => v.status === "missing_business").length;
+  const badDateCount = validationResults.filter(v => v.status === "bad_date").length;
+  const noRateCount = validationResults.filter(v => v.status === "no_rate").length;
+  const badGstinCount = validationResults.filter(v => v.status === "bad_gstin").length;
 
   // Fuzzy suggestions for "New Customer" rows — best existing customer
   // above the confidence threshold. Suggest-only: the user clicks to
@@ -315,27 +428,13 @@ export default function ImportReview() {
     toast({ title: "Customer matched", description: `Linked to ${customer.name}` });
   };
 
-  // Auto-select importable
-  useEffect(() => {
-    if (validationResults.length > 0) {
-      const keys = new Set(
-        validationResults
-          .filter(v => v.status === "ready" || v.status === "missing_customer")
-          .map(v => `${v.invoice.firmName}-${v.invoice.invoiceNumber}`)
-      );
-      setSelectedInvoices(keys);
-    }
-  }, [validationResults]);
+  const importable = validationResults.flatMap((v, idx) => canImport(v) ? [idx] : []);
+  const selectedInvoices = new Set(importable.filter(idx => !unticked.has(idx)));
 
-  const toggleInvoice = (key: string) => {
-    setSelectedInvoices(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
+  const toggleInvoice = (key: number) => {
+    setUnticked(prev => { const n = new Set(prev); if (n.has(key)) n.delete(key); else n.add(key); return n; });
   };
-  const toggleAll = () => {
-    const importable = validationResults
-      .filter(v => v.status === "ready" || v.status === "missing_customer")
-      .map(v => `${v.invoice.firmName}-${v.invoice.invoiceNumber}`);
-    setSelectedInvoices(prev => prev.size === importable.length ? new Set() : new Set(importable));
-  };
+  const toggleAll = () => setUnticked(selectedInvoices.size === importable.length ? new Set(importable) : new Set());
 
   // Inline editing
   const startEditing = (idx: number) => {
@@ -344,9 +443,11 @@ export default function ImportReview() {
     setEditingIdx(idx);
     setEditForm({
       date: inv.invoice_date, party: inv.customerName, gst: inv.customerGST,
-      qty: String(inv.items[0]?.qty || 0), rate: String(inv.items[0]?.rate || 0),
+      lines: inv.items.map(i => ({ qty: String(i.qty || 0), rate: String(i.rate || 0) })),
     });
   };
+  const setEditLine = (li: number, patch: { qty?: string; rate?: string }) =>
+    setEditForm(p => ({ ...p, lines: p.lines.map((l, i) => (i === li ? { ...l, ...patch } : l)) }));
   const cancelEditing = () => setEditingIdx(null);
   const saveEditing = () => {
     if (editingIdx === null) return;
@@ -356,16 +457,11 @@ export default function ImportReview() {
     inv.customerGST = editForm.gst;
     // Money math lives in utils/importRowEdit.ts, under test. Rebuilding it
     // here by hand is what produced A7: an unchanged save moved the total.
-    const recomputed = applyRowEdit(inv as any, {
-      qty: parseFloat(editForm.qty) || 0,
-      rate: parseFloat(editForm.rate) || 0,
-    });
-    inv.items = recomputed.items as typeof inv.items;
-    inv.subtotal = recomputed.subtotal;
-    inv.totalCGST = recomputed.totalCGST;
-    inv.totalSGST = recomputed.totalSGST;
-    inv.totalIGST = recomputed.totalIGST;
-    inv.total = recomputed.total;
+    // Every field it gives back: copied one by one, a new one was missed (review of P2-G1, N1).
+    // As it is, no cast: cast, a line's rate of none (null) was typed a number, and an edit made it 0 (R3-C1).
+    Object.assign(inv, applyRowEdit(inv,
+      editForm.lines.map(l => ({ qty: parseFloat(l.qty) || 0, rate: parseFloat(l.rate) || 0 }))));
+    setAdoptTick(t => t + 1);  // a date fixed here is checked again (A-02)
     setEditingIdx(null);
   };
 
@@ -379,6 +475,9 @@ export default function ImportReview() {
     if (s === "ready") return "Ready";
     if (s === "duplicate") return "Duplicate";
     if (s === "missing_customer") return "New Customer";
+    if (s === "bad_date") return "Fix date";
+    if (s === "no_rate") return "No GST rate";
+    if (s === "bad_gstin") return "Check GSTIN";
     return "No Business";
   };
 
@@ -387,7 +486,7 @@ export default function ImportReview() {
     setImporting(true);
     try {
       const toImport = validationResults
-        .filter(v => selectedInvoices.has(`${v.invoice.firmName}-${v.invoice.invoiceNumber}`) && (v.status === "ready" || v.status === "missing_customer"))
+        .filter((_, idx) => selectedInvoices.has(idx))
         .map(v => {
           const inv = { ...v.invoice };
           inv.subtotal = roundAmount(inv.subtotal);
@@ -406,37 +505,52 @@ export default function ImportReview() {
       }
 
       const { default: api } = await import("@/utils/api");
-      const res = await api.post<{ created: number; skipped: number; errors?: string[]; message?: string }>("invoices/bulk-import/", {
+      const res = await api.post<{ created: number; skipped: number; errors?: string[]; error_count?: number;
+        already_on_file_count?: number; message?: string }>("invoices/bulk-import/", {
         invoices: toImport,
         business_id: bizFilter !== "all" ? bizFilter : undefined,
       });
       const result = res.data;
-      const errCount = result.errors?.length || 0;
+      // Refusals, every one (the server sends 20 messages), apart from bills already on file (review of P2-G3a, I1).
+      const errCount = result.error_count ?? result.errors?.length ?? 0;
+      const onFile = result.already_on_file_count || 0;
+      // Bills, not the server's messages, one a refused line: one bill of two lines read "2 failed", in red, as if every
+      // bill sent had failed. The bills skipped and not on file (full review of PR 2, R3-M7).
+      const failed = Math.max((result.skipped ?? 0) - onFile, 0) || errCount;
+      const allFailed = result.created === 0;
       // Show actual outcomes — successes AND failures, with details
-      if (errCount > 0) {
-        const sample = result.errors!.slice(0, 3).join("\n• ");
+      if (errCount > 0 || failed > 0) {
+        const sample = (result.errors ?? []).slice(0, 3).join("\n• ");
         toast({
-          title: `Imported ${result.created}, ${errCount} failed`,
+          title: `Imported ${result.created}, ${failed} failed`,
           description: `• ${sample}${errCount > 3 ? `\n... and ${errCount - 3} more (see Audit Log)` : ""}`,
-          variant: errCount === toImport.length ? "destructive" : "default",
+          variant: allFailed ? "destructive" : "default",
           duration: 12000,
         });
         // Persist a partial-failure breadcrumb so the user can revisit the
         // problem from the bell after dismissing the toast.
         pushNotification({
-          type: errCount === toImport.length ? "error" : "warning",
-          title: `Import: ${result.created} ok · ${errCount} failed`,
-          message: `Open Audit Log for the full error list. Skipped: ${result.skipped || 0}.`,
+          type: allFailed ? "error" : "warning",
+          title: `Import: ${result.created} ok · ${failed} failed`,
+          message: `Open Audit Log for the full error list. Already on file: ${onFile}.`,
+        });
+      } else if (allFailed) {
+        // Every bill on file already: the page says "Nothing imported", and the toast and the bell said "Import Complete
+        // — 0 imported, 1 already on file" (rerun NEW 5).
+        toast({ title: "Nothing imported", description: onFile ? `${onFile} already on file.` : undefined });
+        pushNotification({
+          type: "info",
+          title: "Nothing imported",
+          message: onFile ? `${pluralize(onFile, "invoice")} already on file.` : "",
         });
       } else {
-        toast({ title: "Import Complete", description: `${result.created} imported, ${result.skipped} skipped.` });
+        toast({ title: "Import Complete", description: `${result.created} imported${onFile ? `, ${onFile} already on file` : ""}.` });
         pushNotification({
           type: "success",
           title: "Import complete",
-          message: `${result.created} invoice${result.created === 1 ? "" : "s"} imported${result.skipped ? `, ${result.skipped} skipped` : ""}.`,
+          message: `${result.created} invoice${result.created === 1 ? "" : "s"} imported${onFile ? `, ${onFile} already on file` : ""}.`,
         });
       }
-      refetchInvoices();
       refetchCustomers();
       navigate("/billing/import/preview", {
         state: { invoices: toImport, result, businessName: businesses.find(b => String(b.id) === bizFilter)?.name || "All Businesses" },
@@ -453,7 +567,7 @@ export default function ImportReview() {
   };
 
   // Compute Outward/Inward totals for selected
-  const selectedResults = validationResults.filter(v => selectedInvoices.has(`${v.invoice.firmName}-${v.invoice.invoiceNumber}`));
+  const selectedResults = validationResults.filter((_, idx) => selectedInvoices.has(idx));
   const outward = selectedResults.filter(v => v.invoice.type === "OUTWARD");
   const inward = selectedResults.filter(v => v.invoice.type === "INWARD");
   const sumInvs = (arr: ValidationResult[]) => ({
@@ -464,6 +578,16 @@ export default function ImportReview() {
     igst: arr.reduce((s, v) => s + v.invoice.totalIGST, 0),
     total: arr.reduce((s, v) => s + v.invoice.total, 0),
   });
+
+  // Redirect if no data. After every hook: returned above some, the page broke when its state changed under it.
+  if (!state?.parsedInvoices || state.parsedInvoices.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-[60vh] gap-4">
+        <p className="text-muted-foreground">No import data. Please upload a file first.</p>
+        <Link to="/billing/invoice/import" className="premium-btn-primary">Go to Import</Link>
+      </div>
+    );
+  }
 
   return (
     // Rows are edited here without a <form>, so the letter shortcuts are off (re-review of D-20).
@@ -492,6 +616,9 @@ export default function ImportReview() {
         <StatusChip label="New customers" count={missingCustCount} className="bg-blue-500/10 text-blue-600 dark:text-blue-400" />
         <StatusChip label="Duplicates" count={duplicateCount} className="bg-amber-500/10 text-amber-600 dark:text-amber-400" />
         <StatusChip label="No business" count={missingBizCount} className="bg-destructive/10 text-destructive" />
+        {badDateCount > 0 && <StatusChip label="Dates to fix" count={badDateCount} className="bg-destructive/10 text-destructive" />}
+        {noRateCount > 0 && <StatusChip label="No GST rate" count={noRateCount} className="bg-destructive/10 text-destructive" />}
+        {badGstinCount > 0 && <StatusChip label="GSTINs to check" count={badGstinCount} className="bg-destructive/10 text-destructive" />}
       </div>
 
       <div className="rounded-xl border border-border/60 bg-card overflow-x-auto">
@@ -577,26 +704,31 @@ export default function ImportReview() {
             <tbody>
               {validationResults.map((v, idx) => {
                 const inv = v.invoice;
-                const key = `${inv.firmName}-${inv.invoiceNumber}`;
-                const isSelected = selectedInvoices.has(key);
+                const isSelected = selectedInvoices.has(idx);
                 const canSelect = v.status === "ready" || v.status === "missing_customer";
+                // None on a duplicate's row, struck through and not imported (HSN review, HSN-5).
+                const hsn = v.status === "duplicate" ? "" : importHsnWarning(inv);
 
                 return (
                   <tr key={idx} className={cn(
                     "transition-colors border-t border-border/15",
                     v.status === "duplicate" && "bg-amber-500/5 text-muted-foreground line-through",
-                    v.status === "missing_business" && "bg-destructive/5",
+                    (v.status === "missing_business" || v.status === "bad_date" || v.status === "no_rate" || v.status === "bad_gstin")
+                      && "bg-destructive/5",
                     v.status === "missing_customer" && "bg-blue-500/5",
                     v.status === "ready" && (idx % 2 === 0 ? "bg-background" : "bg-secondary/5"),
                   )}>
                     <td className="px-3 py-2">
-                      <input type="checkbox" checked={isSelected} onChange={() => canSelect && toggleInvoice(key)} disabled={!canSelect} className="rounded" />
+                      <input type="checkbox" checked={isSelected} onChange={() => canSelect && toggleInvoice(idx)} disabled={!canSelect} className="rounded" />
                     </td>
                     <td className="px-3 py-2">
-                      <span className="inline-flex items-center gap-1">{statusIcon(v.status)}<span className="text-[10px]">{statusLabel(v.status)}</span></span>
+                      <span className="inline-flex items-center gap-1" title={v.why}>{statusIcon(v.status)}<span className="text-[10px]">{statusLabel(v.status)}</span></span>
+                      {/* A sale's HSN GSTR-1 won't take: a warning, the row still ticked (PR 1's hand-on, C-19). */}
+                      {hsn && <span className="flex items-center gap-1 mt-0.5 whitespace-nowrap text-amber-600 dark:text-amber-400" title={hsn}><AlertTriangle className="w-3 h-3 shrink-0" /><span className="text-[10px]">Check HSN</span></span>}
                     </td>
                     <td className="px-3 py-2 font-medium text-primary">{inv.invoiceNumber}</td>
-                    <td className="px-3 py-2 tabular-nums whitespace-nowrap">
+                    <td className={cn("px-3 py-2 tabular-nums whitespace-nowrap", v.status === "bad_date" && "text-destructive font-medium")}
+                      title={v.status === "bad_date" ? v.why : undefined}>
                       {editingIdx === idx
                         ? <input type="date" value={editForm.date} onChange={e => setEditForm(p => ({ ...p, date: e.target.value }))} className="w-[120px] px-1.5 py-1 rounded bg-input border border-border text-[11px]" />
                         : inv.invoice_date
@@ -630,50 +762,49 @@ export default function ImportReview() {
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-2 font-mono text-[10px] whitespace-nowrap">
+                    <td className={cn("px-3 py-2 font-mono text-[10px] whitespace-nowrap", v.status === "bad_gstin" && "text-destructive font-medium")}>
                       {editingIdx === idx
                         ? <input type="text" value={editForm.gst} onChange={e => setEditForm(p => ({ ...p, gst: e.target.value }))} className="w-full px-1.5 py-1 rounded bg-input border border-border text-[10px] font-mono" />
-                        : inv.customerGST || "-"
+                        // The GSTIN the bill will carry: the row's, else its party's on file, muted, as the server copies it
+                        // onto the bill (B-27; full review of PR 2, R3-I1).
+                        : hasGstin(inv.customerGST) || !hasGstin(v.customerMatch?.gst_number) ? inv.customerGST || "-"
+                          : <span className="text-muted-foreground" title={`On file for ${v.customerMatch!.name}`}>{v.customerMatch!.gst_number}</span>
                       }
                     </td>
-                    <td className="px-3 py-2 max-w-[120px] truncate" title={inv.firmName}>
+                    <td className="px-3 py-2 max-w-[120px] truncate" title={v.status === "missing_business" && v.why ? v.why : inv.firmName}>
                       <span className="inline-flex items-center gap-1 min-w-0"><span className="truncate">{inv.firmName}</span>{v.businessMatch && <Check className="w-3 h-3 text-success shrink-0" aria-label="Firm matched" />}</span>
                     </td>
                     <td className="px-3 py-2 text-center">
                       {editingIdx === idx ? (
-                        <div className="flex items-center gap-1">
-                          <input type="number" value={editForm.qty} onChange={e => setEditForm(p => ({ ...p, qty: e.target.value }))} className="w-[55px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
-                          <span className="text-[9px] text-muted-foreground">@</span>
-                          <input type="number" value={editForm.rate} onChange={e => setEditForm(p => ({ ...p, rate: e.target.value }))} className="w-[65px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
+                        // Every line, one under another, each "qty @ rate" (A-38).
+                        <div className="flex flex-col gap-1">
+                          {editForm.lines.map((l, li) => (
+                            <div key={li} className="flex items-center gap-1" title={inv.items[li]?.productName}>
+                              <input type="number" aria-label={`Line ${li + 1} quantity`} value={l.qty} onChange={e => setEditLine(li, { qty: e.target.value })} className="w-[55px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
+                              <span className="text-[9px] text-muted-foreground">@</span>
+                              <input type="number" aria-label={`Line ${li + 1} rate`} value={l.rate} onChange={e => setEditLine(li, { rate: e.target.value })} className="w-[65px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
+                            </div>
+                          ))}
                         </div>
                       ) : (
-                        (() => {
-                          const totalQty = inv.items.reduce((q, i) => q + (i.qty || 0), 0);
-                          const units = Array.from(new Set(inv.items.map(i => i.unit || "gms")));
-                          const qtyLabel = units.length === 1 ? `${fmt(totalQty)} ${units[0]}` : `${inv.items.length} units`;
-                          return (
-                            <span className="whitespace-nowrap" title={inv.items.map(i => `${i.qty} ${i.unit || "gms"} @ ₹${fmt(i.rate)}`).join("\n")}>
-                              {inv.items.length} · <span className="text-muted-foreground">{qtyLabel}</span>
-                            </span>
-                          );
-                        })()
+                        // One line as it is; more, their count, each line's weight and rate in the title: a gold and a silver
+                        // line's grams were added together (A-38).
+                        <span className="whitespace-nowrap" title={inv.items.map(i => `${i.qty} ${i.unit || "gms"} @ ₹${fmt(i.rate)}`).join("\n")}>
+                          {inv.items.length === 1
+                            ? <>1 · <span className="text-muted-foreground">{fmt(inv.items[0].qty || 0)} {inv.items[0].unit || "gms"}</span></>
+                            : <>{inv.items.length} <span className="text-muted-foreground">lines</span></>}
+                        </span>
                       )}
                     </td>
-                    {/* Rate (₹ per unit). In edit mode the value is edited
-                        in the Items cell above (qty @ rate); here we mirror
-                        the live value muted so the column stays populated. */}
+                    {/* Rate (₹ per unit). In edit mode the rates are edited
+                        in the Items cell (qty @ rate); here the rates being
+                        typed are shown, muted, as the cell shows them. */}
                     <td className="px-3 py-2 text-right tabular-nums text-[11px] text-muted-foreground whitespace-nowrap">
                       {editingIdx === idx ? (
-                        <span className="opacity-70">{"₹"}{editForm.rate || 0}</span>
-                      ) : (() => {
-                        const rates = Array.from(new Set(inv.items.map(i => i.rate))).filter(r => r > 0);
-                        if (rates.length === 0) return <span className="text-muted-foreground/50">-</span>;
-                        const units = Array.from(new Set(inv.items.map(i => i.unit || "gms")));
-                        const suffix = units.length === 1 ? `/${units[0]}` : "";
-                        if (rates.length === 1) return <>{"₹"}{fmt(rates[0])}<span className="text-[9px] opacity-50">{suffix}</span></>;
-                        const lo = Math.min(...rates), hi = Math.max(...rates);
-                        return <span title={rates.map(r => `₹${fmt(r)}`).join(", ")}>{"₹"}{fmt(lo)}<span className="opacity-50">–</span>{fmt(hi)}</span>;
-                      })()}
+                        <span className="opacity-70"><Rates rates={editForm.lines.map(l => parseFloat(l.rate) || 0)} units={inv.items.map(i => i.unit || "gms")} /></span>
+                      ) : (
+                        <Rates rates={inv.items.map(i => i.rate)} units={inv.items.map(i => i.unit || "gms")} />
+                      )}
                     </td>
                     <td className="px-3 py-2 text-center text-muted-foreground text-[11px] whitespace-nowrap">
                       {(() => {
@@ -731,10 +862,10 @@ export default function ImportReview() {
         </div>
         <button
           onClick={handleImport}
-          disabled={importing || selectedInvoices.size === 0}
+          disabled={importing || checkingDuplicates || selectedInvoices.size === 0}
           className={cn(
             "h-10 px-6 rounded-xl text-[13px] font-semibold flex items-center gap-2 transition-all",
-            selectedInvoices.size > 0 && !importing
+            selectedInvoices.size > 0 && !importing && !checkingDuplicates
               ? "bg-primary text-primary-foreground hover:brightness-110 glow-sm"
               : "bg-secondary/40 text-muted-foreground cursor-not-allowed"
           )}
@@ -744,7 +875,7 @@ export default function ImportReview() {
           ) : (
             <Plus className="w-4 h-4" />
           )}
-          {importing ? "Importing..." : `Import ${selectedInvoices.size} Invoices`}
+          {importing ? "Importing..." : checkingDuplicates ? "Checking for duplicates…" : `Import ${pluralize(selectedInvoices.size, "Invoice")}`}
         </button>
       </div>
     </div>

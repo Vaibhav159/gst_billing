@@ -7,7 +7,7 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from billing.api.media import sign_media_path
 from billing.models import Business, Customer, FiledPeriod, Invoice, ITCReclaimLedger, LineItem, Product
-from billing.tax_rules import line_taxable
+from billing.tax_rules import line_taxable, slab_names, slab_rate
 
 
 def signed_url(file):
@@ -133,6 +133,24 @@ class ProductSerializer(serializers.ModelSerializer):
     class Meta:
         model = Product
         fields = "__all__"
+        # Every slab fits the column, so a rate that doesn't is off the slabs: the web sends one unrounded for this
+        # refusal, and "no more than 4 decimal places" didn't say what was wrong (review of P2-G1, M6).
+        # Nor the column's 0-1 limits: an old 3 for 3% is that slab, as 0.25 and
+        # 1 are, and the slab check refuses the rest (review of P2-G1, S-f).
+        extra_kwargs = {"gst_tax_rate": {"min_value": None, "max_value": None, "error_messages": {
+            key: f"Use a GST slab: {slab_names()}." for key in ("max_digits", "max_decimal_places", "max_whole_digits")}}}
+
+    def validate_gst_tax_rate(self, value):
+        # A slab, as a fraction (A-28): a backup's "0.0300" mapped as a percent
+        # came as 0.0003, and was saved. A rate the app reads as a slab is that
+        # slab (a restore sends 0.25 for 0.25% as stored before the fix), and
+        # one stored before this check stays saveable while it's unchanged.
+        if value is None:
+            return value
+        rate = slab_rate(value)
+        if rate is None and not (self.instance is not None and value == self.instance.gst_tax_rate):
+            raise serializers.ValidationError(f"Use a GST slab: {slab_names()}.")
+        return value if rate is None else rate
 
 
 class LineItemSerializer(serializers.ModelSerializer):
@@ -188,7 +206,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Invoice
-        fields = "__all__"
+        # The intent key is the server's, never sent back or edited (walkthrough W-1).
+        exclude = ("intent_key",)
         # The total is derived from the lines; a PATCH used to persist any
         # figure at all, breaking the invariant every export and GSTR table
         # depends on.

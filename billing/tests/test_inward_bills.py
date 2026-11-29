@@ -27,6 +27,12 @@ class InwardBillsServiceTest(SimpleTestCase):
             (D("7028.16"), D("7028.16"), D("0")),
         )
 
+    def test_a_lines_tax_is_split_as_every_other_door_splits_it(self):
+        # Rs 549.50 at 3%: Rs 16.49 of tax, CGST its half rounded up and SGST the rest, as tax_rules.split_tax gives it
+        # (H13). Each head rounded apart, it was 8.24 + 8.24 = 16.48, a paisa of credit off the same bill through AI
+        # import (full review of PR 2, R1-S2). New bookings only: a bill's money stands.
+        self.assertEqual(resolve_tax(D("549.50"), D("0.03"), intra=True), (D("8.25"), D("8.24"), D("0")))
+
     def test_resolve_tax_inter(self):
         self.assertEqual(
             resolve_tax(D("76889.09"), D("0.03"), intra=False),
@@ -36,10 +42,11 @@ class InwardBillsServiceTest(SimpleTestCase):
     def test_compute_lines_intra_amounts(self):
         lines = [{"taxable": D("3883.5"), "rate": D("0.03")}]
         out, total = compute_lines(lines, intra=True)
-        self.assertEqual(out[0]["cgst"], D("58.25"))
+        # Rs 116.505 of tax is 116.51: CGST 58.26, SGST the rest (R1-S2).
+        self.assertEqual(out[0]["cgst"], D("58.26"))
         self.assertEqual(out[0]["sgst"], D("58.25"))
-        self.assertEqual(out[0]["amount"], D("4000.00"))
-        self.assertEqual(total, D("4000.00"))
+        self.assertEqual(out[0]["amount"], D("4000.01"))
+        self.assertEqual(total, D("4000.01"))
 
     def test_compute_lines_inter_sets_igst_only(self):
         lines = [{"taxable": D("76889.09"), "rate": D("0.03")}]
@@ -121,6 +128,38 @@ class InwardBillAPITest(BaseAPITestCase):
         self.assertFalse(resp.data["warnings"]["gstin_mismatch"])
         self.assertEqual(len(resp.data["line_items"]), 1)
 
+    def _extract(self, **read):
+        fake = {"buyer_gst_number": self.business.gst_number, "seller_gst_number": "27AABCR1718E1ZP",
+                "seller_name": "ACME SUPPLIES", "invoice_number": "AC-9", "invoice_date": "2026-05-01",
+                "line_items": [], **read}
+        f = SimpleUploadedFile("b.jpg", b"x", content_type="image/jpeg")
+        with patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image", return_value=fake):
+            resp = self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
+        self.assertEqual(resp.status_code, 200)
+        return resp.data
+
+    def test_extract_gives_the_payment_mode_read(self):
+        # A-30's twin (full review of PR 2, R2-I2): a bill with "Cash" circled was booked cash through AI import and
+        # saved "Not recorded" here. As the reader gives it, the app's own values (bank, cash, credit, mixed), else "".
+        for read, mode in (("cash", "cash"), ("bank", "bank"), ("", ""), (None, "")):
+            with self.subTest(read=read):
+                self.assertEqual(self._extract(payment_mode=read)["payment_mode"], mode)
+
+    def test_a_unit_read_past_its_column_is_cut_to_it(self):
+        # "Grams (net wt, 22 KT)", 21 characters: the pre-fill gave it whole, and the Save was a 500 on Postgres,
+        # where AI import's line builder cuts it to the column's 20 (full review of PR 2, R2-M1).
+        unit = "Grams (net wt, 22 KT)"
+        line = {"product_name": "Gold Chain", "quantity": 5, "rate": 100, "gst_tax_rate": 0.03, "unit": unit}
+        self.assertEqual(self._extract(line_items=[line])["line_items"][0]["unit"], unit[:20])
+        # And a script's, sent to the create.
+        resp = self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": "ACME SUPPLIES", "supplier_gstin": "27AABCR1718E1ZP",
+            "invoice_number": "AC-10", "invoice_date": "2026-05-01",
+            "lines": json.dumps([{"product_name": "Gold Chain", "hsn_code": "711319", "quantity": "5", "rate": "100",
+                                  "gst_tax_rate": "0.03", "unit": unit}])})
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(Invoice.objects.get(invoice_number="AC-10").lineitem_set.get().unit, unit[:20])
+
     @override_settings(GEMINI_API_KEYS="", GEMINI_API_KEY="")
     def test_extract_works_without_api_keys_configured(self):
         # Regression guard: the processor must be constructible without keys so
@@ -168,12 +207,64 @@ class InwardBillAPITest(BaseAPITestCase):
                                     {"file": f, "business_id": self.business.id})
         self.assertFalse(resp.data["warnings"]["gstin_mismatch"])
 
-    def test_extract_pdf_falls_back_to_manual(self):
+    def test_extract_reads_a_pdf_too(self):
+        # A supplier's PDF is read as a photo is; it fell back to typing (A-33).
+        fake = {"seller_gst_number": "27AABCR1718E1ZP", "seller_name": "ACME SUPPLIES", "invoice_number": "AC-3",
+                "invoice_date": "2026-05-01", "line_items": []}
         f = SimpleUploadedFile("b.pdf", b"%PDF-1.4", content_type="application/pdf")
-        resp = self.client.post(reverse("inward-bill-extract"),
-                                {"file": f, "business_id": self.business.id})
+        with patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image", return_value=fake) as read:
+            resp = self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
+        self.assertEqual((resp.status_code, resp.data["warnings"]["extraction_failed"], read.call_count), (200, False, 1))
+
+    def test_a_read_that_fails_says_why(self):
+        # "Try again in a minute" and "type it in" read the same, "Couldn't auto-read this file" (A-29).
+        from billing.utils import AIInvoiceProcessingError
+
+        for raised, reason in ((AIInvoiceProcessingError("The bill reader is busy. Try again in a minute."),
+                                "The bill reader is busy. Try again in a minute."),
+                               (RuntimeError("boom"), "The bill couldn't be read.")):
+            f = SimpleUploadedFile("b.jpg", b"x", content_type="image/jpeg")
+            with self.subTest(reason), patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image",
+                                             side_effect=raised):
+                resp = self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
+                self.assertEqual((resp.data["warnings"]["extraction_failed"], resp.data["reason"]), (True, reason))
+
+    def _read_total(self, total):
+        """The extract of a bill whose total the reader gave as `total` (left out when None)."""
+        fake = {"seller_gst_number": "27AABCR1718E1ZP", "seller_name": "ACME SUPPLIES", "invoice_number": "AC-4",
+                "invoice_date": "2026-05-01", "line_items": []}
+        if total is not None:
+            fake["total_amount"] = total
+        f = SimpleUploadedFile("b.jpg", b"x", content_type="image/jpeg")
+        with patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image", return_value=fake):
+            return self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
+
+    def test_the_extract_gives_the_bills_total_as_read_to_the_paisa(self):
+        # The form's "Total as printed on the bill" is the reader's, as AI import's card is (board 5, I5).
+        resp = self._read_total(216299.6)
         self.assertEqual(resp.status_code, 200)
+        self.assertEqual(str(resp.data["total_amount"]), "216299.60")
+        # A JSON number, as the reader's other figures are.
+        self.assertEqual(json.loads(resp.content)["total_amount"], 216299.6)
+        self.assertEqual(str(self._read_total(216299.604).data["total_amount"]), "216299.60")
+
+    def test_a_total_not_read_zero_or_not_a_number_is_none(self):
+        for total in (None, 0, 0.0, "", "about two lakh", -10):
+            with self.subTest(total=total):
+                resp = self._read_total(total)
+                self.assertEqual(resp.status_code, 200)
+                self.assertIsNone(resp.data.get("total_amount", "missing"))
+
+    def test_a_failed_read_has_no_total(self):
+        from billing.utils import AIInvoiceProcessingError
+
+        f = SimpleUploadedFile("b.jpg", b"x", content_type="image/jpeg")
+        with patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image",
+                   side_effect=AIInvoiceProcessingError("The bill reader is busy. Try again in a minute.")):
+            resp = self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
         self.assertTrue(resp.data["warnings"]["extraction_failed"])
+        self.assertIsNone(resp.data.get("total_amount", "missing"))
+        self.assertIsNone(json.loads(resp.content).get("total_amount", "missing"))
 
     def test_create_intra_tax_file_and_supplier(self):
         f = SimpleUploadedFile("b.jpg", b"\xff\xd8\xffdata", content_type="image/jpeg")
@@ -188,10 +279,10 @@ class InwardBillAPITest(BaseAPITestCase):
         self.assertEqual(resp.status_code, 201, resp.data)
         inv = Invoice.objects.get(invoice_number="N-1", type_of_invoice=INVOICE_TYPE_INWARD)
         li = inv.lineitem_set.get()
-        self.assertEqual(li.cgst, D("58.25"))
+        self.assertEqual(li.cgst, D("58.26"))
         self.assertEqual(li.sgst, D("58.25"))
         self.assertEqual(li.igst, D("0"))
-        self.assertEqual(inv.total_amount, D("4000.00"))
+        self.assertEqual((inv.round_off, inv.total_amount), (D("-0.01"), D("4000.00")))
         self.assertTrue(bool(inv.source_file))
         supplier = Customer.objects.get(gst_number="22ZZZZZ0000Z1Z5")
         self.assertIn(self.business, list(supplier.businesses.all()))
@@ -268,6 +359,36 @@ class InwardBillRateTest(BaseAPITestCase):
             "invoice_number": number, "invoice_date": "2026-05-05",
             "lines": json.dumps([ln]),
         })
+
+    def test_a_figure_that_isnt_a_number_is_named_and_creates_nothing(self):
+        # Typed text like "1,000" or "10.5g" was a 500, where the form's preview read 1 and 10.5 (review of G8).
+        # Nor is "NaN" or "Infinity", though Decimal reads them: "Infinity" was a 500, and a NaN stored as NaN on
+        # Postgres. Nothing pinned it (full review of PR 2, R1-M7).
+        for field, value in (("quantity", "1,000"), ("rate", "10.5g"), *((f, v) for f in ("quantity", "rate")
+                                                                          for v in ("NaN", "Infinity", "-Infinity"))):
+            with self.subTest(field=field):
+                line = {"product_name": "Cut & Polished Diamonds", "hsn_code": "710239", "quantity": "2",
+                        "rate": "500000", "unit": "ct", "gst_tax_rate": "0.0025", field: value}
+                r = self.client.post(reverse("inward-bill-list"), {
+                    "business_id": self.business.id, "supplier_name": "GEM HOUSE", "supplier_gstin": "22CCCCC0000C1Z5",
+                    "invoice_number": f"FIG-{field}-{value}", "invoice_date": "2026-05-05", "lines": json.dumps([line])})
+                self.assertEqual(r.status_code, 400, r.data)
+                self.assertEqual(r.data["error"], f"Line 1's {field} '{value}' isn't a number: "
+                                                  "type digits and a decimal point only.")
+        self.assertFalse(Customer.objects.filter(name="GEM HOUSE").exists())
+        self.assertFalse(Invoice.objects.filter(invoice_number__startswith="FIG-").exists())
+
+    def test_a_total_that_isnt_a_number_is_named_and_creates_nothing(self):
+        # "5,73,800" was a 500 (review of P2-G1, S7).
+        line = {"product_name": "Cut & Polished Diamonds", "hsn_code": "710239", "quantity": "2", "rate": "500000",
+                "unit": "ct", "gst_tax_rate": "0.0025"}
+        r = self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": "GEM HOUSE", "supplier_gstin": "22CCCCC0000C1Z5",
+            "invoice_number": "FIG-total", "invoice_date": "2026-05-05", "bill_total": "5,73,800",
+            "lines": json.dumps([line])})
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertEqual(r.data["error"], "The bill's total '5,73,800' isn't a number: type digits and a decimal point only.")
+        self.assertFalse(Customer.objects.filter(name="GEM HOUSE").exists())
 
     def test_every_rate_shape_is_stored_as_the_slab_it_means(self):
         # (what arrives, stored fraction, CGST on a 10,00,000 taxable line)
@@ -465,3 +586,85 @@ class SuppliersMoneyStandsTest(BaseAPITestCase):
         li = Invoice.objects.get(invoice_number="W4-1").lineitem_set.get()
         self.assertEqual(li.amount - li.cgst - li.sgst - li.igst, D("62294.96"))
         self.assertEqual(li.quantity, D("10.124"))
+
+
+class InwardBillOwnFirmTest(BaseAPITestCase):
+    """The review of P2-G2 (M6). Inward Bills, AI import's twin, booked the firm as its own supplier, called its own
+    GSTIN read with a space "doesn't match this firm", and pre-filled the firm as the supplier from the customer
+    fields."""
+
+    def _extract(self, **fake):
+        f = SimpleUploadedFile("b.jpg", b"x", content_type="image/jpeg")
+        read = {"invoice_number": "J-5", "invoice_date": "2026-05-05", "line_items": [], **fake}
+        with patch("billing.api.inward_bills.AIInvoiceProcessor.process_invoice_image", return_value=read):
+            return self.client.post(reverse("inward-bill-extract"), {"file": f, "business_id": self.business.id})
+
+    def test_the_firms_own_gstin_as_the_supplier_is_refused(self):
+        resp = self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": self.business.name, "supplier_gstin": self.business.gst_number,
+            "invoice_number": "OWN-1", "invoice_date": "2026-05-05",
+            "lines": json.dumps([{"product_name": "Silver", "hsn_code": "711319", "quantity": "1", "rate": "10000",
+                                  "gst_tax_rate": "0.03", "unit": "gms"}])})
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn("itself", str(resp.data))
+        self.assertFalse(Invoice.objects.filter(invoice_number="OWN-1").exists())
+
+    def test_the_firms_gstin_read_with_a_space_is_the_firms(self):
+        g = self.business.gst_number
+        resp = self._extract(buyer_gst_number=f"{g[:7]} {g[7:]}", buyer_name="", seller_gst_number="27AABCR1718E1ZP",
+                             seller_name="ACME SUPPLIES")
+        self.assertFalse(resp.data["warnings"]["gstin_mismatch"])
+
+    def test_the_firms_misread_gstin_beside_its_name_is_the_firms(self):
+        resp = self._extract(buyer_gst_number=self.business.gst_number[:14], buyer_name=f"M/s {self.business.name}",
+                             seller_gst_number="27AABCR1718E1ZP", seller_name="ACME SUPPLIES")
+        self.assertFalse(resp.data["warnings"]["gstin_mismatch"])
+
+    def test_a_bill_to_another_gstin_is_still_flagged(self):
+        resp = self._extract(buyer_gst_number="27AABCR1718E1ZP", buyer_name=self.business.name,
+                             seller_gst_number="", seller_name="SOMEONE")
+        self.assertTrue(resp.data["warnings"]["gstin_mismatch"])
+
+    def test_the_firm_read_into_the_customer_fields_isnt_the_supplier(self):
+        resp = self._extract(customer_name=self.business.name, customer_gst_number=self.business.gst_number)
+        self.assertEqual((resp.data["supplier"]["name"], resp.data["supplier"]["gstin"]), ("", ""))
+
+    def _create(self, number, name, gstin=""):
+        return self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": name, "supplier_gstin": gstin,
+            "invoice_number": number, "invoice_date": "2026-05-05",
+            "lines": json.dumps([{"product_name": "Silver", "hsn_code": "711319", "quantity": "1", "rate": "10000",
+                                  "gst_tax_rate": "0", "unit": "gms"}])})
+
+    def test_a_supplier_named_as_the_firm_with_no_gstin_is_refused(self):
+        # R6: the mirror's record of the firm was found, and the firm booked as its own supplier (re-review, S-d).
+        Customer.objects.create(workspace_id=1, name=self.business.name, gst_number=self.business.gst_number)
+        for number, name in (("OWN-2", self.business.name), ("OWN-3", f"M/s {self.business.name}")):
+            resp = self._create(number, name)
+            self.assertEqual(resp.status_code, 400, resp.data)
+            self.assertIn("itself", str(resp.data))
+        self.assertFalse(Invoice.objects.filter(invoice_number__startswith="OWN-").exists())
+
+    def test_a_supplier_on_file_under_the_firms_gstin_is_refused_whatever_its_name(self):
+        # The mirror's record of the firm from before a rename (S-d).
+        old = Customer.objects.create(workspace_id=1, name="OLD FIRM NAME", gst_number=self.business.gst_number)
+        resp = self._create("OWN-4", "OLD FIRM NAME")
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn("itself", str(resp.data))
+        self.assertFalse(Invoice.objects.filter(invoice_number="OWN-4").exists())
+        # Refused, the firm isn't left among its own suppliers (re-review of P2-G2, N5).
+        self.assertNotIn(self.business, old.businesses.all())
+
+    def test_a_supplier_named_as_the_firm_under_a_misread_gstin_is_refused(self):
+        # A new supplier named as the firm would have been created under the misread GSTIN, with credit (N6).
+        g = self.business.gst_number
+        resp = self._create("OWN-5", f"M/s {self.business.name}", gstin=g[:14] + ("Z" if g[14] != "Z" else "Y"))
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn("itself", str(resp.data))
+
+    def test_the_customer_fields_are_the_supplier_not_the_buyer(self):
+        # The prompt's rule 7: flagged "doesn't match this firm" for the supplier's own GSTIN (re-review, S-f).
+        resp = self._extract(customer_name="ACME SUPPLIES", customer_gst_number="27AABCR1718E1ZP")
+        self.assertFalse(resp.data["warnings"]["gstin_mismatch"])
+        self.assertEqual(resp.data["supplier"]["gstin"], "27AABCR1718E1ZP")
+

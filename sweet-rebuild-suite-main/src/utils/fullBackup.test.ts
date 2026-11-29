@@ -221,6 +221,17 @@ describe("restorePrompt — the confirmation states true counts (UX1)", () => {
     expect(text).toContain("Nothing is deleted.");
   });
 
+  it("names each firm it will add, with its GSTIN and its bills (the scoped re-check's RR-7)", () => {
+    // A firm renamed and given a new GSTIN (a proprietorship become a Pvt Ltd) matches by neither: the restore adds
+    // the old firm and books its whole book again under it. No key can catch it, so the question says so.
+    const counts = { businesses: 2, customers: 1, products: 0, invoices: 85, inwardBills: 0 };
+    const text = restorePrompt("b.json", counts, counts, [{ name: "KIRAN GOLD HOUSE", gstin: "08VRHFA2322D1ZI", bills: 84 },
+                                                          { name: "SHREE GOLD", gstin: "", bills: 1 }]);
+    expect(text).toContain("Firms to add: KIRAN GOLD HOUSE (08VRHFA2322D1ZI), 84 bills; SHREE GOLD, 1 bill. If one of "
+      + "them is a firm of yours under another name and GSTIN, cancel: its bills would be booked again.");
+    expect(restorePrompt("b.json", counts, counts, [])).not.toContain("Firms to add");
+  });
+
   it("groups digits the Indian way", () => {
     expect(describeCounts({ businesses: 3, customers: 1234, products: 0, invoices: 123456, inwardBills: 0 }))
       .toBe("3 businesses, 1,234 customers, 0 products, 1,23,456 invoices");

@@ -114,3 +114,26 @@ describe("Backup's imports (D-16, review of G7)", () => {
     }
   });
 });
+
+describe("Backup's restore question (the scoped re-check's RR-7)", () => {
+  it("names each firm it will add, with its GSTIN and its bills", async () => {
+    get.mockImplementation(async (url: string) => answer(url));
+    const asked = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      renderPage();
+      const backup = {
+        businesses: [{ id: 1, name: "KIRAN GOLD HOUSE (SANDBOX)", gst_number: "" }, { id: 2, name: "MUMBAI GEMS", gst_number: "27AAACM1234A1Z5" }],
+        customers: [], products: [],
+        invoices: [{ id: 1, invoice_number: "M-1", business: 2 }, { id: 2, invoice_number: "K-1", business: 1 }],
+      };
+      const file = Object.assign(new File([JSON.stringify(backup)], "b.json", { type: "application/json" }),
+        { text: async () => JSON.stringify(backup) });
+      fireEvent.change(document.getElementById("backup-input")!, { target: { files: [file] } });
+      fireEvent.click(screen.getByRole("button", { name: /Restore Backup/ }));
+      await waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(asked.mock.calls[0][0]).toContain("Firms to add: MUMBAI GEMS (27AAACM1234A1Z5), 1 bill. If one of them");
+    } finally {
+      asked.mockRestore();
+    }
+  });
+});

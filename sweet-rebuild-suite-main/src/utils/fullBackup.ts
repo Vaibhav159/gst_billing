@@ -129,12 +129,19 @@ export function describeCounts(c: BackupCounts): string {
   ].join(", ");
 }
 
-/** The restore confirmation: what the file holds against what is on file now. */
-export function restorePrompt(fileName: string, inFile: BackupCounts, onFile: BackupCounts | null): string {
+/**
+ * The restore confirmation: what the file holds against what is on file now, and each firm it will add, with its GSTIN
+ * and its bills (firmsToAdd): a firm of ours renamed and given a new GSTIN matches by neither, and its whole book was
+ * booked again under the old one it added (the scoped re-check's RR-7).
+ */
+export function restorePrompt(fileName: string, inFile: BackupCounts, onFile: BackupCounts | null,
+                              adding: { name: string; gstin: string; bills: number }[] = []): string {
   return [
     `Restore from "${fileName}"?`,
     `This backup holds: ${describeCounts(inFile)}.`,
     onFile ? `On file now: ${describeCounts(onFile)}.` : "",
     "Missing businesses, products and customers will be created, and invoices whose numbers are not already on file will be imported. Nothing is deleted.",
+    adding.length ? `Firms to add: ${adding.map((f) => `${f.name}${f.gstin ? ` (${f.gstin})` : ""}, ${count(f.bills, "bill", "bills")}`).join("; ")}. `
+      + "If one of them is a firm of yours under another name and GSTIN, cancel: its bills would be booked again." : "",
   ].filter(Boolean).join("\n\n");
 }

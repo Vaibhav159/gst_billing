@@ -5,7 +5,7 @@ import { financialYears, currentFY, formatDate } from "@/utils/mockData";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { useToast } from "@/hooks/use-toast";
 import { useCustomers, useBusinesses, mapDjangoInvoice, fetchAllPages } from "@/hooks/useDataStore";
-import { restoreBackup } from "@/utils/restoreBackup";
+import { firmsToAdd, restoreBackup, restoreSummary } from "@/utils/restoreBackup";
 import { backupCounts, backupToast, describeCounts, restorePrompt, saveFullBackup, type BackupCounts } from "@/utils/fullBackup";
 import { formatApiError } from "@/utils/apiError";
 import { cn } from "@/utils/utils";
@@ -174,7 +174,8 @@ export default function Backup() {
     // numbers are already on file are skipped by the server. Say so, with
     // what the file holds against everything on file (not one FY's count).
     const inFile = backupCounts(data);
-    if (!confirm(restorePrompt(file.name, inFile, onFile))) return;
+    // With each firm it will add, as its firm step decides (RR-7).
+    if (!confirm(restorePrompt(file.name, inFile, onFile, firmsToAdd(data, businesses)))) return;
     setImporting(true);
     try {
       toast({ title: "Backup Loaded", description: `Found: ${describeCounts(inFile)}. Restoring...` });
@@ -183,15 +184,12 @@ export default function Backup() {
       // keys nothing reads, toast "Restore Complete" and reload (E1).
       const report = await restoreBackup(data, api);
       // A firm the server wouldn't add is said too (D-16, review of G7), with the bills that then had no firm.
-      const failed = [...report.skipped, ...report.invoices.errors];
-      toast({
-        title: failed.length ? "Restore finished with errors" : "Restore Complete",
-        description: `Created ${report.businesses} businesses, ${report.products} products, ${report.customers} customers · ${report.invoices.created} invoices imported, ${report.invoices.skipped} already on file${failed.length ? ` · ${failed.length} failed: ${failed.slice(0, 3).join(" | ")}` : ""}`,
-        variant: failed.length ? "destructive" : undefined,
-      });
+      const summary = restoreSummary(report);
+      toast({ title: summary.title, description: summary.description, variant: summary.failed ? "destructive" : undefined });
       setImporting(false);
       // Leave the result on screen long enough to read before the lists refresh.
-      window.setTimeout(() => window.location.reload(), failed.length ? 12000 : 5000);
+      // And its notes (R1-M4).
+      window.setTimeout(() => window.location.reload(), summary.failed || report.invoices.noteCount ? 12000 : 5000);
     } catch (err) {
       setImporting(false);
       toast({

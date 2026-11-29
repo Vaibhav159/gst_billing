@@ -1,15 +1,18 @@
-import { useId, useMemo, useState, useEffect } from "react";
+import { useId, useMemo, useRef, useState, useEffect } from "react";
 import { isIntraState } from "@/utils/taxRules";
 import { useGstinLookup } from "@/hooks/useGstinLookup";
 import GstinStatus from "@/components/GstinStatus";
-import { useSearchParams, useNavigate } from "react-router-dom";
+import { Link, useSearchParams, useNavigate } from "react-router-dom";
 import {
   Upload, Loader2, AlertTriangle, Trash2, Plus, ArrowLeft, Save, FileCheck, PenLine } from "lucide-react";
 import Breadcrumbs from "@/components/Breadcrumbs";
+import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { ToastAction } from "@/components/ui/toast";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
@@ -19,12 +22,14 @@ import { useToast } from "@/hooks/use-toast";
 import { formatCurrency, formatDate } from "@/utils/mockData";
 import { itcCutoff, todayLocal } from "@/utils/localDate";
 import { GST_SLABS, aiRateChoice, percentToRate } from "@/utils/gstRate";
-import { formatMoney, purchaseLine, round2 } from "@/utils/money";
+import { formatMoney, formatRoundOff, isRounding, purchaseLine, round2 } from "@/utils/money";
 import { hasGstin } from "@/utils/gstin";
-import { cn } from "@/utils/utils";
+import { typedNumber } from "@/utils/invoiceDraft";
+import { cn, pluralize } from "@/utils/utils";
+import { newIntentKey } from "@/utils/intentKey";
 import {
   extractInwardBill, createInwardBill, extractInwardCapture, getCapture,
-  type ExtractResult, type InwardCaptureRow,
+  type ExtractResult, type InwardBillOnFile, type InwardBillSaved, type InwardCaptureRow,
 } from "@/hooks/useInwardBills";
 
 interface FormLine {
@@ -42,6 +47,13 @@ interface FormLine {
 const emptyLine: FormLine = {
   product_name: "", hsn_code: "", quantity: "", rate: "", gst_percent: "", unit: "gms",
 };
+
+/** The most the server takes (inward_bills' 20 MB), and what a file past it is told, here and at nginx's 413 (R2-S5). */
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const TOO_BIG = "This file is too big: the most is 20 MB.";
+
+/** The Payment box's choices, as the server keeps a bill's payment mode. */
+const PAYMENT_MODES = ["bank", "cash", "credit", "mixed"];
 
 export default function InwardBillAdd() {
   const navigate = useNavigate();
@@ -65,12 +77,60 @@ export default function InwardBillAdd() {
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState("");
   const [paymentMode, setPaymentMode] = useState("");
+  // Whether Payment holds a mode picked by hand: a read's mode is the read's, replaced by the next (re-check RC2-3).
+  const paymentByHand = useRef(false);
   const [lines, setLines] = useState<FormLine[]>([{ ...emptyLine }]);
 
   const [warnings, setWarnings] = useState<ExtractResult["warnings"]>({
     gstin_mismatch: false, duplicate: false, extraction_failed: false,
   });
   const [ackMismatch, setAckMismatch] = useState(false);
+  // One key for the purchase being typed, made when the page opens and sent with every Save of it (the re-walk's RW-3;
+  // contract §7): a Save whose answer was lost (a proxy's 502 page), saved again, is answered with the purchase on file,
+  // not booked twice. In memory only, as W-6 keeps nothing on the device: a refresh is a new purchase, met by the
+  // duplicate's refusal naming the bill on file. Never changed on an error; the page leaves once it is on file.
+  const intentKey = useRef<string | null>(null);
+  if (intentKey.current === null) intentKey.current = newIntentKey();
+  // A duplicate warning, a refusal's or a read's, and the firm, supplier, number and date it was shown for (RW-5): any of
+  // them changed, it is gone, and the next Save is checked again. Derived from the fields: an effect clearing it on a
+  // change would clear a read's own warning as the read fills them.
+  const [duplicate, setDuplicate] = useState<{ fields: string; detail?: string; existing?: InwardBillOnFile } | null>(null);
+  const fields = fieldsOf(business, supplierName, supplierGstin, invoiceNumber, invoiceDate);
+  const shownDuplicate = duplicate?.fields === fields ? duplicate : null;
+  // The supplier's printed total (board 5, I5): the read's figure, the box as typed, and whether the box is as read.
+  const [readTotal, setReadTotal] = useState<number | null>(null);
+  const [printedTyped, setPrintedTyped] = useState("");
+  const [asRead, setAsRead] = useState(false);
+  const printedField = useId();
+  const printedHelp = useId();
+
+  // A purchase typed or read onto the form, the firm and a capture's own hint aside: the tab bar, Back, Cancel or a
+  // refresh dropped it without a word (walkthrough W-6). Any way off asks first, as every other form does (B-03), and
+  // nothing is kept on the device: a device copy outliving its save is W-1's double booking. Saved, leave().
+  const dirty = !!(supplierGstin || supplierAddress || invoiceNumber || invoiceDate || paymentMode || printedTyped)
+    || supplierName !== (capture?.supplier_hint || "")
+    || lines.some((l) => (Object.keys(emptyLine) as (keyof FormLine)[]).some((k) => l[k] !== emptyLine[k]));
+  const { blocker, leave } = useUnsavedChanges(dirty);
+
+  // The failed-read toast, while it stands, and whether the page does: the toast outlived the page and a later good
+  // read, and its "Read again" then spent a paid read whose answer went nowhere (R2-M2).
+  const failure = useRef<{ dismiss: () => void } | null>(null);
+  // A Save's words that stay until closed, the lost answer's or another bill's on the form (the re-check's RWC-1): as
+  // the failed read's, until the next Save or the page is left.
+  const saveWords = useRef<{ dismiss: () => void } | null>(null);
+  const mounted = useRef(true);
+  const clearFailure = () => {
+    failure.current?.dismiss();
+    failure.current = null;
+  };
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearFailure();
+      saveWords.current?.dismiss();
+    };
+  }, []);
 
   const firm = useMemo(() => businesses.find((b) => String(b.id) === business), [businesses, business]);
   const firmGstin = firm?.gst_number || "";
@@ -106,10 +166,25 @@ export default function InwardBillAdd() {
   // Rs 5,151.55 for a bill the server stores at Rs 5,151.50 (review of G8, I5).
   const computed = useMemo(() => {
     // As typed: the server books quantity x rate from the text, to every decimal (re-review of G8, N1).
-    const booked = lines.map((l) => purchaseLine(l.quantity, l.rate, percentToRate(lineRate(l)), intra));
+    const booked = lines.map((l) => purchaseLine(worked(l.quantity), worked(l.rate), percentToRate(lineRate(l)), intra));
     const sum = (key: "taxable" | "cgst" | "sgst" | "igst" | "amount") => round2(booked.reduce((s, b) => s + b[key], 0));
     return { taxable: sum("taxable"), cgst: sum("cgst"), sgst: sum("sgst"), igst: sum("igst"), total: sum("amount") };
   }, [lines, intra, registered]);
+
+  // The total as printed on the bill, its rounding the bill's round-off (board 5, I5). As read, the read's total while
+  // it is within the server's rupee of the lines; past it the box stays blank and says what the bill shows, as AI import
+  // keeps the lines' total then (A-40). Typed, as typed: past the rupee the server refuses it in its own words (C-34).
+  const readFits = readTotal !== null && isRounding(round2(readTotal - computed.total));
+  const printedText = asRead ? (readFits ? figureText(readTotal) : "") : printedTyped;
+  const printedSent = printedText.replace(/[\s,₹]/g, "");
+  const printedFigure = /^(\d+\.?\d*|\.\d+)$/.test(printedSent) ? Number(printedSent) : null;
+  const roundOff = printedFigure === null ? null : round2(printedFigure - computed.total);
+  const savedTotal = !printedSent ? computed.total : roundOff !== null && isRounding(roundOff) ? printedFigure : null;
+  const readGap = readTotal === null ? 0 : round2(readTotal - computed.total);
+  const readOff = !printedSent && readTotal !== null && !readFits
+    ? `The bill shows ${formatMoney(readTotal)}, ${formatMoney(Math.abs(readGap))} ${readGap > 0
+      ? "more than its lines: a TCS line, or a weight or rate misread?" : "less than its lines: a weight or rate misread?"}`
+    : null;
 
   // Converting a phone capture: pull the stored photo through the same AI
   // extract the upload path uses, and carry capture_id into the save so the
@@ -124,18 +199,26 @@ export default function InwardBillAdd() {
         setCapture(cap);
         if (cap.business) setBusiness(String(cap.business));
         if (cap.supplier_hint) setSupplierName(cap.supplier_hint);
-        setExtracting(true);
-        try {
-          const res = await extractInwardCapture(captureId, cap.business ? String(cap.business) : "");
-          if (!alive) return;
-          applyExtract(res);
-          if (cap.supplier_hint && !res.supplier.name) setSupplierName(cap.supplier_hint);
-        } catch {
-          setReady(true);
-          toast({ title: "Couldn't auto-read the photo", description: "Fill the details manually — the photo still attaches to the bill." });
-        } finally {
-          if (alive) setExtracting(false);
-        }
+        // Named, so a failed read can be tried again from its message (A-29).
+        const readCapture = async () => {
+          clearFailure();
+          setExtracting(true);
+          try {
+            const res = await extractInwardCapture(captureId, cap.business ? String(cap.business) : "");
+            if (!alive) return;
+            applyExtract(res, { firm: cap.business ? String(cap.business) : "", hint: cap.supplier_hint }, () => void readCapture());
+            if (cap.supplier_hint && !res.supplier.name) setSupplierName(cap.supplier_hint);
+          } catch (e) {
+            // Left meanwhile: nothing to say it to (G5c's concern 3).
+            if (!alive) return;
+            // The form opens for typing all the same; the capture's card says its photo attaches on save.
+            setReady(true);
+            readFailed(failureOf(e), () => void readCapture());
+          } finally {
+            if (alive) setExtracting(false);
+          }
+        };
+        await readCapture();
       } catch {
         toast({ title: "Capture not found", variant: "destructive" });
       }
@@ -144,12 +227,18 @@ export default function InwardBillAdd() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [captureId]);
 
-  function applyExtract(res: ExtractResult) {
+  // `readFor`: the firm the read was asked for, and a capture's hint, the name the form takes when the read has none.
+  function applyExtract(res: ExtractResult, readFor: { firm: string; hint?: string }, readAgain?: () => void) {
     setSupplierName(res.supplier.name || "");
     setSupplierGstin((res.supplier.gstin || "").toUpperCase());
     setSupplierAddress(res.supplier.address || "");
     setInvoiceNumber(res.invoice_number || "");
     setInvoiceDate(normalizeDate(res.invoice_date));
+    // How it was paid, as read: a bill with "Cash" circled was saved "Not recorded" here and booked cash through AI
+    // import (R2-I2, A-30's twin). As the rest of the form, a read's mode is the bill's: blank when it marks none, or
+    // one the box doesn't offer; a second photo's credit bill kept the first's "Cash" (re-check RC2-3). One picked by
+    // hand stays.
+    if (!paymentByHand.current) setPaymentMode(PAYMENT_MODES.includes(res.payment_mode || "") ? res.payment_mode! : "");
     setLines(
       res.line_items.length
         ? res.line_items.map((li) => ({
@@ -158,32 +247,77 @@ export default function InwardBillAdd() {
             quantity: li.quantity ? String(li.quantity) : "",
             rate: li.rate ? String(li.rate) : "",
             gst_percent: aiRateChoice(li.gst_tax_rate),
-            unit: "gms",
+            // As read, or its product's: every line read went in grams (A-15).
+            unit: li.unit || "gms",
           }))
         : [{ ...emptyLine }],
     );
+    // The bill's printed total as read, the box as read again (board 5, I5).
+    setReadTotal(res.total_amount ?? null);
+    setAsRead(true);
+    setPrintedTyped("");
     setWarnings(res.warnings);
+    // The read's duplicate warning is for what it read (RW-5), as the form now holds it.
+    setDuplicate(res.warnings.duplicate ? { fields: fieldsOf(readFor.firm, res.supplier.name || readFor.hint || "",
+      (res.supplier.gstin || "").toUpperCase(), res.invoice_number || "", normalizeDate(res.invoice_date)) } : null);
     setAckMismatch(false);
     setReady(true);
-    if (res.warnings.extraction_failed) {
-      toast({ title: "Couldn't auto-read this file", description: "Fill the details in manually — the file is still saved with the bill." });
-    }
+    // "Read again" only when trying again can help: not for reads used up for the day (review of P2-G4, S-5).
+    if (res.warnings.extraction_failed) readFailed({ reason: res.reason, retry: res.retry !== false }, readAgain);
   }
 
-  async function handleFile(f: File | null) {
+  // Every failed read says one thing, board 5's: why, and a way to try again. "Try again in a minute" and "type it in"
+  // read the same (A-29), and a refused upload or a capture that couldn't be read had words of their own.
+  function readFailed({ reason, retry, byHand = true }: ReadFailure, readAgain?: () => void) {
+    const why = reason || "The bill couldn't be read.";
+    // Never for a page that's gone (R2-M2).
+    const again = retry && readAgain ? () => { if (mounted.current) readAgain(); } : undefined;
+    // What to do next, unless the reason says it already: "…fill it in by hand. Fill the details in by hand…" (review
+    // of P2-G4, S-5); none for a viewer, who can't record the bill either. ponytail: read off the reason's words; a
+    // flag beside the reason could say it instead.
+    const next = !byHand || /by hand/i.test(why) ? ""
+      : again ? " Fill the details in by hand, or read it again." : " Fill the details in by hand.";
+    clearFailure();
+    failure.current = toast({
+      title: "Couldn't read this bill",
+      description: `${why}${next}`,
+      ...(again ? { action: <ToastAction altText="Read again" onClick={again}>Read again</ToastAction> } : {}),
+      // Until it is used or closed: gone after the toasts' 5 seconds, it took "Read again" with it, while the reason
+      // said to try again in a minute (review of P2-G4, I-2).
+      duration: Infinity,
+    });
+  }
+
+  // `again`: the failed read's own Read again, of the photo the form held before it.
+  async function handleFile(f: File | null, again = false) {
     setFile(f);
     if (!f) return;
     if (!business) {
       toast({ title: "Pick a firm first", description: "Choose which firm is buying, then upload.", variant: "destructive" });
       return;
     }
+    // A read under way or done says for itself whether this one failed (R2-M2).
+    clearFailure();
+    // Refused before it's uploaded whole: the server refuses it, and past 25 MB nginx did, read as "couldn't be read".
+    if (f.size > MAX_FILE_BYTES) {
+      // Nor sent on Save.
+      setFile(null);
+      readFailed({ reason: TOO_BIG, retry: false });
+      return;
+    }
     setExtracting(true);
     try {
       const res = await extractInwardBill(f, business);
-      applyExtract(res);
+      if (!mounted.current) return;
+      // Another bill's photo read over the form is another purchase (the re-check's RWC-1): after a lost answer, under the
+      // first's key, it was answered as the first and never booked. The same bill read again keeps the key, as Read
+      // again does: a misread there is met by the words for another bill, the bill on file named.
+      if (!again && anotherBill({ gstin: res.supplier.gstin || "", name: res.supplier.name || "", number: res.invoice_number || "" },
+        { gstin: supplierGstin, name: supplierName, number: invoiceNumber })) intentKey.current = newIntentKey();
+      applyExtract(res, { firm: business }, () => void handleFile(f, true));
       return;
-    } catch (e: any) {
-      toast({ title: "Extraction failed", description: e?.response?.data?.error || "Upload a PDF, JPEG, PNG, or HEIC.", variant: "destructive" });
+    } catch (e) {
+      if (mounted.current) readFailed(failureOf(e), () => void handleFile(f, true));
       return;
     } finally {
       setExtracting(false);
@@ -192,6 +326,19 @@ export default function InwardBillAdd() {
 
   function setLine(i: number, patch: Partial<FormLine>) {
     setLines((ls) => ls.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+  }
+
+  // Whether the purchase on file isn't what the form holds: its firm, number, date, supplier (by GSTIN when the form
+  // has one, as the server finds it) or total, to the paisa.
+  function differsFromForm(bill: InwardBillSaved) {
+    const paise = (n: number | string) => Math.round(Number(n) * 100);
+    const spaceless = (s: string | null | undefined) => (s || "").replace(/\s/g, "").toUpperCase();
+    const supplierDiffers = hasGstin(supplierGstin)
+      ? spaceless(bill.supplier?.gst_number) !== spaceless(supplierGstin)
+      : (bill.supplier?.name || "").trim().toLowerCase() !== supplierName.trim().toLowerCase();
+    return String(bill.business) !== business || bill.invoice_number !== invoiceNumber.trim()
+      || bill.invoice_date !== invoiceDate || supplierDiffers
+      || savedTotal === null || paise(bill.total_amount) !== paise(savedTotal);
   }
 
   async function save(override = false) {
@@ -208,7 +355,23 @@ export default function InwardBillAdd() {
       toast({ title: "Pick the GST rate", description: `Line ${unrated.join(", ")} has no GST rate. Choose 0% if the bill charges no GST.`, variant: "destructive" });
       return;
     }
+    // A quantity of -1 was booked with negative tax, cutting the credit, and a 0 as a ₹0 line (walkthrough W-12); so
+    // was 0.0004, kept as 0.000 beside its money: the line keeps 3 decimals (WK-6). The server refuses them in the
+    // same words (tax_rules.no_quantity). One that isn't a figure is left to the server's own words.
+    const noQuantity = lines.flatMap((l, i) => (Number(sent(l.quantity) || "0") * 1000 <= 0.5 ? [i + 1] : []));
+    if (noQuantity.length) {
+      toast({ title: "Check the quantity", description: `Line ${noQuantity.join(", ")}: the quantity must be more than 0.`, variant: "destructive" });
+      return;
+    }
+    // A negative rate gave negative tax, as the quantity did (W-12's twin); a rate of 0 is a free item, no tax.
+    const belowZero = lines.flatMap((l, i) => (Number(sent(l.rate) || "0") < 0 ? [i + 1] : []));
+    if (belowZero.length) {
+      toast({ title: "Check the rate", description: `Line ${belowZero.join(", ")}: the rate can't be less than 0.`, variant: "destructive" });
+      return;
+    }
     setSaving(true);
+    saveWords.current?.dismiss();
+    saveWords.current = null;
     try {
       const fd = new FormData();
       fd.append("business_id", business);
@@ -218,31 +381,70 @@ export default function InwardBillAdd() {
       fd.append("invoice_number", invoiceNumber);
       fd.append("invoice_date", invoiceDate);
       fd.append("payment_mode", paymentMode);
-      // No bill_total: the form's own sum isn't the supplier's printed total, and the server kept the difference as
-      // the bill's round-off (review of G8, I5). A manual purchase is its lines.
+      // The total as printed on the bill, read or typed, its commas, spaces and ₹ taken out: the server keeps its
+      // rounding as the bill's round-off (board 5, I5). Never the form's own sum, which the server kept the difference
+      // of as a round-off (review of G8, I5): a blank box sends none, and the purchase is its lines.
+      if (printedSent) fd.append("bill_total", printedSent);
       fd.append(
         "lines",
         JSON.stringify(
           lines.map((l) => ({
             product_name: l.product_name,
             hsn_code: l.hsn_code,
-            quantity: l.quantity || "0",
-            rate: l.rate || "0",
+            quantity: sent(l.quantity) || "0",
+            rate: sent(l.rate) || "0",
             gst_tax_rate: percentToRate(lineRate(l)),
             unit: l.unit || "gms",
           })),
         ),
       );
-      if (override || warnings.gstin_mismatch) fd.append("override_warnings", "true");
+      // Only the duplicate's own Record anyway, for the fields it was shown for (RW-5): the GSTIN mismatch's tick sent it
+      // too, and it skips the server's duplicate check. That tick is the page's alone.
+      if (override) fd.append("override_warnings", "true");
+      fd.append("intent_key", intentKey.current!);
       if (file) fd.append("file", file, file.name);
       if (captureId) fd.append("capture_id", captureId);
       const bill = await createInwardBill(fd);
-      toast({ title: "Inward bill saved", description: `#${bill.invoice_number} recorded.` });
-      navigate(`/billing/inward-bills/${bill.id}`);
+      if (bill.already_booked && anotherBill(
+        { gstin: bill.supplier?.gst_number || "", name: bill.supplier?.name || "", number: bill.invoice_number },
+        { gstin: supplierGstin, name: supplierName, number: invoiceNumber })) {
+        // Another bill typed over the one this page's earlier Save booked (the re-check's RWC-1): not opened as that
+        // one, nor its typing dropped. A new key, so Save again records it as its own purchase.
+        intentKey.current = newIntentKey();
+        saveWords.current = toast({
+          title: "Another bill on this form",
+          description: `Bill ${bill.invoice_number} of ${dayWords(bill.invoice_date)} from ${bill.supplier?.name || "its supplier"} `
+            + "was saved by this page's earlier Save. This form now holds another bill, which isn't saved. Save again "
+            + "records it as its own purchase, or open that bill to correct it instead.",
+          action: <ToastAction altText="Open the saved bill" onClick={() => navigate(`/billing/inward-bills/${bill.id}`)}>Open</ToastAction>,
+          duration: Infinity,
+        });
+        return;
+      }
+      if (bill.already_booked) {
+        // Saved by an earlier Save of this purchase, whose answer was lost: nothing was booked now, and the bill on
+        // file opens. The server keeps it as first sent, so a change made since (its date, total, lines or firm) isn't
+        // on it.
+        const changed = differsFromForm(bill);
+        const words = bill.detail || `#${bill.invoice_number} was saved before. Nothing was saved twice.`;
+        toast(changed
+          ? { title: "Already saved", description: `${words} ${CHANGE_NOT_ON_IT}`, duration: Infinity }
+          : { title: "Already saved", description: words });
+      } else toast({ title: "Inward bill saved", description: `#${bill.invoice_number} recorded.` });
+      leave(`/billing/inward-bills/${bill.id}`);
     } catch (e: any) {
-      if (e?.response?.status === 409) {
-        setWarnings((w) => ({ ...w, duplicate: true }));
+      const status: number | undefined = e?.response?.status;
+      if (status === 409) {
+        // For the fields sent, as this Save's render held them (RW-5), naming the bill on file where the server does (RW-3).
+        const refusal = e.response.data && typeof e.response.data === "object" ? e.response.data : {};
+        setDuplicate({ fields, detail: refusal.detail, existing: refusal.existing });
         toast({ title: "Possible duplicate", description: e?.response?.data?.detail || "This invoice # already exists. Save again to record anyway.", variant: "destructive" });
+      } else if (!status || status >= 500) {
+        // No answer, or the server's or its proxy's own failure (RW-3: a 502 page after the purchase was booked): it may
+        // be on file. Not "check the fields": under the same key, Save again is safe.
+        // Until closed: the person moving on to the next bill still has it (RWC-1).
+        saveWords.current = toast({ title: status ? `The server's answer was lost (${status})` : "No answer from the server",
+          description: MAY_BE_SAVED, duration: Infinity });
       } else {
         toast({ title: "Could not save", description: e?.response?.data?.detail || e?.response?.data?.error || "Please check the fields.", variant: "destructive" });
       }
@@ -297,9 +499,13 @@ export default function InwardBillAdd() {
               <span className="truncate text-muted-foreground">{file ? file.name : "Choose a file…"}</span>
               <input
                 type="file"
-                accept="application/pdf,image/jpeg,image/png,image/heic,image/heif"
+                accept="application/pdf,image/jpeg,image/png,image/heic,image/heif,image/webp"
                 className="hidden"
-                onChange={(e) => handleFile(e.target.files?.[0] || null)}
+                // Emptied after each pick, as AI import's is (A-35): a box still holding the file sends no change when
+                // the same photo is picked again (review of P2-G4, I-2). Off while a read is under way: picked again
+                // then, a photo was read twice, the later answer winning (R2-M3).
+                disabled={extracting}
+                onChange={(e) => { void handleFile(e.target.files?.[0] || null); e.target.value = ""; }}
               />
             </label>
           </div>
@@ -335,10 +541,23 @@ export default function InwardBillAdd() {
               </div>
             </div>
           )}
-          {warnings.duplicate && (
+          {shownDuplicate && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm flex gap-2">
               <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
-              <span>An inward bill with this number already exists for this firm. Saving will record a second copy.</span>
+              {shownDuplicate.existing ? (
+                // The refusal's bill on file, named in full, and a way to it inside the app, so the typing isn't left
+                // without the question (RW-3; W-6).
+                <div>
+                  <div>{shownDuplicate.detail || "An inward bill with this number already exists for this firm."} Saving will record a second copy.</div>
+                  <div className="mt-1 text-muted-foreground">
+                    On file: bill {shownDuplicate.existing.invoice_number} of {dayWords(shownDuplicate.existing.invoice_date)} from{" "}
+                    {shownDuplicate.existing.supplier}, {formatMoney(Number(shownDuplicate.existing.total_amount))}.{" "}
+                    <Link to={`/billing/inward-bills/${shownDuplicate.existing.id}`} className="font-medium text-foreground underline underline-offset-4">Open</Link>
+                  </div>
+                </div>
+              ) : (
+                <span>An inward bill with this number already exists for this firm. Saving will record a second copy.</span>
+              )}
             </div>
           )}
 
@@ -372,7 +591,8 @@ export default function InwardBillAdd() {
                 </div>
                 <div className="mt-3 space-y-1.5">
                   <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Payment</label>
-                  <select value={paymentMode} onChange={(e) => setPaymentMode(e.target.value)} className="premium-select w-full">
+                  <select value={paymentMode} className="premium-select w-full"
+                    onChange={(e) => { setPaymentMode(e.target.value); paymentByHand.current = !!e.target.value; }}>
                     <option value="">— Not recorded</option>
                     <option value="bank">Bank</option>
                     <option value="cash">Cash</option>
@@ -429,7 +649,7 @@ export default function InwardBillAdd() {
                   <div className="flex items-center justify-between sm:contents">
                     <div className="text-sm tabular-nums text-muted-foreground sm:text-right">
                       <span className="sm:hidden text-[11px] mr-1">Line total</span>
-                      {formatCurrency((parseFloat(l.quantity) || 0) * (parseFloat(l.rate) || 0))}
+                      {formatCurrency((parseFloat(worked(l.quantity)) || 0) * (parseFloat(worked(l.rate)) || 0))}
                     </div>
                     <Button variant="ghost" size="icon" onClick={() => setLines((ls) => ls.filter((_, idx) => idx !== i))} disabled={lines.length === 1}>
                       <Trash2 className="h-4 w-4" />
@@ -447,31 +667,61 @@ export default function InwardBillAdd() {
               </Button>
             </div>
 
-            <div className="border-t pt-3 space-y-1 text-sm max-w-xs ml-auto">
-              <Row label="Taxable" value={computed.taxable} />
-              {intra ? (
-                <>
-                  <Row label="CGST" value={computed.cgst} />
-                  <Row label="SGST" value={computed.sgst} />
-                </>
-              ) : (
-                <Row label="IGST" value={computed.igst} />
-              )}
-              <div className="flex justify-between font-semibold text-base pt-1 border-t">
-                <span>Total</span><span className="tabular-nums">{formatMoney(computed.total)}</span>
+            {/* The totals at the form's width, the total as printed on the bill with them (board 5, I5). */}
+            <div className="border-t pt-3 space-y-3 text-sm">
+              <h2 className="text-base font-semibold">Totals</h2>
+              <div className="space-y-1">
+                <Row label={`Taxable value (${pluralize(lines.length, "line")})`} value={formatMoney(computed.taxable)} />
+                {intra ? (
+                  <>
+                    <Row label="CGST" value={formatMoney(computed.cgst)} />
+                    <Row label="SGST" value={formatMoney(computed.sgst)} />
+                  </>
+                ) : (
+                  <Row label="IGST" value={formatMoney(computed.igst)} />
+                )}
+                <Row label="Worked out from the lines" value={formatMoney(computed.total)} />
+              </div>
+              <div className="border-t" />
+              <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_220px] sm:gap-4 sm:items-center">
+                <div className="space-y-1">
+                  <Label htmlFor={printedField} className="font-normal leading-normal">Total as printed on the bill</Label>
+                  <p id={printedHelp} className={cn("text-xs", readOff ? "text-warning" : "text-muted-foreground")}>
+                    {readOff ?? "Read from the bill; type it if it wasn't. Blank: the lines' total."}
+                  </p>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {/* "read from the bill", and the gold edge, while the figure is as read; typing takes both away. */}
+                  <Input id={printedField} inputMode="decimal" value={printedText} aria-describedby={printedHelp}
+                    onChange={(e) => { setPrintedTyped(e.target.value); setAsRead(false); }}
+                    className={cn("h-[42px] text-right tabular-nums", asRead && readFits && "border-primary/55")} />
+                  {asRead && readFits && (
+                    <span className="self-end rounded-full bg-primary/[0.12] px-2.5 py-0.5 text-[11px] font-semibold text-primary">read from the bill</span>
+                  )}
+                </div>
+              </div>
+              <div className="space-y-1">
+                {printedSent && (
+                  <Row label="Round-off, the printed total less the lines" value={roundOff === null ? "—" : formatRoundOff(roundOff)} className="text-warning" />
+                )}
+                <div className="flex justify-between gap-4 font-semibold">
+                  <span>Saved as the bill's total</span>
+                  <span className="tabular-nums text-base font-bold">{savedTotal === null ? "—" : formatMoney(savedTotal)}</span>
+                </div>
               </div>
             </div>
 
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => navigate("/billing/inward-bills")}>Cancel</Button>
-              <Button onClick={() => save(warnings.duplicate)} disabled={saving}>
-                {saving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : warnings.duplicate ? <FileCheck className="h-4 w-4 mr-1.5" /> : <Save className="h-4 w-4 mr-1.5" />}
-                {warnings.duplicate ? "Record anyway" : "Save inward bill"}
+              <Button onClick={() => save(!!shownDuplicate)} disabled={saving}>
+                {saving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : shownDuplicate ? <FileCheck className="h-4 w-4 mr-1.5" /> : <Save className="h-4 w-4 mr-1.5" />}
+                {shownDuplicate ? "Record anyway" : "Save inward bill"}
               </Button>
             </div>
           </div>
         </>
       )}
+      <UnsavedChangesDialog blocker={blocker} />
     </div>
   );
 }
@@ -485,13 +735,94 @@ function Field({ label, value, onChange }: { label: string; value: string; onCha
   );
 }
 
-function Row({ label, value }: { label: string; value: number }) {
+/** A label and its figure in one row, so a row is found by its label: the label muted, the figure as it says. */
+function Row({ label, value, className }: { label: string; value: string; className?: string }) {
   return (
-    <div className="flex justify-between text-muted-foreground">
-      <span>{label}</span><span className="tabular-nums">{formatMoney(value)}</span>
+    <div className="flex justify-between gap-4">
+      <span className="text-muted-foreground">{label}</span><span className={cn("tabular-nums text-right", className)}>{value}</span>
     </div>
   );
 }
+
+/** A failed read: why, whether reading it again can help, and whether filling it in by hand can. */
+interface ReadFailure { reason?: string; retry: boolean; byHand?: boolean }
+
+/** The server's own words for a reader that gave up waiting, as AI import's readError says it too. */
+const NO_ANSWER_IN_TIME = "The bill reader didn't answer in time. Try again in a minute.";
+
+/**
+ * Why a read was refused or got no answer (A-29; review of P2-G4, S-6): the server's words where it gave them, a
+ * viewer's refusal and a lost connection in their own, as AI import's readError says them. A file refused for its kind
+ * or size, or a capture gone, is refused again: nothing to read again then.
+ */
+function failureOf(e: unknown): ReadFailure {
+  const err = e as { code?: string; response?: { status?: number; data?: unknown } };
+  if (!err?.response) {
+    return err?.code === "ECONNABORTED" ? { reason: NO_ANSWER_IN_TIME, retry: true }
+      : { reason: "The bill reader couldn't be reached: check the internet connection.", retry: true };
+  }
+  const { status = 0, data } = err.response;
+  if (status === 403) return { reason: "You can view bills but not import them.", retry: false, byHand: false };
+  // nginx's own page, past its 25 MB: "The bill couldn't be read" (R2-S5).
+  if (status === 413) return { reason: TOO_BIG, retry: false };
+  // The server in front gave up waiting: nginx answers 504 at 95 s, before the app's own time-out (review of P2-G4, S-7).
+  if (status === 502 || status === 504) return { reason: NO_ANSWER_IN_TIME, retry: true };
+  const said = data && typeof data === "object" ? (data as { error?: unknown; detail?: unknown }) : {};
+  const words = said.error || said.detail;
+  return { reason: typeof words === "string" ? words : undefined, retry: status < 400 || status >= 500 };
+}
+
+/**
+ * A line's figure as the preview works it, a comma read as the bill form reads it (invoiceDraft's typedNumber): only as
+ * digit grouping. A pasted "1,23,456.50" was read as 1, the preview saying ₹2.06 for the bill (walkthrough W-15); a
+ * comma that groups nothing ("10,5") is no figure, 0.
+ */
+function worked(text: string): string {
+  return text.includes(",") ? String(typedNumber(text)) : text;
+}
+
+/** A line's figure as sent: grouped, its commas taken out, as the printed total's are; else as typed, for the server to name. */
+function sent(text: string): string {
+  return text.includes(",") && typedNumber(text) > 0 ? text.replace(/,/g, "") : text;
+}
+
+/** A figure as the box shows it, "2,16,299.60": the Indian grouping, to the paisa. */
+function figureText(n: number | null): string {
+  return n === null ? "" : new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+}
+
+/** What tells one supplier bill from another on this page: its supplier's GSTIN and name, and its number. */
+interface BillId { gstin: string; name: string; number: string }
+
+/**
+ * Whether two bills are another supplier's or carry another number (the re-check's RWC-1): the supplier by GSTIN where
+ * both have one, else by name; a side that has none of a figure isn't compared on it. ponytail: case and spaces aside,
+ * as typed; the server's number rule (SJ-101 is SJ/101) isn't mirrored, so a number spelt another way is another bill.
+ */
+function anotherBill(a: BillId, b: BillId): boolean {
+  const differ = (x: string, y: string) => !!x && !!y && x !== y;
+  const number = (n: string) => n.trim().toUpperCase();
+  const name = (n: string) => n.trim().toLowerCase();
+  const gstin = (g: string) => g.replace(/\s/g, "").toUpperCase();
+  return differ(number(a.number), number(b.number))
+    || (hasGstin(a.gstin) && hasGstin(b.gstin) ? gstin(a.gstin) !== gstin(b.gstin) : differ(name(a.name), name(b.name)));
+}
+
+/** What a duplicate warning was shown for (RW-5): the firm, the supplier's name and GSTIN, the number and the date. */
+function fieldsOf(...values: string[]): string {
+  return JSON.stringify(values);
+}
+
+/** A date as the server words it, 02-10-2026. */
+function dayWords(date: string): string {
+  return date.split("-").reverse().join("-");
+}
+
+/** A Save with no answer, or the server's or its proxy's failure (RW-3): the purchase may be on file, and the key it was
+ * sent with makes Save again safe. */
+const MAY_BE_SAVED = "The purchase may already be saved. Save again is safe: if it was saved, the app says so and saves nothing twice.";
+/** PR 3's words for a change made after a lost answer, which the bill on file, kept as first sent, doesn't carry. */
+const CHANGE_NOT_ON_IT = "The change made since isn't on it: open the bill and edit it.";
 
 /** AI may return "14-05-2026" or "2026-05-14"; the date input needs YYYY-MM-DD. */
 function normalizeDate(raw: string): string {

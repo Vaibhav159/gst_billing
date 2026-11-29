@@ -28,7 +28,7 @@ export function normalizeStateName(name?: string | null): string {
  * heads agree (M16).
  */
 export function stateCodeOf(gstin?: string | null, stateName?: string | null): string {
-  return stateCode(gstin) || CODE_BY_NAME[normalizeStateName(stateName)] || "";
+  return stateCode(gstin) || stateNameCode(stateName);
 }
 
 /**
@@ -107,6 +107,31 @@ const CODE_BY_NAME: Record<string, string> = Object.fromEntries(
   Object.entries(STATE_CODES).map(([code, name]) => [normalizeStateName(name), code]),
 );
 
+/**
+ * Older and other names of today's States, as the GST list's code, keyed as stateNameCode reads a name (the audit
+ * rerun's NEW 10, which C-41's ruling left): a customer on file with "ORISSA" read as no State, so the bill form gave a
+ * bill to Odisha the shop's State and no "Sent to the buyer" choice. The merged UT is the list's 26; its two old halves
+ * keep their own, 25 and 26, as the list has them (review of P2-G4, S-8). Mirrors tax_rules.STATE_ALIASES;
+ * src/test/fixtures/state-aliases.json holds both.
+ */
+export const STATE_ALIASES: Record<string, string> = {
+  "ORISSA": "21", "PONDICHERRY": "34", "UTTARANCHAL": "05",
+  "DADRA AND NAGAR HAVELI AND DAMAN AND DIU": "26", "DAMAN AND DIU AND DADRA AND NAGAR HAVELI": "26",
+  "NCT OF DELHI": "07", "NATIONAL CAPITAL TERRITORY OF DELHI": "07", "NEW DELHI": "07",
+  "ANDAMAN AND NICOBAR": "35", "JAMMU KASHMIR": "01", "J AND K": "01", "TAMILNADU": "33",
+  "CHATTISGARH": "22", "CHHATISGARH": "22", "TELENGANA": "36", "ANDHRA PRADESH NEW": "37",
+};
+
+/**
+ * A State's name as its 2-digit GST code, or "" for none: the list's own name, "&" as "AND", case, spaces, brackets,
+ * dots, commas and dashes aside; else an older or other name (STATE_ALIASES). Every reader of a State name reads it
+ * through this. Mirrors tax_rules.state_name_code.
+ */
+export function stateNameCode(name?: string | null): string {
+  const key = normalizeStateName((name || "").replace(/[().,-]/g, " "));
+  return CODE_BY_NAME[key] || STATE_ALIASES[key] || "";
+}
+
 /** A State's name and code as a bill prints them: "Rajasthan (08)". A code the table doesn't know shows as it is. */
 export function placeLabel(code: string): string {
   return STATE_CODES[code] ? `${STATE_CODES[code]} (${code})` : code;
@@ -119,6 +144,16 @@ export function placeLabel(code: string): string {
  */
 export function defaultPlaceOfSupply(buyerGstin: string | null | undefined, buyerCode: string, firmCode: string): string {
   return hasGstin(buyerGstin) && buyerCode && buyerCode !== firmCode ? buyerCode : firmCode;
+}
+
+/**
+ * A place of supply the app works out (from a bill's heads, a GSTIN or a State) as the server stores it: one that isn't a
+ * State's GST code, the Centre's 99 above all, is none, and the parties decide. Mirrors tax_rules.worked_out_place (the
+ * place-99 ruling, full review of PR 2): apply it to the end of a chain, never inside it, or an IGST bill's 99 falls back
+ * to the counter's place and CGST + SGST.
+ */
+export function workedOutPlace(code: string): string {
+  return code && (!STATE_CODES[code] || code === "99") ? "" : code;
 }
 
 /**
@@ -151,6 +186,17 @@ export function stateInfo(gstin: string | null | undefined, stateName: string | 
 }
 
 /**
+ * A State as the GST list spells it ("MAHARASHTRA"), the server's choices: from its name or its 2-digit code, the
+ * GSTIN's when none is given, "" when the list doesn't know it. Sent as typed, "Maharashtra" was refused as no valid
+ * choice (A-27). As the server's customer import reads one (review of P2-G3a, S4).
+ */
+export function gstStateName(typed: string | null | undefined, gstin?: string | null): string {
+  const t = (typed || "").trim();
+  const code = !t ? stateCode(gstin) : /^\d{1,2}$/.test(t) ? t.padStart(2, "0") : stateNameCode(t);
+  return code && STATE_CODES[code] ? normalizeStateName(STATE_CODES[code]) : "";
+}
+
+/**
  * Why an HSN code won't file in GSTR-1's Table 12 (C-19), or "". Codes are 4, 6 or 8 of the digits 0-9: "71131" and
  * "71" went into the portal file unremarked. A blank code is no HSN, said apart. Mirrors tax_rules.hsn_problem.
  */
@@ -160,21 +206,48 @@ export function hsnProblem(code: string | null | undefined): string {
 }
 
 /**
+ * A party's 2-digit State code as a stored sale that records no place of supply reads it (gstr1Of): its GSTIN's, else
+ * its State by the GST list's own names only ("&" as "AND", case and spaces aside), as every State was read before the
+ * aliases (NEW 10), so such a sale files as it was booked (the scoped re-check's RR-2). Mirrors
+ * tax_rules.listed_state_code.
+ */
+export function listedStateCode(gstin?: string | null, stateName?: string | null): string {
+  return stateCode(gstin) || CODE_BY_NAME[normalizeStateName(stateName)] || "";
+}
+
+/**
+ * How a stored sale was booked, by its own heads (the walkthrough re-check's WK-3): true for IGST only, false for
+ * CGST + SGST only, null when it carries both or neither. Mirrors tax_rules.booked_interstate.
+ */
+export function bookedInterstate(inv: { totalCGST?: number; totalSGST?: number; totalIGST?: number }): boolean | null {
+  const local = !!Number(inv.totalCGST) || !!Number(inv.totalSGST);
+  const inter = !!Number(inv.totalIGST);
+  return local === inter ? null : inter;
+}
+
+/**
  * The GSTR-1 table a sale files in (C-16) and its place of supply, as tax_rules.classify_b2c gives both: B2B to a
  * party with a GSTIN; to anyone else B2CL when supplied in another State with an invoice value over ₹1 lakh, else
  * B2CS. The place is the bill's own when it records one; else a dealer's GSTIN State; else an unregistered buyer's
  * State when it's another, and the firm's otherwise, a State the app doesn't know included (review of G6: the CA
- * Excel showed "-" for those).
+ * Excel showed "-" for those). A sale that records no place files as it was booked, by its heads (WK-3): IGST in the
+ * buyer's State, read with the aliases; CGST + SGST in the firm's. Read through the aliases, a sale to a walk-in on
+ * file as "ORISSA", booked CGST + SGST, turned from "Rajasthan (08), B2CS" into "Odisha (21), B2CL" (RR-2); read by
+ * the GST list's names alone, one booked IGST lost its Odisha. Heads that don't say read the GST list's names.
  */
 export function gstr1Of(
-  inv: { placeOfSupply?: string; total: number },
+  inv: { placeOfSupply?: string; total: number; totalCGST?: number; totalSGST?: number; totalIGST?: number },
   party: { gst_number?: string | null; state_name?: string | null } | undefined,
   firm: { gst_number?: string | null; state_name?: string | null } | undefined,
 ): { table: "B2B" | "B2CL" | "B2CS"; place: string } {
-  const own = stateInfo(firm?.gst_number, firm?.state_name).code;
   if (hasGstin(party?.gst_number)) return { table: "B2B", place: inv.placeOfSupply || stateCode(party?.gst_number) };
-  const theirs = stateInfo(party?.gst_number, party?.state_name).code;
-  const place = inv.placeOfSupply || (own && theirs && theirs !== own ? theirs : own);
+  const booked = inv.placeOfSupply ? null : bookedInterstate(inv);
+  const aliases = !!inv.placeOfSupply || booked !== null;
+  const own = aliases ? stateInfo(firm?.gst_number, firm?.state_name).code
+    : listedStateCode(firm?.gst_number, firm?.state_name);
+  const theirs = aliases ? stateInfo(party?.gst_number, party?.state_name).code
+    : listedStateCode(party?.gst_number, party?.state_name);
+  const place = inv.placeOfSupply || (booked !== false && own && theirs && theirs !== own ? theirs : own);
   const inter = !!own && !!place && place !== own;
   return { table: inter && inv.total > 100000 ? "B2CL" : "B2CS", place };
 }

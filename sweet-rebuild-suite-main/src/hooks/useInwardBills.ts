@@ -49,6 +49,21 @@ export interface InwardBillDetail extends InwardBillRow {
   source_file_url: string | null;
 }
 
+/** A Save's answer: the purchase booked, or the one on file for its key, booked before, and its words (contract §7). */
+export interface InwardBillSaved extends InwardBillDetail {
+  already_booked?: boolean;
+  detail?: string;
+}
+
+/** The bill on file the duplicate's refusal names (contract §2), so the page names it in full and opens it (RW-3). */
+export interface InwardBillOnFile {
+  id: number;
+  invoice_number: string;
+  invoice_date: string;
+  supplier: string;
+  total_amount: string;
+}
+
 export interface ExtractLine {
   product_name: string;
   quantity: number;
@@ -56,6 +71,7 @@ export interface ExtractLine {
   hsn_code: string;
   gst_tax_rate: number | null; // null when the model read none
   amount: number;
+  unit?: string; // as the app spells it, or the product's, "" when the bill shows none (A-15)
 }
 
 export interface ExtractResult {
@@ -63,8 +79,13 @@ export interface ExtractResult {
   invoice_number: string;
   invoice_date: string;
   line_items: ExtractLine[];
+  total_amount?: number | null; // the bill's total as printed, to the paisa; null when not read (board 5, I5)
   tax_type: "igst" | "cgst_sgst";
+  // How the bill was paid as read: bank, cash, credit, mixed, or "" when it shows none, as AI import books it (R2-I2).
+  payment_mode?: string;
   warnings: { gstin_mismatch: boolean; duplicate: boolean; extraction_failed: boolean };
+  reason?: string; // why a read failed, in plain words (A-29)
+  retry?: boolean; // false when reading it again can't help; none said, it may (review of P2-G4, S-5)
 }
 
 export interface InwardFilters {
@@ -147,9 +168,9 @@ export async function extractInwardBill(file: File, businessId: string): Promise
   return res.data as ExtractResult;
 }
 
-export async function createInwardBill(payload: FormData): Promise<InwardBillDetail> {
+export async function createInwardBill(payload: FormData): Promise<InwardBillSaved> {
   const res = await api.post("inward-bills/", payload);
-  return res.data as InwardBillDetail;
+  return res.data as InwardBillSaved;
 }
 
 

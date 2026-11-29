@@ -166,6 +166,16 @@ class Gstr1PortalJsonTest(BaseAPITestCase):
         row = next(r for r in self._get().data["file"]["hsn"]["hsn_b2c"] if r["hsn_sc"] == "998892")
         self.assertEqual((row["uqc"], row["qty"], row["txval"]), ("NA", 0.0, 1000.0))
 
+    def test_each_unit_files_its_own_uqc(self):
+        # A-15's units reach Table 12 as the portal names them: a set, a pair or a dozen filed as OTH (review of
+        # P2-G1).
+        units = {"set": "SET", "pair": "PRS", "box": "BOX", "dozen": "DOZ", "mtr": "MTR", "ltr": "LTR", "ml": "MLT",
+                 "unit": "UNT", "ct": "CTM", "tola": "OTH"}
+        for n, unit in enumerate(units, start=1):
+            self._invoice(self.b2c_intra, f"U-{n}", "1000", cgst="15", sgst="15", hsn=f"7113{n:02d}", unit=unit)
+        rows = {r["hsn_sc"]: r["uqc"] for r in self._get().data["file"]["hsn"]["hsn_b2c"]}
+        self.assertEqual({unit: rows[f"7113{n:02d}"] for n, unit in enumerate(units, start=1)}, units)
+
     def test_table_13_reports_the_months_outward_number_series(self):
         """H11: Table 13 (documents issued) is mandatory and wasn't produced.
         A number missing inside a series counts as cancelled."""

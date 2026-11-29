@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from django.db.models import Exists, OuterRef
 from django.db.models.functions import ExtractMonth, ExtractYear
 
-from billing.tax_rules import clean_gstin, gstin_problem, normalize_state_name
+from billing.tax_rules import clean_gstin, gstin_problem, normalize_state_name, state_name_code
 
 # Each copied field of the bill, and the customer's field it copies.
 PARTY_FIELDS = {"party_name": "name", "party_address": "address", "party_gstin": "gst_number", "party_state": "state_name"}
@@ -48,7 +48,8 @@ def is_same(field, old, new):
     if field == "party_gstin":
         return bool(clean_gstin(old)) and clean_gstin(old) == clean_gstin(new)
     if field == "party_state":
-        return normalize_state_name(old) == normalize_state_name(new)
+        # An older name and today's are one State: "ORISSA" put right as "ODISHA" (the audit rerun's NEW 10).
+        return normalize_state_name(old) == normalize_state_name(new) or state_name_code(old) == state_name_code(new) != ""
     return " ".join(old.split()).casefold() == " ".join(new.split()).casefold()
 
 

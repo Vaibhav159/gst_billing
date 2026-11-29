@@ -2,7 +2,7 @@ import { useState } from "react";
 import DataError from "@/components/DataError";
 import { Link, useOutletContext } from "react-router-dom";
 import {
-  Search, Plus, Download, Upload, Eye, Pencil, Trash2,
+  Search, Plus, Download, Eye, Pencil, Trash2,
   Building2, TrendingUp, TrendingDown, MapPin, Phone, Mail,
   LayoutGrid, List, Copy, CheckCircle2, Loader2,
 } from "lucide-react";
@@ -81,7 +81,6 @@ export default function BusinessList() {
           </div>
           {!isMobile && (
             <div className="flex items-center gap-2.5">
-              <Link to="/billing/business/import" className="premium-btn-ghost text-[13px] gap-1.5"><Upload className="w-4 h-4" /> Import</Link>
               <button onClick={() => toast({ title: "CSV Exported", description: `${filtered.length} exported.` })}
                 className="premium-btn-ghost text-[13px] gap-1.5"><Download className="w-4 h-4" /> Export</button>
               {isAdmin && <Link to="/billing/business/new" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> Add Business</Link>}
