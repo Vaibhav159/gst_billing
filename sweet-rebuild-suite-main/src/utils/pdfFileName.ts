@@ -11,7 +11,10 @@
  */
 import type { PrintKind } from "@/utils/printDocument";
 
-type Named = { invoiceNumber?: string; invoice_date?: string; businessName?: string; customerName?: string; party?: { name?: string | null } };
+type Named = {
+  invoiceNumber?: string; invoice_date?: string; businessName?: string; customerName?: string; party?: { name?: string | null };
+  type?: string;
+};
 type Firm = { name?: string | null; invoice_prefix?: string | null } | null | undefined;
 type Party = { name?: string | null } | null | undefined;
 
@@ -19,11 +22,35 @@ type Party = { name?: string | null } | null | undefined;
  * A piece of a file name. Letters, combining marks (a Devanagari vowel sign
  * or virama is one) and digits of any script, ".", "_" and "-" stay; any run
  * of anything else (spaces, "/", ":", brackets, control characters) becomes
- * one "-", which every file system and share sheet takes.
+ * one "-", which every file system and share sheet takes. What the PDF doesn't
+ * show goes without a "-" (the scoped review's PN-1): an emoji's presentation
+ * selector or keycap, which are marks, and the joiners. Cut to `max` (`cut`).
  */
 function safe(part: string, max: number): string {
   const trim = (s: string) => s.replace(/^[-.]+|[-.]+$/g, "");
-  return trim(trim(part.replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-")).slice(0, max));
+  return trim(cut(trim(part.replace(/[\u200C\u200D\uFE00-\uFE0F\u20E3]/g, "").replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-")), max));
+}
+
+// Intl.Segmenter, which this project's ES2020 lib doesn't type: every browser of the last few years has it.
+type Graphemes = new (locale?: string, options?: { granularity: "grapheme" }) => { segment(text: string): Iterable<{ segment: string }> };
+const Segmenter = (Intl as unknown as { Segmenter?: Graphemes }).Segmenter;
+
+/**
+ * At most `max` UTF-16 units, as before, but never inside a character or a word (PN-2): cut by units, it split a
+ * conjunct ("श्री" to "श्") and could halve a surrogate pair, which a ZIP writes as broken UTF-8. The cut goes back to
+ * the last "-" when it falls inside a word; a word longer than `max` is cut between characters (by code point where
+ * the browser has no Segmenter).
+ */
+function cut(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const pieces = Segmenter ? Array.from(new Segmenter(undefined, { granularity: "grapheme" }).segment(text), (p) => p.segment) : Array.from(text);
+  let kept = "";
+  for (const piece of pieces) {
+    if (kept.length + piece.length > max) break;
+    kept += piece;
+  }
+  const wordStart = kept.lastIndexOf("-");
+  return text[kept.length] !== "-" && wordStart > 0 ? kept.slice(0, wordStart) : kept;
 }
 
 /** "2026-27" for "2026-05-01": April to March, read off the string (no Date, no timezone). */
@@ -40,18 +67,20 @@ export function fyOf(isoDate?: string): string {
  * - The party is the one the PDF is made out to: `party`, the caller's (billedTo: the bill's copy over the record),
  *   else the bill's own copy (B-27), else its customer's name. A purchase's is its supplier. Cut at 40; with no name
  *   on the bill, the part is left out.
- * - A number that already carries the prefix and the year ("SGJ/2026-27/108") stands with the party alone:
- *   "Ramesh-Soni_SGJ-2026-27-108.pdf".
+ * - A number of ours that already carries the prefix and the year ("SGJ/2026-27/108") stands with the party alone:
+ *   "Ramesh-Soni_SGJ-2026-27-108.pdf". A purchase's number is its supplier's, so it never does.
  * - A challan's or credit note's number carries its DC/ or CN/. A practice bill is no firm's, year's or party's:
  *   "PRACTICE-3.pdf".
  */
 export function invoicePdfName(inv: Named, firm?: Firm, { kind, party }: { kind?: PrintKind; party?: Party } = {}): string {
   const number = safe(inv.invoiceNumber || "", 60) || "invoice";
   if (kind === "practice") return `${number}.pdf`;
-  const who = safe(party?.name || inv.party?.name || inv.customerName || "", 40);
+  // "_" parts the name's pieces, so a party's own is a space (PN-3).
+  const who = safe((party?.name || inv.party?.name || inv.customerName || "").replace(/_/g, " "), 40);
   const firmPart = safe(firm?.invoice_prefix || firm?.name || inv.businessName || "", 40);
   const fy = fyOf(inv.invoice_date);
-  const saysItAll = !!firmPart && !!fy && number.toUpperCase().startsWith(firmPart.toUpperCase()) && number.includes(fy);
+  // Only our own numbers: a purchase's is the supplier's, which may start with our prefix by chance (PN-5).
+  const saysItAll = inv.type !== "INWARD" && !!firmPart && !!fy && number.toUpperCase().startsWith(firmPart.toUpperCase()) && number.includes(fy);
   return `${[who, number, ...(saysItAll ? [] : [firmPart, fy])].filter(Boolean).join("_")}.pdf`;
 }
 

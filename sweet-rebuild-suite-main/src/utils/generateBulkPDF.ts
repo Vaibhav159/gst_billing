@@ -18,8 +18,9 @@ import type { Invoice } from "./mockData";
  * cannot encode it — so all money cells rendered as mojibake. It shipped
  * live from the customer page's "Download All".
  *
- * Each PDF is named for its firm, year and number, uniquely within the ZIP
- * (UX2), and the result says how many it holds and which it couldn't make.
+ * Each PDF is named for its party, number, firm and year, as the bill's own
+ * download is, uniquely within the ZIP (UX2), and the result says how many it
+ * holds and which it couldn't make.
  */
 export async function generateBulkPDFZip(
   invoices: Invoice[],
