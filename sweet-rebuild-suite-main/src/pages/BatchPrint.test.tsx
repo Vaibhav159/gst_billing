@@ -1,0 +1,153 @@
+/**
+ * Batch Print's Download gives one ZIP holding each bill as its own PDF, named as each bill's own download is (the
+ * owner asked for separate bills, 19 Oct 2026). Print All still makes one document: a printer takes one job.
+ */
+import type { ReactElement, ReactNode } from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import JSZip from "jszip";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import BatchPrint from "./BatchPrint";
+import { Toaster } from "@/components/ui/toaster";
+
+// Each bill's PDF stands in as a blob naming its bill; joining them for Print All is pdf-lib's work, stood in too.
+vi.mock("@react-pdf/renderer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@react-pdf/renderer")>()),
+  BlobProvider: ({ document, children }: {
+    document: ReactElement<{ invoice: { invoiceNumber: string } }>;
+    children: (pdf: { blob: Blob }) => ReactNode;
+  }) => children({ blob: new Blob([`%PDF bill ${document.props.invoice.invoiceNumber}`], { type: "application/pdf" }) }),
+}));
+const { join, zipping } = vi.hoisted(() => ({
+  join: { fails: false },
+  zipping: { wait: null as Promise<void> | null, fails: false },
+}));
+vi.mock("pdf-lib", () => ({
+  PDFDocument: {
+    create: async () => ({
+      copyPages: async () => [], addPage: () => {},
+      save: async () => { if (join.fails) throw new Error("join failed"); return new Uint8Array([37, 80, 68, 70]); },
+    }),
+    load: async () => ({ getPageIndices: () => [] }),
+  },
+}));
+// The ZIP is the real one, unless a test makes it slow or fail.
+vi.mock("@/utils/pdfFileName", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/utils/pdfFileName")>();
+  return {
+    ...real,
+    zipPdfs: async (files: Parameters<typeof real.zipPdfs>[0]) => {
+      if (zipping.wait) await zipping.wait;
+      if (zipping.fails) throw new Error("zip failed");
+      return real.zipPdfs(files);
+    },
+  };
+});
+vi.mock("qrcode", () => ({ default: { toDataURL: () => Promise.resolve("data:image/png;base64,AAAA") } }));
+
+// The data hooks hold what they fetched in state, so the stand-ins hand back the same objects on every render.
+const { data } = vi.hoisted(() => ({
+  data: {
+    businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }], isLoading: false },
+    customers: { items: [{ id: "5", name: "LOCAL BUYER" }], isLoading: false },
+  },
+}));
+vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useDataStore")>()),
+  useBusinesses: () => data.businesses,
+  useCustomers: () => data.customers,
+}));
+vi.mock("@/utils/api", () => ({
+  default: {
+    get: (url: string) => {
+      const id = url.match(/^invoices\/(\d+)\/$/)?.[1];
+      return Promise.resolve({
+        data: {
+          id: Number(id), invoice_number: String(Number(id) + 27), invoice_date: "2026-09-14", business: 1, customer: 5,
+          type_of_invoice: "outward", total_amount: "18900.00", line_items: [],
+        },
+      });
+    },
+  },
+}));
+
+// What the download link saved: its file name, and the blob behind its address.
+const blobs = new Map<string, Blob>();
+let saved: { name: string; blob: Blob | undefined } | null = null;
+
+let saves = 0;
+beforeEach(() => {
+  blobs.clear();
+  saved = null;
+  saves = 0;
+  join.fails = false;
+  zipping.wait = null;
+  zipping.fails = false;
+  sessionStorage.setItem("batch_print_ids", JSON.stringify(["1", "2"]));
+  URL.createObjectURL = vi.fn((blob: Blob) => {
+    const url = `blob:${blobs.size + 1}`;
+    blobs.set(url, blob);
+    return url;
+  });
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    saves += 1;
+    saved = { name: this.download, blob: blobs.get(this.href) };
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  sessionStorage.clear();
+});
+
+const read = (blob: Blob) => new Promise<ArrayBuffer>((resolve) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result as ArrayBuffer);
+  reader.readAsArrayBuffer(blob);
+});
+// Browsers have Blob.arrayBuffer(), which joining the PDFs uses; jsdom doesn't.
+if (!Blob.prototype.arrayBuffer) Blob.prototype.arrayBuffer = function (this: Blob) { return read(this); };
+
+describe("BatchPrint's Download", () => {
+  it("gives a ZIP with each bill as its own PDF, named for its firm, year and number", async () => {
+    render(<MemoryRouter><BatchPrint /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
+    await waitFor(() => expect(saved).not.toBeNull());
+
+    expect(saved!.name).toBe("invoices_batch_2.zip");
+    const zip = await JSZip.loadAsync(await read(saved!.blob!));
+    expect(Object.keys(zip.files).sort()).toEqual(["KIRAN-GOLD-HOUSE_2026-27_28.pdf", "KIRAN-GOLD-HOUSE_2026-27_29.pdf"]);
+    expect(await zip.file("KIRAN-GOLD-HOUSE_2026-27_29.pdf")!.async("string")).toBe("%PDF bill 29");
+  });
+
+  it("is offered once every bill's PDF is ready, even when joining them for Print All fails", async () => {
+    join.fails = true;
+    render(<MemoryRouter><BatchPrint /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
+    await waitFor(() => expect(saved?.name).toBe("invoices_batch_2.zip"));
+    expect(screen.queryByRole("button", { name: /Print All/ })).toBeNull();
+    expect(screen.getByText(/Download still gives each bill as its own PDF/)).toBeInTheDocument();
+  });
+
+  it("saves one ZIP however often it is pressed while one is being made", async () => {
+    let finish = () => {};
+    zipping.wait = new Promise<void>((resolve) => { finish = resolve; });
+    render(<MemoryRouter><BatchPrint /></MemoryRouter>);
+    const download = await screen.findByRole("button", { name: /Download/ });
+    fireEvent.click(download);
+    fireEvent.click(download);
+    finish();
+    await waitFor(() => expect(saves).toBe(1));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(saves).toBe(1);
+  });
+
+  it("says so when the ZIP can't be made", async () => {
+    zipping.fails = true;
+    render(<MemoryRouter><BatchPrint /><Toaster /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
+    expect(await screen.findByText(/Couldn't make the ZIP/)).toBeInTheDocument();
+    expect(saves).toBe(0);
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { documentTitle, partyLabels, declarationText, withSignatureForPdf } from "./printDocument";
+import { bankDetailRows, documentTitle, partyLabels, declarationText, withSignatureForPdf } from "./printDocument";
 
 describe("purchase bills are not our tax invoices (audit B5)", () => {
   it("an outward invoice is a TAX INVOICE to a buyer", () => {
@@ -26,5 +26,20 @@ describe("withSignatureForPdf (audit B9)", () => {
   });
   it("survives a missing business", () => {
     expect(withSignatureForPdf(undefined).signature_image).toBeNull();
+  });
+});
+
+describe("bankDetailRows: the firm's bank on a sales bill", () => {
+  it("lists the bank, the account, and the branch with the IFSC, as Tally prints them", () => {
+    expect(bankDetailRows({
+      bank_name: "HDFC BANK", bank_account_number: "50100123456789", bank_ifsc_code: "HDFC0001234", bank_branch_name: "UDAIPUR MAIN",
+    })).toEqual([["Bank Name", "HDFC BANK"], ["A/c No.", "50100123456789"], ["Branch & IFS Code", "UDAIPUR MAIN & HDFC0001234"]]);
+  });
+  it("leaves out what the firm hasn't filled in", () => {
+    expect(bankDetailRows({ bank_name: " SBI ", bank_account_number: "  ", bank_ifsc_code: "SBIN0000123", bank_branch_name: null }))
+      .toEqual([["Bank Name", "SBI"], ["Branch & IFS Code", "SBIN0000123"]]);
+  });
+  it("is empty for a firm with no bank details", () => {
+    expect(bankDetailRows({})).toEqual([]);
   });
 });

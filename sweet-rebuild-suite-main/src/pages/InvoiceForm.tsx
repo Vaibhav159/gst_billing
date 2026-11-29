@@ -15,7 +15,8 @@ import {
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { isIntraState } from "@/utils/taxRules";
-import { taxWarnings, type TaxWarning } from "@/utils/taxWarnings";
+import { taxWarnings } from "@/utils/taxWarnings";
+import TaxWarningList from "@/components/TaxWarningList";
 import { cn } from "@/utils/utils";
 import { motion, AnimatePresence } from "framer-motion";
 import QuickCustomerModal from "@/components/QuickCustomerModal";
@@ -29,24 +30,6 @@ import { round2, halveTax } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
 
 interface InvoiceFormProps { mode: "create" | "edit" }
-
-/** The tax warnings, in the theme's warning colours (as the filed-month note). They never block the save. */
-function TaxWarningList({ warnings }: { warnings: TaxWarning[] }) {
-  if (warnings.length === 0) return null;
-  return (
-    <div role="note" aria-label="Tax warnings" className="rounded-2xl border border-warning/40 bg-warning/10 p-4 space-y-3 text-[12px] text-warning">
-      {warnings.map((w) => (
-        <div key={w.key} className="flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-          <div className="space-y-0.5">
-            <p className="font-bold">{w.title}</p>
-            <p>{w.text}</p>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const { id } = useParams<{ id: string }>();

@@ -1,7 +1,6 @@
 /**
- * Tally-Style GST Tax Invoice PDF Template — 2-Page Format
- * Page 1: Title + QR/IRN + Business/Consignee/Buyer + Items + Taxes + "continued to page 2"
- * Page 2: "TAX INVOICE (Page 2)" + repeated header + Rounding + Total + Words + HSN + Declaration
+ * Tally-style GST tax invoice PDF: one A4 page per copy asked for, each marked at the top right (CGST Rule 48). A long
+ * bill wraps onto more pages, which repeat the mark and the items table's headings.
  */
 import {
   Document,
@@ -17,7 +16,7 @@ import type { Business, Customer } from "@/hooks/useDataStore";
 import { amountToWords } from "@/utils/mockData";
 import { storedShowsIGST } from "@/utils/taxRules";
 import { stateInfo } from "@/utils/taxRules";
-import { documentTitle, partyLabels, declarationText } from "@/utils/printDocument";
+import { bankDetailRows, COPY_MARK, documentTitle, partyLabels, declarationText, isInwardDocument, type InvoiceCopy } from "@/utils/printDocument";
 import rupeeSignFont from "@/assets/fonts/rupeeSignFont";
 
 // The built-in Times fonts are WinAnsi-encoded and have no ₹: the PDF writer
@@ -83,6 +82,8 @@ const s = StyleSheet.create({
   tiny: { fontSize: 7 },
 
   // ── Title ──
+  // In the page's top margin, so it takes no line from the bill.
+  copyMark: { position: "absolute", top: 3, right: 20, fontSize: 7.5, fontFamily: "Times-Italic" },
   titleRow: { flexDirection: "row", borderBottom: B, minHeight: 22 },
   titleText: { fontSize: 12, fontFamily: "Times-Bold", textAlign: "center", flex: 1, paddingVertical: 4 },
   eInvoiceBox: { borderLeft: B, width: 80, alignItems: "center", justifyContent: "center", padding: 4 },
@@ -140,6 +141,8 @@ const s = StyleSheet.create({
 
   // ── Footer ──
   panRow: { borderBottom: B, padding: 4, flexDirection: "row" },
+  bankBlock: { width: 240 },
+  bankLabel: { width: 62 },
   footerRow: { flexDirection: "row", borderBottom: B },
   declaration: { flex: 1, padding: 5, borderRight: B, fontSize: 7.5 },
   signatory: { width: 180, padding: 5, textAlign: "right" },
@@ -154,6 +157,8 @@ interface TallyInvoicePDFProps {
   business: Business;
   customer: Customer;
   qrDataUrl?: string;
+  /** The copies to print, a page each. A purchase record ignores it and prints once, unmarked. */
+  copies?: InvoiceCopy[];
 }
 
 interface HSNSummary {
@@ -321,7 +326,7 @@ function TableHeader() {
 
 // ── Main Component ──────────────────────────────────────
 
-export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl }: TallyInvoicePDFProps) {
+export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl, copies }: TallyInvoicePDFProps) {
   const hsnSummary = buildHSNSummary(invoice);
   const totalHSNTax = hsnSummary.reduce((a, h) => a + h.totalTax, 0);
   const totalHSNTaxable = hsnSummary.reduce((a, h) => a + h.taxableValue, 0);
@@ -336,11 +341,17 @@ export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl
   const totalQty = invoice.items.reduce((a, i) => a + i.qty, 0);
 
   const infoProps = { invoice, business, customer, bizState, custState, shipState };
+  // A purchase record is the supplier's invoice: not ours to mark as a copy, or to print our bank on.
+  const inward = isInwardDocument(invoice);
+  const pages: Array<InvoiceCopy | null> = inward ? [null] : copies?.length ? copies : ["original"];
+  const bank = inward ? [] : bankDetailRows(business);
 
   return (
     <Document title={`Invoice ${invoice.invoiceNumber}`} author={business.name}>
-      {/* ════════════════════ SINGLE PAGE ════════════════════ */}
-      <Page size="A4" style={s.page}>
+      {/* ════════════════════ A PAGE PER COPY ════════════════════ */}
+      {pages.map((copy, n) => (
+      <Page key={`${n}-${copy}`} size="A4" style={s.page}>
+        {copy && <Text fixed style={s.copyMark}>({COPY_MARK[copy]})</Text>}
         <View style={s.outer}>
           {/* TITLE */}
           <View style={s.titleRow}>
@@ -562,10 +573,24 @@ export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl
             </Text>
           </View>
 
-          {/* COMPANY PAN */}
+          {/* COMPANY PAN, with the firm's bank beside it */}
           <View style={[s.panRow, { paddingVertical: 2 }]} wrap={false}>
-            <Text style={s.tiny}>Company's PAN</Text>
-            <Text style={[s.tiny, s.bold, { marginLeft: 20 }]}>: {business.pan_number}</Text>
+            <View style={{ flex: 1, flexDirection: "row" }}>
+              <Text style={s.tiny}>Company's PAN</Text>
+              <Text style={[s.tiny, s.bold, { marginLeft: 20 }]}>: {business.pan_number}</Text>
+            </View>
+            {bank.length > 0 && (
+              <View style={s.bankBlock}>
+                <Text style={[s.tiny, s.bold]}>Company's Bank Details</Text>
+                {bank.map(([label, value]) => (
+                  <View key={label} style={{ flexDirection: "row" }}>
+                    <Text style={[s.tiny, s.bankLabel]}>{label}</Text>
+                    {/* A long bank name wraps between words, never "LIM-ITED". */}
+                    <Text style={[s.tiny, s.bold, { flex: 1 }]} hyphenationCallback={(word) => [word]}>: {value}</Text>
+                  </View>
+                ))}
+              </View>
+            )}
           </View>
 
           {/* DECLARATION + SIGNATORY */}
@@ -596,6 +621,7 @@ export default function TallyInvoicePDF({ invoice, business, customer, qrDataUrl
           </View>
         </View>
       </Page>
+      ))}
     </Document>
   );
 }
