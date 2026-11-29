@@ -179,7 +179,10 @@ test('a sale booked but its answer lost (502): said, looked up, "Already saved",
   await expect(saved).toBeVisible();
   // Not "isn't on bill N": the server's own answer holds what was typed.
   await expect(page.getByText(/under this bill's save key/)).toHaveCount(0);
-  await expect(page).toHaveURL(/\/billing\/invoice\/\d+$/);
+  // The bill's page: by its id as it opens, or by firm, year and number once the bill has loaded and the page has
+  // rewritten its own URL (InvoiceDetail's canonical form, as for a number that is all digits). Which of the two is seen
+  // here is a matter of timing; Add bill's own URL is neither.
+  await expect(page).toHaveURL(/\/billing\/invoice\/(\d+|[^/?#]+\/\d{4}-\d{2}\/[^/?#]+)$/);
   // One create sent, and one bill on file under its key.
   expect(creates).toBe(1);
   const onFile = await page.evaluate(async (k) => {
