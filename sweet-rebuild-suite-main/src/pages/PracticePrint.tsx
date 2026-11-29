@@ -46,8 +46,8 @@ export default function PracticePrint() {
     );
   }
 
-  // "PRACTICE-3.pdf": no firm's and no year's.
-  const fileName = invoicePdfName(bill.invoice, bill.business, "practice");
+  // "PRACTICE-3.pdf": no firm's, year's or party's.
+  const fileName = invoicePdfName(bill.invoice, bill.business, { kind: "practice" });
   const loading = !made.done;
   const download = () => {
     if (!made.blob) return;

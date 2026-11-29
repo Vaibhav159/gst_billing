@@ -164,6 +164,16 @@ describe("InvoicePrintTally's copies", () => {
     expect(words).toContain("12-10-2026");
   });
 
+  // Named as in a ZIP (the user's pick, 29 Nov): Customer_Number_Firm_Year. This bill comes without a name of its own,
+  // so the party is the customer's record, as printed on the PDF.
+  it("downloads the PDF named for its party, number, firm and year", async () => {
+    const names: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
+    await renderPrint();
+    click("PDF");
+    expect(names).toEqual(["LOCAL-BUYER_31_KIRAN-GOLD-HOUSE_2026-27.pdf"]);
+  });
+
   // The one QR format, which every print holds and QR Verify reads (B-40).
   it("puts number|GSTIN|date|total in the bill's QR code", async () => {
     await renderPrint();

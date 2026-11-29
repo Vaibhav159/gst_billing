@@ -28,52 +28,102 @@ const firms = [
 ];
 const invoiceOne = (businessId: string, businessName: string) => ({
   id: `inv-${businessId}`, invoiceNumber: "1", invoice_date: "2026-04-01", businessId, businessName, customerId: "7",
-  total: 103, items: [],
+  customerName: "Ramesh Soni", total: 103, items: [],
 }) as any;
 const numberOnes = firms.map((f) => invoiceOne(f.id, f.name));
 
 const filesIn = async (zip: Blob) => Object.keys((await JSZip.loadAsync(zip)).files).sort();
 
-describe("invoicePdfName — firm, financial year and number (UX2)", () => {
-  it("gives #1 of three firms three different names", () => {
-    const names = numberOnes.map((inv, i) => invoicePdfName(inv, firms[i]));
-    expect(names).toEqual([
-      "AARAV-JEWELLERS-SANDBOX_2026-27_1.pdf",
-      "MEERA-ORNAMENTS-SANDBOX_2026-27_1.pdf",
-      "KIRAN-GOLD-HOUSE-SANDBOX_2026-27_1.pdf",
+describe("invoicePdfName — the party, the number, the firm and the year (the user's pick, 29 Nov 2026)", () => {
+  const lodha = { name: "LODHA JEWELLERS", invoice_prefix: "LODHA" };
+  const kiran = { name: "KIRAN JEWELLERS", invoice_prefix: "KIRAN" };
+  const sale = (customerName: string, invoiceNumber: string, invoice_date: string) => ({ customerName, invoiceNumber, invoice_date });
+
+  it("names the four bills of the user's sample Customer_Number_Firm_Year", () => {
+    expect([
+      invoicePdfName(sale("Ramesh Soni", "30", "2026-05-01"), lodha),
+      invoicePdfName(sale("Ramesh Soni", "41", "2026-06-12"), lodha),
+      invoicePdfName(sale("Sunita Jain", "31", "2026-05-02"), lodha),
+      invoicePdfName(sale("Sunita Jain", "30", "2026-02-10"), kiran),
+    ]).toEqual([
+      "Ramesh-Soni_30_LODHA_2026-27.pdf",
+      "Ramesh-Soni_41_LODHA_2026-27.pdf",
+      "Sunita-Jain_31_LODHA_2026-27.pdf",
+      "Sunita-Jain_30_KIRAN_2025-26.pdf",
     ]);
+  });
+
+  it("names the party the PDF is made out to: the caller's, else the bill's own copy (B-27), else its customer's name", () => {
+    // Renamed since the bill was made: the bill keeps the name it was made out to.
+    const renamed = { ...sale("Ramesh Soni & Sons", "30", "2026-05-01"), party: { name: "Ramesh Soni" } };
+    expect(invoicePdfName(renamed, lodha)).toBe("Ramesh-Soni_30_LODHA_2026-27.pdf");
+    // The caller's party (billedTo: the bill's copy over the record) comes first.
+    expect(invoicePdfName({ invoiceNumber: "30", invoice_date: "2026-05-01" }, lodha, { party: { name: "Ramesh Soni" } }))
+      .toBe("Ramesh-Soni_30_LODHA_2026-27.pdf");
+    // A copy with no name gives way to the customer's name.
+    expect(invoicePdfName({ ...sale("Ramesh Soni", "30", "2026-05-01"), party: { name: "" } }, lodha, { party: { name: "" } }))
+      .toBe("Ramesh-Soni_30_LODHA_2026-27.pdf");
+  });
+
+  it("leaves the party out when the bill names none: no 'undefined', no leading '_'", () => {
+    expect(invoicePdfName({ invoiceNumber: "30", invoice_date: "2026-05-01" }, lodha)).toBe("30_LODHA_2026-27.pdf");
+    expect(invoicePdfName(sale("— / —", "30", "2026-05-01"), lodha, { party: null })).toBe("30_LODHA_2026-27.pdf");
   });
 
   it("tells #30 of one year from #30 of the next", () => {
     const firm = { name: "LODHA JEWELLERS" };
-    expect(invoicePdfName({ invoiceNumber: "30", invoice_date: "2026-03-31" }, firm)).toBe("LODHA-JEWELLERS_2025-26_30.pdf");
-    expect(invoicePdfName({ invoiceNumber: "30", invoice_date: "2026-04-01" }, firm)).toBe("LODHA-JEWELLERS_2026-27_30.pdf");
+    expect(invoicePdfName(sale("Ramesh Soni", "30", "2026-03-31"), firm)).toBe("Ramesh-Soni_30_LODHA-JEWELLERS_2025-26.pdf");
+    expect(invoicePdfName(sale("Ramesh Soni", "30", "2026-04-01"), firm)).toBe("Ramesh-Soni_30_LODHA-JEWELLERS_2026-27.pdf");
   });
 
-  it("uses the firm's invoice prefix when it has one, and doesn't repeat what the number already says", () => {
+  it("uses the firm's invoice prefix when it has one; a number that says it all stands with the party alone", () => {
     const firm = { name: "SHREE GANESH JEWELLERS", invoice_prefix: "SGJ" };
-    expect(invoicePdfName({ invoiceNumber: "108", invoice_date: "2026-05-01" }, firm)).toBe("SGJ_2026-27_108.pdf");
+    expect(invoicePdfName(sale("Ramesh Soni", "108", "2026-05-01"), firm)).toBe("Ramesh-Soni_108_SGJ_2026-27.pdf");
+    expect(invoicePdfName(sale("Ramesh Soni", "SGJ/2026-27/108", "2026-05-01"), firm)).toBe("Ramesh-Soni_SGJ-2026-27-108.pdf");
     expect(invoicePdfName({ invoiceNumber: "SGJ/2026-27/108", invoice_date: "2026-05-01" }, firm)).toBe("SGJ-2026-27-108.pdf");
   });
 
-  it("falls back to the invoice's own firm name, and is safe on every file system", () => {
-    expect(invoicePdfName({ invoiceNumber: 'A/B:C*1?"<>|', invoice_date: "2026-05-01", businessName: "M/S. SHREE: LODHA" }))
-      .toBe("M-S.-SHREE-LODHA_2026-27_A-B-C-1.pdf");
+  it("names a purchase by its supplier, as on the bill", () => {
+    // Bulk PDF's "Inward (Purchases)" rows: the supplier is the bill's party (customerName, and its own copy).
+    const purchase = { type: "INWARD", customerName: "Shree Bullion", party: { name: "SHREE BULLION LLP" }, invoiceNumber: "SB/101", invoice_date: "2026-05-01" };
+    expect(invoicePdfName(purchase, lodha)).toBe("SHREE-BULLION-LLP_SB-101_LODHA_2026-27.pdf");
   });
 
-  it("keeps a Devanagari firm name whole, its vowel signs and viramas included (M1)", () => {
-    // Matras and the virama are combining marks: dropping them made
-    // "लोढ़ा ज्वेलर्स" into "ल-ढ-ज-व-लर-स".
+  it("names a challan or credit note the same way, its number keeping DC/ or CN/; a practice bill by its number alone", () => {
+    const firm = { name: "KIRAN JEWELLERS" };
+    expect(invoicePdfName(sale("Sona Ornaments", "DC/2026-27/14", "2026-11-18"), firm, { kind: "challan" }))
+      .toBe("Sona-Ornaments_DC-2026-27-14_KIRAN-JEWELLERS_2026-27.pdf");
+    expect(invoicePdfName(sale("Sona Ornaments", "CN/2026-27/3", "2026-11-20"), firm, { kind: "credit_note" }))
+      .toBe("Sona-Ornaments_CN-2026-27-3_KIRAN-JEWELLERS_2026-27.pdf");
+    expect(invoicePdfName(sale("Ramesh Soni", "PRACTICE-3", "2026-11-20"), firm, { kind: "practice", party: { name: "Ramesh Soni" } }))
+      .toBe("PRACTICE-3.pdf");
+  });
+
+  it("cuts a long name at 40, with no '-' left at the cut", () => {
+    expect(invoicePdfName(sale("Shree Mahalaxmi Gold and Silver Jewelry Co", "30", "2026-05-01"), lodha))
+      .toBe("Shree-Mahalaxmi-Gold-and-Silver-Jewelry_30_LODHA_2026-27.pdf");
+  });
+
+  it("keeps a name in another script whole, its vowel signs and viramas included (M1)", () => {
+    expect(invoicePdfName(sale("रमेश सोनी", "30", "2026-05-01"), lodha)).toBe("रमेश-सोनी_30_LODHA_2026-27.pdf");
+    // Matras and the virama are combining marks: dropping them made "लोढ़ा ज्वेलर्स" into "ल-ढ-ज-व-लर-स".
     const name = "लोढ़ा ज्वेलर्स";
     expect(invoicePdfName({ invoiceNumber: "30", invoice_date: "2026-05-01" }, { name }))
-      .toBe(`${name.replace(" ", "-")}_2026-27_30.pdf`);
+      .toBe(`30_${name.replace(" ", "-")}_2026-27.pdf`);
   });
 
-  it("names a practice PDF by its number alone, and a challan or credit note as a bill (new prints)", () => {
-    const firm = { name: "KIRAN JEWELLERS" };
-    expect(invoicePdfName({ invoiceNumber: "PRACTICE-3", invoice_date: "2026-11-20" }, firm, "practice")).toBe("PRACTICE-3.pdf");
-    expect(invoicePdfName({ invoiceNumber: "DC/2026-27/14", invoice_date: "2026-11-18" }, firm, "challan")).toBe("KIRAN-JEWELLERS_2026-27_DC-2026-27-14.pdf");
-    expect(invoicePdfName({ invoiceNumber: "CN/2026-27/3", invoice_date: "2026-11-20" }, firm, "credit_note")).toBe("KIRAN-JEWELLERS_2026-27_CN-2026-27-3.pdf");
+  it("falls back to the bill's own firm name, and is safe on every file system", () => {
+    expect(invoicePdfName({ invoiceNumber: 'A/B:C*1?"<>|', invoice_date: "2026-05-01", businessName: "M/S. SHREE: LODHA", customerName: 'R/S: "Soni" <Jaipur>' }))
+      .toBe("R-S-Soni-Jaipur_A-B-C-1_M-S.-SHREE-LODHA_2026-27.pdf");
+  });
+
+  it("gives #1 of three firms three different names", () => {
+    const names = numberOnes.map((inv, i) => invoicePdfName(inv, firms[i]));
+    expect(names).toEqual([
+      "Ramesh-Soni_1_AARAV-JEWELLERS-SANDBOX_2026-27.pdf",
+      "Ramesh-Soni_1_MEERA-ORNAMENTS-SANDBOX_2026-27.pdf",
+      "Ramesh-Soni_1_KIRAN-GOLD-HOUSE-SANDBOX_2026-27.pdf",
+    ]);
   });
 
   it("reads the financial year off the date string, April to March", () => {
@@ -88,11 +138,11 @@ describe("a ZIP never drops a PDF under another's name (UX2)", () => {
   });
 
   it("writes every file and counts what it wrote", async () => {
-    // Two suppliers' bills can both be numbered 1 in the same firm and year.
+    // One supplier's two bills can both be numbered 1 in the same firm and year.
     const same = invoicePdfName(invoiceOne("12", firms[0].name), firms[0]);
     const { zip, written } = await zipPdfs([same, same, "other.pdf"].map((name) => ({ name, blob: new Blob(["%PDF"]) })));
     expect(written).toBe(3);
-    expect(await filesIn(zip)).toEqual(["AARAV-JEWELLERS-SANDBOX_2026-27_1-2.pdf", "AARAV-JEWELLERS-SANDBOX_2026-27_1.pdf", "other.pdf"]);
+    expect(await filesIn(zip)).toEqual(["Ramesh-Soni_1_AARAV-JEWELLERS-SANDBOX_2026-27-2.pdf", "Ramesh-Soni_1_AARAV-JEWELLERS-SANDBOX_2026-27.pdf", "other.pdf"]);
   });
 
   it("the toast says how many PDFs the ZIP holds, and is an error when it holds fewer than were picked", () => {
@@ -108,9 +158,20 @@ describe("generateBulkPDFZip — the customer page's Download All (UX2)", () => 
     expect(result.written).toBe(3);
     expect(result.failed).toEqual([]);
     expect(await filesIn(result.blob)).toEqual([
-      "AARAV-JEWELLERS-SANDBOX_2026-27_1.pdf",
-      "KIRAN-GOLD-HOUSE-SANDBOX_2026-27_1.pdf",
-      "MEERA-ORNAMENTS-SANDBOX_2026-27_1.pdf",
+      "Ramesh-Soni_1_AARAV-JEWELLERS-SANDBOX_2026-27.pdf",
+      "Ramesh-Soni_1_KIRAN-GOLD-HOUSE-SANDBOX_2026-27.pdf",
+      "Ramesh-Soni_1_MEERA-ORNAMENTS-SANDBOX_2026-27.pdf",
+    ]);
+  });
+
+  it("names each PDF for the party it is made out to, as the bill's own download is, and a clash still gets -2", async () => {
+    // A bill without its own name: the party is the customer's record, as printed on the PDF.
+    const bare = { ...invoiceOne("12", firms[0].name), customerName: "" };
+    const result = await generateBulkPDFZip([bare, { ...bare, id: "inv-12b" }], firms, [{ id: "7", name: "LOCAL BUYER" }]);
+    expect(result.written).toBe(2);
+    expect(await filesIn(result.blob)).toEqual([
+      "LOCAL-BUYER_1_AARAV-JEWELLERS-SANDBOX_2026-27-2.pdf",
+      "LOCAL-BUYER_1_AARAV-JEWELLERS-SANDBOX_2026-27.pdf",
     ]);
   });
 

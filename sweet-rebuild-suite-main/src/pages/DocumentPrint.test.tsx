@@ -108,7 +108,7 @@ describe("a credit note's print", () => {
     for (const name of [/Print/, /PDF/, /WhatsApp/, /Share/]) expect(screen.getByRole("button", { name })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /WhatsApp/ }));
     expect(opened.at(-1)).toMatch(/^https:\/\/wa\.me\/919829012345\?text=Credit%20note%20CN%2F2026-27%2F3%20of%2020-11-2026/);
-    expect(saved[0].name).toBe("KIRAN-JEWELLERS_2026-27_CN-2026-27-3.pdf");
+    expect(saved[0].name).toBe("Sona-Ornaments_CN-2026-27-3_KIRAN-JEWELLERS_2026-27.pdf");
   });
 });
 
@@ -130,7 +130,7 @@ describe("a delivery challan's print", () => {
     fireEvent.click(screen.getByRole("button", { name: /Print/ }));
     expect(printed.at(-1)?.copies).toEqual(["original", "duplicate", "triplicate"]);
     fireEvent.click(screen.getByRole("button", { name: /PDF/ }));
-    expect(saved.at(-1)).toEqual({ name: "KIRAN-JEWELLERS_2026-27_DC-2026-27-14.pdf", props: expect.objectContaining({ copies: ["original"] }) });
+    expect(saved.at(-1)).toEqual({ name: "Sona-Ornaments_DC-2026-27-14_KIRAN-JEWELLERS_2026-27.pdf", props: expect.objectContaining({ copies: ["original"] }) });
   });
 });
 

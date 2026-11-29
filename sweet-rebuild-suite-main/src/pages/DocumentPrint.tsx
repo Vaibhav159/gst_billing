@@ -89,7 +89,7 @@ export default function DocumentPrint({ kind }: { kind: Kind }) {
   }
   if (!biz || !customer) return <div className="p-8 text-muted-foreground">Firm or party not found.</div>;
 
-  const fileName = invoicePdfName(inv, biz, kind);
+  const fileName = invoicePdfName(inv, biz, { kind, party: customer });
   const { blob, loading } = originalPdf;
   const download = (file: Blob | null) => {
     if (!file) return;

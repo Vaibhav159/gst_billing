@@ -197,13 +197,16 @@ export default function BulkPDF() {
             details: `Printed invoices #${pdfQueue[0]?.invoiceNumber} to #${pdfQueue[pdfQueue.length - 1]?.invoiceNumber} for FY ${selectedFY}`,
           }).catch(() => {});
         } else {
-          // ZIP download. Each PDF under its firm, FY and number, and the
-          // toast counts the files in the ZIP: "1.pdf" from three firms used
-          // to overwrite itself and still report three (UX2).
+          // ZIP download. Each PDF under its party, number, firm and FY, as
+          // its own download is, and the toast counts the files in the ZIP:
+          // "1.pdf" from three firms used to overwrite itself and still report
+          // three (UX2).
           const files = pdfQueue.flatMap((inv) => {
             const blob = pdfBlobs.get(inv.id);
             const firm = businesses.find((b) => String(b.id) === String(inv.businessId));
-            return blob ? [{ name: invoicePdfName(inv, firm), blob }] : [];
+            // The party the PDF is made out to (below): a purchase's is its supplier.
+            const party = billedTo(inv, customers.find((c) => String(c.id) === String(inv.customerId)));
+            return blob ? [{ name: invoicePdfName(inv, firm, { party }), blob }] : [];
           });
           const missing = pdfQueue.filter((inv) => !pdfBlobs.has(inv.id)).map((inv) => inv.invoiceNumber);
           const { zip: zipBlob, written } = await zipPdfs(files);
