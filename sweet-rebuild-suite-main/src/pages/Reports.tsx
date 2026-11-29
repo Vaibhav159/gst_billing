@@ -3,6 +3,7 @@ import { useState, useMemo, useEffect } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import { formatCurrency, formatCompactCurrency, formatChartK } from "@/utils/mockData";
 import { useBusinesses, useCustomers, useDashboardStats, mapDjangoInvoice, fetchAllPages } from "@/hooks/useDataStore";
+import { everyCustomer } from "@/utils/everyCustomer";
 import type { InvoiceFilters } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { Download, FileSpreadsheet, ExternalLink, TrendingUp, Receipt, ArrowUpRight, ArrowDownLeft, BarChart3, PieChart, FileText, Database, FileDown, Loader2, Package, Clock, Users } from "lucide-react";
@@ -13,25 +14,41 @@ import DateRangePicker from "@/components/DateRangePicker";
 import { format } from "date-fns";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart as RPieChart, Pie, Cell } from "recharts";
 import { cn } from "@/utils/utils";
+import { formatMoney } from "@/utils/money";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { motion } from "framer-motion";
 import { stagger, fadeUp } from "@/utils/animations";
 import api from "@/utils/api";
 import { toCSV, downloadCSV } from "@/utils/csv";
+import { exportFileName } from "@/utils/pdfFileName";
+import { useToast } from "@/hooks/use-toast";
 
 interface OutletCtx { selectedFY: string }
 const MONTHS = ["Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec","Jan","Feb","Mar"];
 
 export default function Reports() {
   const { selectedFY } = useOutletContext<OutletCtx>();
+  const { toast } = useToast();
   const isMobile = useIsMobile();
   const fyStartYear = parseInt(selectedFY.split("-")[0]);
   const [startDate, setStartDate] = useState(new Date(fyStartYear, 3, 1));
   const [endDate, setEndDate] = useState(new Date(fyStartYear + 1, 2, 31));
+  // The year picked at the top: the heading followed it while the dates, the
+  // figures and the Excel stayed on the year the page opened with (C-07).
+  useEffect(() => {
+    setStartDate(new Date(fyStartYear, 3, 1));
+    setEndDate(new Date(fyStartYear + 1, 2, 31));
+  }, [fyStartYear]);
   const [bizFilter, setBizFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const { items: businesses } = useBusinesses();
-  const { items: customers } = useCustomers();
+  const { items: customers, hasMore: moreCustomers } = useCustomers();
+  // Each download names the firm, the period and what it holds (C-17), sales or purchases only included: the two
+  // had one name (review of G6).
+  const fileName = (kind: string, ext: string) => exportFileName(
+    bizFilter === "all" ? null : businesses.find((b) => String(b.id) === bizFilter)?.name,
+    format(startDate, "yyyy-MM-dd"), format(endDate, "yyyy-MM-dd"),
+    ({ OUTWARD: `${kind}-sales`, INWARD: `${kind}-purchases` } as Record<string, string>)[typeFilter] ?? kind, ext);
 
   // ─── Server-side stats for accurate totals ───
   const statsFilters: InvoiceFilters = useMemo(() => ({
@@ -44,26 +61,34 @@ export default function Reports() {
 
   const { data: statsData, isLoading: statsLoading } = useDashboardStats(statsFilters);
 
-  // Pull carry-forward ITC from gst_summary so the Reports page matches the
-  // GST page's effective-net calculation (we want a single source of truth
-  // for what the user actually pays). One extra GET; cached at the API
-  // layer so it doesn't add round-trips on repeat renders.
-  const [carryFwd, setCarryFwd] = useState<{ cgst: number; sgst: number; igst: number; total: number; configured: boolean; business_count: number; as_of: string | null }>({
-    cgst: 0, sgst: 0, igst: 0, total: 0, configured: false, business_count: 0, as_of: null,
-  });
+  // Net tax is per GSTIN (C-05): one firm's credit can't pay another firm's
+  // tax, so "All" has none. For one firm it is the GST page's own figure,
+  // each month paid from the credit on hand, earlier months' included (C-01).
+  // `status` says why there is no figure: All firms, still loading, or failed (review of C-05).
+  const noCredit = { status: "all" as "all" | "loading" | "failed" | "done", brought: null as { total: number } | null, netTax: null as number | null, carried: 0 };
+  const [credit, setCredit] = useState(noCredit);
   useEffect(() => {
-    if (!localStorage.getItem("gst_access_token")) return;
+    setCredit(noCredit);
+    if (bizFilter === "all" || !localStorage.getItem("gst_access_token")) return;
+    setCredit({ ...noCredit, status: "loading" });
+    let alive = true;
     const params = new URLSearchParams();
     params.set("start_date", format(startDate, "yyyy-MM-dd"));
     params.set("end_date", format(endDate, "yyyy-MM-dd"));
-    if (bizFilter !== "all") params.set("business_id", bizFilter);
+    params.set("business_id", bizFilter);
     api.get<any>(`invoices/gst_summary/?${params.toString()}`)
       .then((r) => {
-        if (r.data?.carry_forward_itc) {
-          setCarryFwd(r.data.carry_forward_itc);
-        }
+        if (!alive) return;
+        setCredit({
+          status: "done",
+          brought: r.data?.credit_brought_forward ?? null,
+          netTax: r.data?.effective?.effective_net_tax ?? null,
+          carried: Number(r.data?.effective?.effective_carry_forward?.total || 0),
+        });
       })
-      .catch(() => {});
+      .catch(() => { if (alive) setCredit({ ...noCredit, status: "failed" }); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startDate, endDate, bizFilter]);
 
   const totals = statsData?.totals || { outward: 0, inward: 0, net: 0, tax: 0, inward_tax: 0, count: 0 };
@@ -71,12 +96,10 @@ export default function Reports() {
   const totalPurchases = totals.inward;
   const totalTaxCollected = totals.tax;
   const totalITC = totals.inward_tax || 0;
-  const carryFwdTotal = Number(carryFwd.total || 0);
-  // Effective net tax mirrors the GST page: Output - (Period ITC + Carry-fwd).
-  // Without including the carry-forward, a user with previous-FY credit saw
-  // a Net Tax overstated by exactly the ledger amount — confusing.
-  const netTax = totalTaxCollected - totalITC - carryFwdTotal;
   const totalCount = totals.count;
+  // What a credit card says when it has no figure.
+  const noFigure = { all: "Pick one firm: it's per GSTIN", loading: "Loading…", failed: "Couldn't load: try again",
+    done: "Worked out per return month: pick whole months" }[credit.status];
 
   // Monthly data from server stats
   // Round to 3 decimal places to avoid floating-point noise (e.g. 6107.1684000000005)
@@ -154,13 +177,14 @@ export default function Reports() {
       const results = await fetchAllPages<any>(`invoices/?${params.toString()}`);
       const invoices = results.map(mapDjangoInvoice);
 
-      const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Subtotal", "Tax", "Total"];
-      const rows = invoices.map((i: any) => [i.invoiceNumber, i.invoice_date, i.customerName, i.businessName, i.type, i.subtotal, i.totalTax, i.total]);
+      // A total is its subtotal, tax and round-off (B-42): without the round-off no row added up (review of G8, M3).
+      const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Subtotal", "Tax", "Round off", "Total"];
+      const rows = invoices.map((i) => [i.invoiceNumber, i.invoice_date, i.customerName, i.businessName, i.type, i.subtotal, i.totalTax, i.roundedOff || 0, i.total]);
       // A raw join(",") shifts every money column one cell right the moment a
       // party name contains a comma ("RAMLAL & SONS, JAIPUR"). InvoiceList
       // already exports through these helpers.
       const csv = toCSV([headers, ...rows]);
-      downloadCSV(csv, `report-${selectedFY}.csv`);
+      downloadCSV(csv, fileName("report", "csv"));
     } catch (e) {
       logger.error("CSV export failed", e);
     }
@@ -201,18 +225,30 @@ export default function Reports() {
     try { localStorage.setItem("gst_export_split_pref", v ? "1" : "0"); } catch { /* private mode */ }
   };
 
-  const handleConfirmDownload = () => {
-    if (!previewInvoices) return;
-    const filename = `GST Report ${selectedFY}.xlsx`;
-    downloadReportExcel({ invoices: previewInvoices, businesses, customers }, filename, { includePayment: includeSplit });
+  const [preparingExcel, setPreparingExcel] = useState(false);
+  const handleConfirmDownload = async () => {
+    if (!previewInvoices || preparingExcel) return;
+    const filename = fileName("GST-report", "xlsx");
+    setPreparingExcel(true);
+    try {
+      const all = await everyCustomer(customers, !!moreCustomers);
+      downloadReportExcel({ invoices: previewInvoices, businesses, customers: all }, filename, { includePayment: includeSplit });
+    } catch (e) {
+      // It made no file and no message (C-10).
+      logger.error("Excel export failed", e);
+      toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
+      return;
+    } finally {
+      setPreparingExcel(false);
+    }
     setShowPreview(false);
-    // Log to audit
+    // Log to audit: the file, which names the firm and the period, not the year picked (C-17).
     api.post("audit-logs/log/", {
       action: "exported",
       entity: "invoice",
       entity_id: 0,
-      entity_name: `Excel Report FY ${selectedFY}`,
-      details: `Exported ${previewInvoices.length} invoices as Excel report for FY ${selectedFY}`,
+      entity_name: filename,
+      details: `Exported ${previewInvoices.length} invoices as ${filename}`,
     }).catch(() => {});
   };
 
@@ -291,11 +327,9 @@ export default function Reports() {
         <>
           {/* Stat row — compact currency (₹2.86L) keeps the 6-card layout
               readable on 1280px screens. Naming matches the GST page:
-              "Output Tax" (was "Tax Collected"), separate "Period ITC" and
-              "Carry-fwd ITC" tiles so the user can see what's current vs
-              brought forward at a glance. Net Tax is the effective figure
-              (Output − Period ITC − Carry-fwd) — same math as the GSTR-3B
-              Summary table on /gst-summary. */}
+              "Output Tax", "Period ITC" and "Credit brought forward". Net Tax
+              is the GST page's own figure for one firm, each month paid from
+              the credit on hand (C-01, C-05); across firms there is none. */}
           <motion.div variants={stagger} initial="hidden" animate="visible"
             className={cn("grid gap-3", isMobile ? "grid-cols-2" : "grid-cols-2 lg:grid-cols-6")}>
             {[
@@ -305,20 +339,23 @@ export default function Reports() {
               { key: "period_itc", label: "Period ITC", raw: totalITC, icon: TrendingUp, color: "text-success", sub: "Current period only" },
               {
                 key: "carry",
-                label: "Carry-fwd ITC",
-                raw: carryFwdTotal,
+                label: "Credit brought forward",
+                raw: credit.brought ? credit.brought.total : null,
                 icon: Clock,
-                color: carryFwdTotal > 0 ? "text-success" : "text-muted-foreground",
-                sub: carryFwd.configured
-                  ? (carryFwd.as_of ? `As of ${new Date(carryFwd.as_of).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : "From previous FY")
-                  : "Set in ITC Ledger →",
+                color: credit.brought && credit.brought.total > 0 ? "text-success" : "text-muted-foreground",
+                sub: credit.brought ? "Unused credit from earlier months" : noFigure,
                 href: "/billing/gst-summary?tab=itc-ledger",
               },
-              { key: "net", label: "Net Tax", raw: Math.abs(netTax), icon: BarChart3, color: netTax >= 0 ? "text-destructive" : "text-success", sub: netTax >= 0 ? "Payable (incl. carry-fwd)" : "Carry to next period" },
+              {
+                key: "net", label: "Net Tax", raw: credit.netTax, icon: BarChart3,
+                color: credit.netTax === null ? "text-muted-foreground" : credit.netTax > 0 ? "text-destructive" : "text-success",
+                sub: credit.netTax === null ? noFigure
+                  : credit.carried > 0 ? `Payable · ${formatMoney(credit.carried)} carried on` : "Payable after ITC (Rule 88A)",
+              },
             ].map((s) => {
               const Icon = s.icon as any;
               const inner = (
-                <div className="stat-card rounded-2xl p-4 h-full" title={statsLoading ? "Loading" : formatCurrency(s.raw)}>
+                <div className="stat-card rounded-2xl p-4 h-full" title={statsLoading ? "Loading" : s.raw === null ? s.sub : formatCurrency(s.raw)}>
                   <div className="flex items-center justify-between">
                     <p className="text-[10px] text-muted-foreground font-medium">{s.label}</p>
                     <Icon className={cn("w-3.5 h-3.5", s.color)} />
@@ -326,7 +363,7 @@ export default function Reports() {
                   {statsLoading ? (
                     <div className="mt-1.5 h-6 w-16 rounded bg-muted/40 animate-pulse" />
                   ) : (
-                    <p className={cn("font-display font-bold mt-1 tabular-nums", s.color, isMobile ? "text-sm" : "text-lg")}>{formatCompactCurrency(s.raw)}</p>
+                    <p className={cn("font-display font-bold mt-1 tabular-nums", s.color, isMobile ? "text-sm" : "text-lg")}>{s.raw === null ? "—" : formatCompactCurrency(s.raw)}</p>
                   )}
                   <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{s.sub}</p>
                 </div>
@@ -381,7 +418,7 @@ export default function Reports() {
               </div>
             </motion.div>
             <motion.div variants={fadeUp} className="elevated-card rounded-2xl p-4">
-              <h2 className="text-[12px] font-display font-semibold text-foreground uppercase tracking-wider mb-2">Tax Distribution</h2>
+              <h2 className="text-[12px] font-display font-semibold text-foreground uppercase tracking-wider mb-2">Output Tax Distribution</h2>
               {pieData.length === 0 ? <div className="h-[160px] flex items-center justify-center text-muted-foreground text-sm">No data</div> : (
                 <div className="h-[160px]"><ResponsiveContainer width="100%" height="100%"><RPieChart><Pie data={pieData} cx="50%" cy="50%" innerRadius={42} outerRadius={68} paddingAngle={3} dataKey="value">{pieData.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}</Pie><Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 12, fontSize: 12, color: "hsl(var(--foreground))" }} itemStyle={{ color: "hsl(var(--foreground))" }} formatter={(v: number) => formatCurrency(v)} /></RPieChart></ResponsiveContainer></div>
               )}
@@ -489,8 +526,9 @@ export default function Reports() {
         businesses={businesses}
         customers={customers}
         onDownload={handleConfirmDownload}
+        preparing={preparingExcel}
         onClose={() => setShowPreview(false)}
-        filename={`GST Report ${selectedFY}.xlsx`}
+        filename={fileName("GST-report", "xlsx")}
         splitChecked={includeSplit}
         onSplitChange={toggleSplit}
       />

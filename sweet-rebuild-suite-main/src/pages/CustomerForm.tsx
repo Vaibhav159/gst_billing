@@ -3,10 +3,13 @@ import { useParams, useNavigate, Link } from "react-router-dom";
 import { indianStates, formatCurrency } from "@/utils/mockData";
 import { useCustomers, useCustomer, useBusinesses, useInvoices } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
+import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
 import {
   Save, X, AlertTriangle, UserPlus, Pencil, Phone, Mail, MapPin,
   Building2, Hash, CreditCard, FileText, CheckCircle2, Info,
-  Search, Users, GitMerge, ArrowRight, CheckCheck,
+  Search, Users, GitMerge, CheckCheck,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
@@ -15,6 +18,10 @@ import { validateGstin } from "@/utils/gstin";
 import GstinStatus from "@/components/GstinStatus";
 import { cn } from "@/utils/utils";
 import { formatApiError, errorTag } from "@/utils/apiError";
+import MergeReview from "@/components/MergeReview";
+import ReachBillsDialog, { type ReachAsk } from "@/components/ReachBillsDialog";
+import { mergeAsks } from "@/utils/mergeParties";
+import { mobileProblem, phoneDigits } from "@/utils/phone";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
@@ -65,6 +72,9 @@ export default function CustomerForm() {
   const [showMergeModal, setShowMergeModal] = useState(false);
   const [mergeSearch, setMergeSearch] = useState("");
   const [mergeTarget, setMergeTarget] = useState<string | null>(null);
+  // The server found the two differ, which the form didn't know (D-04).
+  const [mergeAsked, setMergeAsked] = useState(false);
+  useEscapeKey(showMergeModal, () => setShowMergeModal(false));
   const nameRef = useRef<HTMLDivElement>(null);
 
   // Close name suggestions on outside click
@@ -85,27 +95,10 @@ export default function CustomerForm() {
     if (field === "name" && !isEdit) setShowNameSuggestions(val.length >= 2);
   };
 
-  const [showUnsavedModal, setShowUnsavedModal] = useState(false);
-  const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
 
-  // Wrap navigate to intercept when dirty
-  const safeNavigate = (to: string) => {
-    if (dirty) {
-      setPendingNavigation(to);
-      setShowUnsavedModal(true);
-    } else {
-      navigate(to);
-    }
-  };
-
-  // Browser beforeunload guard
-  useEffect(() => {
-    const handler = (e: BeforeUnloadEvent) => {
-      if (dirty) { e.preventDefault(); e.returnValue = ""; }
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [dirty]);
+  // Any way off the page asks while the form has unsaved changes: the menu,
+  // the phone's tabs, Back, a shortcut key, Cancel (B-03). After a save, leave().
+  const { blocker, leave } = useUnsavedChanges(dirty);
 
 
   const selectAllBiz = () => {
@@ -169,8 +162,8 @@ export default function CustomerForm() {
   const validate = () => {
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = "Name is required";
-    if (form.mobile_number && form.mobile_number.length !== 10) errs.mobile_number = "Enter 10-digit number";
-    if (form.mobile_number && !/^\d+$/.test(form.mobile_number)) errs.mobile_number = "Enter 10-digit number";
+    const mobile = mobileProblem(form.mobile_number, existing?.mobile_number || "");
+    if (mobile) errs.mobile_number = mobile;
     if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
     // The old regex here demanded a digit in position 15 and rejected REAL
     // GSTINs (the firm's own ends in "...1ZO"). Checksum validation instead.
@@ -187,26 +180,39 @@ export default function CustomerForm() {
       toast({ title: "Validation Error", description: "Please fix the highlighted fields.", variant: "destructive" });
       return;
     }
+    await save();
+  };
+
+  // While the server asks whether the edit reaches the bills not yet filed that carry the old details.
+  const [reachAsk, setReachAsk] = useState<ReachAsk | null>(null);
+  const save = async (answer: { reach_bills?: boolean } = {}) => {
     // Uppercase state_name for backend compatibility
     const payload = { ...form, state_name: form.state_name ? form.state_name.toUpperCase() : "" };
     try {
       if (isEdit) {
-        await updateCustomer(id!, payload);
+        await updateCustomer(id!, { ...payload, ...answer });
         toast({ title: "Customer Updated", description: form.name });
       } else {
         await createCustomer(payload);
         toast({ title: "Customer Created", description: form.name });
       }
       setDirty(false);
-      navigate("/billing/customer/list");
+      leave("/billing/customer/list");
     } catch (err: any) {
+      // A mistake put right, or a change from now on? Only the shop knows (review of B-27).
+      if (err?.response?.data?.needs_choice) {
+        const { bills, changes, fills } = err.response.data;
+        setReachAsk({ bills: Number(bills) || 0, changes: changes || {}, fills: fills || {} });
+        return;
+      }
       toast({ title: `Save Failed ${errorTag(err)}`, description: formatApiError(err, "Could not save customer."), variant: "destructive", duration: 12000 });
     }
   };
 
-  // Fill form from existing customer (for edit use-case from suggestion)
+  // Fill form from existing customer (for edit use-case from suggestion).
+  // Picking the customer that exists is the way out of this form: no asking.
   const fillFromCustomer = (c: typeof customers[0]) => {
-    navigate(`/billing/customer/edit/${c.id}`);
+    leave(`/billing/customer/edit/${c.id}`);
   };
 
   // Merge logic
@@ -216,23 +222,34 @@ export default function CustomerForm() {
     return !q || c.name.toLowerCase().includes(q) || (c.gst_number ?? "").toLowerCase().includes(q) || (c.mobile_number ?? "").includes(q);
   });
 
+  const mergeTargetCustomer = customers.find((c) => String(c.id) === String(mergeTarget));
+  // Two that differ in GSTIN or State are merged only when asked to anyway (D-04).
+  const mergeAsking = !!existing && !!mergeTargetCustomer && (mergeAsks(existing, mergeTargetCustomer) || mergeAsked);
   const handleMerge = async () => {
     if (!mergeTarget || !id) return;
-    const target = customers.find((c) => String(c.id) === String(mergeTarget));
+    const target = mergeTargetCustomer;
     if (!target) return;
     try {
       const { default: api } = await import("@/utils/api");
       const res = await api.post("customers/merge/", {
         source_id: id,
         target_id: mergeTarget,
+        ...(mergeAsking ? { confirm: true } : {}),
       });
       toast({
         title: "Customers Merged",
         description: res.data?.message || `${form.name || existing?.name} merged into ${target.name}. All invoices transferred.`,
       });
       setShowMergeModal(false);
-      navigate(`/billing/customer/${mergeTarget}`);
+      // The customer being edited is gone: leave without asking (review of B-03).
+      setDirty(false);
+      leave(`/billing/customer/${mergeTarget}`);
     } catch (err: any) {
+      if (err?.response?.data?.needs_confirm) {
+        setMergeAsked(true);
+        toast({ title: "Check before merging", description: err.response.data.error });
+        return;
+      }
       toast({
         title: `Merge Failed ${errorTag(err)}`,
         description: formatApiError(err, "Could not merge customers."),
@@ -295,7 +312,7 @@ export default function CustomerForm() {
         </motion.div>
       )}
 
-      <form onSubmit={handleSubmit}>
+      <form onSubmit={handleSubmit} data-unsaved={dirty || undefined}>
         <motion.div variants={stagger} initial="hidden" animate="visible"
           className="grid grid-cols-1 lg:grid-cols-12 gap-6">
 
@@ -362,8 +379,8 @@ export default function CustomerForm() {
 
                 {/* Mobile */}
                 <FormField label="Mobile Number" icon={Phone} error={errors.mobile_number}>
-                  <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile_number} onChange={(e) => handleChange("mobile_number", e.target.value.replace(/\D/g, "").slice(0, 10))}
-                    placeholder="10-digit number" maxLength={10} className={cn("premium-input tabular-nums", errors.mobile_number && "border-destructive/50 focus:ring-destructive/30")} />
+                  <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile_number} onChange={(e) => handleChange("mobile_number", phoneDigits(e.target.value))}
+                    placeholder="10-digit number" className={cn("premium-input tabular-nums", errors.mobile_number && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
                 {/* Email */}
@@ -488,7 +505,7 @@ export default function CustomerForm() {
               <button type="submit" className="premium-btn-primary w-full h-11 text-[14px] font-semibold">
                 <Save className="w-4 h-4" /> {isEdit ? "Update Customer" : "Create Customer"}
               </button>
-              <button type="button" onClick={() => safeNavigate("/billing/customer/list")} className="premium-btn-ghost w-full h-11 text-[14px]">
+              <button type="button" onClick={() => navigate("/billing/customer/list")} className="premium-btn-ghost w-full h-11 text-[14px]">
                 <X className="w-4 h-4" /> Cancel
               </button>
 
@@ -551,6 +568,7 @@ export default function CustomerForm() {
       <AnimatePresence>
         {showMergeModal && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            role="dialog" aria-modal="true" aria-label="Merge customers"
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
             onClick={() => setShowMergeModal(false)}>
             <motion.div
@@ -593,7 +611,7 @@ export default function CustomerForm() {
                   const revenue = invoices.filter((inv) => String(inv.customerId) === String(c.id) && inv.type === "OUTWARD").reduce((s, i) => s + i.total, 0);
                   return (
                     <button key={c.id} type="button"
-                      onClick={() => setMergeTarget(selected ? null : c.id)}
+                      onClick={() => { setMergeAsked(false); setMergeTarget(selected ? null : c.id); }}
                       className={cn(
                         "w-full flex items-center gap-3.5 p-3.5 rounded-xl transition-all text-left",
                         selected
@@ -610,6 +628,8 @@ export default function CustomerForm() {
                         <p className="text-[13px] font-semibold text-foreground truncate">{c.name}</p>
                         <div className="flex items-center gap-3 text-[11px] text-muted-foreground mt-0.5">
                           <span>{c.mobile_number}</span>
+                          <span>·</span>
+                          <span className="font-mono">{c.gst_number || "No GSTIN"}</span>
                           <span>·</span>
                           <span>{c.state_name}</span>
                           <span>·</span>
@@ -647,19 +667,10 @@ export default function CustomerForm() {
 
               {/* Merge Preview & Action */}
               <div className="p-5 border-t border-border/30 space-y-3">
-                {mergeTarget && (
-                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }}
-                    className="flex items-center gap-3 p-3 rounded-xl bg-chart-4/5 border border-chart-4/20 text-[12px]">
-                    <div className="flex items-center gap-2 flex-1">
-                      <span className="font-semibold text-foreground">
-                        {isEdit ? existing?.name : "Current entry"}
-                      </span>
-                      <ArrowRight className="w-3.5 h-3.5 text-chart-4" />
-                      <span className="font-semibold text-chart-4">
-                        {customers.find((c) => String(c.id) === String(mergeTarget))?.name}
-                      </span>
-                    </div>
-                    <span className="text-muted-foreground">All invoices will be transferred</span>
+                {existing && mergeTargetCustomer && (
+                  // Clipped while it grows, or it spilled over the buttons.
+                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} className="overflow-hidden">
+                    <MergeReview source={existing} target={mergeTargetCustomer} serverAsked={mergeAsked} />
                   </motion.div>
                 )}
                 <div className="flex gap-3">
@@ -674,7 +685,7 @@ export default function CustomerForm() {
                         ? "bg-chart-4 text-primary-foreground hover:brightness-110"
                         : "bg-secondary/40 text-muted-foreground cursor-not-allowed"
                     )}>
-                    <GitMerge className="w-4 h-4" /> Merge Customers
+                    <GitMerge className="w-4 h-4" /> {mergeAsking ? "Merge anyway" : "Merge Customers"}
                   </button>
                 </div>
               </div>
@@ -683,43 +694,9 @@ export default function CustomerForm() {
         )}
       </AnimatePresence>
 
-      {/* ── Unsaved Changes Modal ── */}
-      <AnimatePresence>
-        {showUnsavedModal && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 16 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 16 }}
-              transition={{ duration: 0.2 }}
-              className="glass-panel rounded-2xl w-full max-w-sm p-6 space-y-5"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-warning/10 flex items-center justify-center">
-                  <AlertTriangle className="w-5 h-5 text-warning" />
-                </div>
-                <div>
-                  <h2 className="text-base font-display font-bold text-foreground">Unsaved Changes</h2>
-                  <p className="text-[12px] text-muted-foreground mt-0.5">You have unsaved changes that will be lost.</p>
-                </div>
-              </div>
-              <div className="flex gap-3">
-                <button type="button"
-                  onClick={() => { setShowUnsavedModal(false); setPendingNavigation(null); }}
-                  className="premium-btn-ghost flex-1 h-10 text-[13px]">
-                  Stay
-                </button>
-                <button type="button"
-                  onClick={() => { setShowUnsavedModal(false); setDirty(false); if (pendingNavigation) navigate(pendingNavigation); setPendingNavigation(null); }}
-                  className="flex-1 h-10 rounded-xl text-[13px] font-semibold bg-destructive text-destructive-foreground hover:brightness-110 flex items-center justify-center gap-2 transition-all">
-                  Leave Page
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <UnsavedChangesDialog blocker={blocker} />
+      <ReachBillsDialog ask={reachAsk} name={existing?.name || form.name} onCancel={() => setReachAsk(null)}
+        onAnswer={(reach) => { setReachAsk(null); save({ reach_bills: reach }); }} />
     </div>
   );
 }

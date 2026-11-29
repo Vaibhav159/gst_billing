@@ -1,4 +1,5 @@
 import base64
+import re
 from decimal import Decimal
 
 from rest_framework import serializers
@@ -6,6 +7,7 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from billing.api.media import sign_media_path
 from billing.models import Business, Customer, FiledPeriod, Invoice, ITCReclaimLedger, LineItem, Product
+from billing.tax_rules import line_taxable
 
 
 def signed_url(file):
@@ -69,6 +71,35 @@ class BusinessSerializer(serializers.ModelSerializer):
     def validate_gst_number(self, value):
         # The firm's own GSTIN, by the rule the parties' follow.
         return _gst_number(value)
+
+    def validate_opening_credit_month(self, value):
+        # The balance at the start of a month (C-06): kept as its first day.
+        return value.replace(day=1) if value else value
+
+    def validate(self, attrs):
+        # A starting credit counts at the start of its month: without one it
+        # would count nowhere (review of C-06). Only when the edit is to the
+        # credit: the firm form's own edits aren't held up by it.
+        fields = ("opening_credit_month", "opening_credit_cgst", "opening_credit_sgst", "opening_credit_igst")
+        if any(name in attrs for name in fields):
+            def value(name):
+                return attrs[name] if name in attrs else getattr(self.instance, name, None)
+
+            if not value("opening_credit_month") and any((value(name) or 0) > 0 for name in fields[1:]):
+                raise serializers.ValidationError({"opening_credit_month": "Choose the month whose start the balance is for."})
+        return super().validate(attrs)
+
+    def validate_invoice_prefix(self, value):
+        # It goes before "/2026-27/1" (D-15). The next-number count can't read
+        # a number whose prefix holds a slash or a space, so it stayed at 1. A
+        # prefix stored before this check stays saveable while it's unchanged.
+        if self.instance is not None and value == (self.instance.invoice_prefix or ""):
+            return value
+        if not re.fullmatch(r"[A-Za-z0-9-]*", value or ""):
+            raise serializers.ValidationError(
+                "Use letters, digits and dashes only. The app adds the year and number after it, as in SGJ/2026-27/1."
+            )
+        return value
 
 
 class CustomerSerializer(serializers.ModelSerializer):
@@ -161,7 +192,10 @@ class InvoiceSerializer(serializers.ModelSerializer):
         # The total is derived from the lines; a PATCH used to persist any
         # figure at all, breaking the invariant every export and GSTR table
         # depends on.
-        read_only_fields = ("total_amount", "workspace_id")
+        # The party as on the bill is copied, never written: a PATCH stored any
+        # GSTIN there unchecked, and the portal file filed it (review of B-27).
+        read_only_fields = ("total_amount", "round_off", "workspace_id", "party_name", "party_address", "party_gstin",
+                            "party_state")
         extra_kwargs = {"source_file": {"write_only": True}, "source_preview": {"write_only": True}}
 
     def get_source_file_url(self, obj):
@@ -169,6 +203,15 @@ class InvoiceSerializer(serializers.ModelSerializer):
 
     def get_source_preview_url(self, obj):
         return signed_url(obj.source_preview)
+
+    def validate_place_of_supply(self, value):
+        # A State's 2-digit code (B-05), or blank for the buyer's State.
+        from billing.tax_rules import place_of_supply_problem
+
+        value = (value or "").strip()
+        if problem := place_of_supply_problem(value):
+            raise serializers.ValidationError(problem)
+        return value
 
 
 class InvoiceListSerializer(serializers.ModelSerializer):
@@ -188,8 +231,17 @@ class InvoiceListSerializer(serializers.ModelSerializer):
             "invoice_number",
             "invoice_date",
             "total_amount",
+            # Taxable is the total less tax and round-off (B-42): the Reports CSV works it out from the list.
+            "round_off",
             "type_of_invoice",
             "payment_mode",
+            # A duplicate made from the list keeps the sale's place (review of B-05).
+            "place_of_supply",
+            # The party as on the bill: exports and prints read the list (B-27).
+            "party_name",
+            "party_address",
+            "party_gstin",
+            "party_state",
             "customer",
             "customer_name",
             "business",
@@ -223,6 +275,7 @@ class InwardBillListSerializer(serializers.ModelSerializer):
             "invoice_number",
             "invoice_date",
             "total_amount",
+            "round_off",
             "payment_mode",
             "business",
             "business_name",
@@ -241,8 +294,9 @@ class InwardBillListSerializer(serializers.ModelSerializer):
         ]
 
     def get_supplier(self, obj):
+        # As on the bill (B-27): the record may have changed since.
         c = obj.customer
-        return {"id": c.id, "name": c.name, "gst_number": c.gst_number} if c else None
+        return {"id": c.id, "name": obj.party_name or c.name, "gst_number": obj.party_gstin} if c else None
 
     def _lines(self, obj):
         return obj.lineitem_set.all()
@@ -251,7 +305,7 @@ class InwardBillListSerializer(serializers.ModelSerializer):
         return str(sum(values, Decimal("0")).quantize(Decimal("0.01")))
 
     def get_taxable(self, obj):
-        return self._sum([li.quantity * li.rate for li in self._lines(obj)])
+        return self._sum([line_taxable(li) for li in self._lines(obj)])
 
     def get_cgst(self, obj):
         return self._sum([li.cgst for li in self._lines(obj)])
@@ -319,6 +373,7 @@ class InvoiceSummarySerializer(serializers.Serializer):
 
 class AuditLogSerializer(serializers.ModelSerializer):
     user_name = serializers.SerializerMethodField()
+    user_username = serializers.SerializerMethodField()
     can_undo = serializers.SerializerMethodField()
 
     class Meta:
@@ -327,7 +382,7 @@ class AuditLogSerializer(serializers.ModelSerializer):
         model = AuditLog
         fields = [
             "id", "action", "entity", "entity_id", "entity_name",
-            "user", "user_name", "details", "changes", "timestamp",
+            "user", "user_name", "user_username", "details", "changes", "timestamp",
             "can_undo",
         ]
         read_only_fields = fields
@@ -337,7 +392,13 @@ class AuditLogSerializer(serializers.ModelSerializer):
             return obj.user.get_full_name() or obj.user.username
         return "System"
 
+    def get_user_username(self, obj):
+        # The account, which no one can rename: a name is anyone's to type (review of G7).
+        return obj.user.username if obj.user else ""
+
     def get_can_undo(self, obj):
+        if obj.entity not in ("invoice", "customer", "product", "business"):
+            return False  # a ledger or a capture: undo restores neither (C-25)
         if (obj.snapshot or {}).get("_undo"):
             return False  # used already (H7)
         if obj.action == "deleted" and getattr(obj, "restored_before", False):
@@ -358,7 +419,8 @@ class ITCReclaimLedgerSerializer(serializers.ModelSerializer):
             "opening_as_of",
             "created_at", "updated_at",
         ]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        # The firm is the URL's: a PATCH naming another moved the row to it (review of G9).
+        read_only_fields = ["id", "business", "created_at", "updated_at"]
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):

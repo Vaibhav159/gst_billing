@@ -1,0 +1,53 @@
+/**
+ * What this browser keeps for the person signed in, not for the shop (D-17): the next person to log in was offered the
+ * last one's half-made bill ("You have an unsaved draft…"), and saw their phone and company on Profile, and their
+ * notifications. Logging out clears these, and so does someone else signing in after a session ran out. The theme,
+ * phone mode and year picked are the device's, and stay.
+ */
+export const USER_KEYS = {
+  draft: "gst_invoice_draft",
+  profile: "gst_app_profile",
+  notificationPrefs: "gst_app_notifications",
+  notifications: "gst_notifications",
+  // The person's own preferences, kept here for offline: the next person saw the last one's default firm, prefix and
+  // GST rate on Settings, and a Save filed them under their own account (review of G7).
+  settings: "gst_app_settings",
+  // The day the ITC-aging scan last ran: with the notifications it fills gone, the next person got none that day.
+  complianceScan: "gst_compliance_scan_date",
+} as const;
+
+// Who was signed in last on this browser, by id.
+export const LAST_USER_KEY = "gst_last_user";
+
+/** Who is signed in on this browser now, by id, or null. */
+export function signedInHere(): string | null {
+  try {
+    return localStorage.getItem(LAST_USER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Write one of USER_KEYS only while `owner` (gst_last_user when the work began) is still the one signed in here: a
+ * reply or a closing tab that landed after someone else signed in from another tab wrote the last person's draft,
+ * notifications or preferences for the next (review of G7, round 2).
+ */
+export function writeUserKey(key: string, value: string, owner: string | null) {
+  try {
+    if (localStorage.getItem(LAST_USER_KEY) !== owner) return;
+    localStorage.setItem(key, value);
+  } catch {
+    // Storage full or blocked: nothing kept.
+  }
+}
+
+export function clearUserStorage() {
+  for (const key of Object.values(USER_KEYS)) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Storage blocked: nothing was kept.
+    }
+  }
+}

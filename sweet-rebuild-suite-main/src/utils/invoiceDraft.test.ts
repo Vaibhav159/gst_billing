@@ -112,10 +112,69 @@ describe("a line holds what was typed (UX7)", () => {
     for (const text of ["1,2345", "12,3,456", "1.5,0"]) expect(figureProblem(text)).not.toBeNull();
   });
 
+  it("asks for at most 3 digits after the point, which is all the bill keeps (B-12)", () => {
+    // 10.1235 g was stored as 10.124, while the amount and tax kept 10.1235: the printed line no longer added up.
+    for (const text of ["10.1235", "6153.5005", "1,23,456.1234"]) expect(figureProblem(text)).toMatch(/3 digits after the point/);
+    for (const text of ["10.123", "10.1230", "6153.5", "10", "10."]) expect(figureProblem(text)).toBeNull();
+  });
+
+  it("still works out the amount of a figure with too many digits, while it asks for fewer", () => {
+    expect(lineMoney({ qty: "10.1235", rate: "1000", gstRate: 0 }).amount).toBe(10123.5);
+  });
+
   it("restores a draft saved while lines held numbers", () => {
     const saved = { _key: "k9", productId: "line:7", productName: "Ruby (Cut)", hsn: "710391", gstRate: 0.25, qty: 2, rate: 20000, unit: "ct" as const };
     const restored = draftFromSaved(saved, []);
     expect([restored.qty, restored.rate]).toEqual(["2", "20000"]);
     expect(lineToSave(restored, false).amount).toBe(40100);
+  });
+});
+
+describe("a stored line keeps its money while its figures are as loaded (review of B-12)", () => {
+  // A supplier's bill with a 4-decimal weight: stored at the bill's taxable, Rs 62,294.96, with its weight rounded to
+  // 10.124. Worked out again from 10.124 x 6,153.50 it came to Rs 62,298.03, so changing only the payment mode moved
+  // the bill off the supplier's GSTR-1.
+  const document = {
+    id: 7, product_name: "Gold", hsn_code: "711319", gst_tax_rate: "0.0300", quantity: "10.124", rate: "6153.500",
+    amount: "64163.800", cgst: "934.420", sgst: "934.420", igst: "0.000", unit: "gms",
+  };
+
+  it("shows and saves the stored money, with the stored line's id", () => {
+    const line = draftFromStored(document, "k1");
+    expect(lineMoney(line)).toEqual({ amount: 62294.96, tax: 1868.84 });
+    expect(lineToSave(line, false)).toMatchObject({ amount: 64163.8, cgst: 934.42, sgst: 934.42, igst: 0, storedLineId: "7" });
+  });
+
+  it("files the stored tax under IGST when the bill turns inter-state, total unchanged", () => {
+    expect(lineToSave(draftFromStored(document, "k2"), true)).toMatchObject({ amount: 64163.8, cgst: 0, sgst: 0, igst: 1868.84 });
+  });
+
+  it("works the money out again once the weight, rate or GST rate changes", () => {
+    const line = draftFromStored(document, "k3");
+    expect(lineMoney({ ...line, qty: "10.125" })).toEqual({ amount: 62304.19, tax: 1869.13 });
+    expect(lineToSave({ ...line, rate: "6200" }, false)).not.toHaveProperty("storedLineId");
+    expect(lineMoney({ ...line, gstRate: 5 }).tax).toBe(3114.9);
+  });
+});
+
+describe("which stored money a line keeps (re-review of B-12)", () => {
+  const base = { id: 8, product_name: "Gold", hsn_code: "711319", gst_tax_rate: "0.0300", unit: "gms", igst: "0.000" };
+
+  it("only the gap a weight's 4th decimal leaves: Rs 100 over quantity x rate is worked out again", () => {
+    // Its tax is its own taxable's (3% of 60,100): only the gap from quantity x rate gives it away.
+    const line = draftFromStored({ ...base, quantity: "10.000", rate: "6000.000", amount: "61903.000", cgst: "901.500", sgst: "901.500" }, "k4");
+    expect(lineMoney(line)).toEqual({ amount: 60000, tax: 1800 });
+    expect(lineToSave(line, false)).not.toHaveProperty("storedLineId");
+  });
+
+  it("not a stored tax off the line's rate", () => {
+    const line = draftFromStored({ ...base, quantity: "10.000", rate: "6000.000", amount: "61810.000", cgst: "905.000", sgst: "905.000" }, "k5");
+    expect(lineMoney(line)).toEqual({ amount: 60000, tax: 1800 });
+  });
+
+  it("keeps a stored split to the paisa while the direction stays", () => {
+    const line = draftFromStored({ ...base, quantity: "10.124", rate: "6153.500", amount: "64163.810", cgst: "934.420", sgst: "934.430" }, "k6");
+    expect(lineToSave(line, false)).toMatchObject({ cgst: 934.42, sgst: 934.43, igst: 0, amount: 64163.81 });
+    expect(lineToSave(line, true)).toMatchObject({ cgst: 0, sgst: 0, igst: 1868.85, amount: 64163.81 });
   });
 });

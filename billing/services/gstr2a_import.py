@@ -567,7 +567,10 @@ def import_file(
                     )
                 continue
 
-            # Real write — invoice + one synthetic line item
+            # Real write — invoice + one synthetic line item. The line is its
+            # taxable value and tax; whatever else the portal's value holds (the
+            # supplier's rounding, TCS, cess) is the bill's round-off, as given (B-42).
+            amount = row.taxable_value + row.cgst + row.sgst + row.igst
             invoice = Invoice.objects.create(
                 business_id=business_id,
                 customer=cust,
@@ -575,8 +578,9 @@ def import_file(
                 invoice_date=row.invoice_date,
                 type_of_invoice=INVOICE_TYPE_INWARD,
                 # bulk_create below skips the resync signal, so this stored
-                # total IS the final value (and equals the line amount).
+                # total IS the final value: the line amount and the round-off.
                 total_amount=row.invoice_value,
+                round_off=row.invoice_value - amount,
             )
             LineItem.objects.bulk_create([LineItem(
                 invoice=invoice,
@@ -589,7 +593,7 @@ def import_file(
                 cgst=row.cgst,
                 sgst=row.sgst,
                 igst=row.igst,
-                amount=row.invoice_value,  # tax-inclusive (matches app contract)
+                amount=amount,  # tax-inclusive (matches app contract)
                 unit="lot",
             )])
             result.created_invoices += 1

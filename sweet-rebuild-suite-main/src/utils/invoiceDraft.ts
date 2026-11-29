@@ -28,6 +28,17 @@ export type DraftLine = {
   qty: string;
   rate: string;
   unit: ItemUnit;
+  /**
+   * A stored line's money, kept while its figures stay as loaded (review of B-12). A supplier's bill read with a
+   * 4-decimal weight is stored at the bill's taxable while its weight column rounds to 3 decimals; worked out again
+   * from the rounded weight, any edit of the bill (even its payment mode) moved it off the supplier's GSTR-1.
+   */
+  kept?: {
+    qty: string; rate: string; gstRate: number; taxable: number; tax: number; lineId: string;
+    cgst: number; sgst: number; igst: number;
+    // The amount as stored, to the thousandth the server keeps (review of G8, M1). A draft saved before has none.
+    amount?: number;
+  };
 };
 
 /** A stored line's dropdown key. Never equal to a catalog product's id. */
@@ -36,20 +47,26 @@ export const storedLineKey = (lineId: string | number) => `line:${lineId}`;
 // Commas that group digits: international (123,456) or Indian (1,23,456).
 const GROUPED = /^(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d*)?$/;
 
+// A comma is only ever digit grouping (M2): "10,5" from a comma-decimal
+// keypad is refused, not read as 105.
+const unreadable = (s: string) => s.includes(",") && !GROUPED.test(s);
+
 /**
- * Why typed text can't be read as a figure, or null (M2). A comma is only
- * ever digit grouping: "10,5" from a comma-decimal keypad is refused, not
- * read as 105.
+ * Why a typed figure can't go on the bill, or null. Unreadable (M2), or more
+ * than the 3 decimals a line's quantity and rate keep (B-12): 10.1235 g was
+ * stored as 10.124 while the amount and tax kept 10.1235, so the printed line
+ * no longer added up to the total.
  */
 export function figureProblem(text: string | number | null | undefined): string | null {
   const s = String(text ?? "").trim();
-  if (!s.includes(",") || GROUPED.test(s)) return null;
-  return "Use a point for decimals (10.5); a comma only groups digits (1,23,456).";
+  if (unreadable(s)) return "Use a point for decimals (10.5); a comma only groups digits (1,23,456).";
+  if ((s.split(".")[1] ?? "").replace(/0+$/, "").length > 3) return "Use at most 3 digits after the point (10.125). The bill keeps 3.";
+  return null;
 }
 
 /** Typed text (or a number from an older draft) as an amount; anything not above zero, or unreadable, is 0. */
 export function typedNumber(text: string | number | null | undefined): number {
-  if (typeof text !== "number" && figureProblem(text)) return 0;
+  if (typeof text !== "number" && unreadable(String(text ?? "").trim())) return 0;
   const n = typeof text === "number" ? text : parseFloat(String(text ?? "").replace(/,/g, ""));
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
@@ -85,15 +102,34 @@ type StoredLine = {
 /** A line as the API returned it, for editing. */
 export function draftFromStored(li: StoredLine, key: string): DraftLine {
   const tax = (Number(li.cgst) || 0) + (Number(li.sgst) || 0) + (Number(li.igst) || 0);
+  const figures = qtyAndRate(Number(li.quantity) || 0, Number(li.rate) || 0, Number(li.amount) || 0, tax);
+  const gstRate = rateToPercent(li.gst_tax_rate);
   return {
     _key: key,
     productId: storedLineKey(li.id),
     productName: li.product_name || li.item_name || "",
     hsn: li.hsn_code || "",
-    gstRate: rateToPercent(li.gst_tax_rate),
-    ...qtyAndRate(Number(li.quantity) || 0, Number(li.rate) || 0, Number(li.amount) || 0, tax),
+    gstRate,
+    ...figures,
     unit: (li.unit || "gms") as ItemUnit,
+    kept: {
+      ...figures, gstRate, taxable: round2((Number(li.amount) || 0) - tax), tax: round2(tax), lineId: String(li.id),
+      cgst: Number(li.cgst) || 0, sgst: Number(li.sgst) || 0, igst: Number(li.igst) || 0, amount: Number(li.amount) || 0,
+    },
   };
+}
+
+/**
+ * The stored line's kept money, while the line's figures are still as loaded, and only for the gap a weight's 4th
+ * decimal leaves (at most half a thousandth of the rate off quantity x rate, the tax at the line's rate). Any other
+ * gap is worked out again, as before; tax_rules.within_weight_rounding is the server's twin (re-review of B-12).
+ */
+function keptMoney(draft: Pick<DraftLine, "qty" | "rate" | "gstRate" | "kept">) {
+  const k = draft.kept;
+  if (!k || draft.qty !== k.qty || draft.rate !== k.rate || draft.gstRate !== k.gstRate) return undefined;
+  const rate = lineRate(draft);
+  if (Math.abs(k.taxable - lineQty(draft) * rate) > rate * 0.0005 + 0.01) return undefined;
+  return Math.abs(k.tax - round2((k.taxable * k.gstRate) / 100)) <= 1 ? k : undefined;
 }
 
 type DuplicateItem = {
@@ -140,8 +176,10 @@ export function withProduct(draft: DraftLine, product: CatalogProduct): DraftLin
            unit: product.defaultUnit || draft.unit };
 }
 
-/** Taxable value and tax as the form shows them, in paise. */
-export function lineMoney(draft: Pick<DraftLine, "qty" | "rate" | "gstRate">): { amount: number; tax: number } {
+/** Taxable value and tax as the form shows them, in paise: a stored line's own while its figures are as loaded. */
+export function lineMoney(draft: Pick<DraftLine, "qty" | "rate" | "gstRate"> & { kept?: DraftLine["kept"] }): { amount: number; tax: number } {
+  const kept = keptMoney(draft);
+  if (kept) return { amount: kept.taxable, tax: kept.tax };
   const amount = round2(lineQty(draft) * lineRate(draft));
   return { amount, tax: round2((amount * draft.gstRate) / 100) };
 }
@@ -149,8 +187,11 @@ export function lineMoney(draft: Pick<DraftLine, "qty" | "rate" | "gstRate">): {
 /** The line as the form saves it: its own name, HSN and rate; heads in whole paise. */
 export function lineToSave(draft: DraftLine, isIGST: boolean) {
   const { amount: net, tax } = lineMoney(draft);
-  const { cgst, sgst } = isIGST ? { cgst: 0, sgst: 0 } : halveTax(tax);
-  const igst = isIGST ? tax : 0;
+  const kept = keptMoney(draft);
+  // A kept line's own heads while the direction stays, to the paisa (an odd split read from a file stays odd).
+  const { cgst, sgst, igst } = kept && (isIGST ? kept.igst === kept.tax : kept.igst === 0)
+    ? { cgst: kept.cgst, sgst: kept.sgst, igst: kept.igst }
+    : isIGST ? { cgst: 0, sgst: 0, igst: tax } : { ...halveTax(tax), igst: 0 };
   return {
     productId: draft.productId,
     productName: draft.productName,
@@ -159,10 +200,13 @@ export function lineToSave(draft: DraftLine, isIGST: boolean) {
     qty: lineQty(draft),
     rate: lineRate(draft),
     unit: draft.unit,
-    // GROSS (net + tax): Invoice.total_amount is the sum of the lines' amounts.
-    amount: round2(net + cgst + sgst + igst),
+    // GROSS (net + tax): Invoice.total_amount is the sum of the lines' amounts. A kept line's as stored, which the
+    // server keeps: worked out to the paisa, 64,163.817 was 64,163.82, a change of money that rounded the bill (M1).
+    amount: kept?.amount ?? round2(net + cgst + sgst + igst),
     cgst,
     sgst,
     igst,
+    // The server keeps this stored line's money when its figures still match it.
+    ...(keptMoney(draft) ? { storedLineId: draft.kept!.lineId } : {}),
   };
 }

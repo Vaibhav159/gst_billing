@@ -13,6 +13,7 @@
  */
 import { mapDjangoInvoice } from "@/hooks/useDataStore";
 import type { AxiosInstance } from "axios";
+import { formatApiError } from "./apiError";
 import { percentToRate } from "./gstRate";
 
 export interface RestoreReport {
@@ -20,6 +21,9 @@ export interface RestoreReport {
   products: number;
   customers: number;
   invoices: { created: number; skipped: number; errors: string[] };
+  // Firms the server wouldn't add, or a prefix it wouldn't take, and why: a restore by someone who may not add a firm
+  // stopped at the first (D-16), and so did a firm whose prefix predates the prefix check (review of G8, I3).
+  skipped: string[];
 }
 
 const lower = (v: unknown) => String(v ?? "").trim().toLowerCase();
@@ -52,13 +56,30 @@ export function backupInvoiceToImportRow(raw: any, bizById: Map<string, any>, cu
     invoice_date: inv.invoice_date,
     customerName: inv.customerName,
     customerGST: inv.customerGST || cust.gst_number || "",
+    // The party as the bill kept it (B-27): its record may have changed since, or been merged (review of PR 1, I4). A
+    // backup from before bills kept one has none, and the server copies the record's.
+    ...(raw.party_name !== undefined ? {
+      partyName: raw.party_name || "", partyAddress: raw.party_address || "", partyGstin: raw.party_gstin || "",
+      partyState: raw.party_state || "",
+    } : {}),
     firmName: inv.businessName || biz.name || "",
     firmGSTIN: biz.gst_number || "",
     type: inv.type || "OUTWARD",
+    // A sale's place of supply (B-05); bulk import otherwise reads it off the heads.
+    placeOfSupply: inv.placeOfSupply || "",
     total: inv.total,
+    // Its rounding as saved (B-42); a backup from before round-off has none, and the server reads it off the total.
+    ...(raw.round_off !== undefined ? { roundOff: Number(raw.round_off) || 0 } : {}),
+    // The rest of the bill as saved (D-05): restored without them, 2.5 ct of diamonds paid in cash came back as 2.5
+    // gms, paid in no way at all. The e-way details are the API's own fields.
+    paymentMode: inv.paymentMode || "",
+    ewayBillNumber: raw.eway_bill_number || "", transporterName: raw.transporter_name || "",
+    transporterGstin: raw.transporter_gstin || "", vehicleNumber: raw.vehicle_number || "",
+    vehicleType: raw.vehicle_type || "", transportMode: raw.transport_mode || "", distanceKm: raw.distance_km ?? null,
     items: (inv.items || []).map((it: any) => ({
       productName: it.productName, hsn: it.hsn || "", gstRate: it.gstRate ?? 0,
       qty: it.qty, rate: it.rate, cgst: it.cgst || 0, sgst: it.sgst || 0, igst: it.igst || 0, amount: it.amount,
+      unit: it.unit || "",
     })),
   };
 }
@@ -68,19 +89,40 @@ export async function restoreBackup(
   api: AxiosInstance,
   onProgress?: (label: string) => void,
 ): Promise<RestoreReport> {
-  const report: RestoreReport = { businesses: 0, products: 0, customers: 0, invoices: { created: 0, skipped: 0, errors: [] } };
+  const report: RestoreReport = { businesses: 0, products: 0, customers: 0, invoices: { created: 0, skipped: 0, errors: [] }, skipped: [] };
 
   onProgress?.("businesses");
   const haveBiz = await existingNames(api, "businesses/");
   for (const b of data.businesses || []) {
     if (!b?.name || haveBiz.has(lower(b.name))) continue;
-    await api.post("businesses/", {
-      name: b.name, gst_number: b.gst_number || "", address: b.address || "", state_name: b.state_name || "",
-      pan_number: b.pan_number || "", mobile_number: b.mobile_number || "", email: b.email || "",
-      bank_name: b.bank_name || "", bank_account_number: b.bank_account_number || "",
-      bank_ifsc_code: b.bank_ifsc_code || "", bank_branch_name: b.bank_branch_name || "",
-    });
+    // A prefix saved before the prefix check (D-15), such as "SGJ/", is one the server refuses with its firm.
+    const prefix = String(b.invoice_prefix || "");
+    const prefixTaken = /^[A-Za-z0-9-]*$/.test(prefix);
+    try {
+      await api.post("businesses/", {
+        name: b.name, gst_number: b.gst_number || "", address: b.address || "", state_name: b.state_name || "",
+        pan_number: b.pan_number || "", mobile_number: b.mobile_number || "", email: b.email || "",
+        bank_name: b.bank_name || "", bank_account_number: b.bank_account_number || "",
+        bank_ifsc_code: b.bank_ifsc_code || "", bank_branch_name: b.bank_branch_name || "",
+        ...(prefixTaken ? { invoice_prefix: prefix } : {}),
+        // Its starting credit (C-06): restored without it, the credit chain started from nothing (review of PR 1, I4).
+        ...(b.opening_credit_month ? {
+          opening_credit_month: b.opening_credit_month, opening_credit_cgst: b.opening_credit_cgst ?? "0",
+          opening_credit_sgst: b.opening_credit_sgst ?? "0", opening_credit_igst: b.opening_credit_igst ?? "0",
+        } : {}),
+      });
+    } catch (e: any) {
+      // A firm the server refuses is left out, the rest still restored, and the report says which firm and why: only
+      // an admin adds one (D-16), and a backup's details may predate a check.
+      const status = e?.response?.status;
+      if (status !== 403 && status !== 400) throw e;
+      report.skipped.push(`${b.name}: ${status === 403 ? e.response.data?.detail || "Only an admin can add a firm." : formatApiError(e)}`);
+      continue;
+    }
     report.businesses++;
+    if (!prefixTaken) {
+      report.skipped.push(`${b.name}: its invoice prefix "${prefix}" wasn't restored (letters, digits and dashes only). Set a new one on the firm.`);
+    }
   }
 
   onProgress?.("products");
@@ -91,6 +133,8 @@ export async function restoreBackup(
       name: pr.name, hsn_code: pr.hsn || pr.hsn_code || "",
       gst_tax_rate: pr.gst_tax_rate != null ? pr.gst_tax_rate : percentToRate(pr.gstRate ?? 0, "percent"),
       description: pr.description || "",
+      // The unit a new line starts in (D-05); a backup without one leaves the server's default.
+      ...(pr.default_unit || pr.defaultUnit ? { default_unit: pr.default_unit || pr.defaultUnit } : {}),
     });
     report.products++;
   }

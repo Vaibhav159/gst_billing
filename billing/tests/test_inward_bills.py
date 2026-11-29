@@ -41,19 +41,6 @@ class InwardBillsServiceTest(SimpleTestCase):
         self.assertEqual(out[0]["amount"], D("4000.00"))
         self.assertEqual(total, D("4000.00"))
 
-    def test_compute_lines_absorbs_roundoff_to_bill_total(self):
-        # printed total 31533.00; natural sum 31533.24 -> last line absorbs -0.24
-        lines = [
-            {"taxable": D("5368.80"), "rate": D("0.03")},
-            {"taxable": D("25246.00"), "rate": D("0.03")},
-        ]
-        out, total = compute_lines(lines, intra=True, bill_total=D("31533.00"))
-        self.assertEqual(total, D("31533.00"))
-        self.assertEqual(sum(line["amount"] for line in out), D("31533.00"))
-        self.assertEqual(out[0]["cgst"], D("80.53"))
-        self.assertEqual(out[1]["cgst"], D("378.69"))
-        self.assertEqual(out[1]["amount"], D("26003.14"))
-
     def test_compute_lines_inter_sets_igst_only(self):
         lines = [{"taxable": D("76889.09"), "rate": D("0.03")}]
         out, _ = compute_lines(lines, intra=False)
@@ -456,3 +443,25 @@ class InwardBillSavedSupplierHeadTest(BaseAPITestCase):
         li = inv.lineitem_set.get()
         self.assertEqual((li.cgst, li.sgst, li.igst), (D("0"), D("0"), D("3000")))
         self.assertTrue(inv.is_igst_applicable)
+
+
+class SuppliersMoneyStandsTest(BaseAPITestCase):
+    """A purchase keeps the supplier's money (review of B-12).
+
+    The weight column keeps 3 decimals, so 10.1235 g is stored as 10.124. The
+    taxable stays as typed from the supplier's bill: rounding it, or refusing
+    the 4th decimal, would put the record Rs 3.07 off the bill, which the
+    supplier's GSTR-1 (and so the credit) won't match.
+    """
+
+    def test_a_4_decimal_weight_keeps_the_bills_taxable(self):
+        r = self.client.post(reverse("inward-bill-list"), {
+            "business_id": self.business.id, "supplier_name": "WEIGHT SUPPLIER", "supplier_gstin": "22ZZZZZ0000Z1Z5",
+            "invoice_number": "W4-1", "invoice_date": "2026-08-01", "payment_mode": "bank",
+            "lines": json.dumps([{"product_name": "Gold", "hsn_code": "711319", "quantity": "10.1235",
+                                  "rate": "6153.5", "gst_tax_rate": "0.03", "unit": "gms"}]),
+        })
+        self.assertEqual(r.status_code, 201, getattr(r, "data", r.content))
+        li = Invoice.objects.get(invoice_number="W4-1").lineitem_set.get()
+        self.assertEqual(li.amount - li.cgst - li.sgst - li.igst, D("62294.96"))
+        self.assertEqual(li.quantity, D("10.124"))

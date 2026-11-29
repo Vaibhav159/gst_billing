@@ -1,0 +1,104 @@
+{
+  "_about": "A JSON backup's bill as the API returns it (the Backup page saves it so), and the bulk-import row a restore sends for it (D-05). src/utils/restoreBackup.test.ts maps the one to the other; billing/tests/test_backup_restore.py imports the row and reads the bill back, so a restore gives back the bill it saved: 2.5 ct of diamonds, paid in cash, came back as 2.5 gms with no payment mode. The bill is rounded to the rupee (B-42): its round-off comes back too. It keeps its own party, here an address its customer's record no longer has, and the firm its starting credit (review of PR 1, I4).",
+  "firm": {
+    "id": "b1",
+    "name": "LODHA JEWELLERS",
+    "gst_number": "08ABCDE1234A1Z5",
+    "state_name": "RAJASTHAN",
+    "invoice_prefix": "LJ",
+    "opening_credit_month": "2026-04-01",
+    "opening_credit_cgst": "1200.00",
+    "opening_credit_sgst": "1200.00",
+    "opening_credit_igst": "350.50"
+  },
+  "customer": {
+    "id": 7,
+    "name": "DIAMOND BUYER",
+    "gst_number": "",
+    "state_name": "RAJASTHAN"
+  },
+  "product": {
+    "id": 3,
+    "name": "Diamond",
+    "hsn_code": "710239",
+    "gst_tax_rate": "0.0025",
+    "default_unit": "ct"
+  },
+  "invoice": {
+    "id": 480,
+    "invoice_number": "LJ-12",
+    "invoice_date": "2026-05-10",
+    "customer": 7,
+    "customer_name": "DIAMOND BUYER",
+    "party_name": "DIAMOND BUYER",
+    "party_gstin": "",
+    "party_state": "RAJASTHAN",
+    "party_address": "12 Johari Bazaar, Jaipur",
+    "business": "b1",
+    "business_name": "LODHA JEWELLERS",
+    "type_of_invoice": "outward",
+    "total_amount": "100251.000",
+    "place_of_supply": "08",
+    "payment_mode": "cash",
+    "eway_bill_number": "331000123456",
+    "transporter_name": "SHREE RAM LOGISTICS",
+    "transporter_gstin": "08AAACS1234A1Z5",
+    "vehicle_number": "RJ14CA1234",
+    "vehicle_type": "ODC",
+    "transport_mode": "Rail",
+    "distance_km": 12,
+    "line_items": [
+      {
+        "product_name": "Diamond",
+        "hsn_code": "710239",
+        "gst_tax_rate": "0.0025",
+        "quantity": "2.500",
+        "rate": "40000.200",
+        "cgst": "125.000",
+        "sgst": "125.000",
+        "igst": "0.000",
+        "amount": "100250.500",
+        "unit": "ct"
+      }
+    ],
+    "round_off": "0.500"
+  },
+  "row": {
+    "invoiceNumber": "LJ-12",
+    "invoice_date": "2026-05-10",
+    "customerName": "DIAMOND BUYER",
+    "customerGST": "",
+    "partyName": "DIAMOND BUYER",
+    "partyAddress": "12 Johari Bazaar, Jaipur",
+    "partyGstin": "",
+    "partyState": "RAJASTHAN",
+    "firmName": "LODHA JEWELLERS",
+    "firmGSTIN": "08ABCDE1234A1Z5",
+    "type": "OUTWARD",
+    "placeOfSupply": "08",
+    "total": 100251,
+    "roundOff": 0.5,
+    "paymentMode": "cash",
+    "ewayBillNumber": "331000123456",
+    "transporterName": "SHREE RAM LOGISTICS",
+    "transporterGstin": "08AAACS1234A1Z5",
+    "vehicleNumber": "RJ14CA1234",
+    "vehicleType": "ODC",
+    "transportMode": "Rail",
+    "distanceKm": 12,
+    "items": [
+      {
+        "productName": "Diamond",
+        "hsn": "710239",
+        "gstRate": 0.25,
+        "qty": 2.5,
+        "rate": 40000.2,
+        "cgst": 125,
+        "sgst": 125,
+        "igst": 0,
+        "amount": 100250.5,
+        "unit": "ct"
+      }
+    ]
+  }
+}

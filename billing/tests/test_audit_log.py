@@ -85,7 +85,8 @@ class AuditLogTestCase(TestCase):
         res = self.client.post("/api/audit-logs/log/", {
             "action": "printed",
             "entity": "invoice",
-            "entity_id": 1,
+            # As the web sends it: about no one record (D-31 refuses one that doesn't exist).
+            "entity_id": 0,
             "entity_name": "Test Invoice",
             "details": "Printed from bulk PDF",
         })
@@ -127,17 +128,17 @@ class GSTSummaryTestCase(TestCase):
         self.assertIn("rate_slabs", res.data)
         self.assertIn("hsn_summary", res.data)
         self.assertIn("gstr3b", res.data)
-        # carry_forward_itc + effective top-level fields drive the
-        # "previous-year carry-forward" tile on the Summary page.
-        self.assertIn("carry_forward_itc", res.data)
+        # credit_brought_forward + effective top-level fields drive the
+        # "credit brought forward" tile on the Summary page (C-01).
+        self.assertIn("credit_brought_forward", res.data)
         self.assertIn("effective", res.data)
-        for key in ("carry_forward_itc", "current_itc", "effective_itc", "effective_net_tax"):
+        for key in ("brought_forward", "current_itc", "effective_itc", "effective_net_tax"):
             self.assertIn(key, res.data["effective"])
 
-    def test_gst_summary_carry_forward_aggregates_across_businesses(self):
-        """When no business_id is passed, opening balances should sum across
-        all ledgers — previously the field was None in the All-Businesses
-        view, which silently hid the carry-forward card."""
+    def test_gst_summary_ecrrs_balance_aggregates_across_businesses(self):
+        """When no business_id is passed, the ECRRS opening balances sum across
+        all ledgers in Table 4's detail. They are no credit to pay tax with
+        (C-06): the summary's credit brought forward is worked out apart."""
         from billing.models import ITCReclaimLedger
         biz2 = Business.objects.create(
             name="Biz Two", address="addr", gst_number="08AAAAA0000A1Z6",
@@ -155,7 +156,7 @@ class GSTSummaryTestCase(TestCase):
         # All-businesses view — should aggregate
         res = self.client.get("/api/invoices/gst_summary/?start_date=2025-04-01&end_date=2026-03-31")
         self.assertEqual(res.status_code, 200)
-        cf = res.data["carry_forward_itc"]
+        cf = res.data["gstr3b_table4"]["ecrrs_opening_balance"]
         self.assertAlmostEqual(cf["cgst"], 110.0, places=2)
         self.assertAlmostEqual(cf["sgst"], 220.0, places=2)
         self.assertAlmostEqual(cf["igst"], 55.0, places=2)
@@ -165,8 +166,9 @@ class GSTSummaryTestCase(TestCase):
 
         # Scoped to biz2 — should return that ledger only
         res = self.client.get(f"/api/invoices/gst_summary/?start_date=2025-04-01&end_date=2026-03-31&business_id={biz2.id}")
-        cf = res.data["carry_forward_itc"]
+        cf = res.data["gstr3b_table4"]["ecrrs_opening_balance"]
         self.assertAlmostEqual(cf["total"], 35.0, places=2)
+        self.assertEqual(res.data["credit_brought_forward"]["total"], 0.0)
 
     def test_check_duplicate_endpoint(self):
         """GET /api/invoices/check_duplicate/ should detect duplicates in current FY."""

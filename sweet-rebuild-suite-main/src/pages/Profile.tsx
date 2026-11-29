@@ -12,9 +12,10 @@ import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import api from "@/utils/api";
+import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
 
-const PROFILE_KEY = "gst_app_profile";
-const NOTIFICATIONS_KEY = "gst_app_notifications";
+const PROFILE_KEY = USER_KEYS.profile;
+const NOTIFICATIONS_KEY = USER_KEYS.notificationPrefs;
 
 const ROLE_LABELS: Record<string, string> = {
   admin: "Administrator",
@@ -99,6 +100,8 @@ export default function Profile() {
   const handleSaveProfile = async () => {
     if (!dirty || saving) return;
     setSaving(true);
+    // Kept here for the person who saved, and no one who signed in meanwhile (D-17, review of G7, round 3).
+    const owner = signedInHere();
     try {
       const nameParts = (profile.name || "").trim().split(/\s+/);
       await api.patch("profile/", {
@@ -106,8 +109,8 @@ export default function Profile() {
         last_name: nameParts.slice(1).join(" ") || "",
         email: profile.email || "",
       });
-      localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
-      localStorage.setItem(NOTIFICATIONS_KEY, JSON.stringify(notifications));
+      writeUserKey(PROFILE_KEY, JSON.stringify(profile), owner);
+      writeUserKey(NOTIFICATIONS_KEY, JSON.stringify(notifications), owner);
       setDirty(false);
       toast({ title: "Profile Saved", description: "Your profile has been updated." });
     } catch (err: unknown) {
@@ -142,7 +145,7 @@ export default function Profile() {
   };
 
   return (
-    <div className={cn("space-y-5 animate-fade-in max-w-4xl mx-auto", isMobile ? "p-4 pb-28" : "p-6 lg:p-8 space-y-6")}>
+    <div data-unsaved={dirty || undefined} className={cn("space-y-5 animate-fade-in max-w-4xl mx-auto", isMobile ? "p-4 pb-28" : "p-6 lg:p-8 space-y-6")}>
       <Breadcrumbs items={[{ label: "Profile" }]} />
 
       {/* Header — avatar, name, role, and unsaved-changes indicator. The

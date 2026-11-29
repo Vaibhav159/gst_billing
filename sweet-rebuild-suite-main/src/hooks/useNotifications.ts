@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
 
 export interface AppNotification {
   id: string;
@@ -9,7 +10,7 @@ export interface AppNotification {
   read: boolean;
 }
 
-const STORE_KEY = "gst_notifications";
+const STORE_KEY = USER_KEYS.notifications;
 
 function loadNotifications(): AppNotification[] {
   try {
@@ -17,12 +18,13 @@ function loadNotifications(): AppNotification[] {
   } catch { return []; }
 }
 
-function saveNotifications(notifications: AppNotification[]) {
-  localStorage.setItem(STORE_KEY, JSON.stringify(notifications));
-}
-
 export function useNotifications() {
   const [notifications, setNotifications] = useState<AppNotification[]>(loadNotifications);
+  // Saved for the person signed in when the page opened, and no one after them (review of G7, round 2).
+  const owner = useRef(signedInHere());
+  const saveNotifications = useCallback((list: AppNotification[]) => {
+    writeUserKey(STORE_KEY, JSON.stringify(list), owner.current);
+  }, []);
 
   /**
    * Add a notification. If `stableId` is supplied (e.g. "itc-aging-2026-05-10"),
@@ -51,7 +53,7 @@ export function useNotifications() {
       saveNotifications(updated);
       return updated;
     });
-  }, []);
+  }, [saveNotifications]);
 
   const markRead = useCallback((id: string) => {
     setNotifications((prev) => {
@@ -59,7 +61,7 @@ export function useNotifications() {
       saveNotifications(updated);
       return updated;
     });
-  }, []);
+  }, [saveNotifications]);
 
   const markAllRead = useCallback(() => {
     setNotifications((prev) => {
@@ -67,12 +69,12 @@ export function useNotifications() {
       saveNotifications(updated);
       return updated;
     });
-  }, []);
+  }, [saveNotifications]);
 
   const clear = useCallback(() => {
     setNotifications([]);
     saveNotifications([]);
-  }, []);
+  }, [saveNotifications]);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 

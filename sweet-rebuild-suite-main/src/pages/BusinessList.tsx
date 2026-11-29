@@ -26,7 +26,8 @@ const fadeUp = {
 export default function BusinessList() {
   const { toast } = useToast();
   // Admins only: the API refuses DELETE for editors and viewers.
-  const { canDelete } = usePermission();
+  // A new firm brings a GSTIN and a bank account to every bill: the admin's (D-16).
+  const { canDelete, isAdmin } = usePermission();
   const isMobile = useIsMobile();
   const { selectedFY } = useOutletContext<{ selectedFY: string }>();
   const { items: businesses, remove: removeBusiness, totalCount: bizTotalCount, hasMore, loadMore, isLoadingMore, error: loadError, refetch: retryLoad } = useBusinesses(selectedFY);
@@ -83,7 +84,7 @@ export default function BusinessList() {
               <Link to="/billing/business/import" className="premium-btn-ghost text-[13px] gap-1.5"><Upload className="w-4 h-4" /> Import</Link>
               <button onClick={() => toast({ title: "CSV Exported", description: `${filtered.length} exported.` })}
                 className="premium-btn-ghost text-[13px] gap-1.5"><Download className="w-4 h-4" /> Export</button>
-              <Link to="/billing/business/new" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> Add Business</Link>
+              {isAdmin && <Link to="/billing/business/new" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> Add Business</Link>}
             </div>
           )}
         </div>
@@ -208,7 +209,7 @@ export default function BusinessList() {
                   {loadError ? <DataError message={loadError} onRetry={retryLoad} /> : <p className="text-sm font-medium text-foreground/70">No businesses found</p>}
                   {(search || stateFilter !== "all") ? (
                     <button onClick={() => { setSearch(""); setStateFilter("all"); }} className="text-[12px] text-primary hover:underline font-medium mt-2 inline-block">Clear filters</button>
-                  ) : (
+                  ) : isAdmin && (
                     <Link to="/billing/business/new" className="inline-flex items-center gap-1.5 text-[12px] text-primary hover:underline font-medium mt-2">
                       <Plus className="w-3 h-3" /> Add your first business
                     </Link>
@@ -259,7 +260,7 @@ export default function BusinessList() {
               {loadError ? <DataError message={loadError} onRetry={retryLoad} /> : <p className="text-sm font-medium text-foreground/70">No businesses found</p>}
               {(search || stateFilter !== "all") ? (
                 <button onClick={() => { setSearch(""); setStateFilter("all"); }} className="text-[12px] text-primary hover:underline font-medium">Clear filters</button>
-              ) : (
+              ) : isAdmin && (
                 <Link to="/billing/business/new" className="inline-flex items-center gap-1.5 text-[12px] text-primary hover:underline font-medium">
                   <Plus className="w-3 h-3" /> Add your first business
                 </Link>
@@ -270,7 +271,7 @@ export default function BusinessList() {
       )}
 
       {/* Mobile FAB */}
-      {isMobile && (
+      {isMobile && isAdmin && (
         <Link to="/billing/business/new" className="mobile-fab"><Plus className="w-5 h-5" /></Link>
       )}
 

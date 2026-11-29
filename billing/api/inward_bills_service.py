@@ -36,14 +36,13 @@ def resolve_tax(taxable, rate, intra):
     return (Decimal("0.00"), Decimal("0.00"), _r(taxable * rate))
 
 
-def compute_lines(lines, intra, bill_total=None):
+def compute_lines(lines, intra):
     """Compute tax + tax-inclusive amount for each line.
 
     Each input line is a dict with at least ``taxable`` and ``rate``. Returns
     ``(lines_out, total)`` where every line gains ``cgst/sgst/igst/amount`` and
-    ``total == sum(amount)``. When ``bill_total`` is given and differs from the
-    natural sum (printed round-off), the difference is absorbed into the last
-    line's amount so the stored total matches the printed total to the paisa.
+    ``total == sum(amount)``. A printed total's rounding is the bill's
+    round-off, not any line's (B-42).
     """
     out = []
     for ln in lines:
@@ -56,11 +55,6 @@ def compute_lines(lines, intra, bill_total=None):
              "cgst": cgst, "sgst": sgst, "igst": igst, "amount": amount}
         )
     total = sum((line["amount"] for line in out), Decimal("0.00"))
-    if bill_total is not None and out:
-        bill_total = Decimal(bill_total)
-        if total != bill_total:
-            out[-1]["amount"] = _r(out[-1]["amount"] + (bill_total - total))
-            total = sum((line["amount"] for line in out), Decimal("0.00"))
     return out, total
 
 
@@ -129,7 +123,7 @@ def fy_start(day):
     return date(day.year if day.month >= 4 else day.year - 1, 4, 1)
 
 
-def find_duplicate(business, invoice_number, supplier=None, invoice_date=None):
+def find_duplicate(business, invoice_number, supplier=None, invoice_date=None, exclude_id=None):
     """Return an existing purchase that is really the same bill, or None.
 
     The one rule for every inward door: inward bills, AI import, GSTR-2A
@@ -138,6 +132,7 @@ def find_duplicate(business, invoice_number, supplier=None, invoice_date=None):
     supplier (supplier_key), the same number once spelt one way, the same FY.
     Supplier numbering is the supplier's own: two suppliers' "001" are two
     bills, and so is next year's "001" when a series restarts in April.
+    ``exclude_id`` leaves out the bill being edited.
     """
     from billing.models import Invoice
 
@@ -147,11 +142,15 @@ def find_duplicate(business, invoice_number, supplier=None, invoice_date=None):
     qs = Invoice.objects.defer("source_file", "source_preview").filter(
         business=business, type_of_invoice=INVOICE_TYPE_INWARD,
     )
+    if exclude_id:
+        qs = qs.exclude(pk=exclude_id)
     if supplier is not None:
         kind, value = supplier_key(supplier)
         if kind == "gstin":
-            # As clean_gstin reads it: a GSTIN on file with stray spaces is the same supplier.
-            qs = qs.annotate(supplier_gstin=Upper(Trim("customer__gst_number"))).filter(supplier_gstin=value)
+            # As clean_gstin reads it: a GSTIN on file with stray spaces is the
+            # same supplier. The GSTIN on the bill, as the data-quality count
+            # reads it: the record's may have changed since (B-27).
+            qs = qs.annotate(supplier_gstin=Upper(Trim("party_gstin"))).filter(supplier_gstin=value)
         else:
             qs = qs.filter(customer=supplier)
     start = fy_start(invoice_date) if invoice_date else None

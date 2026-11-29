@@ -31,6 +31,12 @@ class PeriodLockAdminMixin:
         self._assert(obj, "delete")
         super().delete_model(request, obj)
 
+    def delete_queryset(self, request, queryset):
+        # "Delete selected": it went past the lock, which only the one-at-a-time delete asked (re-review of G8, N2).
+        for obj in queryset:
+            self._assert(obj, "delete")
+        super().delete_queryset(request, queryset)
+
     def save_formset(self, request, form, formset, change):
         self._assert(form.instance, "edit")
         super().save_formset(request, form, formset, change)
@@ -77,6 +83,25 @@ class LineItemAdmin(PeriodLockAdminMixin, admin.ModelAdmin):
 
     def get_readonly_fields(self, request, obj=None):
         return (*super().get_readonly_fields(request, obj), *(("invoice",) if obj else ()))
+
+    # A sale whose lines' money moves here is rounded again (Invoice.rebill; review of G8, S1).
+    def save_model(self, request, obj, form, change):
+        before = obj.invoice.lines_total()
+        super().save_model(request, obj, form, change)
+        obj.invoice.rebill(before)
+
+    def delete_model(self, request, obj):
+        before = obj.invoice.lines_total()
+        super().delete_model(request, obj)
+        obj.invoice.rebill(before)
+
+    def delete_queryset(self, request, queryset):
+        # "Delete selected" too: each bill a line went from (re-review of G8, N2).
+        bills = {line.invoice_id: line.invoice for line in queryset.select_related("invoice")}
+        before = {pk: bill.lines_total() for pk, bill in bills.items()}
+        super().delete_queryset(request, queryset)
+        for pk, bill in bills.items():
+            bill.rebill(before[pk])
 
     list_display = (
         "customer",
@@ -134,8 +159,9 @@ class InvoiceAdmin(PeriodLockAdminMixin, SimpleHistoryAdmin):
     # the search box; these are the text lookups that were meant.
     search_fields = ("invoice_number", "customer__name", "business__name")
     ordering = ("-invoice_date", "-id")
-    # total_amount is derived from the lines; it was hand-editable here.
-    readonly_fields = ("created_at", "updated_at", "total_amount")
+    # total_amount is derived from the lines; it was hand-editable here. The
+    # round-off is the server's too (B-42).
+    readonly_fields = ("created_at", "updated_at", "total_amount", "round_off")
     exclude = ("created_at", "updated_at")
     date_hierarchy = "created_at"
     raw_id_fields = ("customer", "business")
@@ -156,8 +182,16 @@ class InvoiceAdmin(PeriodLockAdminMixin, SimpleHistoryAdmin):
                     "invoice_date",
                     "type_of_invoice",
                     "total_amount",
+                    "round_off",
                 )
             },
         ),
     )
     inlines = [LineInline]
+
+    def save_formset(self, request, form, formset, change):
+        # A sale whose lines' money moves here is rounded again (Invoice.rebill; review of G8, S1).
+        before = form.instance.lines_total()
+        super().save_formset(request, form, formset, change)
+        if formset.model is LineItem:
+            form.instance.rebill(before)

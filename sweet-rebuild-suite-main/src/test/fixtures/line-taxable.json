@@ -1,0 +1,137 @@
+{
+  "_about": "A line's taxable value as stored (B-28, review of G6): its amount less its tax; quantity x rate only for a line kept with no amount, and the rate for a GSTR-2A lot, whose value holds the supplier's rounding. To the paisa, half up. Read by billing/tests/test_line_taxable_parity.py and src/utils/lineTaxableParity.test.ts, so the returns and the bill's own pages agree to the paisa.",
+  "lines": [
+    {
+      "case": "a form line: 4.235 g at Rs 6,153.50, 3%",
+      "quantity": "4.235",
+      "rate": "6153.5",
+      "amount": "26841.87",
+      "cgst": "390.90",
+      "sgst": "390.90",
+      "igst": "0",
+      "taxable": "26060.07",
+      "unit": "gms"
+    },
+    {
+      "case": "a form line: 3.215 g at Rs 6,153.50, 3%",
+      "quantity": "3.215",
+      "rate": "6153.5",
+      "amount": "20377.01",
+      "cgst": "296.76",
+      "sgst": "296.75",
+      "igst": "0",
+      "taxable": "19783.50",
+      "unit": "gms"
+    },
+    {
+      "case": "a document's line, kept at the document's taxable (B-12)",
+      "quantity": "10.124",
+      "rate": "6153.5",
+      "amount": "64163.81",
+      "cgst": "0",
+      "sgst": "0",
+      "igst": "1868.85",
+      "taxable": "62294.96",
+      "unit": "gms"
+    },
+    {
+      "case": "a line kept with no amount, from before amounts were",
+      "quantity": "2",
+      "rate": "500",
+      "amount": "0",
+      "cgst": "0",
+      "sgst": "0",
+      "igst": "0",
+      "taxable": "1000.00",
+      "unit": "gms"
+    },
+    {
+      "case": "a GSTR-2A purchase, one lot: its value holds the supplier's rounding",
+      "quantity": "1",
+      "rate": "623456.78",
+      "amount": "642160.00",
+      "cgst": "9351.85",
+      "sgst": "9351.85",
+      "igst": "0",
+      "unit": "lot",
+      "taxable": "623456.78"
+    },
+    {
+      "case": "a line kept to 3 decimals: its taxable to the paisa, half up",
+      "quantity": "1",
+      "rate": "1000.005",
+      "amount": "1030.005",
+      "cgst": "15",
+      "sgst": "15",
+      "igst": "0",
+      "unit": "gms",
+      "taxable": "1000.01"
+    },
+    {
+      "case": "a 3-decimal tie that floats lose: 29.005 less 0.84 is 28.16499… in floats",
+      "quantity": "1",
+      "rate": "28.165",
+      "amount": "29.005",
+      "cgst": "0.42",
+      "sgst": "0.42",
+      "igst": "0",
+      "unit": "gms",
+      "taxable": "28.17"
+    },
+    {
+      "case": "a tie with no amount: 0.209 x 665 is 138.98499… in floats",
+      "quantity": "0.209",
+      "rate": "665",
+      "amount": "0",
+      "cgst": "0",
+      "sgst": "0",
+      "igst": "0",
+      "unit": "gms",
+      "taxable": "138.99"
+    },
+    {
+      "case": "a GSTR-2A lot whose rate is a 3-decimal tie (its amount less tax is 28.16, so only the lot branch gives 28.17)",
+      "quantity": "1",
+      "rate": "28.165",
+      "amount": "29.00",
+      "cgst": "0.42",
+      "sgst": "0.42",
+      "igst": "0",
+      "unit": "lot",
+      "taxable": "28.17"
+    },
+    {
+      "case": "a credit line kept with no amount: -0.5 x 2.01 rounds away from zero (2.01 x 1000 is 2009.99… in floats)",
+      "quantity": "-0.5",
+      "rate": "2.01",
+      "amount": "0",
+      "cgst": "0",
+      "sgst": "0",
+      "igst": "0",
+      "unit": "gms",
+      "taxable": "-1.01"
+    },
+    {
+      "case": "a lot priced at nothing isn't a GSTR-2A lot: its amount less its tax (review of PR 1, M2)",
+      "quantity": "1",
+      "rate": "0",
+      "amount": "1030.00",
+      "cgst": "15.00",
+      "sgst": "15.00",
+      "igst": "0",
+      "unit": "lot",
+      "taxable": "1000.00"
+    }
+  ],
+  "bills": [
+    {
+      "case": "the two form lines: quantity x rate summed files 45,843.58",
+      "lines": [
+        0,
+        1
+      ],
+      "taxable": "45843.57",
+      "total": "47218.88"
+    }
+  ]
+}

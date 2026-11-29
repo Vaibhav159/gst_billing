@@ -7,6 +7,7 @@ import { formatApiError } from "@/utils/apiError";
 import { Invoice, Product } from "@/utils/mockData";
 import { rateToPercent, lineItemToStoredRate } from "@/utils/gstRate";
 import { fyBounds, fyMonthBounds } from "@/utils/localDate";
+import { halveTax, lineTaxable, round2 } from "@/utils/money";
 // Re-exported: several pages import { Invoice } from this module because it
 // is where the invoice hooks live.
 export type { Invoice, Product };
@@ -90,6 +91,11 @@ export interface Business {
   signature_image_url?: string | null;
   signature_image_base64?: string | null;
   email?: string | null;
+  // The credit on the portal's credit ledger when the firm started with the app, at the start of its month (C-06).
+  opening_credit_cgst?: string;
+  opening_credit_sgst?: string;
+  opening_credit_igst?: string;
+  opening_credit_month?: string | null;
   created_at?: string;
   updated_at?: string;
   total_revenue?: number;
@@ -179,13 +185,15 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     igst: parseFloat(item.igst) || 0,
   }));
 
-  let subtotal = hasItems ? items.reduce((sum: number, it: any) => sum + (it.qty * it.rate), 0) : 0;
-  let totalCGST = items.reduce((sum: number, it: any) => sum + it.cgst, 0);
-  let totalSGST = items.reduce((sum: number, it: any) => sum + it.sgst, 0);
-  let totalIGST = items.reduce((sum: number, it: any) => sum + it.igst, 0);
+  // Each line's taxable as stored, not weight × rate again, and every sum to the paisa (B-28): bills missed their
+  // total by a paisa, and a CSV carried 31499.809999999998.
+  let subtotal = hasItems ? round2(items.reduce((sum: number, it) => sum + lineTaxable(it), 0)) : 0;
+  let totalCGST = round2(items.reduce((sum: number, it) => sum + it.cgst, 0));
+  let totalSGST = round2(items.reduce((sum: number, it) => sum + it.sgst, 0));
+  let totalIGST = round2(items.reduce((sum: number, it) => sum + it.igst, 0));
   
   // Use annotated total_tax if line_items is empty/missing
-  const itemBasedTax = totalCGST + totalSGST + totalIGST;
+  const itemBasedTax = round2(totalCGST + totalSGST + totalIGST);
   const totalTax = itemBasedTax > 0 ? itemBasedTax : (parseFloat(inv.total_tax || "0") || 0);
   
   // If line items didn't have cgst/sgst/igst breakdown, infer from totalTax + isIGST flag
@@ -194,24 +202,23 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     if (isIGST) {
       totalIGST = totalTax;
     } else {
-      totalCGST = totalTax / 2;
-      totalSGST = totalTax / 2;
+      ({ cgst: totalCGST, sgst: totalSGST } = halveTax(totalTax));
     }
   }
 
   // Prefer the API-provided total_amount (always accurate), fall back to calculated
   const apiTotal = parseFloat(inv.total_amount) || 0;
-  const calculatedTotal = subtotal + totalTax;
-  // The server's figure, to the paisa. This used to round every total to the
-  // rupee and invent a "round-off" the server never stored: printed bills and
-  // statements showed Rs 566 where the books held 566.05, statement sums
-  // drifted by up to 50p per invoice, and re-importing an export adopted the
-  // rounded figure as truth — permanent paise drift on every round trip.
+  // The bill's round-off as the server stores it (B-42): a sale's rounding to the rupee, a purchase's as billed. This
+  // used to round every total here and invent a round-off the server never stored: printed bills showed Rs 566 where
+  // the books held 566.05, and re-importing an export adopted the rounded figure as truth.
+  const roundedOff = round2(parseFloat(inv.round_off ?? "0") || 0);
+  const calculatedTotal = subtotal + totalTax + roundedOff;
+  // The server's figure, to the paisa.
   const rawTotal = Math.round((apiTotal > 0 ? apiTotal : calculatedTotal) * 100) / 100;
 
-  // Also fix subtotal: if line items are missing, derive from total - tax
+  // Also fix subtotal: if line items are missing, derive from total - tax - round-off
   if (subtotal === 0 && apiTotal > 0) {
-    subtotal = apiTotal - totalTax;
+    subtotal = round2(apiTotal - totalTax - roundedOff);
   }
 
   return {
@@ -231,8 +238,12 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     totalIGST,
     totalTax,
     total: rawTotal,
-    roundedOff: undefined,
+    roundedOff,
     paymentMode: inv.payment_mode || "",
+    placeOfSupply: inv.place_of_supply || "",
+    party: inv.party_name === undefined ? undefined : {
+      name: inv.party_name || "", address: inv.party_address || "", gst_number: inv.party_gstin || "", state_name: inv.party_state || "",
+    },
     financialYear: getFinancialYear(inv.invoice_date),
     createdAt: inv.created_at || "",
     updatedAt: inv.updated_at || "",
@@ -275,6 +286,7 @@ export interface InvoiceFilters {
   dups?: boolean;       // only invoices with collision in (biz, no, FY, type)
   empty?: boolean;      // only invoices with zero line items
   noHsn?: boolean;      // only invoices with at least one HSN-less line item
+  badHsn?: boolean;     // only sales with an HSN that isn't 4, 6 or 8 digits (C-19)
 }
 
 /**
@@ -331,6 +343,7 @@ export function buildInvoiceParams(f: InvoiceFilters = {}): URLSearchParams {
   if (f.dups) params.set("dups", "1");
   if (f.empty) params.set("empty", "1");
   if (f.noHsn) params.set("no_hsn", "1");
+  if (f.badHsn) params.set("bad_hsn", "1");
   return params;
 }
 
@@ -421,6 +434,7 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
     if (data.invoice_date) apiPayload.invoice_date = data.invoice_date;
     if (data.type) apiPayload.type_of_invoice = data.type.toLowerCase();
     if (data.paymentMode !== undefined) apiPayload.payment_mode = data.paymentMode;
+    if (data.placeOfSupply !== undefined) apiPayload.place_of_supply = data.placeOfSupply;
     if (data.total !== undefined) apiPayload.total_amount = data.total;
 
     if (data.items && data.items.length > 0) {
@@ -460,6 +474,7 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
     if (updates.invoice_date) invoiceFields.invoice_date = updates.invoice_date;
     if (updates.type) invoiceFields.type_of_invoice = updates.type.toLowerCase();
     if (updates.paymentMode !== undefined) invoiceFields.payment_mode = updates.paymentMode;
+    if (updates.placeOfSupply !== undefined) invoiceFields.place_of_supply = updates.placeOfSupply;
 
     // Single round-trip: invoice fields + line items in one call.
     // The combined endpoint replaces the old PATCH + update_line_items pair
@@ -480,6 +495,8 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
             sgst: it.sgst || 0,
             igst: it.igst || 0,
             amount: it.amount || 0,
+            // A stored line the edit left as it was: the server keeps its money (review of B-12).
+            ...(it.storedLineId ? { stored_line_id: it.storedLineId } : {}),
           };
         }),
       });
@@ -567,7 +584,8 @@ export function useCustomers(fy?: string, businessId?: string, enabled = true) {
     return res.data;
   };
 
-  const update = async (id: string | number, updates: Partial<Customer>) => {
+  // reach_bills: whether an edit to details unfiled bills carry reaches them, when the server asks (review of B-27).
+  const update = async (id: string | number, updates: Partial<Customer> & { reach_bills?: boolean }) => {
     const res = await api.patch<Customer>(`customers/${id}/`, updates);
     setItems((prev) => prev.map((it) => (String(it.id) === String(id) ? res.data : it)));
   };

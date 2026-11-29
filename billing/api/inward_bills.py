@@ -22,12 +22,13 @@ from rest_framework.views import APIView
 
 from billing.api.media import sign_media_path
 from billing.constants import INVOICE_TYPE_INWARD, normalize_payment_mode
-from billing.models import Business, Customer, Invoice, InwardCapture, LineItem
+from billing.models import AuditLog, Business, Customer, Invoice, InwardCapture, LineItem
 from billing.period_lock import assert_period_unlocked
 from billing.tax_rules import GST_SLABS, gstin_problem, has_gstin, is_interstate, itc_refusal, normalize_rate
 from billing.utils import AIInvoiceProcessor
 
 from .inward_bills_service import compute_lines, find_duplicate, gstin_conflict, gstin_matches
+from .mixins import AuditLogMixin
 from .permissions import RoleBasedPermission
 from .serializers import InwardBillListSerializer, InwardBillSerializer
 
@@ -167,7 +168,7 @@ class InwardBillListCreateView(APIView):
         if problem:
             return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            supplier = self._resolve_supplier(business, supplier_gstin, supplier_name, request.data)
+            supplier, added = self._resolve_supplier(business, supplier_gstin, supplier_name, request.data)
         except SupplierGstinConflict as conflict:
             return Response({"error": "supplier_gstin_conflict", "detail": str(conflict)},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -183,6 +184,8 @@ class InwardBillListCreateView(APIView):
         # different suppliers is not a duplicate.
         override = str(request.data.get("override_warnings", "")).lower() in ("true", "1")
         if find_duplicate(business, invoice_number, supplier, invoice_date) and not override:
+            # Refused: the supplier just added, or the GSTIN just written, goes too (review of G7, round 2).
+            transaction.set_rollback(True)
             return Response(
                 {"error": "duplicate", "detail":
                  f"An inward bill #{invoice_number} from {supplier.name} already exists "
@@ -205,7 +208,9 @@ class InwardBillListCreateView(APIView):
         for ln, gst_rate in zip(lines_in, rates, strict=True):
             qty = Decimal(str(ln.get("quantity") or "0"))
             price = Decimal(str(ln.get("rate") or "0"))
-            taxable = Decimal(str(ln["taxable"])) if ln.get("taxable") not in (None, "") else qty * price
+            # Quantity x rate, never a taxable as sent: a script sent 1 x Rs 10,000 with a taxable of
+            # Rs 97,086.41 and stored Rs 2,912.60 of credit (C-34, review of G7). The form sends none.
+            taxable = qty * price
             service_lines.append({
                 "product_name": (ln.get("product_name") or "").strip(),
                 "hsn_code": (ln.get("hsn_code") or "").strip(),
@@ -218,17 +223,27 @@ class InwardBillListCreateView(APIView):
             })
         bill_total = request.data.get("bill_total")
         bill_total = Decimal(str(bill_total)) if bill_total not in (None, "") else None
-        computed, total = compute_lines(service_lines, intra=intra, bill_total=bill_total)
+        # The supplier's rounding is all a total may add: a script stored a
+        # Rs 10,300 bill at Rs 99,999, ITC and all (C-34).
+        computed, lines_total = compute_lines(service_lines, intra=intra)
+        if bill_total is not None and abs(bill_total - lines_total) > 1:
+            transaction.set_rollback(True)
+            return Response({"error": f"The bill's total Rs {bill_total:.2f} is more than Rs 1 from its lines' "
+                                      f"Rs {lines_total:.2f}. Check the lines or the total."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        # The supplier's rounding is the bill's round-off; the lines stay exact (B-42).
+        round_off = bill_total - lines_total if bill_total is not None else Decimal("0")
+        total = lines_total + round_off
 
         assert_period_unlocked(business.id, invoice_date, "create")
         invoice = Invoice.objects.create(
             workspace_id=WORKSPACE_ID, business=business, customer=supplier,
             invoice_number=invoice_number, invoice_date=invoice_date,
-            type_of_invoice=INVOICE_TYPE_INWARD, total_amount=Decimal("0"),
+            type_of_invoice=INVOICE_TYPE_INWARD, total_amount=Decimal("0"), round_off=round_off,
             payment_mode=normalize_payment_mode(request.data.get("payment_mode")),
         )
-        # bulk_create skips the per-line signal; compute_lines already returned
-        # the round-off-adjusted total, so store that instead of re-summing.
+        # bulk_create skips the per-line signal; the total is the lines and the
+        # round-off, so store that instead of re-summing.
         LineItem.objects.bulk_create(
             [
                 LineItem(
@@ -270,13 +285,24 @@ class InwardBillListCreateView(APIView):
                   cap.invoice = invoice
                   cap.save(update_fields=["status", "invoice", "updated_at"])
         invoice.refresh_from_db()
+        # Written down, as a sale from the bill form is (C-25), and so is a
+        # supplier it added; undoing the purchase takes it back.
+        user = request.user if request.user.is_authenticated else None
+        if added:
+            AuditLog.objects.create(action="created", entity="customer", entity_id=supplier.pk, entity_name=supplier.name,
+                                    user=user, details=f"Added with purchase {invoice.invoice_number}",
+                                    snapshot=AuditLogMixin()._full_snapshot(supplier))
+        AuditLog.objects.create(action="created", entity="invoice", entity_id=invoice.pk, entity_name=invoice.invoice_number,
+                                user=user, details=f"Purchase from {supplier.name}, entered on Inward Bills",
+                                snapshot=AuditLogMixin()._full_snapshot(invoice))
         return Response(
             InwardBillSerializer(invoice, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
 
     def _resolve_supplier(self, business, gstin, name, data):
-        supplier = None
+        """The supplier on file, or a new one: (supplier, whether it was added)."""
+        supplier, added = None, False
         if gstin:
             supplier = Customer.objects.filter(gst_number=gstin).first()
         if supplier is None and name:
@@ -288,8 +314,16 @@ class InwardBillListCreateView(APIView):
             # and GSTR-2B matching see no GSTIN behind a bill claiming credit.
             # A GSTIN already on file is never overwritten.
             if supplier is not None and gstin and not has_gstin(supplier.gst_number):
+                before = AuditLogMixin()._full_snapshot(supplier)
+                old = supplier.gst_number or ""
                 supplier.gst_number = gstin
                 supplier.save(update_fields=["gst_number"])
+                # The party's tax identity changed: written down, and undone like any edit (review of G7).
+                AuditLog.objects.create(
+                    action="updated", entity="customer", entity_id=supplier.pk, entity_name=supplier.name,
+                    user=self.request.user if self.request.user.is_authenticated else None,
+                    details=f"GSTIN {gstin} taken from a purchase", changes={"gst_number": {"old": old, "new": gstin}},
+                    snapshot=before)
         if supplier is None:
             supplier = Customer.objects.create(
                 workspace_id=WORKSPACE_ID, name=name or gstin,
@@ -299,6 +333,7 @@ class InwardBillListCreateView(APIView):
                 mobile_number=(data.get("supplier_mobile") or "") or None,
                 state_name=(data.get("supplier_state") or "") or None,
             )
+            added = True
             # Registry fills whatever the bill didn't carry (address, state,
             # PAN) — empty fields only, quiet on failure.
             from billing.gstin import enrich_customer
@@ -306,7 +341,7 @@ class InwardBillListCreateView(APIView):
             transaction.on_commit(lambda sup=supplier: enrich_customer(sup))
         if not supplier.businesses.filter(id=business.id).exists():
             supplier.businesses.add(business)
-        return supplier
+        return supplier, added
 
 
 class SupplierGstinConflict(Exception):
@@ -487,5 +522,9 @@ class InwardCaptureDetailView(APIView):
             return Response({"error": "Capture not found."}, status=status.HTTP_404_NOT_FOUND)
         if c.image:
             c.image.delete(save=False)
+        # Written down: a photo of a bill, gone (C-25).
+        AuditLog.objects.create(action="deleted", entity="inward_capture", entity_id=c.pk, entity_name=f"Phone capture #{c.pk}",
+                                user=request.user if request.user.is_authenticated else None,
+                                details=f"Supplier: {c.supplier_hint or 'not given'}; note: {c.note or 'none'}; {c.status}")
         c.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)

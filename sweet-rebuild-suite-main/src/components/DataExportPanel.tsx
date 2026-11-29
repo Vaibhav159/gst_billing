@@ -4,9 +4,12 @@ import { cn } from "@/utils/utils";
 import { useToast } from "@/hooks/use-toast";
 import { fetchAllPages, mapDjangoInvoice, mapDjangoProduct } from "@/hooks/useDataStore";
 import { formatApiError } from "@/utils/apiError";
+import { gstTypeOf } from "@/utils/taxRules";
 import type { BackupCounts } from "@/utils/fullBackup";
+import type { DjangoInvoice } from "@/types/api";
 
 import { todayLocal } from "@/utils/localDate";
+import { downloadCSV, toCSV } from "@/utils/csv";
 
 type ExportFormat = "csv" | "json";
 type ExportEntity = "invoices" | "customers" | "products" | "businesses" | "all";
@@ -54,14 +57,6 @@ export default function DataExportPanel({ defaultEntity = "all", onFile, invoice
     { id: "businesses", label: "Businesses", count: onFile?.businesses ?? null },
   ];
 
-  const escapeCsvValue = (val: unknown): string => {
-    const str = String(val ?? "");
-    if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
-  };
-
   const downloadFile = (content: string, filename: string, type: string) => {
     const blob = new Blob([content], { type });
     const url = URL.createObjectURL(blob);
@@ -76,8 +71,8 @@ export default function DataExportPanel({ defaultEntity = "all", onFile, invoice
     if (format === "json") return downloadFile(JSON.stringify(rows, null, 2), `${filename}.json`, "application/json");
     if (rows.length === 0) return;
     const headers = Object.keys(rows[0]);
-    const csv = [headers.map(escapeCsvValue).join(","), ...rows.map((row) => headers.map((h) => escapeCsvValue(row[h])).join(","))].join("\n");
-    downloadFile(csv, `${filename}.csv`, "text/csv");
+    // The guarded writer, marked UTF-8 (B-43, review of G7): a name starting with = ran in Excel.
+    downloadCSV(toCSV([headers, ...rows.map((row) => headers.map((h) => row[h]))]), `${filename}.csv`);
   };
 
   const flashDone = () => {
@@ -101,7 +96,8 @@ export default function DataExportPanel({ defaultEntity = "all", onFile, invoice
       const want = (e: ExportEntity) => entity === "all" || entity === e;
       const none = Promise.resolve([] as any[]);
       const [invoiceRows, customers, productRows, businesses] = await Promise.all([
-        want("invoices") ? fetchAllPages<any>(entity === "all" ? "invoices/?page_size=200" : `invoices/?${invoiceScope.query}`) : none,
+        // With their lines: the GST type is the tax they store, not the party's prediction (B-39).
+        want("invoices") ? fetchAllPages<DjangoInvoice>(entity === "all" ? "invoices/?page_size=200&include_items=true" : `invoices/?${invoiceScope.query}&include_items=true`) : none,
         want("customers") ? fetchAllPages<any>("customers/?page_size=1000") : none,
         want("products") ? fetchAllPages<any>("products/?page_size=1000") : none,
         want("businesses") ? fetchAllPages<any>("businesses/?page_size=200") : none,
@@ -119,8 +115,10 @@ export default function DataExportPanel({ defaultEntity = "all", onFile, invoice
         Type: i.type,
         Subtotal: i.subtotal,
         "Total Tax": i.totalTax,
+        // A total is its subtotal, tax and round-off (B-42): without it no row added up (review of G8, M3).
+        "Round Off": i.roundedOff || 0,
         Total: i.total,
-        "GST Type": i.isIGST ? "IGST" : "CGST/SGST",
+        "GST Type": gstTypeOf(i),
         "Financial Year": i.financialYear,
       })), `${prefix}invoices-${dateStr}`);
       if (want("customers")) write(customers.map((c: any) => ({

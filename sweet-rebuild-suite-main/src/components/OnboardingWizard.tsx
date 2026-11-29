@@ -3,14 +3,15 @@ import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { Building2, Users, Package, FileText, ArrowRight, ArrowLeft, X, Sparkles, CheckCircle2 } from "lucide-react";
 import { cn } from "@/utils/utils";
+import { usePermission } from "@/hooks/usePermission";
 
 const ONBOARDING_KEY = "gst_onboarding_dismissed";
 
 const steps = [
-  { title: "Add Your Business", desc: "Register your business with GST details to start invoicing", icon: Building2, href: "/billing/business/new", color: "text-chart-1", bg: "bg-chart-1/10" },
-  { title: "Add a Customer", desc: "Add your first customer to create invoices for them", icon: Users, href: "/billing/customer/new", color: "text-primary", bg: "bg-primary/10" },
-  { title: "Add Products", desc: "Set up your product catalog with HSN codes and GST rates", icon: Package, href: "/billing/product/new", color: "text-chart-3", bg: "bg-chart-3/10" },
-  { title: "Create an Invoice", desc: "Generate your first GST-compliant invoice", icon: FileText, href: "/billing/invoice/add", color: "text-success", bg: "bg-success/10" },
+  { key: "business", title: "Add Your Business", desc: "Register your business with GST details to start invoicing", icon: Building2, href: "/billing/business/new", color: "text-chart-1", bg: "bg-chart-1/10" },
+  { key: "customer", title: "Add a Customer", desc: "Add your first customer to create invoices for them", icon: Users, href: "/billing/customer/new", color: "text-primary", bg: "bg-primary/10" },
+  { key: "product", title: "Add Products", desc: "Set up your product catalog with HSN codes and GST rates", icon: Package, href: "/billing/product/new", color: "text-chart-3", bg: "bg-chart-3/10" },
+  { key: "invoice", title: "Create an Invoice", desc: "Generate your first GST-compliant invoice", icon: FileText, href: "/billing/invoice/add", color: "text-success", bg: "bg-success/10" },
 ];
 
 interface OnboardingWizardProps {
@@ -24,9 +25,13 @@ interface OnboardingWizardProps {
 export default function OnboardingWizard({ onDismiss, businessCount = 0, productCount = 0, customerCount = 0, invoiceCount = 0 }: OnboardingWizardProps) {
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
-  const current = steps[step];
+  // The firm is an admin's to add (D-16, review of G7): anyone else starts at the first customer.
+  const { isAdmin } = usePermission();
+  const shown = steps.filter((s) => isAdmin || s.key !== "business");
+  const current = shown[step];
   const Icon = current.icon;
-  const stepCompleted = [businessCount > 0, customerCount > 0, productCount > 0, invoiceCount > 0];
+  const counts: Record<string, number> = { business: businessCount, customer: customerCount, product: productCount, invoice: invoiceCount };
+  const stepCompleted = shown.map((s) => counts[s.key] > 0);
 
   const dismiss = () => {
     localStorage.setItem(ONBOARDING_KEY, "1");
@@ -53,7 +58,7 @@ export default function OnboardingWizard({ onDismiss, businessCount = 0, product
           </div>
           <div>
             <h2 className="text-[14px] font-display font-bold text-foreground">Welcome! Let's get started</h2>
-            <p className="text-[11px] text-muted-foreground">Step {step + 1} of {steps.length}</p>
+            <p className="text-[11px] text-muted-foreground">Step {step + 1} of {shown.length}</p>
           </div>
         </div>
         <button onClick={dismiss} className="p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground transition-colors">
@@ -63,7 +68,7 @@ export default function OnboardingWizard({ onDismiss, businessCount = 0, product
 
       {/* Progress */}
       <div className="flex gap-1.5 px-6 pt-4">
-        {steps.map((_, i) => (
+        {shown.map((_, i) => (
           <div key={i} className={cn(
             "h-1 flex-1 rounded-full transition-all",
             stepCompleted[i] || i === step ? "bg-primary" : "bg-secondary/40"
@@ -95,7 +100,7 @@ export default function OnboardingWizard({ onDismiss, businessCount = 0, product
 
       {/* Mini step indicators */}
       <div className="px-6 pb-4 flex gap-3">
-        {steps.map((s, i) => {
+        {shown.map((s, i) => {
           const StepIcon = s.icon;
           return (
             <button key={i} onClick={() => setStep(i)}
@@ -124,7 +129,7 @@ export default function OnboardingWizard({ onDismiss, businessCount = 0, product
           </button>
         </div>
         <div className="flex items-center gap-2">
-          {step < steps.length - 1 && (
+          {step < shown.length - 1 && (
             <button onClick={() => setStep(step + 1)}
               className="flex items-center gap-1 px-3 py-2 rounded-xl text-[12px] font-medium text-muted-foreground hover:text-foreground hover:bg-secondary/50 transition-all">
               Next <ArrowRight className="w-3.5 h-3.5" />

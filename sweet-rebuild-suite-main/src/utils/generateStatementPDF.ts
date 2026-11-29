@@ -22,6 +22,9 @@ function fmt(n: number): string {
   return new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(n));
 }
 
+// A running total of what was billed may fall below nothing when purchases outweigh sales.
+const signed = (n: number) => `${n < 0 ? "-" : ""}${fmt(n)}`;
+
 export function generateStatementPDF(opts: StatementOptions): Blob {
   const pdf = new jsPDF("p", "mm", "a4");
   const w = 210;
@@ -53,23 +56,22 @@ export function generateStatementPDF(opts: StatementOptions): Blob {
   pdf.line(14, y, w - 14, y);
   y += 6;
 
-  // Table header
-  const cols = [14, 35, 65, 110, 140, 165, w - 14];
-  const headers = ["#", "Date", "Invoice", "Business", "Dr/Cr", "Amount", "Balance"];
+  // Table header. Each column its own x, the two figures right-aligned 36 mm
+  // apart: "Dr/Cr" sat over "Amount", and every amount read like
+  // "1,02,56Dr14" (C-09). What was billed, not what is owed: the app keeps no
+  // payments, and Dr balances called paid bills receivable (C-08).
+  const cols = { n: 14, date: 22, invoice: 44, business: 72, type: 118, amount: 160, total: w - 14 };
+  const headers: [string, number, "left" | "right"][] = [
+    ["#", cols.n, "left"], ["Date", cols.date, "left"], ["Invoice", cols.invoice, "left"], ["Business", cols.business, "left"],
+    ["Type", cols.type, "left"], ["Amount", cols.amount, "right"], ["Running total", cols.total, "right"],
+  ];
 
   pdf.setFillColor(40, 40, 40);
   pdf.rect(14, y - 4, w - 28, 7, "F");
   pdf.setTextColor(255, 255, 255);
   pdf.setFontSize(7);
   pdf.setFont("helvetica", "bold");
-  // Header x positions mirror exactly where the row values are drawn below.
-  // The old loop read cols[i + 1], which is undefined for the last column, so
-  // "Balance" was drawn at NaN (it vanished) and "Amount" sat over the
-  // balance figures.
-  const headerX = [cols[0], cols[1], cols[2], cols[3], cols[5] - 2, cols[6] - 30, cols[6] - 2];
-  headers.forEach((h, i) => {
-    pdf.text(h, headerX[i], y, { align: (i >= 4 ? "right" : "left") as any });
-  });
+  headers.forEach(([h, x, align]) => pdf.text(h, x, y, { align }));
   y += 6;
   pdf.setTextColor(0, 0, 0);
 
@@ -78,23 +80,15 @@ export function generateStatementPDF(opts: StatementOptions): Blob {
   pdf.setFontSize(8);
   opts.invoices.forEach((inv, i) => {
     if (y > 270) { pdf.addPage(); y = 15; }
-    const isDebit = inv.type === "OUTWARD";
+    const sale = inv.type === "OUTWARD";
 
-    pdf.text(`${i + 1}`, cols[0], y);
-    pdf.text(inv.date, cols[1], y);
-    pdf.text(inv.invoiceNumber.length > 20 ? inv.invoiceNumber.slice(0, 20) + "..." : inv.invoiceNumber, cols[2], y);
-    pdf.text(inv.businessName.length > 20 ? inv.businessName.slice(0, 20) + "..." : inv.businessName, cols[3], y);
-    pdf.text(isDebit ? "Dr" : "Cr", cols[5] - 2, y, { align: "right" });
-
-    // Color amount
-    if (isDebit) pdf.setTextColor(220, 50, 50);
-    else pdf.setTextColor(50, 150, 50);
-    pdf.text(`${fmt(inv.amount)}`, cols[6] - 30, y, { align: "right" });
-
-    pdf.setTextColor(0, 0, 0);
-    // The on-screen statement marks every balance Dr/Cr; without it a payable
-    // and a receivable balance looked identical on paper.
-    pdf.text(`${fmt(inv.balance)} ${inv.balance >= 0 ? "Dr" : "Cr"}`, cols[6] - 2, y, { align: "right" });
+    pdf.text(`${i + 1}`, cols.n, y);
+    pdf.text(inv.date, cols.date, y);
+    pdf.text(inv.invoiceNumber.length > 14 ? inv.invoiceNumber.slice(0, 14) + "..." : inv.invoiceNumber, cols.invoice, y);
+    pdf.text(inv.businessName.length > 20 ? inv.businessName.slice(0, 20) + "..." : inv.businessName, cols.business, y);
+    pdf.text(sale ? "Sale" : "Purchase", cols.type, y);
+    pdf.text(fmt(inv.amount), cols.amount, y, { align: "right" });
+    pdf.text(signed(inv.balance), cols.total, y, { align: "right" });
     y += 5;
   });
 
@@ -106,17 +100,21 @@ export function generateStatementPDF(opts: StatementOptions): Blob {
 
   pdf.setFontSize(9);
   const totals = [
-    ["Total Outward (Sales)", `${fmt(opts.totals.outward)}`],
-    ["Total Inward (Purchases)", `${fmt(opts.totals.inward)}`],
-    ["Net Balance", `${fmt(opts.totals.net)} ${opts.totals.net >= 0 ? "Dr" : "Cr"}`],
+    ["Total sales", fmt(opts.totals.outward)],
+    ["Total purchases", fmt(opts.totals.inward)],
+    ["Net billed (sales less purchases)", signed(opts.totals.net)],
   ];
   totals.forEach(([label, value], i) => {
     pdf.setFont("helvetica", i === 2 ? "bold" : "normal");
     if (i === 2) pdf.setFontSize(10);
-    pdf.text(label, w - 70, y);
+    pdf.text(label, w - 110, y);
     pdf.text(value, w - 14, y, { align: "right" });
     y += 5;
   });
+  pdf.setFont("helvetica", "normal");
+  pdf.setFontSize(8);
+  // The customer reads it: not "your payment wasn't recorded" (review of G6).
+  pdf.text("Bills issued; payments aren't shown, so this isn't a statement of dues.", 14, y + 2);
 
   // Footer
   y += 10;

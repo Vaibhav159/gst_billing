@@ -2,15 +2,45 @@
 
 import re
 
+from django.utils.dateparse import parse_date
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from billing.models import Invoice
-from billing.reconciliation import QUARTER_LABELS, fy_bounds, reconcile
+from billing.reconciliation import QUARTER_LABELS, fy_bounds, payment_split, reconcile
+from billing.tax_rules import line_taxable
 
 from .permissions import RoleBasedPermission
 
 _FY_RE = re.compile(r"^(20\d{2})-(\d{2})$")
+
+
+def _rows(qs):
+    """Each outward invoice as the reconciliation service reads it."""
+    return [
+        {
+            "id": inv.id,
+            "invoice_number": inv.invoice_number,
+            "invoice_date": inv.invoice_date,
+            # As on the bill: a filed month reconciles as it was filed (C-23).
+            "customer_gstin": inv.party_gstin,
+            "payment_mode": inv.payment_mode or "",
+            "total_amount": inv.total_amount or 0,
+            "round_off": inv.round_off or 0,
+            "lines": [
+                {
+                    # As stored, as every return reads it (review of G6).
+                    "taxable": line_taxable(li),
+                    "cgst": li.cgst or 0,
+                    "sgst": li.sgst or 0,
+                    "igst": li.igst or 0,
+                    "rate": li.gst_tax_rate or 0,
+                }
+                for li in inv.lineitem_set.all()
+            ],
+        }
+        for inv in qs.prefetch_related("lineitem_set")
+    ]
 
 
 class ReconciliationView(APIView):
@@ -23,37 +53,25 @@ class ReconciliationView(APIView):
             return Response({"error": "fy must look like 2025-26."}, status=400)
         start, end = fy_bounds(fy)
 
-        qs = Invoice.objects.filter(
-            type_of_invoice="outward", invoice_date__gte=start, invoice_date__lte=end,
-        )
+        sales = Invoice.objects.filter(type_of_invoice="outward")
         business_id = request.query_params.get("business_id")
         if business_id:
-            qs = qs.filter(business_id=business_id)
-        qs = qs.select_related("customer").prefetch_related("lineitem_set")
+            sales = sales.filter(business_id=business_id)
 
-        rows = [
-            {
-                "id": inv.id,
-                "invoice_number": inv.invoice_number,
-                "invoice_date": inv.invoice_date,
-                "customer_gstin": (inv.customer.gst_number or "") if inv.customer_id else "",
-                "payment_mode": inv.payment_mode or "",
-                "total_amount": inv.total_amount or 0,
-                "lines": [
-                    {
-                        "taxable": (li.quantity or 0) * (li.rate or 0),
-                        "cgst": li.cgst or 0,
-                        "sgst": li.sgst or 0,
-                        "igst": li.igst or 0,
-                        "rate": li.gst_tax_rate or 0,
-                    }
-                    for li in inv.lineitem_set.all()
-                ],
-            }
-            for inv in qs
-        ]
-
-        result = reconcile(fy, rows)
+        result = reconcile(fy, _rows(sales.filter(invoice_date__gte=start, invoice_date__lte=end)))
+        # The cash/bank split of the dates asked for, when they are, whatever
+        # the year: the GST page's monthly CSV carried the whole year's (C-22).
+        # The year's figures and checks stay the year's.
+        modes = result.modes
+        split_start, split_end = request.query_params.get("start_date"), request.query_params.get("end_date")
+        if split_start and split_end:
+            try:
+                first, last = parse_date(split_start), parse_date(split_end)
+            except ValueError:  # a day the month hasn't got
+                first = last = None
+            if not (first and last):
+                return Response({"error": "start_date and end_date must look like 2025-09-01."}, status=400)
+            modes = payment_split(_rows(sales.filter(invoice_date__gte=first, invoice_date__lte=last)))
 
         def cell(c):
             d = c.as_dict()
@@ -87,10 +105,11 @@ class ReconciliationView(APIView):
                     "cgst": str(b.cgst),
                     "sgst": str(b.sgst),
                     "igst": str(b.igst),
+                    "round_off": str(b.round_off),
                     "invoice_count": b.invoice_count,
                     "share_pct": str(b.share_pct),
                 }
-                for b in result.modes
+                for b in modes
             ],
             "checks": [
                 {

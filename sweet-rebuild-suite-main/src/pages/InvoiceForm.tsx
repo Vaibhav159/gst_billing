@@ -3,9 +3,14 @@ import { rateToPercent } from "@/utils/gstRate";
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useNavigate, Link, useLocation } from "react-router-dom";
-import { formatCurrency, itemUnits, currentFY } from "@/utils/mockData";
+import { formatDate, itemUnits, currentFY } from "@/utils/mockData";
 import DraftRestoreBanner from "@/components/DraftRestoreBanner";
-import type { ItemUnit } from "@/utils/mockData";
+import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
+import { useDialogFocus } from "@/hooks/useDialogFocus";
+import type { BilledParty, ItemUnit } from "@/utils/mockData";
+import { billedTo } from "@/utils/billedTo";
 import { useInvoices, useBusinesses, useCustomers, useProducts, generateId } from "@/hooks/useDataStore";
 import api from "@/utils/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -14,11 +19,12 @@ import {
   FileText, Package, Calculator, CheckCircle2, UserPlus,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { isIntraState } from "@/utils/taxRules";
+import { defaultPlaceOfSupply, isIntraState, placeFromHeads, placeLabel, stateCodeOf } from "@/utils/taxRules";
+import { hasGstin } from "@/utils/gstin";
 import { taxWarnings } from "@/utils/taxWarnings";
 import TaxWarningList from "@/components/TaxWarningList";
 import { cn } from "@/utils/utils";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import QuickCustomerModal from "@/components/QuickCustomerModal";
 import SearchableSelect from "@/components/SearchableSelect";
 import QuickProductModal from "@/components/QuickProductModal";
@@ -26,10 +32,15 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { pushNotification } from "@/hooks/useNotifications";
 import { todayLocal, invoiceDateWarning } from "@/utils/localDate";
-import { round2, halveTax } from "@/utils/money";
+import { round2, formatMoney, formatRate, billTotal, formatRoundOff, roundOffLabel } from "@/utils/money";
 import { draftFromDuplicate, draftFromSaved, draftFromStored, figureProblem, lineMoney, lineQty, lineRate, lineToSave, storedLineKey, typedNumber, withProduct, type DraftLine } from "@/utils/invoiceDraft";
+import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
+import { usePermission } from "@/hooks/usePermission";
 
 interface InvoiceFormProps { mode: "create" | "edit" }
+
+// The Payment box's choices; blank is "Not recorded". The review names the payment the same way (B-09).
+const PAYMENT_MODES: [string, string][] = [["bank", "Bank"], ["cash", "Cash"], ["credit", "Credit (udhaar)"], ["mixed", "Mixed"]];
 
 export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const { id } = useParams<{ id: string }>();
@@ -40,7 +51,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const duplicateFrom = (location.state as any)?.duplicateFrom;
   const { create: createInvoice, update: updateInvoice } = useInvoices();
   const { items: businesses } = useBusinesses();
-  const { items: allCustomers } = useCustomers();
+  const { items: allCustomers, hasMore: moreCustomers } = useCustomers();
   const { items: allProducts } = useProducts();
 
   const [form, setForm] = useState({
@@ -51,8 +62,19 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     type: "OUTWARD",
     paymentMode: "",
     isIGST: false,
+    // A sale's place of supply, a State's 2-digit code (B-05): the shop's for goods handed over at the counter, the
+    // buyer's for goods sent to them. "" until the firm and buyer are known.
+    placeOfSupply: "",
     financialYear: "",
   });
+  // The firm and buyer the place of supply was set for: another firm or buyer starts again on its default.
+  const placeFor = useRef("");
+  // The firm, buyer and place a bill, duplicate or draft came with, and the heads a saved bill's lines were stored
+  // with: picking that firm and buyer again brings the place back (review of B-05).
+  const loaded = useRef<{ parties: string; place: string; heads: { cgst?: number | string; sgst?: number | string; igst?: number | string }[] }>(
+    { parties: "", place: "", heads: [] });
+  // A saved bill's lines' money and round-off as stored (B-42): an edit that leaves the money keeps its total.
+  const storedBill = useRef<{ lines: number; roundOff: number } | null>(null);
 
   // Line items carry a `_key` for React's reconciler so removing /
   // reordering rows doesn't shuffle DOM nodes (which previously caused
@@ -80,8 +102,12 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       type: duplicateFrom.type || "OUTWARD",
       paymentMode: duplicateFrom.paymentMode || "",
       isIGST: duplicateFrom.isIGST || false,
+      placeOfSupply: duplicateFrom.placeOfSupply || "",
       financialYear: "",
     });
+    placeFor.current = `${duplicateFrom.businessId || ""}|${duplicateFrom.customerId || ""}`;
+    // Not the copied lines' heads: a counter sale saved before B-05 holds IGST, and its copy would bill it again.
+    loaded.current = { parties: placeFor.current, place: duplicateFrom.placeOfSupply || "", heads: [] };
     if (duplicateFrom.items?.length > 0) {
       const drafts: DraftLine[] = duplicateFrom.items.map((it: any) => draftFromDuplicate(it, newItemKey()));
       setItems(drafts);
@@ -105,6 +131,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     products: { id: string; name: string; hsn: string; gstRate: number }[];
   }>({ products: [] });
 
+  // The saved bill's own copy of its party (B-27), with the customer it was made out to.
+  const [billParty, setBillParty] = useState<{ customerId: string; party: BilledParty } | null>(null);
+
   // Fetch invoice by ID directly from API when editing
   useEffect(() => {
     if (mode !== "edit" || !id) return;
@@ -120,8 +149,19 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           type: (inv.type_of_invoice || "OUTWARD").toUpperCase(),
           paymentMode: inv.payment_mode || "",
           isIGST: inv.is_igst_applicable || false,
+          placeOfSupply: inv.place_of_supply || "",
           financialYear: inv.financial_year || currentFY,
         });
+        placeFor.current = `${inv.business || ""}|${inv.customer || ""}`;
+        loaded.current = { parties: placeFor.current, place: inv.place_of_supply || "", heads: inv.line_items || [] };
+        storedBill.current = {
+          lines: (inv.line_items || []).reduce((sum: number, li: { amount?: string }) => sum + (parseFloat(li.amount ?? "0") || 0), 0),
+          roundOff: parseFloat(inv.round_off ?? "0") || 0,
+        };
+        setBillParty(inv.party_name ? {
+          customerId: String(inv.customer || ""),
+          party: { name: inv.party_name, address: inv.party_address || "", gst_number: inv.party_gstin || "", state_name: inv.party_state || "" },
+        } : null);
 
         // Store fallback names for dropdown rendering
         setFallbackEntities({
@@ -145,11 +185,19 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       .finally(() => setIsLoadingInvoice(false));
   }, [id, mode]);
 
+  // The number box holds the server's suggestion or a number typed from the
+  // paper book (B-01). The suggestion follows the firm, type and date; a typed
+  // number is never replaced, and a draft records which one it holds.
+  const numberTyped = useRef(false);
+  // Asks again with nothing else changed: a restored draft's suggestion may be taken.
+  const [suggestAgain, setSuggestAgain] = useState(0);
+
   // Auto-fetch next invoice number when business, type, or date changes
   // (create mode only). Passing invoice_date means a back-dated entry gets
   // the correct per-FY prefix (e.g. SGJ/2024-25/108 not SGJ/2025-26/1).
   useEffect(() => {
     if (mode !== "create" || !form.businessId) return;
+    let current = true;
     const typeParam = form.type === "INWARD" ? "inward" : "outward";
     const params = new URLSearchParams({
       business_id: form.businessId,
@@ -159,10 +207,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     api.get<any>(`invoices/next_invoice_number/?${params.toString()}`)
       .then((res) => {
         const next = res.data?.next_invoice_number;
-        if (next) setForm((prev) => ({ ...prev, invoiceNumber: next }));
+        // An answer for a firm or date picked before this one is stale.
+        if (!next || !current) return;
+        setForm((prev) => (numberTyped.current ? prev : { ...prev, invoiceNumber: next }));
       })
       .catch(() => {}); // silently fail
-  }, [form.businessId, form.type, form.date, mode]);
+    return () => { current = false; };
+  }, [form.businessId, form.type, form.date, mode, suggestAgain]);
 
   // ─── Validation state ───
   const [warnings, setWarnings] = useState<Record<string, string>>({});
@@ -171,20 +222,25 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // invoice_date, type) instead of just (business, number, today's-FY).
   // Re-runs when type or date changes, so back-dated entries get checked
   // against the *correct* FY and outward/inward can legitimately share a
-  // number.
+  // number. An edit is checked too, leaving out the bill itself (B-35): it
+  // used to fail only at save.
   useEffect(() => {
-    if (mode !== "create" || !form.invoiceNumber || !form.businessId) {
+    const number = form.invoiceNumber.trim();
+    if (!number || !form.businessId) {
       setWarnings(w => { const n = { ...w }; delete n.invoiceNumber; return n; });
       return;
     }
     const t = setTimeout(async () => {
       try {
         const params = new URLSearchParams({
-          invoice_number: form.invoiceNumber,
+          invoice_number: number,
           business_id: form.businessId,
           type_of_invoice: (form.type || "OUTWARD").toLowerCase(),
         });
         if (form.date) params.set("invoice_date", form.date);
+        if (mode === "edit" && id) params.set("exclude_id", id);
+        // Two suppliers may both number a bill "1": a purchase repeats only from its own supplier.
+        if (form.type === "INWARD" && form.customerId) params.set("customer_id", form.customerId);
         const res = await api.get<any>(`invoices/check_duplicate/?${params.toString()}`);
         if (res.data?.exists) {
           setWarnings(w => ({ ...w, invoiceNumber: res.data.message }));
@@ -194,7 +250,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       } catch {}
     }, 500);
     return () => clearTimeout(t);
-  }, [form.invoiceNumber, form.businessId, form.type, form.date, mode]);
+  }, [form.invoiceNumber, form.businessId, form.type, form.date, form.customerId, mode, id]);
 
   // Date validation, on calendar dates (M20): as Date objects 31 March read as
   // outside the FY in IST, and today before 05:30 as in the future.
@@ -205,13 +261,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   }, [form.date, form.financialYear]);
 
   const [dirty, setDirty] = useState(false);
-  const [showUnsavedModal, setShowUnsavedModal] = useState(false);
-  const [showTaxAdjust, setShowTaxAdjust] = useState(false);
-  const [pendingNav, setPendingNav] = useState<string | null>(null);
   const [showQuickCustomer, setShowQuickCustomer] = useState(false);
   const [showDraftBanner, setShowDraftBanner] = useState(false);
 
-  const DRAFT_KEY = "gst_invoice_draft";
+  const DRAFT_KEY = USER_KEYS.draft;
+  // Whose draft this is: once someone else signs in from another tab, or this person signs out there, a hidden or
+  // closing tab no longer writes it over theirs (review of G7).
+  const draftOwner = useRef(signedInHere());
 
   // Settings' "Default Business" finally does something: preselect it on a
   // fresh create (never over a draft, duplicate, or a choice already made).
@@ -244,15 +300,22 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     } catch { /* ignore */ }
   }, [mode, duplicateFrom]);
 
-  // Auto-save draft when dirty (debounced)
+  // Auto-save draft when dirty (debounced), and at once when the tab is
+  // closed or reloaded: the last 2 seconds of typing used to miss the draft.
   useEffect(() => {
     if (mode !== "create" || !dirty) return;
-    const t = setTimeout(() => {
-      try {
-        localStorage.setItem(DRAFT_KEY, JSON.stringify({ form, items, savedAt: new Date().toISOString() }));
-      } catch { /* storage full */ }
-    }, 2000);
-    return () => clearTimeout(t);
+    const write = () => writeUserKey(DRAFT_KEY,
+      JSON.stringify({ form, items, numberTyped: numberTyped.current, savedAt: new Date().toISOString() }), draftOwner.current);
+    // A phone may kill a hidden tab without a pagehide.
+    const onHide = () => { if (document.visibilityState === "hidden") write(); };
+    const t = setTimeout(write, 2000);
+    window.addEventListener("pagehide", write);
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("pagehide", write);
+      document.removeEventListener("visibilitychange", onHide);
+    };
   }, [form, items, dirty, mode]);
 
   const restoreDraft = () => {
@@ -260,7 +323,16 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       const saved = localStorage.getItem(DRAFT_KEY);
       if (saved) {
         const draft = JSON.parse(saved);
-        if (draft.form) setForm(draft.form);
+        if (draft.form) {
+          // A draft from before numberTyped was saved: a number in it may be typed, so it stays.
+          const typed = typeof draft.numberTyped === "boolean" ? draft.numberTyped : String(draft.form.invoiceNumber ?? "").trim() !== "";
+          numberTyped.current = typed;
+          // A suggested number may since have gone to another bill: ask for a fresh one.
+          setForm({ ...draft.form, invoiceNumber: typed ? draft.form.invoiceNumber : "" });
+          placeFor.current = `${draft.form.businessId || ""}|${draft.form.customerId || ""}`;
+          loaded.current = { parties: placeFor.current, place: draft.form.placeOfSupply || "", heads: [] };
+          if (!typed) setSuggestAgain((n) => n + 1);
+        }
         if (draft.items?.length > 0) {
           // Re-key restored items — drafts saved before _key existed
           // won't have the field, and re-generating is harmless either
@@ -284,9 +356,38 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   const clearDraft = () => { localStorage.removeItem(DRAFT_KEY); };
   const [showQuickProduct, setShowQuickProduct] = useState(false);
 
+  // Past the customers the page loads, the picker asks the server as the shop types (B-08): customer #1,001 found
+  // "No results" and couldn't be billed. Each found is kept, so a pick stays in the list through the next search.
+  const [foundCustomers, setFoundCustomers] = useState<typeof allCustomers>([]);
+  // Said while it asks and when it couldn't: "No results found" sent the shop to New (review of G6).
+  const [customerSearchState, setCustomerSearchState] = useState<"idle" | "searching" | "failed">("idle");
+  const customerSearch = useRef(0);
+  const searchCustomers = (text: string) => {
+    const turn = ++customerSearch.current;
+    const q = text.trim();
+    if (!moreCustomers || q.length < 2) {
+      setCustomerSearchState("idle");
+      return;
+    }
+    setCustomerSearchState("searching");
+    window.setTimeout(() => {
+      if (turn !== customerSearch.current) return;
+      api.get("customers/", { params: { search: q, page_size: 20 } })
+        .then((res) => {
+          const found: typeof allCustomers = res.data?.results || res.data || [];
+          setFoundCustomers((had) => [...had, ...found.filter((c) => !had.some((h) => String(h.id) === String(c.id)))]);
+          if (turn === customerSearch.current) setCustomerSearchState("idle");
+        })
+        .catch((err) => {
+          logger.error("Customer search failed", err);
+          if (turn === customerSearch.current) setCustomerSearchState("failed");
+        });
+    }, 300);
+  };
+
   // Merge fallback entities into the loaded lists so dropdowns always have the selected option
   const localCustomers = (() => {
-    const list = [...allCustomers];
+    const list = [...allCustomers, ...foundCustomers.filter((f) => !allCustomers.some((c) => String(c.id) === String(f.id)))];
     if (fallbackEntities.customer && !list.some(c => String(c.id) === fallbackEntities.customer!.id)) {
       list.push({
         id: fallbackEntities.customer.id,
@@ -320,7 +421,6 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     return list;
   })();
 
-  const safeNavigate = (to: string) => { if (dirty) { setPendingNav(to); setShowUnsavedModal(true); } else navigate(to); };
   const set = (field: string, val: any) => { setForm((p) => ({ ...p, [field]: val })); setDirty(true); };
   const addItem = () => { setItems((p) => [...p, blankItem()]); setDirty(true); };
   const removeItem = (i: number) => { if (items.length === 1) return; setItems((p) => p.filter((_, idx) => idx !== i)); setDirty(true); };
@@ -350,11 +450,17 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // Quantized once, not carried as a raw float sum into the figures on screen.
   const subtotal = round2(items.reduce((s, it) => s + calcItem(it).amount, 0));
   const totalTax = round2(items.reduce((s, it) => s + calcItem(it).tax, 0));
-  const total = round2(subtotal + totalTax);
   // The confirm sheet must show the halves that will be written — summed per
   // line, paise-exact — not totalTax / 2, which rounded both halves up.
-  const viewCGST = round2(items.reduce((s, it) => s + halveTax(calcItem(it).tax).cgst, 0));
-  const viewSGST = round2(items.reduce((s, it) => s + halveTax(calcItem(it).tax).sgst, 0));
+  // The heads each line will be saved with (lineToSave), so a kept line's own
+  // split shows to the paisa.
+  const savedHeads = items.map((it) => lineToSave(it, form.isIGST));
+  // The total the server will store (B-42): a sale to the rupee, unless an edit leaves its lines' money as stored.
+  const { roundOff, total } = billTotal(savedHeads.map((l) => l.amount), {
+    sale: form.type === "OUTWARD", before: storedBill.current?.lines, roundOff: storedBill.current?.roundOff,
+  });
+  const viewCGST = round2(savedHeads.reduce((s, l) => s + l.cgst, 0));
+  const viewSGST = round2(savedHeads.reduce((s, l) => s + l.sgst, 0));
 
   // String(): the API hands back numeric ids while SearchableSelect stores its
   // value as a string, so `c.id === form.customerId` was never true. That made
@@ -362,35 +468,79 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // disabled BOTH the interstate badge and the auto-IGST switch below — every
   // interstate invoice was saved as CGST+SGST with the right total but the
   // wrong tax heads.
-  const selectedCustomer = localCustomers.find((c) => String(c.id) === String(form.customerId));
+  // While the bill keeps its customer, the party as the bill was made out (B-27): the server works a save's tax out
+  // from that copy. A customer picked instead is copied as they are now, so the form reads their record.
+  const billedBuyer = billParty && billParty.customerId === String(form.customerId) ? billParty.party : undefined;
+  const selectedCustomer = billedTo({ party: billedBuyer }, localCustomers.find((c) => String(c.id) === String(form.customerId)));
   // Rule 46(f), Sec 269ST and Rule 114B. They only warn: the bill may already be written in the paper book.
-  const taxNotes = taxWarnings({ type: form.type, subtotal, total, paymentMode: form.paymentMode, customer: selectedCustomer });
+  const taxNotes = taxWarnings({
+    type: form.type, subtotal, total, paymentMode: form.paymentMode, customer: selectedCustomer,
+    lines: items.map((it) => ({ name: it.productName, hsn: it.hsn })),
+  });
   const selectedBusiness = effectiveBusinesses.find((b) => String(b.id) === String(form.businessId));
   // Same rule as billing/tax_rules.py (GSTIN state codes first, state_name
   // fallback) so the chip below, the client math, and the server's re-derived
   // heads can never disagree.
-  const isInterstate = !!(selectedBusiness && selectedCustomer) && !isIntraState(
+  const firmCode = selectedBusiness ? stateCodeOf(selectedBusiness.gst_number, selectedBusiness.state_name) : "";
+  const buyerCode = selectedCustomer ? stateCodeOf(selectedCustomer.gst_number, selectedCustomer.state_name) : "";
+  const byParties = !!(selectedBusiness && selectedCustomer) && !isIntraState(
     selectedCustomer.gst_number, selectedBusiness.gst_number,
     selectedCustomer.state_name, selectedBusiness.state_name,
   );
+  // A sale goes by its place of supply (B-05), as tax_rules.supply_interstate
+  // does; a purchase by the supplier's State against the firm's.
+  const isSale = form.type === "OUTWARD";
+  const isInterstate = isSale && form.placeOfSupply ? !!firmCode && form.placeOfSupply !== firmCode : byParties;
 
-  // Keep isIGST synced to the detected direction BOTH ways (the old effect
-  // only ever switched it on, never back). Manual override via "Adjust" wins,
-  // and edit mode never auto-rewrites what a stored invoice already says —
-  // InvoiceDetail's mismatch banner owns that conversation.
-  const igstManual = useRef(false);
+  // Keep isIGST synced to the direction BOTH ways (the old effect only ever
+  // switched it on, never back). Edit mode too (B-18): the server works the
+  // heads out again on every save, so the form shows what will be stored.
+  // Not from a stand-in record, though: past the customers this page loads,
+  // the bill's buyer is a name with no State, which would read as local. A
+  // buyer added with New carries its real State (blank included).
+  const buyerKnown = [...allCustomers, ...foundCustomers].some((c) => String(c.id) === String(form.customerId)) || !!billedBuyer
+    || (fallbackEntities.customer?.id === String(form.customerId) && fallbackEntities.customer.state_name !== undefined);
+  const partiesKnown = buyerKnown && businesses.some((b) => String(b.id) === String(form.businessId));
   useEffect(() => {
-    if (mode === "edit" || igstManual.current) return;
     if (!selectedBusiness || !selectedCustomer) return;
-    if (form.isIGST !== isInterstate) set("isIGST", isInterstate);
+    if (mode === "edit" && !partiesKnown) return;
+    // Not set(): a direction worked out on opening a bill is no unsaved change.
+    if (form.isIGST !== isInterstate) setForm((p) => ({ ...p, isIGST: isInterstate }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form.businessId, form.customerId, isInterstate]);
+  }, [form.businessId, form.customerId, isInterstate, partiesKnown]);
 
+  // The place of supply a sale starts on, once its firm and buyer are known (B-05): the one it came with, for the firm
+  // and buyer it came with; else the one its stored heads give, so a bill saved before the place was recorded keeps the
+  // tax it was filed with; else the default. A firm of no known State gives none, and the server keeps the old rule.
+  const parties = `${form.businessId}|${form.customerId}`;
   useEffect(() => {
-    const handler = (e: BeforeUnloadEvent) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [dirty]);
+    if (!partiesKnown) return;
+    if (placeFor.current === parties && form.placeOfSupply) return;
+    const own = parties === loaded.current.parties;
+    let place = "";
+    if (firmCode) {
+      place = (own && (loaded.current.place || placeFromHeads(loaded.current.heads, firmCode, buyerCode)))
+        || defaultPlaceOfSupply(selectedCustomer?.gst_number, buyerCode, firmCode);
+    }
+    placeFor.current = parties;
+    // Not set(): a place worked out for the firm and buyer is no change of the user's.
+    setForm((p) => (p.placeOfSupply === place ? p : { ...p, placeOfSupply: place }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parties, partiesKnown, firmCode, buyerCode, form.placeOfSupply]);
+  // The two places a sale can have, when they differ: the shop's State, for the counter, and the State the goods are
+  // sent to: the one the bill is on or came with, when that isn't the shop's, else the buyer's.
+  const keptPlace = parties === loaded.current.parties ? loaded.current.place : "";
+  const sentCode = [form.placeOfSupply, keptPlace].find((code) => code && code !== firmCode) || buyerCode;
+  const placeChoice = isSale && partiesKnown && !!firmCode && !!sentCode && sentCode !== firmCode;
+  const gstBadge = (
+    <span className={cn("premium-badge text-[10px]", form.isIGST ? "bg-warning/12 text-warning" : "bg-success/12 text-success")}>
+      {form.isIGST ? "Inter-state · IGST" : "Local · CGST + SGST"}
+    </span>
+  );
+
+  // Any way off the page asks while the bill has unsaved changes: the menu,
+  // the phone's tabs, Back, a shortcut key, Cancel (B-03). After a save, leave().
+  const { blocker, leave } = useUnsavedChanges(dirty);
 
   const completionFields = [
     !!form.businessId, !!form.customerId, !!form.invoiceNumber, !!form.date,
@@ -403,11 +553,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   useEffect(() => {
     if (!form.businessId) { setFiledPeriods([]); return; }
     let alive = true;
-    import("@/utils/api").then(({ default: api }) =>
-      api.get<any>(`filed-periods/?business_id=${form.businessId}`)
-        .then((r) => { if (alive) setFiledPeriods(r.data?.results ?? r.data ?? []); })
-        .catch(() => { if (alive) setFiledPeriods([]); })
-    );
+    api.get<any>(`filed-periods/?business_id=${form.businessId}`)
+      .then((r) => { if (alive) setFiledPeriods(r.data?.results ?? r.data ?? []); })
+      .catch(() => { if (alive) setFiledPeriods([]); });
     return () => { alive = false; };
   }, [form.businessId]);
   const lockedPeriodForDate = (() => {
@@ -421,10 +569,33 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
   // the actual save runs only from its Confirm button.
   const [showReview, setShowReview] = useState(false);
 
+  // The review takes the keyboard while it's open (B-23): the focus goes to
+  // Confirm & Save (the sheet stays at its top), Tab stays inside, Escape goes
+  // back, and the focus returns to where it was. It used to stay on the form
+  // behind it.
+  const reviewRef = useRef<HTMLDivElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  useDialogFocus(showReview, reviewRef, confirmRef);
+  useEscapeKey(showReview && !isSaving, () => setShowReview(false));
+  // Back with the review or a quick-add pop-up open closes it, as Back closes
+  // a sheet on a phone. The Unsaved Changes dialog used to open behind the
+  // review, and behind Quick Add it could be neither clicked nor reached with
+  // Tab (review of B-03).
+  const popUpOpen = showReview || showQuickCustomer || showQuickProduct;
+  useEffect(() => {
+    if (blocker.state === "blocked" && popUpOpen && !isSaving) {
+      blocker.reset();
+      setShowReview(false);
+      setShowQuickCustomer(false);
+      setShowQuickProduct(false);
+    }
+  }, [blocker, popUpOpen, isSaving]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
     if (!form.businessId || !form.customerId) { toast({ title: "Missing fields", description: "Select business and customer.", variant: "destructive" }); return; }
+    if (!form.invoiceNumber.trim()) { toast({ title: "Missing invoice number", description: "Enter the invoice number.", variant: "destructive" }); return; }
     if (items.some((it) => !it.productId)) { toast({ title: "Incomplete items", description: "Select a product for all line items.", variant: "destructive" }); return; }
     if (figureProblems.length) { toast({ title: "Check the figures", description: figureProblems[0], variant: "destructive" }); return; }
     setShowReview(true);
@@ -440,6 +611,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
 
     const selectedBiz = effectiveBusinesses.find(b => String(b.id) === String(form.businessId));
     const selectedCust = localCustomers.find(c => String(c.id) === String(form.customerId));
+    const invoiceNumber = form.invoiceNumber.trim();
     // Each line's own name, HSN and rate; heads split in whole paise.
     const invoiceItems = items.map((it) => lineToSave(it, form.isIGST));
 
@@ -454,7 +626,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       const newId = generateId("inv-");
       const newInvoice = {
         id: newId,
-        invoiceNumber: form.invoiceNumber,
+        invoiceNumber,
         invoice_date: form.date,
         customerId: form.customerId,
         customerName: selectedCust?.name || "",
@@ -462,6 +634,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         businessName: selectedBiz?.name || "",
         type: form.type as "OUTWARD" | "INWARD",
         paymentMode: form.paymentMode,
+        placeOfSupply: isSale ? form.placeOfSupply : "",
         isIGST: form.isIGST,
         items: invoiceItems,
         subtotal,
@@ -477,21 +650,21 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
       try {
         const created = await createInvoice(newInvoice);
         clearDraft();
-        toast({ title: "Invoice Created", description: `${form.invoiceNumber} — ${formatCurrency(total)}` });
+        toast({ title: "Invoice Created", description: `${invoiceNumber} — ${formatMoney(total)}` });
         // Persist a notification so it's discoverable from the bell after the
         // toast dismisses — handy for audit ("did I save invoice 108 today?").
         pushNotification({
           type: "success",
           title: "Invoice created",
-          message: `${form.invoiceNumber} · ${selectedCust?.name || "Customer"} · ${formatCurrency(total)}`,
+          message: `${invoiceNumber} · ${selectedCust?.name || "Customer"} · ${formatMoney(total)}`,
         });
         const navId = created?.id ? String(created.id) : newId;
         if (isMobile) {
           // Phone flow: land on the printable bill with the native share
           // sheet already opening — save → WhatsApp in one motion.
-          navigate(`/billing/invoice/${navId}/print?share=1`);
+          leave(`/billing/invoice/${navId}/print?share=1`);
         } else {
-          navigate("/billing/invoice/list");
+          leave("/billing/invoice/list");
         }
       } catch (err: any) {
         toast({ title: `Create Failed ${errorTag(err)}`, description: formatApiError(err, "Create failed."), variant: "destructive", duration: 12000 });
@@ -501,14 +674,15 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
     } else if (id) {
       try {
         await updateInvoice(id, {
-          invoiceNumber: form.invoiceNumber,
+          invoiceNumber,
           invoice_date: form.date,
           customerId: form.customerId,
           customerName: selectedCust?.name || "",
           businessId: form.businessId,
           businessName: selectedBiz?.name || "",
           type: form.type as "OUTWARD" | "INWARD",
-        paymentMode: form.paymentMode,
+          paymentMode: form.paymentMode,
+          placeOfSupply: isSale ? form.placeOfSupply : "",
           isIGST: form.isIGST,
           items: invoiceItems,
           subtotal,
@@ -519,8 +693,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           total,
           updatedAt: new Date().toISOString(),
         });
-        toast({ title: "Invoice Updated", description: `${form.invoiceNumber} — ${formatCurrency(total)}` });
-        navigate("/billing/invoice/list");
+        toast({ title: "Invoice Updated", description: `${invoiceNumber} — ${formatMoney(total)}` });
+        leave("/billing/invoice/list");
       } catch (err: any) {
         toast({ title: `Update Failed ${errorTag(err)}`, description: formatApiError(err, "Update failed."), variant: "destructive", duration: 12000 });
         setDirty(true);
@@ -535,13 +709,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         <div className="w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center">
           <Building2 className="w-8 h-8 text-primary/40" />
         </div>
-        <div className="text-center">
-          <h2 className="text-xl font-display font-bold text-foreground">Create a Business First</h2>
-          <p className="text-sm text-muted-foreground mt-2 max-w-sm">You need at least one business to start creating invoices. Set up your business with GST details to get started.</p>
-        </div>
-        <Link to="/billing/business/new" className="premium-btn-primary text-[14px] h-11 px-6">
-          <Building2 className="w-4 h-4" /> Create Business
-        </Link>
+        <CreateBusinessFirst />
       </div>
     );
   }
@@ -576,7 +744,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           <p className="text-sm font-medium text-muted-foreground animate-pulse">Loading invoice details...</p>
         </div>
       ) : (
-      <form id="invoice-form" onSubmit={handleSubmit}>
+      <form id="invoice-form" onSubmit={handleSubmit} data-unsaved={dirty || undefined}>
         <div className={cn("grid gap-5", isMobile ? "grid-cols-1" : "grid-cols-1 lg:grid-cols-3")}>
           <div className={cn(isMobile ? "" : "lg:col-span-2", "space-y-5")}>
             {/* Invoice Details */}
@@ -602,6 +770,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                     value={form.customerId}
                     onChange={(val) => set("customerId", val)}
                     options={localCustomers.map((c) => ({ value: String(c.id), label: c.name, sublabel: c.gst_number ?? undefined }))}
+                    onSearch={searchCustomers}
+                    emptyText={{ idle: undefined, searching: "Searching all customers…",
+                      failed: "Couldn't search all customers. Check the connection and type again." }[customerSearchState]}
                     placeholder="Search Customer"
                   />
                   <div className="flex items-center gap-2 mt-1">
@@ -611,7 +782,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Invoice Number</label>
-                  <input type="text" value={form.invoiceNumber} onChange={(e) => set("invoiceNumber", e.target.value)} className={cn("premium-input", warnings.invoiceNumber && "border-amber-500")} />
+                  <input type="text" value={form.invoiceNumber} onChange={(e) => { numberTyped.current = e.target.value.trim() !== ""; set("invoiceNumber", e.target.value); }} className={cn("premium-input", warnings.invoiceNumber && "border-amber-500")} />
                   {warnings.invoiceNumber && <p className="text-[10px] text-amber-500 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{warnings.invoiceNumber}</p>}
                 </div>
                 <div className="space-y-1.5">
@@ -638,35 +809,50 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Payment</label>
                   <select value={form.paymentMode} onChange={(e) => set("paymentMode", e.target.value)} className="premium-select w-full">
                     <option value="">— Not recorded</option>
-                    <option value="bank">Bank</option>
-                    <option value="cash">Cash</option>
-                    <option value="credit">Credit (udhaar)</option>
-                    <option value="mixed">Mixed</option>
+                    {PAYMENT_MODES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                   </select>
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">GST Type</label>
-                  {/* Read-out, not a decision: direction is auto-detected and
-                      the server re-derives the heads anyway. The raw checkbox
-                      (which silently rewired tax columns, on the screen Easy
-                      mode users see) now lives behind "Adjust" for the rare
-                      genuine override. */}
-                  <div className="flex items-center gap-2.5 h-10 flex-wrap">
-                    <span className={cn("premium-badge text-[10px]", form.isIGST ? "bg-warning/12 text-warning" : "bg-success/12 text-success")}>
-                      {form.isIGST ? "Inter-state · IGST" : "Local · CGST + SGST"}
-                    </span>
-                    {showTaxAdjust ? (
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input type="checkbox" checked={form.isIGST} onChange={(e) => { igstManual.current = true; set("isIGST", e.target.checked); }} className="accent-primary w-4 h-4" />
-                        <span className="text-[13px] text-foreground">IGST</span>
-                      </label>
-                    ) : (
-                      <button type="button" onClick={() => setShowTaxAdjust(true)} className="text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-2">
-                        Adjust
-                      </button>
-                    )}
+                {/* The place of supply decides the heads, as on the server (B-05). "Adjust" changed the review here while
+                    the server saved the heads its own rule gave. */}
+                {placeChoice ? (
+                  <fieldset className="sm:col-span-2 min-w-0 space-y-2.5">
+                    <legend className="text-[11px] font-semibold text-foreground uppercase tracking-wider mb-2">Place of supply</legend>
+                    <div className="flex flex-wrap gap-2">
+                      {([["At the counter", firmCode], ["Sent to the buyer", sentCode]] as const).map(([label, code]) => {
+                        const chosen = form.placeOfSupply === code;
+                        return (
+                          <label key={label} className={cn(
+                            "flex items-center gap-2 min-h-11 px-3.5 rounded-xl border text-[13px] cursor-pointer transition-colors",
+                            "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary/60",
+                            chosen ? "border-primary bg-primary/10 font-semibold text-foreground" : "border-border text-muted-foreground hover:text-foreground",
+                          )}>
+                            <input type="radio" name="place-of-supply" checked={chosen} onChange={() => set("placeOfSupply", code)} className="accent-primary" />
+                            {label} · {placeLabel(code)}
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center gap-2.5 flex-wrap" aria-live="polite">
+                      {gstBadge}
+                      {form.placeOfSupply === firmCode && (
+                        <span className="text-[12px] text-muted-foreground">
+                          {hasGstin(selectedCustomer?.gst_number) && buyerCode !== firmCode
+                            // The dealer's credit would be refused: the place isn't their State.
+                            ? "A registered buyer from another State can't claim CGST + SGST charged here."
+                            : "Goods handed over here are taxed in the shop's State."}
+                        </span>
+                      )}
+                    </div>
+                  </fieldset>
+                ) : (
+                  <div className="space-y-1.5">
+                    <span className="block text-[11px] font-semibold text-foreground uppercase tracking-wider">{isSale && form.placeOfSupply ? "Place of supply" : "GST Type"}</span>
+                    <div className="flex items-center gap-2.5 h-10 flex-wrap" aria-live="polite">
+                      {gstBadge}
+                      {isSale && form.placeOfSupply && <span className="text-[13px] text-foreground">{placeLabel(form.placeOfSupply)}</span>}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             </div>
 
@@ -707,13 +893,13 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                         {/* The calculator, absorbed: the exact math, live, before saving. */}
                         {lineQty(item) > 0 && lineRate(item) > 0 && (
                           <p className="text-[11px] text-muted-foreground tabular-nums">
-                            {lineQty(item)} {item.unit} × ₹{lineRate(item)} = <span className="text-foreground font-medium">{formatCurrency(amount)}</span>
-                            {gstRate > 0 && <> · +{gstRate}% GST = <span className="text-foreground font-semibold">{formatCurrency(amount + tax)}</span></>}
+                            {lineQty(item)} {item.unit} × {formatRate(lineRate(item))} = <span className="text-foreground font-medium">{formatMoney(amount)}</span>
+                            {gstRate > 0 && <> · +{gstRate}% GST = <span className="text-foreground font-semibold">{formatMoney(amount + tax)}</span></>}
                           </p>
                         )}
                         <div className="flex items-center justify-between text-[12px]">
-                          <span className="text-muted-foreground">GST: {gstRate}% · Tax: {formatCurrency(tax)}</span>
-                          <span className="font-bold text-foreground">{formatCurrency(amount)}</span>
+                          <span className="text-muted-foreground">GST: {gstRate}% · Tax: {formatMoney(tax)}</span>
+                          <span className="font-bold text-foreground">{formatMoney(amount)}</span>
                         </div>
                       </div>
                     );
@@ -745,8 +931,8 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                             <td><input type="text" inputMode="decimal" aria-label={`Quantity, line ${i + 1}`} aria-invalid={!!figureProblem(item.qty)} placeholder="1" value={item.qty} onChange={(e) => typeFigure(i, "qty", e.target.value)} className={cn("premium-input h-9 w-full text-center tabular-nums", figureProblem(item.qty) && "border-destructive/60")} /></td>
                             <td><select value={item.unit} onChange={(e) => updateItem(i, "unit", e.target.value)} className="premium-select h-9 w-full text-[12px] !px-2">{itemUnits.map((u) => <option key={u} value={u}>{u}</option>)}</select></td>
                             <td><input type="text" inputMode="decimal" aria-label={`Rate, line ${i + 1}`} aria-invalid={!!figureProblem(item.rate)} placeholder="0.00" value={item.rate} onChange={(e) => typeFigure(i, "rate", e.target.value)} className={cn("premium-input h-9 w-full tabular-nums", figureProblem(item.rate) && "border-destructive/60")} /></td>
-                            <td className="font-bold text-foreground whitespace-nowrap">{formatCurrency(amount)}</td>
-                            <td className="text-muted-foreground whitespace-nowrap text-[12px]">{formatCurrency(tax)}</td>
+                            <td className="font-bold text-foreground whitespace-nowrap">{formatMoney(amount)}</td>
+                            <td className="text-muted-foreground whitespace-nowrap text-[12px]">{formatMoney(tax)}</td>
                             <td><button type="button" onClick={() => removeItem(i)} disabled={items.length === 1} className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive disabled:opacity-30"><Trash2 className="w-4 h-4" /></button></td>
                           </motion.tr>
                         );
@@ -789,19 +975,22 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                     <div key={item._key} className="space-y-1.5 pb-2 border-b border-border/30">
                       {item.productName && <div className="text-[12px] font-medium text-foreground truncate" title={item.productName}>{item.productName}</div>}
                       <div className="flex justify-between"><span className="text-muted-foreground">Qty</span><span className="text-foreground">{lineQty(item)} {item.unit}</span></div>
-                      <div className="flex justify-between"><span className="text-muted-foreground">Rate</span><span className="text-foreground">{formatCurrency(lineRate(item))}/{item.unit}</span></div>
+                      <div className="flex justify-between"><span className="text-muted-foreground">Rate</span><span className="text-foreground">{formatRate(lineRate(item))}/{item.unit}</span></div>
                     </div>
                   );
                 })}
-                <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span className="text-foreground">{formatCurrency(subtotal)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span className="text-foreground">{formatMoney(subtotal)}</span></div>
                 {form.isIGST ? (
-                  <div className="flex justify-between"><span className="text-muted-foreground">IGST</span><span>{formatCurrency(totalTax)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">IGST</span><span>{formatMoney(totalTax)}</span></div>
                 ) : (
-                  <><div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{formatCurrency(viewCGST)}</span></div><div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{formatCurrency(viewSGST)}</span></div></>
+                  <><div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{formatMoney(viewCGST)}</span></div><div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{formatMoney(viewSGST)}</span></div></>
+                )}
+                {roundOff !== 0 && (
+                  <div className="flex justify-between"><span className="text-muted-foreground">{roundOffLabel(roundOff)}</span><span>{formatRoundOff(roundOff)}</span></div>
                 )}
                 <div className="border-t border-border/50 pt-3 flex justify-between font-bold">
                   <span className="text-foreground">Grand Total</span>
-                  <span className="text-primary text-lg font-display">{formatCurrency(total)}</span>
+                  <span className="text-primary text-lg font-display">{formatMoney(total)}</span>
                 </div>
               </div>
             </div>
@@ -817,7 +1006,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   <Save className="w-4 h-4" />
                   {isSaving ? (mode === "create" ? "Creating…" : "Updating…") : (mode === "create" ? "Create Invoice" : "Update Invoice")}
                 </button>
-                <button type="button" disabled={isSaving} onClick={() => safeNavigate("/billing/invoice/list")} className="premium-btn-ghost w-full disabled:opacity-50"><X className="w-4 h-4" /> Cancel</button>
+                <button type="button" disabled={isSaving} onClick={() => navigate("/billing/invoice/list")} className="premium-btn-ghost w-full disabled:opacity-50"><X className="w-4 h-4" /> Cancel</button>
               </div>
             )}
           </div>
@@ -829,7 +1018,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         {isMobile && createPortal(
           <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
             <div className="flex items-center gap-2">
-              <button type="button" disabled={isSaving} onClick={() => safeNavigate("/billing/invoice/list")} className="premium-btn-ghost flex-1 h-10 text-[13px] disabled:opacity-50"><X className="w-4 h-4" /> Cancel</button>
+              <button type="button" disabled={isSaving} onClick={() => navigate("/billing/invoice/list")} className="premium-btn-ghost flex-1 h-10 text-[13px] disabled:opacity-50"><X className="w-4 h-4" /> Cancel</button>
               <button type="submit" form="invoice-form" disabled={isSaving} className="premium-btn-primary flex-1 h-10 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed">
                 <Save className="w-4 h-4" /> {isSaving ? (mode === "create" ? "Creating…" : "Updating…") : (mode === "create" ? "Create" : "Update")}
               </button>
@@ -877,25 +1066,7 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           setShowQuickProduct(false);
         }} />
 
-      {/* At <body>, like the review sheet: under the page root's transform
-          this card opened at top −108 px when Cancel was tapped (UX4). */}
-      {createPortal(<AnimatePresence>
-        {showUnsavedModal && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} role="dialog" aria-modal="true" aria-label="Unsaved changes" className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-            <motion.div initial={{ opacity: 0, scale: 0.95, y: 16 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 16 }} transition={{ duration: 0.2 }} className="glass-panel rounded-2xl w-full max-w-sm p-6 space-y-5">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-warning/10 flex items-center justify-center"><AlertTriangle className="w-5 h-5 text-warning" /></div>
-                <div><h2 className="text-base font-display font-bold text-foreground">Unsaved Changes</h2><p className="text-[12px] text-muted-foreground mt-0.5">Changes will be lost.</p></div>
-              </div>
-              <div className="flex gap-3">
-                <button onClick={() => { setShowUnsavedModal(false); setPendingNav(null); }} className="premium-btn-ghost flex-1 h-10 text-[13px]">Stay</button>
-                <button onClick={() => { setShowUnsavedModal(false); setDirty(false); if (pendingNav) navigate(pendingNav); setPendingNav(null); }}
-                  className="flex-1 h-10 rounded-xl text-[13px] font-semibold bg-destructive text-destructive-foreground hover:brightness-110 flex items-center justify-center gap-2 transition-all">Leave</button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>, document.body)}
+      {!popUpOpen && <UnsavedChangesDialog blocker={blocker} />}
 
       {/* ── Review before save: every figure eyeballed once, then committed.
              Portaled + opaque per the overlay rules; Escape goes back. ── */}
@@ -906,9 +1077,9 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
           aria-label="Review invoice before saving"
           className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => !isSaving && setShowReview(false)}
-          onKeyDown={(e) => { if (e.key === "Escape" && !isSaving) setShowReview(false); }}
         >
           <div
+            ref={reviewRef}
             className="bg-card border border-border/60 w-full sm:max-w-lg max-h-[92vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
@@ -929,10 +1100,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                   <div key={i} className="py-2 border-b border-border/20 last:border-b-0">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[13px] font-medium truncate" title={it.productName}>{it.productName || "Item"}</span>
-                      <span className="text-[13px] font-semibold tabular-nums whitespace-nowrap">{formatCurrency(amount + tax)}</span>
+                      <span className="text-[13px] font-semibold tabular-nums whitespace-nowrap">{formatMoney(amount + tax)}</span>
                     </div>
                     <p className="text-[11px] text-muted-foreground tabular-nums">
-                      {lineQty(it)} {it.unit} × ₹{lineRate(it)} = {formatCurrency(amount)} · +{gstRate}% GST {formatCurrency(tax)}
+                      {lineQty(it)} {it.unit} × {formatRate(lineRate(it))} = {formatMoney(amount)} · +{gstRate}% GST {formatMoney(tax)}
                     </p>
                   </div>
                 );
@@ -940,19 +1111,29 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
             </div>
 
             <div className="px-5 py-3 bg-secondary/20 space-y-1.5 text-[13px] tabular-nums">
-              <div className="flex justify-between"><span className="text-muted-foreground">Taxable value</span><span>{formatCurrency(subtotal)}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Date</span><span>{form.date ? formatDate(form.date) : "—"}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Payment</span><span>{PAYMENT_MODES.find(([value]) => value === form.paymentMode)?.[1] ?? "Not recorded"}</span></div>
+              {isSale && form.placeOfSupply && (
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">Place of supply</span>
+                  <span className="text-right">{placeLabel(form.placeOfSupply)}{placeChoice ? (form.placeOfSupply === firmCode ? " · at the counter" : " · sent to the buyer") : ""}</span>
+                </div>
+              )}
+              <div className="flex justify-between"><span className="text-muted-foreground">Taxable value</span><span>{formatMoney(subtotal)}</span></div>
               {form.isIGST ? (
-                <div className="flex justify-between"><span className="text-muted-foreground">IGST</span><span>{formatCurrency(totalTax)}</span></div>
+                <div className="flex justify-between"><span className="text-muted-foreground">IGST</span><span>{formatMoney(totalTax)}</span></div>
               ) : (
                 <>
-                  <div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{formatCurrency(viewCGST)}</span></div>
-                  <div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{formatCurrency(viewSGST)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{formatMoney(viewCGST)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{formatMoney(viewSGST)}</span></div>
                 </>
               )}
-              {form.paymentMode && <div className="flex justify-between"><span className="text-muted-foreground">Payment</span><span className="capitalize">{form.paymentMode}</span></div>}
+              {roundOff !== 0 && (
+                <div className="flex justify-between"><span className="text-muted-foreground">{roundOffLabel(roundOff)}</span><span>{formatRoundOff(roundOff)}</span></div>
+              )}
               <div className="flex justify-between items-baseline pt-2 border-t border-border/40">
                 <span className="font-semibold">Grand Total</span>
-                <span className="text-xl font-display font-bold text-primary">{formatCurrency(total)}</span>
+                <span className="text-xl font-display font-bold text-primary">{formatMoney(total)}</span>
               </div>
             </div>
 
@@ -963,7 +1144,10 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
                 Go back
               </button>
               <button
+                ref={confirmRef}
                 onClick={() => performSave()}
+                // A held Enter (from Rate, which opened the review) repeats: only a fresh press saves.
+                onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
                 disabled={isSaving}
                 className="premium-btn-primary flex-1 h-11 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -975,5 +1159,31 @@ export default function InvoiceForm({ mode }: InvoiceFormProps) {
         document.body
       )}
     </div>
+  );
+}
+
+/** The way to a first firm: an admin adds it; anyone else is told who can (D-16, review of G7). */
+function CreateBusinessFirst() {
+  const { isAdmin, canCreate } = usePermission();
+  if (!isAdmin) {
+    return (
+      <div className="text-center">
+        <h2 className="text-xl font-display font-bold text-foreground">No firm yet</h2>
+        <p className="text-sm text-muted-foreground mt-2 max-w-sm">
+          {canCreate ? "Ask an admin to add the firm, with its GSTIN: then you can make bills." : "An admin adds the firm, with its GSTIN."}
+        </p>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="text-center">
+        <h2 className="text-xl font-display font-bold text-foreground">Create a Business First</h2>
+        <p className="text-sm text-muted-foreground mt-2 max-w-sm">You need at least one business to start creating invoices. Set up your business with GST details to get started.</p>
+      </div>
+      <Link to="/billing/business/new" className="premium-btn-primary text-[14px] h-11 px-6">
+        <Building2 className="w-4 h-4" /> Create Business
+      </Link>
+    </>
   );
 }

@@ -14,6 +14,10 @@ interface SearchableSelectProps {
   options: Option[];
   placeholder?: string;
   className?: string;
+  // Told what is typed, for a page whose options are only some of them to ask its server for more (B-08).
+  onSearch?: (text: string) => void;
+  // What an empty list says, while that page asks or when it couldn't (review of G6).
+  emptyText?: string;
 }
 
 export default function SearchableSelect({
@@ -22,6 +26,8 @@ export default function SearchableSelect({
   options,
   placeholder = "Search...",
   className,
+  onSearch,
+  emptyText = "No results found",
 }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -29,12 +35,14 @@ export default function SearchableSelect({
   const [openUpward, setOpenUpward] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const selectedOption = options.find((o) => String(o.value) === String(value));
 
+  // By name or by what it shows beside it (a GSTIN, an HSN): a customer a server found by GSTIN showed as no result.
   const filtered = search.trim()
-    ? options.filter((o) => o.label.toLowerCase().includes(search.toLowerCase()))
+    ? options.filter((o) => `${o.label}\n${o.sublabel || ""}`.toLowerCase().includes(search.toLowerCase()))
     : options;
 
   // Close on click outside
@@ -67,13 +75,19 @@ export default function SearchableSelect({
     }
     setIsOpen(true);
     setHighlightIdx(-1);
-    setTimeout(() => inputRef.current?.focus(), 0);
+  };
+
+  // Focus goes back to the picker (B-23): it fell to the page, so Tab started
+  // again from the top and letter keys reached the page's shortcuts.
+  const close = () => {
+    setIsOpen(false);
+    setSearch("");
+    setTimeout(() => triggerRef.current?.focus(), 0);
   };
 
   const select = (val: string) => {
     onChange(val);
-    setIsOpen(false);
-    setSearch("");
+    close();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -85,14 +99,12 @@ export default function SearchableSelect({
       setHighlightIdx((p) => (p <= 0 ? filtered.length - 1 : p - 1));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (highlightIdx >= 0 && filtered[highlightIdx]) {
-        select(filtered[highlightIdx].value);
-      } else if (filtered.length === 1) {
-        select(filtered[0].value);
-      }
+      // The marked option; typing marks the top match (B-23: with three
+      // matches Enter used to pick nothing). A lone option needs no marking.
+      const pick = filtered[highlightIdx] ?? (filtered.length === 1 ? filtered[0] : undefined);
+      if (pick) select(pick.value);
     } else if (e.key === "Escape") {
-      setIsOpen(false);
-      setSearch("");
+      close();
     }
   };
 
@@ -100,8 +112,18 @@ export default function SearchableSelect({
     <div ref={containerRef} className={cn("relative", className)}>
       {/* Trigger button */}
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => (isOpen ? setIsOpen(false) : open())}
+        // Tab to the picker and type: the first letter opens the search with it (B-23).
+        onKeyDown={(e) => {
+          if (isOpen || e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey) return;
+          e.preventDefault();
+          open();
+          setSearch(e.key);
+          onSearch?.(e.key);
+          setHighlightIdx(0);
+        }}
         className={cn(
           "premium-select w-full text-left flex items-center justify-between gap-2",
           !selectedOption && "text-muted-foreground"
@@ -125,9 +147,12 @@ export default function SearchableSelect({
             <Search className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
             <input
               ref={inputRef}
+              // Focused as it appears (B-23): a focus deferred with setTimeout
+              // let the first letters typed after opening land on the button.
+              autoFocus
               type="text"
               value={search}
-              onChange={(e) => { setSearch(e.target.value); setHighlightIdx(-1); }}
+              onChange={(e) => { setSearch(e.target.value); onSearch?.(e.target.value); setHighlightIdx(e.target.value.trim() ? 0 : -1); }}
               onKeyDown={handleKeyDown}
               placeholder={placeholder}
               className="w-full bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground outline-none"
@@ -137,7 +162,7 @@ export default function SearchableSelect({
           {/* Options list */}
           <div ref={listRef} className="max-h-48 overflow-y-auto py-1" style={{ scrollbarWidth: "thin" }}>
             {filtered.length === 0 ? (
-              <div className="px-3 py-4 text-center text-[12px] text-muted-foreground">No results found</div>
+              <div className="px-3 py-4 text-center text-[12px] text-muted-foreground">{emptyText}</div>
             ) : (
               filtered.map((opt, idx) => (
                 <div

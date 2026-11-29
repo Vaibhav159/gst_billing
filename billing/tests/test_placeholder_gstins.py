@@ -250,6 +250,16 @@ class FixPlaceholderGstinsTest(BaseAPITestCase):
             self.assertEqual(c.gst_number, expected)
         self.assertIn("TYPO", self._run())
 
+    def test_counts_the_lines_a_blanked_placeholder_would_file_under_the_other_head(self):
+        # A Rajasthan walk-in saved as "NA" at a Chhattisgarh firm: once blank, its sale is inter-state.
+        na = Customer.objects.create(name="WALK-IN NA", gst_number="NA", state_name="RAJASTHAN")
+        inv = Invoice.objects.create(workspace_id=1, business=self.business, customer=na, invoice_number="NA-1",
+                                     invoice_date="2026-07-15", type_of_invoice="outward", total_amount=D("10300"))
+        LineItem.objects.create(workspace_id=1, customer=na, invoice=inv, product_name="Silver", hsn_code="711311",
+                                gst_tax_rate=D("0.03"), quantity=D("100"), rate=D("100"), unit="gms",
+                                amount=D("10300"), cgst=D("150"), sgst=D("150"), igst=D("0"))
+        self.assertIn("1 line(s) under the other head", self._run())
+
     def test_a_firm_with_a_placeholder_is_reported_not_blanked(self):
         firm = Business.objects.create(name="NO GSTIN FIRM", gst_number="NA", state_name="RAJASTHAN")
         output = self._run("--apply")

@@ -5,7 +5,7 @@
  * uses them, so putting back the old wiring fails a test.
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { renderAt } from "@/test/renderRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 import QuickCustomerModal from "@/components/QuickCustomerModal";
@@ -44,11 +44,7 @@ vi.mock("@/utils/api", () => ({
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
 
 function renderEdit() {
-  return render(
-    <MemoryRouter initialEntries={["/billing/invoice/edit/9"]}>
-      <Routes><Route path="/billing/invoice/edit/:id" element={<InvoiceForm mode="edit" />} /></Routes>
-    </MemoryRouter>,
-  );
+  return renderAt("/billing/invoice/edit/:id", <InvoiceForm mode="edit" />, "/billing/invoice/edit/9");
 }
 
 describe("InvoiceForm, editing a stored invoice", () => {
@@ -75,6 +71,28 @@ describe("InvoiceForm, editing a stored invoice", () => {
     }));
   });
 
+  it("won't review or save a weight with 4 digits after the point (B-12)", async () => {
+    renderEdit();
+    await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
+    fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "2.0005" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("button", { name: /Confirm & Save/ })).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "2.001" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);
+    expect(await screen.findByRole("button", { name: /Confirm & Save/ })).toBeInTheDocument();
+  });
+
+  it("saves a changed payment mode with the lines (B-02)", async () => {
+    renderEdit();
+    await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
+    fireEvent.change(screen.getByDisplayValue("Cash"), { target: { value: "bank" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm & Save/ }));
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update.mock.calls.at(-1)![1]).toEqual(expect.objectContaining({ paymentMode: "bank", items: [expect.anything()] }));
+  });
+
   it("doesn't call 31 March outside its FY (M20)", async () => {
     renderEdit();
     await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
@@ -87,11 +105,7 @@ describe("typing a line's quantity and rate (UX7)", () => {
   // fresh quantity came out "10.51", a rate "06543.21", and clearing a field
   // put the 0 back.
   function renderCreate() {
-    return render(
-      <MemoryRouter initialEntries={["/billing/invoice/add"]}>
-        <Routes><Route path="/billing/invoice/add" element={<InvoiceForm mode="create" />} /></Routes>
-      </MemoryRouter>,
-    );
+    return renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, "/billing/invoice/add");
   }
   const lineInputs = (container: HTMLElement) => [...container.querySelectorAll<HTMLInputElement>("tbody tr input")];
   // One change per keystroke, each adding to what the field holds, as typing does.
@@ -133,6 +147,14 @@ describe("typing a line's quantity and rate (UX7)", () => {
     expect(screen.getByText(/use a point for decimals/i)).toBeInTheDocument();
   });
 
+  it("flags a weight with 4 digits after the point (B-12)", () => {
+    const { container } = renderCreate();
+    const [qty] = lineInputs(container);
+    typeInto(qty, "10.1235");
+    expect(qty).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText(/at most 3 digits after the point/)).toBeInTheDocument();
+  });
+
   it("takes 1,23,456 with its grouping commas (M2)", () => {
     const { container } = renderCreate();
     const [qty, rate] = lineInputs(container);
@@ -155,6 +177,69 @@ describe("Quick Add Customer's mobile number (UX7)", () => {
     const mobile = screen.getByPlaceholderText("10-digit (optional)");
     expect(mobile).toHaveAttribute("type", "tel");
     expect(mobile).toHaveAttribute("inputmode", "numeric");
+  });
+
+  it("takes a pasted number with +91 and spaces as its 10 digits (D-23)", () => {
+    render(<QuickCustomerModal open onClose={() => {}} onCreated={() => {}} />);
+    const mobile = screen.getByPlaceholderText("10-digit (optional)");
+    expect(mobile).not.toHaveAttribute("maxlength");
+    fireEvent.change(mobile, { target: { value: "+91 98765 43210" } });
+    expect(mobile).toHaveValue("9876543210");
+  });
+
+  it("refuses a landline typed as a mobile (review of G8, S6)", async () => {
+    render(<QuickCustomerModal open onClose={() => {}} onCreated={() => {}} />);
+    const mobile = screen.getByPlaceholderText("10-digit (optional)");
+    fireEvent.change(mobile, { target: { value: "0141 2345678" } });
+    fireEvent.submit(mobile.closest("form")!);
+    expect(await screen.findByText("Enter a 10-digit mobile number, starting with 6, 7, 8 or 9.")).toBeInTheDocument();
+  });
+});
+
+describe("the bill form's round-off (B-42)", () => {
+  // 10.125 g at Rs 6,153.50 and 3%: Rs 64,173.32 of lines.
+  const gold = { id: 7, product_name: "Gold Chain", hsn_code: "711319", gst_tax_rate: "0.0300", quantity: "10.125",
+    rate: "6153.500", amount: "64173.320", cgst: "934.570", sgst: "934.560", igst: "0.000", unit: "gms" };
+  const was = { ...stored };
+  afterEach(() => {
+    for (const key of Object.keys(stored)) delete (stored as Record<string, unknown>)[key];
+    Object.assign(stored, was);
+  });
+  const summary = () => screen.getByRole("heading", { name: "Summary" }).closest(".elevated-card")!;
+  const opened = async (bill: Record<string, unknown>) => {
+    Object.assign(stored, { line_items: [gold], ...bill });
+    renderEdit();
+    await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
+  };
+
+  it("shows the round-off stored, and the rupee total, while the money is as stored", async () => {
+    await opened({ total_amount: "64173.000", round_off: "-0.320" });
+    expect(summary()).toHaveTextContent("Round off−₹0.32");
+    expect(summary()).toHaveTextContent("Grand Total₹64,173.00");
+    fireEvent.click(screen.getAllByRole("button", { name: /Update Invoice/ })[0]);
+    await screen.findByRole("button", { name: /Confirm & Save/ });
+    const review = screen.getByRole("dialog");
+    expect(review).toHaveTextContent("Round off−₹0.32");
+    expect(review).toHaveTextContent("Grand Total₹64,173.00");
+  });
+
+  it("leaves a bill from before round-off at its total until its money changes, then rounds it", async () => {
+    await opened({ total_amount: "64173.320" });
+    expect(summary()).toHaveTextContent("Grand Total₹64,173.32");
+    expect(summary()).not.toHaveTextContent("Round off");
+    // 10.2 g: Rs 64,648.67 of lines, billed Rs 64,649.
+    fireEvent.change(screen.getByRole("textbox", { name: "Quantity, line 1" }), { target: { value: "10.2" } });
+    expect(summary()).toHaveTextContent("Round off+₹0.33");
+    expect(summary()).toHaveTextContent("Grand Total₹64,649.00");
+  });
+
+  it("totals a kept line at its stored amount, as the server does (review of G8, M1)", async () => {
+    // From before round-off, its line stored to a thousandth: Rs 64,163.817. Compared at 64,163.82, the form said
+    // Round off +Rs 0.18 and Grand Total Rs 64,164.00 for a bill the server kept at Rs 64,163.817.
+    await opened({ total_amount: "64163.817", line_items: [{ ...gold, quantity: "10.124", amount: "64163.817",
+      cgst: "934.429", sgst: "934.428" }] });
+    expect(summary()).not.toHaveTextContent("Round off");
+    expect(summary()).toHaveTextContent("Grand Total₹64,163.82");
   });
 });
 

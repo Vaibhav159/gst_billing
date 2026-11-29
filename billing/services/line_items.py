@@ -9,7 +9,8 @@ mechanism behind A3, A7 and A11.
 
 There is now one contract:
 
-* direction comes from ``is_interstate(invoice.business, invoice.customer)``;
+* direction comes from ``supply_interstate(invoice)``: the sale's own place of
+  supply when it records one, else the buyer's State against the firm's;
 * the rate goes through the slab allowlist (``normalize_rate``), so a stray
   percent or a pre-fix ``0.25`` cannot bill 25%;
 * ``source="form"`` trusts the client's tax-inclusive ``amount`` (checked
@@ -31,13 +32,15 @@ from typing import Literal
 
 from billing.constants import GST_TAX_RATE
 from billing.tax_rules import (
+    check_line_figures,
     check_line_money,
     check_tax_rate,
-    is_interstate,
     normalize_rate,
     normalize_tax_heads,
     split_tax,
+    supply_interstate,
     to_paise,
+    within_weight_rounding,
 )
 
 Source = Literal["form", "ai", "csv", "api"]
@@ -66,11 +69,17 @@ def build_line_items(
     *,
     source: Source,
     default_rate: Decimal | None = None,
+    kept: dict | None = None,
 ) -> tuple[list, Decimal]:
-    """Return ``(unsaved LineItem rows, total)`` for ``items`` on ``invoice``."""
+    """Return ``(unsaved LineItem rows, total)`` for ``items`` on ``invoice``.
+
+    ``kept`` maps the id of each line the invoice holds now to that line. A form
+    item naming one (``stored_line_id``) with the same quantity, rate and GST
+    rate keeps that line's money (review of B-12).
+    """
     from billing.models import LineItem  # models imports this module's helper
 
-    interstate = is_interstate(invoice.business, invoice.customer)
+    interstate = supply_interstate(invoice)
     workspace_id = getattr(invoice, "workspace_id", None) or 1
     lines: list = []
     total = ZERO
@@ -85,7 +94,42 @@ def build_line_items(
         gst_rate = normalize_rate(raw_rate or 0, assume="fraction")
         net = qty * rate
 
-        if source == "form":
+        old = None
+        stored_id = str(item.get("stored_line_id") or "") if source == "form" else ""
+        if stored_id:
+            # Each stored line once, and only this bill's: one that isn't here
+            # means the bill was saved since it was opened, on another device.
+            old = (kept or {}).pop(stored_id, None)
+            if old is None:
+                from rest_framework.exceptions import ValidationError
+
+                raise ValidationError({"line_items": (
+                    "This bill changed since you opened it, perhaps on another device. "
+                    "Reload it and make your change again."
+                )})
+        if (
+            old is not None
+            and (qty, rate, gst_rate) == (old.quantity, old.rate, old.gst_tax_rate)
+            and within_weight_rounding(old)
+        ):
+            # An edit that left this stored line as it was keeps its money. A
+            # supplier's bill read with a 4-decimal weight is stored at the
+            # bill's taxable while its weight rounds to 3 decimals: worked out
+            # again, any edit moved it off the supplier's GSTR-1. Its tax moves
+            # to the other heads only if the supply's direction changed.
+            amount = old.amount
+            stored_inter = bool(old.igst) and not (old.cgst or old.sgst)
+            stored_intra = not old.igst
+            if (stored_inter and not interstate) or (stored_intra and interstate):
+                cgst, sgst, igst = normalize_tax_heads(old.cgst, old.sgst, old.igst, interstate)
+            else:
+                cgst, sgst, igst = old.cgst, old.sgst, old.igst
+        elif source == "form":
+            # The form asks for at most 3 decimals; anything sent with more
+            # would be rounded on save while the amount kept it (B-12). A
+            # document's lines keep the document's money: a supplier's bill
+            # must match its GSTR-1, a sale the paper the buyer holds.
+            check_line_figures(item, qty, rate)
             amount = _dec(item.get("amount"), str(net))
             check_line_money(item, qty, rate, amount)
             check_tax_rate(item, net, gst_rate)

@@ -9,8 +9,10 @@ contract.
 import contextlib
 import logging
 from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
 
 from django.db import transaction
+from django.utils.text import capfirst
 from rest_framework import status
 from rest_framework.response import Response
 
@@ -19,17 +21,21 @@ from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD, normali
 from billing.models import AuditLog, Business, Customer, Invoice, LineItem, Product
 from billing.period_lock import locked_period_or_none
 from billing.tax_rules import (
+    HEADS,
     LINE_MONEY_TOLERANCE,
     clean_gstin,
-    direction_known,
     gstin_problem,
     has_gstin,
+    is_one_lot,
     itc_refusal,
     normalize_rate,
     normalize_tax_heads,
+    place_from_heads,
+    place_of_supply_problem,
     rate_as_percent,
     split_tax,
     state_name_from_gstin,
+    supply_direction_known,
     to_paise,
     unit_split,
 )
@@ -58,6 +64,132 @@ def _rate_in(raw):
         return normalize_rate(text[:-1].strip() if text.endswith("%") else raw, assume="percent")
     except (InvalidOperation, TypeError, ValueError):
         raise ValueError(f"gstRate {raw!r} isn't a rate") from None
+
+
+def _row_place(inv_data, business, customer):
+    """A sale row's place of supply and why it can't be used (review of B-05).
+
+    A restored backup's own place, else the one the row's heads give: the bill
+    as issued is what the returns must match. A head that isn't a number is
+    left to the line checks, which name it.
+    """
+    place = str(inv_data.get("placeOfSupply") or "").strip()
+    if place:
+        return place, place_of_supply_problem(place)
+    heads = dict.fromkeys(HEADS, Decimal("0"))
+    for item in inv_data.get("items", []):
+        for head in HEADS:
+            with contextlib.suppress(ValueError):
+                heads[head] += _figure(item, head)
+    return place_from_heads(business, customer, heads["cgst"], heads["sgst"], heads["igst"]), ""
+
+
+def _row_round_off(inv_data, lines, lots=Decimal("0")):
+    """The row's round-off (B-42), and what's wrong with it, if anything: as
+    the file gives it (a restore sends what the bill holds); else its total
+    less its lines when that is a rounding, within Rs 1 (a sheet's rupee
+    totals); else none, the total following the lines as it always has here.
+    Plus `lots`: what its GSTR-2A lots held past their taxable value and tax,
+    booked apart (build_lines). The round-off and the total it makes must fit
+    their columns: bulk_create checks nothing, and past them the whole import
+    was a 500 (review of G8, M5 and N3)."""
+    booked = sum((line["amount"] for line in lines), Decimal("0"))
+    round_off, problem = _file_round_off(inv_data, booked + lots)
+    if problem:
+        return Decimal("0"), problem
+    round_off += lots
+    limit = _column_limit(Invoice, "round_off")
+    if abs(round_off) >= limit:
+        return Decimal("0"), f"its round-off {round_off} is too large."
+    if abs(booked + round_off) >= _column_limit(Invoice, "total_amount"):
+        return Decimal("0"), f"its total {booked + round_off} is too large."
+    return round_off, ""
+
+
+def _column_limit(model, name):
+    """The first magnitude a decimal column can't hold."""
+    column = model._meta.get_field(name)
+    return 10 ** (column.max_digits - column.decimal_places)
+
+
+def _file_round_off(inv_data, lines_total):
+    """The round-off the row gives, else its total's rounding within Rs 1,
+    else none; and what's wrong with a given one."""
+    given = inv_data.get("roundOff")
+    if given not in (None, ""):
+        try:
+            round_off = Decimal(str(given))
+        except InvalidOperation:
+            round_off = None
+        if round_off is None or not round_off.is_finite():
+            return Decimal("0"), f"its round-off '{given}' isn't a number."
+        if abs(round_off) >= _column_limit(Invoice, "round_off"):
+            return Decimal("0"), f"its round-off '{given}' is too large."
+        return round_off, ""
+    try:
+        total = Decimal(str(inv_data.get("total")))
+    except InvalidOperation:
+        return Decimal("0"), ""
+    if total.is_finite() and abs(total - lines_total) <= 1:
+        return total - lines_total, ""
+    return Decimal("0"), ""
+
+
+# A bill's e-way details (D-05) by the names the import rows use: a restore sends what the backup holds.
+# The distance column is a 32-bit integer.
+MAX_DISTANCE_KM = 2**31 - 1
+ROW_EWAY = {"ewayBillNumber": "eway_bill_number", "transporterName": "transporter_name",
+            "transporterGstin": "transporter_gstin", "vehicleNumber": "vehicle_number", "vehicleType": "vehicle_type",
+            "transportMode": "transport_mode"}
+
+
+def _row_eway(inv_data):
+    """The row's e-way details as Invoice fields, and what the columns can't hold, if anything. bulk_create runs no
+    checks of its own; a row without them (an Excel sheet) keeps the columns' defaults."""
+    fields = {}
+    for key, name in ROW_EWAY.items():
+        value = str(inv_data.get(key) or "").strip()
+        column = Invoice._meta.get_field(name)
+        if len(value) > column.max_length:
+            return {}, f"{capfirst(column.verbose_name)} '{value}' is longer than {column.max_length} characters."
+        if value:
+            fields[name] = value
+    distance = inv_data.get("distanceKm")
+    if distance not in (None, ""):
+        try:
+            km = int(str(distance).strip())
+        except ValueError:
+            return {}, f"Distance (KM) '{distance}' isn't a whole number."
+        if km < 0:
+            return {}, f"Distance (KM) '{distance}' can't be below 0."
+        if km > MAX_DISTANCE_KM:
+            return {}, f"Distance (KM) '{distance}' is too large."
+        fields["distance_km"] = km
+    return fields, ""
+
+
+# The bill's own copy of its party (B-27) by the names the import rows use: a restore sends what the bill kept, which
+# its record may have changed since, or a merge (review of PR 1, I4).
+ROW_PARTY = {"partyName": ("party_name", "Party name"), "partyAddress": ("party_address", "Party address"),
+             "partyGstin": ("party_gstin", "Party GSTIN"), "partyState": ("party_state", "Party State")}
+
+
+def _row_party(invoice, inv_data):
+    """Put back the party as the bill kept it, and what the columns can't
+    hold, if anything. A row without it (a sheet, a backup from before the
+    copy) keeps the record's, copied already. A GSTIN that isn't one stays the
+    record's: it would file a B2B row the portal refuses."""
+    for key, (field, label) in ROW_PARTY.items():
+        if inv_data.get(key) is None:
+            continue
+        value = str(inv_data[key]).strip()
+        longest = Invoice._meta.get_field(field).max_length
+        if len(value) > longest:
+            return f"{label} '{value[:40]}…' is longer than {longest} characters."
+        if field == "party_gstin" and value and gstin_problem(value):
+            continue
+        setattr(invoice, field, value)
+    return ""
 
 
 def _inward_identity(business_id, supplier, number, day):
@@ -215,24 +347,26 @@ def run_bulk_import(request):
     inward_seen = {}
 
     def inward_on_file(biz_id):
+        # The supplier as on each bill, as find_duplicate reads it (B-27).
         if biz_id not in inward_seen:
             inward_seen[biz_id] = {
-                ident: f"{inv.invoice_number} of {inv.invoice_date} from {inv.customer.name}"
+                ident: f"{inv.invoice_number} of {inv.invoice_date} from {inv.party_name}"
                 for inv in Invoice.objects.filter(business_id=biz_id, type_of_invoice=INVOICE_TYPE_INWARD)
-                .select_related("customer").only("invoice_number", "invoice_date", "customer__name",
-                                                 "customer__gst_number")
-                if (ident := _inward_identity(biz_id, inv.customer, inv.invoice_number, inv.invoice_date))
+                .only("invoice_number", "invoice_date", "customer", "party_name", "party_gstin")
+                if (ident := _inward_identity(biz_id, SimpleNamespace(pk=inv.customer_id, gst_number=inv.party_gstin),
+                                              inv.invoice_number, inv.invoice_date))
             }
         return inward_seen[biz_id]
 
     def build_lines(invoice, inv_data):
-        """The invoice's lines as LineItem fields, and why any can't be booked.
+        """The invoice's lines as LineItem fields, why any can't be booked, and
+        what its GSTR-2A lots held past their taxable value and tax.
 
         Run before the invoice is written: a line refused after its invoice had
         been created left a partial invoice counted as created, and the
         corrected sheet was then skipped as a duplicate (review of H9).
         """
-        lines, problems = [], []
+        lines, problems, lots = [], [], Decimal("0")
         items = inv_data.get("items", [])
         if not items:
             problems.append(f"Invoice {inv_data.get('invoiceNumber', '?')}: it has no items.")
@@ -285,6 +419,25 @@ def run_bulk_import(request):
             except ValueError as unreadable:
                 problems.append(f"Invoice {inv_data.get('invoiceNumber', '?')} item '{product_name}': {unreadable}.")
                 continue
+
+            # The line's own unit (D-05): saved without one, a backup's 2.5 ct of diamonds came back as 2.5 gms.
+            unit = str(item.get("unit") or "").strip() or "gms"
+            if len(unit) > LineItem._meta.get_field("unit").max_length:
+                problems.append(f"Invoice {inv_data.get('invoiceNumber', '?')} item '{product_name}': its unit "
+                                f"'{unit}' is longer than {LineItem._meta.get_field('unit').max_length} characters.")
+                continue
+            # A GSTR-2A purchase's lot, from a backup made before round-off,
+            # held the portal's invoice value: it is booked at its taxable value
+            # and tax, the rest (the supplier's rounding, TCS or cess) going to
+            # the round-off unchecked, as the 2A import stores it (review of G8,
+            # M6). Its amount is no measure of its quantity x rate. A lot is
+            # priced at its taxable value: one with no rate is worked out from
+            # its amount, as any line.
+            lot = invoice.type_of_invoice != INVOICE_TYPE_OUTWARD and is_one_lot(unit, qty, rate)
+            if lot and user_amount > 0:
+                lot_value, user_amount = user_amount, Decimal("0")
+            else:
+                lot_value = Decimal("0")
             net_amount = qty * rate
             # Quantity x rate must be the line's taxable value. A register
             # with no Qty/Rate columns came in as 60,000 x 900 for a
@@ -347,11 +500,27 @@ def run_bulk_import(request):
             # When the customer has neither GSTIN nor state (every
             # auto-created B2C party), the file's heads are the
             # only signal there is and must not lose to a default.
-            if direction_known(invoice.business, invoice.customer):
+            # A recorded place of supply says it too (B-05).
+            if supply_direction_known(invoice):
                 cgst, sgst, igst = normalize_tax_heads(
                     cgst, sgst, igst, is_igst
                 )
             booked = to_paise(net_amount) + cgst + sgst + igst
+            if lot_value:
+                # What a lot holds past its taxable value and tax is the
+                # supplier's rounding or TCS (0.1%): a rupee, or 1% of the lot.
+                # Unchecked, a x10 typo was kept as other charges, and a corrupt
+                # Rs 2e9 lot was a 500 for the whole import (re-review of G8, N3).
+                if abs(lot_value - booked) > max(Decimal("1"), abs(booked) / 100):
+                    problems.append(
+                        f"Invoice {inv_data.get('invoiceNumber', '?')} item '{product_name}': its amount {lot_value} is "
+                        f"too far from its taxable value and tax ({booked}) to be the supplier's rounding or TCS. "
+                        # The 2A import keeps one lot a bill, so another rate's value sat in it (round 3, S1).
+                        "If it's a GSTR-2A bill of more than one GST rate, restore it from a backup made after this "
+                        "update, or import its month's GSTR-2A file again; otherwise check the amount column."
+                    )
+                    continue
+                lots += lot_value - booked
             # A line's amount is its taxable value and tax: kept as the file
             # had it, the invoice total disagreed with what the returns file.
             if user_amount > 0 and abs(user_amount - booked) > LINE_MONEY_TOLERANCE:
@@ -390,12 +559,13 @@ def run_bulk_import(request):
             lines.append({
                 "product_name": product_name or "Item",
                 "hsn_code": hsn_code or "",
+                "unit": unit,
                 "gst_tax_rate": gst_rate,
                 "quantity": qty, "rate": rate,
                 "cgst": cgst, "sgst": sgst, "igst": igst, "amount": amount,
                 "workspace_id": 1,
             })
-        return lines, problems
+        return lines, problems, lots
 
     # ---------- PHASE 2: process invoices in a single transaction ----------
     invoices_to_create = []  # [(Invoice instance, source dict for line items)]
@@ -565,6 +735,12 @@ def run_bulk_import(request):
                         )
                         continue
 
+                    eway, problem = _row_eway(inv_data)
+                    if problem:
+                        errors.append(f"Invoice {invoice_number}: {problem}")
+                        skipped_count += 1
+                        continue
+
                     # Build invoice in memory; bulk_create later
                     invoice = Invoice(
                         invoice_number=invoice_number,
@@ -575,16 +751,41 @@ def run_bulk_import(request):
                         total_amount=Decimal(str(inv_data.get("total", 0))),
                         payment_mode=normalize_payment_mode(inv_data.get("paymentMode")),
                         workspace_id=1,
+                        **eway,
                     )
                     # The bill's GSTIN decides the head too, so the party carries
                     # it while the lines are built; it is saved only if they are.
                     on_file = customer.gst_number
                     if backfill_gstin:
                         customer.gst_number = backfill_gstin
-                    lines, problems = build_lines(invoice, inv_data)
+                    # bulk_create skips save(): the bill keeps its party's details
+                    # here (B-27), and its heads are worked out from them.
+                    invoice.copy_party()
+                    problem = _row_party(invoice, inv_data)
+                    if problem:
+                        customer.gst_number = on_file
+                        errors.append(f"Invoice {invoice_number}: {problem}")
+                        skipped_count += 1
+                        continue
+                    if type_of_invoice == INVOICE_TYPE_OUTWARD:
+                        # By the bill's own party, put back above: read off the record, an old sale's place
+                        # moved with a State changed since (re-review of PR 1, N1).
+                        invoice.place_of_supply, problem = _row_place(inv_data, business, invoice.party)
+                        if problem:
+                            customer.gst_number = on_file
+                            errors.append(f"Invoice {invoice_number}: {problem}")
+                            skipped_count += 1
+                            continue
+                    lines, problems, lots = build_lines(invoice, inv_data)
                     if problems:
                         customer.gst_number = on_file
                         errors.extend(problems)
+                        skipped_count += 1
+                        continue
+                    invoice.round_off, problem = _row_round_off(inv_data, lines, lots)
+                    if problem:
+                        customer.gst_number = on_file
+                        errors.append(f"Invoice {invoice_number}: {problem}")
                         skipped_count += 1
                         continue
                     invoices_to_create.append((invoice, inv_data, lines))
@@ -665,7 +866,7 @@ def run_bulk_import(request):
         # reports. (total_amount defaults to 0 so NULL isn't the failure mode.)
         empty_inv_ids: list[int] = []
         if invoices_to_create:
-            from django.db.models import DecimalField, OuterRef, Subquery, Sum
+            from django.db.models import DecimalField, F, OuterRef, Subquery, Sum
             from django.db.models.functions import Coalesce
             invoice_ids = [inv.pk for inv, *_ in invoices_to_create if inv.pk]
             if invoice_ids:
@@ -682,8 +883,9 @@ def run_bulk_import(request):
                     skipped_count += len(empty_inv_ids)
 
                 # Safety net: recompute Invoice.total_amount = SUM(line_items)
-                # for the surviving invoices. bulk_create skips the post_save
-                # signal that normally keeps total in sync, so we re-derive.
+                # and the round-off for the surviving invoices. bulk_create skips
+                # the post_save signal that normally keeps total in sync, so we
+                # re-derive.
                 if invoice_ids:
                     sub = (LineItem.objects
                            .filter(invoice=OuterRef("pk"))
@@ -695,7 +897,7 @@ def run_bulk_import(request):
                             Subquery(sub, output_field=DecimalField()),
                             Decimal("0"),
                             output_field=DecimalField(),
-                        )
+                        ) + F("round_off")
                     )
 
         # Emit the deferred per-invoice audit logs now that total_amount

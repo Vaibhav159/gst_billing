@@ -8,6 +8,7 @@ from rest_framework.exceptions import ValidationError
 from billing.constants import GST_TAX_RATE
 from billing.models import Business, Customer, Invoice, LineItem, Product
 from billing.services.line_items import build_line_items, rate_for_product
+from billing.tax_rules import split_tax, to_paise
 
 
 class BuildLineItemsTests(TestCase):
@@ -93,3 +94,43 @@ class BuildLineItemsTests(TestCase):
         self.assertIsNone(lines[0].pk)
         self.assertEqual(lines[0].invoice_id, inv.id)
         self.assertEqual(lines[0].customer_id, self.intra.id)
+
+
+class LineFiguresTests(TestCase):
+    """A line's quantity and rate keep 3 decimals (B-12). 10.1235 g was stored as
+    10.124 while the amount and tax kept 10.1235, so the bill stopped adding up."""
+
+    def setUp(self):
+        business = Business.objects.create(name="LODHA JEWELLERS", gst_number="08ABCDE1234A1Z5", state_name="RAJASTHAN")
+        buyer = Customer.objects.create(name="LOCAL BUYER", state_name="RAJASTHAN")
+        self.invoice = Invoice.objects.create(
+            business=business, customer=buyer, invoice_number="1",
+            invoice_date="2026-04-10", type_of_invoice="outward")
+
+    @staticmethod
+    def _as_the_form_sends(qty, rate):
+        # The form's arithmetic on the figures as typed: taxable and tax to the paisa, tax halved.
+        net = to_paise(Decimal(qty) * Decimal(rate))
+        cgst, sgst, _ = split_tax(net * Decimal("0.03"), False)
+        return {"product_name": "GOLD", "hsn_code": "711319", "gst_tax_rate": "0.03", "quantity": qty, "rate": rate,
+                "cgst": str(cgst), "sgst": str(sgst), "igst": "0", "amount": str(net + cgst + sgst)}
+
+    def test_the_form_source_refuses_a_fourth_decimal(self):
+        for qty, rate in (("10.1235", "6153.5"), ("10.123", "6153.5005")):
+            with self.subTest(qty=qty, rate=rate), self.assertRaisesRegex(ValidationError, "3 digits after the point"):
+                build_line_items(self.invoice, [self._as_the_form_sends(qty, rate)], source="form")
+
+    def test_the_form_source_takes_trailing_zeros(self):
+        (line,), _ = build_line_items(self.invoice, [self._as_the_form_sends("10.1230", "6153.5000")], source="form")
+        self.assertEqual((line.quantity, line.rate), (Decimal("10.123"), Decimal("6153.5")))
+
+    def test_derived_sources_keep_the_documents_money(self):
+        # A supplier's bill must match its GSTR-1, a sale the paper the buyer holds. The AI review shows this same
+        # figure (aiImportLine.test.ts pins it too): Rs 62,294.96 taxable + Rs 1,868.85 tax.
+        item = {"product_name": "GOLD", "hsn_code": "711319", "quantity": "10.1235", "rate": "6153.50", "gst_tax_rate": "0.03"}
+        for src in ("ai", "csv", "api"):
+            with self.subTest(source=src):
+                (line,), total = build_line_items(self.invoice, [item], source=src)
+                self.assertEqual(line.amount, Decimal("64163.81"))
+                self.assertEqual(line.cgst + line.sgst, Decimal("1868.85"))
+                self.assertEqual(total, line.amount)

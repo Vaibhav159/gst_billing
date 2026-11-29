@@ -5,6 +5,7 @@ inward-bills module decide this the same way, and so the rules can be unit
 tested without a request.
 """
 
+import re
 from decimal import ROUND_HALF_UP, Decimal
 
 PAISA = Decimal("0.01")
@@ -34,9 +35,75 @@ def unit_split(quantity, rate, taxable):
     return Decimal("1"), taxable
 
 
+def is_one_lot(unit, quantity, rate):
+    """A GSTR-2A purchase's line: one lot, its rate the invoice's taxable value
+    (services/gstr2a_import.py). One priced at nothing isn't one: its taxable
+    is in its amount, as any line's. Moving its value to the round-off made it
+    a bill of tax alone (review of PR 1, M2)."""
+    return unit == "lot" and quantity == 1 and (rate or 0) > 0
+
+
+def line_taxable(line):
+    """A line's taxable value as stored, to the paisa (half up): its amount
+    less its tax (B-28, review of G6). Quantity x rate summed across lines
+    filed a paisa off the invoice, and rupees off a document's line kept at
+    its own taxable (B-12). Two lines hold their taxable elsewhere: a GSTR-2A
+    purchase, one lot whose amount is the invoice value with the supplier's
+    rounding in it, is its rate; a line kept with no amount, from before
+    amounts were, is quantity x rate. Mirrored by lineTaxable in
+    src/utils/money.ts."""
+    if is_one_lot(getattr(line, "unit", ""), line.quantity, line.rate):
+        value = line.rate or 0
+    elif not line.amount:
+        value = (line.quantity or 0) * (line.rate or 0)
+    else:
+        value = line.amount - (line.cgst or 0) - (line.sgst or 0) - (line.igst or 0)
+    return to_paise(value)
+
+
+def line_taxable_expr(prefix=""):
+    """line_taxable for a query; `prefix` reaches the line from another model."""
+    from django.db.models import Case, DecimalField, F, When
+    from django.db.models.functions import Round
+
+    return Round(Case(
+        When(**{f"{prefix}unit": "lot", f"{prefix}quantity": 1, f"{prefix}rate__gt": 0}, then=F(f"{prefix}rate")),
+        When(**{f"{prefix}amount": 0}, then=F(f"{prefix}quantity") * F(f"{prefix}rate")),
+        default=F(f"{prefix}amount") - F(f"{prefix}cgst") - F(f"{prefix}sgst") - F(f"{prefix}igst"),
+        output_field=DecimalField(max_digits=24, decimal_places=6),
+    ), 2)
+
+
 def to_paise(value):
     """Round to the paisa, half-up (the GST convention)."""
     return Decimal(str(value or 0)).quantize(PAISA, rounding=ROUND_HALF_UP)
+
+
+def rounded_bill(lines_total):
+    """A sale's ``(round_off, total)``: its lines' amounts to the rupee, 50
+    paise or more going up, away from zero for a credit (B-42, decided 25 Oct).
+    The round-off is what is added to the lines, whose taxable value and tax
+    stay exact. Mirrored by roundedBill in src/utils/money.ts."""
+    lines_total = Decimal(str(lines_total or 0))
+    total = lines_total.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return total - lines_total, total
+
+
+def bill_total(invoice, lines_total, before=None):
+    """The bill's ``(round_off, total)`` for lines whose amounts sum to
+    ``lines_total`` (B-42). A sale rounds to the rupee when it's made, and
+    again when an edit changes its lines' money: ``before`` is their sum as
+    the edit found it, so the same sum keeps the round-off stored and a bill
+    from before round-off, edited for its payment mode, keeps the total it was
+    filed with. A purchase keeps its supplier's round-off, set where its total
+    is given."""
+    from billing.constants import INVOICE_TYPE_OUTWARD
+
+    lines_total = Decimal(str(lines_total or 0))
+    if invoice.type_of_invoice == INVOICE_TYPE_OUTWARD and (before is None or Decimal(str(before)) != lines_total):
+        return rounded_bill(lines_total)
+    round_off = Decimal(str(invoice.round_off or 0))
+    return round_off, lines_total + round_off
 
 
 # The legal GST rate slabs, as percents. This list is what makes a rate of
@@ -149,6 +216,102 @@ def direction_known(business, customer):
     return bool(state_code(business) and state_code(customer))
 
 
+def recorded_place_of_supply(invoice):
+    """A sale's own place of supply (B-05), or "" when it records none.
+
+    Only a sale's: for a purchase, the supplier's State against the firm's
+    decides, as before.
+    """
+    from billing.constants import INVOICE_TYPE_OUTWARD
+
+    if getattr(invoice, "type_of_invoice", "") != INVOICE_TYPE_OUTWARD:
+        return ""
+    return (getattr(invoice, "place_of_supply", "") or "").strip()
+
+
+def supply_interstate(invoice):
+    """Whether an invoice's supply crosses State lines (IGST), else CGST + SGST.
+
+    A sale that records its place of supply (B-05) goes by it: goods handed
+    over at the counter are supplied in the shop's State whatever the buyer's
+    home State (IGST Act s.10(1)), so a walk-in from Kerala pays CGST + SGST.
+    Otherwise, as before, the buyer's State against the firm's.
+    """
+    pos = recorded_place_of_supply(invoice)
+    if pos:
+        firm = state_code(invoice.business)
+        return bool(firm) and pos != firm
+    return is_interstate(invoice.business, invoice.party)
+
+
+def place_unsettled(invoice):
+    """A sale from before its place of supply was recorded, to a buyer with no
+    GSTIN from another State, billed CGST + SGST or not: right for a counter
+    sale (B-05, the CA confirmed), IGST for goods sent there, and the bill
+    doesn't say which. Its place, set on the bill, settles it; fix_tax_heads
+    lists it and never moves it."""
+    from billing.constants import INVOICE_TYPE_OUTWARD
+
+    return (getattr(invoice, "type_of_invoice", "") == INVOICE_TYPE_OUTWARD and supply_interstate(invoice)
+            and not recorded_place_of_supply(invoice) and not has_gstin(invoice.party_gstin))
+
+
+def place_of_supply_problem(code):
+    """Why `code` can't be a sale's place of supply (B-05), or "" when it can.
+
+    A State's 2-digit GST code, or blank. 99 is the Centre's jurisdiction, no
+    place goods are supplied in.
+    """
+    from billing.constants import GST_CODE
+
+    if code and (code not in GST_CODE or code == "99"):
+        return "Use a State's 2-digit GST code, as 08 for Rajasthan, or leave it blank."
+    return ""
+
+
+def place_from_heads(business, customer, cgst, sgst, igst):
+    """The place of supply a sale's own heads give (review of B-05), or "".
+
+    A bill that charged CGST + SGST was supplied in the firm's State; one that
+    charged IGST, in the buyer's, when it is known and another. A bill with
+    both, or neither, or a State unknown gives none, and the buyer's State
+    decides, as it did. Imports take their place from it: the bill as issued
+    is what the returns must match.
+    """
+    local = bool(cgst or sgst)
+    if local and not igst:
+        return state_code(business)
+    if igst and not local:
+        buyer = state_code(customer)
+        return buyer if buyer and buyer != state_code(business) else ""
+    return ""
+
+
+def hsn_problem(code):
+    """Why an HSN or SAC code won't file in GSTR-1's Table 12 (C-19), or "".
+
+    Codes are 4, 6 or 8 of the digits 0-9; "71131" or "71" went into the
+    portal file unremarked. A blank code is said apart, as no HSN. The digits
+    are the data-quality count's [0-9]: str.isdigit() also takes other
+    scripts' digits and superscripts.
+    """
+    code = (code or "").strip()
+    if code and not re.fullmatch(r"[0-9]{4}|[0-9]{6}|[0-9]{8}", code):
+        return f"HSN {code} isn't 4, 6 or 8 digits"
+    return ""
+
+
+def supply_direction_known(invoice):
+    """Whether anything says where an invoice's supply goes.
+
+    A sale's recorded place of supply does, against a firm of known State;
+    otherwise, as direction_known, the firm's State and the buyer's.
+    """
+    if recorded_place_of_supply(invoice):
+        return bool(state_code(invoice.business))
+    return direction_known(invoice.business, invoice.party)
+
+
 def classify_b2c(business, invoice):
     """Which GSTR-1 table a sale files in, and against which place of supply.
 
@@ -162,16 +325,27 @@ def classify_b2c(business, invoice):
     """
     from billing.constants import B2CL_THRESHOLD
 
-    customer = invoice.customer
+    # The party as on the bill: a filed month files as it was filed (C-23).
+    customer = invoice.party
     cust_gstin = clean_gstin(getattr(customer, "gst_number", ""))
+    pos = recorded_place_of_supply(invoice)
     if cust_gstin:
-        return "b2b", None, cust_gstin[:2], False
+        return "b2b", None, pos or cust_gstin[:2], False
+    if pos:
+        # The sale's own place of supply (B-05): a counter sale to a walk-in
+        # from another State files as a local B2CS row.
+        firm = state_code(business)
+        inter = bool(firm) and pos != firm
+        if inter and (invoice.total_amount or 0) > B2CL_THRESHOLD:
+            return "b2cl", True, pos, False
+        return "b2cs", inter, pos, False
 
     inter = is_interstate(business, customer)
     cust_pos = state_code(customer)
-    downgraded = inter and not cust_pos
-    if downgraded:
-        inter = False
+    # A State name that maps to no code ("ORISSA" from an import) is read as
+    # local, the safe default, and said rather than filed in silence (C-41).
+    # It tested inter-state first, which needs the code, so it never fired.
+    downgraded = bool((getattr(customer, "state_name", "") or "").strip()) and not cust_pos
     if inter and (invoice.total_amount or 0) > B2CL_THRESHOLD:
         return "b2cl", True, cust_pos, False
     return "b2cs", inter, (cust_pos if inter else state_code(business)), downgraded
@@ -346,6 +520,40 @@ def check_line_money(item_data, qty, rate, amount):
         })
 
 
+def within_weight_rounding(line):
+    """Whether a stored line may keep its money through an edit (re-review of B-12).
+
+    Only the gap a weight's 4th decimal leaves: a document's taxable stored
+    while the weight column rounds to 3 decimals, at most half a thousandth of
+    the rate away from quantity x rate, with the tax at the line's own rate.
+    Any other gap is worked out again and checked, as before.
+    """
+    heads = line.cgst + line.sgst + line.igst
+    taxable = line.amount - heads
+    if abs(taxable - line.quantity * line.rate) > line.rate * Decimal("0.0005") + PAISA:
+        return False
+    return abs(heads - to_paise(taxable * line.gst_tax_rate)) <= LINE_MONEY_TOLERANCE
+
+
+def check_line_figures(item_data, qty, rate):
+    """Refuse a quantity or rate with more decimals than a line keeps (B-12).
+
+    The columns hold 3. A fourth was rounded off on save while the amount and
+    the tax kept it, so the printed line no longer added up to the total.
+    """
+    from rest_framework.exceptions import ValidationError
+
+    for name, figure in (("quantity", qty), ("rate", rate)):
+        exponent = figure.normalize().as_tuple().exponent
+        if isinstance(exponent, int) and exponent < -3:
+            raise ValidationError({
+                "line_items": (
+                    f"'{item_data.get('product_name', '')}': {name} {figure} has more than 3 digits "
+                    "after the point. The bill keeps 3."
+                )
+            })
+
+
 def check_tax_rate(item_data, taxable, gst_rate):
     """Refuse a line whose tax isn't its taxable value at its own rate.
 
@@ -410,21 +618,57 @@ def _with_total(heads):
     return {**heads, "total": sum(heads.values(), Decimal("0"))}
 
 
-def utilise_by_month(months, opening=None):
-    """Rule 88A month by month, as GSTR-3B is filed (review of M29).
+def credit_chain(before, period, start=None, end=None, opening=None, opening_month=None):
+    """Rule 88A month by month over a firm's book, as GSTR-3B is filed (C-01, C-06).
 
-    `months` is [(liability, credit), ...] in date order. Each month's tax is
-    paid from the credit on hand then: what earlier months carried forward
-    plus its own. Over a range run once on the totals, a later month's credit
-    paid an earlier month's tax and the cash due came out short. `opening` is
-    credit carried into the first month. Returns the range's cash and the
-    credit left after its last month, as utilise_itc does.
+    `before` and `period` are [(month, liability, credit), ...] in date order:
+    the firm's months before `start` and the period's own, each `month` the
+    date of its first day; `end` is the period's last day. Each month's tax is
+    paid from the credit on hand then: what earlier months left plus its own
+    (review of M29). The credit on hand starts at nothing and, at the start of
+    `opening_month`, becomes `opening`: the balance the portal's credit ledger
+    showed then, which holds all that came before it. A period that started at
+    nothing showed tax to pay that earlier months' credit covered (C-01).
+
+    Returns the credit brought forward to the period, the period's cash due
+    and the credit left after it, each per head with a total; and, when the
+    opening falls inside the period, `opening_applied`: its month, the portal's
+    heads and the heads they replaced. Else None.
     """
-    carry = {h: Decimal(str((opening or {}).get(h) or 0)) for h in HEADS}
-    cash = {h: Decimal("0") for h in HEADS}
-    for liability, credit in months:
-        month = utilise_itc(liability, {h: carry[h] + Decimal(str(credit.get(h) or 0)) for h in HEADS})
-        for h in HEADS:
-            cash[h] += month["cash"][h]
-            carry[h] = month["carry_forward"][h]
-    return {"cash": _with_total(cash), "carry_forward": _with_total(carry)}
+    carry = dict.fromkeys(HEADS, Decimal("0"))
+    opened = opening_month is None
+    applied = None
+    in_period = False
+
+    def reach(when):
+        nonlocal carry, opened, applied
+        if not opened and when >= opening_month:
+            portal = {h: Decimal(str((opening or {}).get(h) or 0)) for h in HEADS}
+            if in_period:
+                applied = {"month": opening_month, "portal": _with_total(portal), "replaced": _with_total(dict(carry))}
+            carry = portal
+            opened = True
+
+    def pay(months):
+        cash = dict.fromkeys(HEADS, Decimal("0"))
+        for month, liability, credit in months:
+            reach(month)
+            paid = utilise_itc(liability, {h: carry[h] + Decimal(str(credit.get(h) or 0)) for h in HEADS})
+            for h in HEADS:
+                cash[h] += paid["cash"][h]
+                carry[h] = paid["carry_forward"][h]
+        return cash
+
+    pay(before)
+    if start is not None:
+        reach(start)
+    brought = dict(carry)
+    in_period = True
+    cash = pay(period)
+    # An opening dated after the period's last bill still counts by its end:
+    # entered for a month whose bills aren't keyed yet, it did nothing (review
+    # of C-06).
+    if end is not None:
+        reach(end)
+    return {"brought_forward": _with_total(brought), "cash": _with_total(cash), "carry_forward": _with_total(carry),
+            "opening_applied": applied}

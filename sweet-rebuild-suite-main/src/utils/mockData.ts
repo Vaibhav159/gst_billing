@@ -130,6 +130,14 @@ export interface TallyInvoiceMeta {
   termsOfDelivery?: string;
 }
 
+/** The party as a bill was made out to them, kept on the bill (B-27). */
+export interface BilledParty {
+  name: string;
+  address: string;
+  gst_number: string;
+  state_name: string;
+}
+
 export interface Invoice extends TallyInvoiceMeta {
   id: string;
   invoiceNumber: string;
@@ -149,6 +157,10 @@ export interface Invoice extends TallyInvoiceMeta {
   total: number;
   roundedOff?: number;
   paymentMode?: string; // "bank" | "cash" | "credit" | "mixed" | "" (not recorded)
+  // A sale's place of supply, a State's 2-digit code (B-05); "" on a bill from before it was recorded.
+  placeOfSupply?: string;
+  // The party as on the bill (B-27); undefined from a server without it.
+  party?: BilledParty;
   jurisdictionCity?: string;
   financialYear: string;
   createdAt: string;

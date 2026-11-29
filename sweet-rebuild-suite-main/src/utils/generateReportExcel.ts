@@ -1,6 +1,8 @@
 import * as XLSX from "xlsx-js-style";
 import type { Invoice, Business } from "./mockData";
 import type { Customer } from "@/hooks/useDataStore";
+import { billedTo } from "./billedTo";
+import { gstr1Of, STATE_CODES, stateInfo } from "./taxRules";
 import { format } from "date-fns";
 
 interface ReportOptions {
@@ -18,7 +20,18 @@ const AMBER = "FFC000";
 const MN = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 function mk(d: string) { return d.slice(0, 7); }
 function ml(k: string) { const [y, m] = k.split("-"); return `${MN[parseInt(m, 10) - 1]} ${y}`; }
-function trunc(n: string) { return n.length > 31 ? n.slice(0, 31) : n; }
+/**
+ * A sheet name Excel takes, once (C-10): none of \\ / ? * [ ] :, no quote at either end, 31 characters at most, and
+ * no two alike in any case ("Summary" is taken). "M/S …" stopped the whole workbook with no message.
+ */
+function sheetName(name: string, used: Set<string>): string {
+  // Cut first, then trim the ends: a name cut at "SON'" ended with a quote (review of G6).
+  const base = name.replace(/[\\/?*[\]:]/g, "-").trim().slice(0, 31).replace(/^['\s]+|['\s]+$/g, "") || "Firm";
+  let candidate = base;
+  for (let n = 2; used.has(candidate.toLowerCase()); n++) candidate = `${base.slice(0, 31 - ` (${n})`.length)} (${n})`;
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
 function r2(n: number) { return Math.round(n * 100) / 100; }
 /** Payment mode label for a detail row; "" when never recorded. */
 function pm(inv: Invoice) { const v = (inv as any).paymentMode || ""; return v ? v.charAt(0).toUpperCase() + v.slice(1) : ""; }
@@ -40,9 +53,11 @@ const dS = (ev: boolean, a: "left"|"center"|"right" = "left") => ({ font: { sz: 
 
 const NF = "#,##0.00";
 // Payment column + split blocks are opt-in: the plain report keeps the
-// CA-familiar 16-column layout unless the caller asks for the split.
+// CA-familiar 16-column layout unless the caller asks for the split. Where each
+// bill was supplied and the GSTR-1 table it files in come after them (C-16).
 let PAY = false;
-const tc = () => (PAY ? 17 : 16);
+const posCol = () => (PAY ? 17 : 16);
+const tc = () => posCol() + 2;
 
 function sc(ws: any, r: number, c: number, v: string|number, s: any, z?: string) {
   const addr = XLSX.utils.encode_cell({ r, c });
@@ -58,15 +73,18 @@ function fillR(ws: any, r: number, n: number, s: any) {
 const COL_HDRS = [
   "S.No.", "Bill No.", "Invoice Date", "Party Name", "GST Number",
   "Commodity", "HSN Code", "GST Rate", "Qty (gm)", "Rate (\u20b9/gm)",
-  "Taxable Value (\u20b9)", "CGST (\u20b9)", "SGST (\u20b9)", "IGST (\u20b9)", "Round Off (\u20b9)", "Total Invoice Value (\u20b9)", "Payment",
+  "Taxable Value (\u20b9)", "CGST (\u20b9)", "SGST (\u20b9)", "IGST (\u20b9)", "Round Off (\u20b9)", "Total Invoice Value (\u20b9)",
 ];
+const PAY_HDR = "Payment";
+const POS_HDRS = ["Place of Supply", "GSTR-1 Table"];
+const hdrs = () => [...COL_HDRS, ...(PAY ? [PAY_HDR] : []), ...POS_HDRS];
 
 const COL_W = [
   { wch: 6 }, { wch: 12 }, { wch: 13 }, { wch: 30 }, { wch: 20 },
   { wch: 26 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 14 },
   { wch: 18 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 11 }, { wch: 22 },
-  { wch: 10 }, // Payment
 ];
+const widths = () => [...COL_W, ...(PAY ? [{ wch: 10 }] : []), { wch: 18 }, { wch: 12 }];
 
 // Section header styles
 const hdrBizS = () => ({
@@ -121,16 +139,23 @@ function writeHeader(ws: any, merges: any[], r: number, bizName: string, supplyT
 
 /** Write column header row */
 function writeColHeaders(ws: any, r: number): number {
-  COL_HDRS.slice(0, tc()).forEach((h, c) => sc(ws, r, c, h, hdrS()));
+  hdrs().forEach((h, c) => sc(ws, r, c, h, hdrS()));
   return r + 1;
 }
 
+/** "Gujarat (24)": where a sale was supplied, as GSTR-1 files it; a purchase's supplier's State. */
+function placeOf(inv: Invoice, party: { gst_number?: string | null; state_name?: string | null } | undefined, firm: Business | undefined) {
+  const code = inv.type === "OUTWARD" ? gstr1Of(inv, party, firm).place : stateInfo(party?.gst_number, party?.state_name).code;
+  return code ? `${STATE_CODES[code] || code} (${code})` : "-";
+}
+
 /** Write invoice data rows, return new row offset */
-function writeInvoices(ws: any, r: number, invs: Invoice[], custMap: Record<string, Customer>): number {
+function writeInvoices(ws: XLSX.WorkSheet, r: number, invs: Invoice[], custMap: Record<string, Customer>, firm: Business | undefined): number {
   let sno = 1;
   const startR = r;
   invs.forEach((inv) => {
-    const cust = custMap[inv.customerId];
+    // The party as on the bill, as the return filed it (C-23); PAN stays the record's.
+    const cust = billedTo(inv, custMap[inv.customerId]);
     // Support both API field names (gst_number/pan_number) and old field names (gst/pan)
     const custGst = (cust as any)?.gst_number || (cust as any)?.gst || "";
     const custPan = (cust as any)?.pan_number || (cust as any)?.pan || "";
@@ -143,7 +168,7 @@ function writeInvoices(ws: any, r: number, invs: Invoice[], custMap: Record<stri
       sc(ws, r, 0, sno, dS(ev, "center"));
       sc(ws, r, 1, inv.invoiceNumber, dS(ev, "center"));
       sc(ws, r, 2, ds, dS(ev, "center"));
-      sc(ws, r, 3, inv.customerName, dS(ev, "left"));
+      sc(ws, r, 3, inv.party?.name || inv.customerName, dS(ev, "left"));
       sc(ws, r, 4, cGst, dS(ev, "left"));
       sc(ws, r, 5, item?.productName || "", dS(ev, "left"));
       sc(ws, r, 6, item?.hsn || "", dS(ev, "center"));
@@ -157,6 +182,8 @@ function writeInvoices(ws: any, r: number, invs: Invoice[], custMap: Record<stri
       sc(ws, r, 14, r2(ro(inv)), dS(ev, "right"), NF);
       sc(ws, r, 15, r2(inv.total), dS(ev, "right"), NF);
       if (PAY) sc(ws, r, 16, pm(inv), dS(ev, "center"));
+      sc(ws, r, posCol(), placeOf(inv, cust, firm), dS(ev, "left"));
+      sc(ws, r, posCol() + 1, inv.type === "OUTWARD" ? gstr1Of(inv, cust, firm).table : "", dS(ev, "center"));
       r++; sno++;
     } else {
       inv.items.forEach((item, idx) => {
@@ -164,7 +191,7 @@ function writeInvoices(ws: any, r: number, invs: Invoice[], custMap: Record<stri
         sc(ws, r, 0, idx === 0 ? sno : "", dS(re, "center"));
         sc(ws, r, 1, idx === 0 ? inv.invoiceNumber : "", dS(re, "center"));
         sc(ws, r, 2, idx === 0 ? ds : "", dS(re, "center"));
-        sc(ws, r, 3, idx === 0 ? inv.customerName : "", dS(re, "left"));
+        sc(ws, r, 3, idx === 0 ? inv.party?.name || inv.customerName : "", dS(re, "left"));
         sc(ws, r, 4, idx === 0 ? cGst : "", dS(re, "left"));
         sc(ws, r, 5, item.productName, dS(re, "left"));
         sc(ws, r, 6, item.hsn, dS(re, "center"));
@@ -185,6 +212,8 @@ function writeInvoices(ws: any, r: number, invs: Invoice[], custMap: Record<stri
         sc(ws, r, 14, idx === 0 ? r2(ro(inv)) : "", dS(re, "right"), idx === 0 ? NF : undefined);
         sc(ws, r, 15, idx === 0 ? r2(inv.total) : "", dS(re, "right"), idx === 0 ? NF : undefined);
         if (PAY) sc(ws, r, 16, idx === 0 ? pm(inv) : "", dS(re, "center"));
+        sc(ws, r, posCol(), idx === 0 ? placeOf(inv, cust, firm) : "", dS(re, "left"));
+        sc(ws, r, posCol() + 1, idx === 0 && inv.type === "OUTWARD" ? gstr1Of(inv, cust, firm).table : "", dS(re, "center"));
         r++;
       });
       sno++;
@@ -212,19 +241,20 @@ function writeGrandTotal(ws: any, merges: any[], r: number, invs: Invoice[]): nu
 /** Per-mode totals block (bank / cash / credit / not-set): the split the
     CA does by hand. Written only when the toggle asks for it. */
 function writePaymentSplit(ws: any, merges: any[], r: number, invs: Invoice[]): number {
-  const buckets = new Map<string, { gross: number; taxable: number; tax: number; n: number }>();
+  const buckets = new Map<string, { gross: number; taxable: number; tax: number; roundOff: number; n: number }>();
   invs.forEach((inv) => {
     const mode = ((inv as any).paymentMode || "(not set)") as string;
-    const b = buckets.get(mode) || { gross: 0, taxable: 0, tax: 0, n: 0 };
-    b.gross += inv.total; b.taxable += inv.subtotal; b.tax += inv.totalTax; b.n += 1;
+    const b = buckets.get(mode) || { gross: 0, taxable: 0, tax: 0, roundOff: 0, n: 0 };
+    b.gross += inv.total; b.taxable += inv.subtotal; b.tax += inv.totalTax; b.roundOff += ro(inv); b.n += 1;
     buckets.set(mode, b);
   });
   r += 1;
   sc(ws, r, 0, "PAYMENT SPLIT (cash / bank)", hdrSupplyS());
-  fillR(ws, r, 6, hdrSupplyS());
-  merges.push({ s: { r, c: 0 }, e: { r, c: 5 } });
+  fillR(ws, r, 7, hdrSupplyS());
+  merges.push({ s: { r, c: 0 }, e: { r, c: 6 } });
   r += 1;
-  ["MODE", "INVOICES", "GROSS (\u20b9)", "TAXABLE (\u20b9)", "GST (\u20b9)", "SHARE %"].forEach((h, c) => sc(ws, r, c, h, hdrS()));
+  // Gross is the taxable, the GST and the round-off (B-42): without it, nothing cross-footed (review of G8, M3).
+  ["MODE", "INVOICES", "GROSS (\u20b9)", "TAXABLE (\u20b9)", "GST (\u20b9)", "ROUND OFF (\u20b9)", "SHARE %"].forEach((h, c) => sc(ws, r, c, h, hdrS()));
   r += 1;
   const all = [...buckets.entries()].sort((a, b) => b[1].gross - a[1].gross);
   const totalGross = all.reduce((s2, [, b]) => s2 + b.gross, 0) || 1;
@@ -238,7 +268,8 @@ function writePaymentSplit(ws: any, merges: any[], r: number, invs: Invoice[]): 
     sc(ws, r, 2, r2(b.gross), dS(false, "right"), NF);
     sc(ws, r, 3, r2(b.taxable), dS(false, "right"), NF);
     sc(ws, r, 4, r2(b.tax), dS(false, "right"), NF);
-    sc(ws, r, 5, pct, dS(false, "right"), "0.0000");
+    sc(ws, r, 5, r2(b.roundOff), dS(false, "right"), NF);
+    sc(ws, r, 6, pct, dS(false, "right"), "0.0000");
     r += 1;
   });
   return r + 1;
@@ -293,7 +324,8 @@ export function generateReportExcel({ invoices, businesses, customers, includePa
   sc(ws, 1, 15, "", grpS());
 
   // Column headers
-  const subHdrs = ["Firm Name", "Invoices", "Taxable Value (\u20b9)", "CGST (\u20b9)", "SGST (\u20b9)", "IGST (\u20b9)", "Round Off (\u20b9)", "Total Invoice Value (\u20b9)", "Invoices", "Taxable Value (\u20b9)", "CGST (\u20b9)", "SGST (\u20b9)", "IGST (\u20b9)", "Round Off (\u20b9)", "Total Invoice Value (\u20b9)", "Net Total (\u20b9)"];
+  // Net: sales less purchases. "Net Total" added purchases to sales (C-15).
+  const subHdrs = ["Firm Name", "Invoices", "Taxable Value (\u20b9)", "CGST (\u20b9)", "SGST (\u20b9)", "IGST (\u20b9)", "Round Off (\u20b9)", "Total Invoice Value (\u20b9)", "Invoices", "Taxable Value (\u20b9)", "CGST (\u20b9)", "SGST (\u20b9)", "IGST (\u20b9)", "Round Off (\u20b9)", "Total Invoice Value (\u20b9)", "Net: Sales less Purchases (\u20b9)"];
   subHdrs.forEach((h, c) => sc(ws, 2, c, h, hdrS()));
 
   let row = 3;
@@ -320,8 +352,8 @@ export function generateReportExcel({ invoices, businesses, customers, includePa
     sc(ws, row, 12, r2(inw.reduce((s, i) => s + i.totalIGST, 0)), dS(ev, "right"), NF);
     sc(ws, row, 13, r2(inw.reduce((s, i) => s + ro(i), 0)), dS(ev, "right"), NF);
     sc(ws, row, 14, r2(inw.reduce((s, i) => s + i.total, 0)), dS(ev, "right"), NF);
-    // Net total
-    sc(ws, row, 15, r2(list.reduce((s, i) => s + i.total, 0)), dS(ev, "right"), NF);
+    // Net: sales less purchases
+    sc(ws, row, 15, r2(out.reduce((s, i) => s + i.total, 0) - inw.reduce((s, i) => s + i.total, 0)), dS(ev, "right"), NF);
     row++;
   });
 
@@ -344,7 +376,7 @@ export function generateReportExcel({ invoices, businesses, customers, includePa
   sc(ws, row, 12, r2(inwAll.reduce((s, i) => s + i.totalIGST, 0)), gtr, NF);
   sc(ws, row, 13, r2(inwAll.reduce((s, i) => s + ro(i), 0)), gtr, NF);
   sc(ws, row, 14, r2(inwAll.reduce((s, i) => s + i.total, 0)), gtr, NF);
-  sc(ws, row, 15, r2(invoices.reduce((s, i) => s + i.total, 0)), gtr, NF);
+  sc(ws, row, 15, r2(outAll.reduce((s, i) => s + i.total, 0) - inwAll.reduce((s, i) => s + i.total, 0)), gtr, NF);
 
   ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: row, c: SC - 1 } });
   ws["!merges"] = sMerges;
@@ -355,6 +387,7 @@ export function generateReportExcel({ invoices, businesses, customers, includePa
     { wch: 20 }, // Net Total
   ];
   XLSX.utils.book_append_sheet(wb, ws, "Summary");
+  const sheetsUsed = new Set(["summary"]);
 
   // ── Per-Business Sheets ──
   bizIds.forEach((bizId) => {
@@ -383,7 +416,7 @@ export function generateReportExcel({ invoices, businesses, customers, includePa
       if (outInvs.length > 0) {
         r = writeHeader(bws, merges, r, bizName, "Outward Supply", mLbl, gstin);
         r = writeColHeaders(bws, r);
-        r = writeInvoices(bws, r, outInvs, custMap);
+        r = writeInvoices(bws, r, outInvs, custMap, biz);
         r = writeGrandTotal(bws, merges, r, outInvs);
         if (PAY) r = writePaymentSplit(bws, merges, r, outInvs);
       }
@@ -392,7 +425,7 @@ export function generateReportExcel({ invoices, businesses, customers, includePa
       if (inInvs.length > 0) {
         r = writeHeader(bws, merges, r, bizName, "Inward Supply", mLbl, gstin);
         r = writeColHeaders(bws, r);
-        r = writeInvoices(bws, r, inInvs, custMap);
+        r = writeInvoices(bws, r, inInvs, custMap, biz);
         r = writeGrandTotal(bws, merges, r, inInvs);
         if (PAY) r = writePaymentSplit(bws, merges, r, inInvs);
       }
@@ -457,25 +490,27 @@ export function generateReportExcel({ invoices, businesses, customers, includePa
         r++;
       }
 
-      // Grand Total row
+      // The net, sales less purchases: the tax columns give output tax less
+      // credit. "GRAND TOTAL" added purchases to sales, and ITC to output tax (C-15).
       const ts = totS(); const tsr = { ...ts, alignment: { horizontal: "right" as const } };
-      sc(bws, r, 0, "GRAND TOTAL", ts);
+      const net = (pick: (i: Invoice) => number) => r2(allOut.reduce((s, i) => s + pick(i), 0) - allIn.reduce((s, i) => s + pick(i), 0));
+      sc(bws, r, 0, "NET: SALES LESS PURCHASES", ts);
       fillR(bws, r, 10, ts);
       merges.push({ s: { r, c: 0 }, e: { r, c: 9 } });
-      sc(bws, r, 10, r2(list.reduce((s, i) => s + i.subtotal, 0)), tsr, NF);
-      sc(bws, r, 11, r2(list.reduce((s, i) => s + i.totalCGST, 0)), tsr, NF);
-      sc(bws, r, 12, r2(list.reduce((s, i) => s + i.totalSGST, 0)), tsr, NF);
-      sc(bws, r, 13, list.some(i => i.totalIGST > 0) ? r2(list.reduce((s, i) => s + i.totalIGST, 0)) : 0, tsr, NF);
-      sc(bws, r, 14, r2(list.reduce((s, i) => s + ro(i), 0)), tsr, NF);
-      sc(bws, r, 15, r2(list.reduce((s, i) => s + i.total, 0)), tsr, NF);
+      sc(bws, r, 10, net((i) => i.subtotal), tsr, NF);
+      sc(bws, r, 11, net((i) => i.totalCGST), tsr, NF);
+      sc(bws, r, 12, net((i) => i.totalSGST), tsr, NF);
+      sc(bws, r, 13, net((i) => i.totalIGST), tsr, NF);
+      sc(bws, r, 14, net(ro), tsr, NF);
+      sc(bws, r, 15, net((i) => i.total), tsr, NF);
       r++;
     }
 
     bws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r, c: tc() - 1 } });
     bws["!merges"] = merges;
-    bws["!cols"] = COL_W.slice(0, tc());
+    bws["!cols"] = widths();
 
-    XLSX.utils.book_append_sheet(wb, bws, trunc(bizName));
+    XLSX.utils.book_append_sheet(wb, bws, sheetName(bizName, sheetsUsed));
   });
 
   const wbOut = XLSX.write(wb, { bookType: "xlsx", type: "array" });

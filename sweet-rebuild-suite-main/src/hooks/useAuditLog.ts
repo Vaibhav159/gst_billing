@@ -5,10 +5,12 @@ import { logger } from "@/utils/logger";
 export interface AuditLogEntry {
   id: string;
   action: "created" | "updated" | "deleted" | "imported" | "printed" | "exported" | "merged";
-  entity: "invoice" | "customer" | "product" | "business";
+  entity: "invoice" | "customer" | "product" | "business" | "itc_ledger" | "inward_capture";
   entityId: string;
   entityName: string;
   user: string;
+  // The account, which no one can rename: the name is anyone's to type (review of G7).
+  username: string;
   details?: string;
   changes?: Record<string, { old: string | null; new: string | null }>;
   timestamp: string;
@@ -22,6 +24,7 @@ interface RawEntry {
   entity_id: number;
   entity_name: string;
   user_name: string;
+  user_username?: string;
   details: string;
   changes: Record<string, { old: string | null; new: string | null }> | null;
   timestamp: string;
@@ -36,6 +39,7 @@ function mapEntry(raw: RawEntry): AuditLogEntry {
     entityId: String(raw.entity_id),
     entityName: raw.entity_name,
     user: raw.user_name,
+    username: raw.user_username || "",
     details: raw.details || undefined,
     changes: raw.changes || undefined,
     timestamp: raw.timestamp,

@@ -141,3 +141,65 @@ describe("TallyInvoicePDF's bank details", () => {
     expect(pageTexts(await render(asPurchase(withBank)))[0]).not.toContain("Bank Details");
   });
 });
+
+describe("TallyInvoicePDF's place of supply (B-05)", () => {
+  it("prints the place the sale records", async () => {
+    // Kulkarni Jewellers is registered in Maharashtra and was served at the counter in Udaipur.
+    const atTheCounter = { ...props, invoice: { ...props.invoice, placeOfSupply: "08" } } as Props;
+    expect(pageTexts(await render(atTheCounter))[0]).toContain("Place of Supply : Rajasthan (08)");
+  });
+
+  it("prints the buyer's State on a bill from before the place was recorded", async () => {
+    expect(pageTexts(await render(props))[0]).toContain("Place of Supply : Maharashtra (27)");
+  });
+
+  it("prints the supplier's State on a purchase record, whatever place it holds", async () => {
+    const purchase = asPurchase({ ...props, invoice: { ...props.invoice, placeOfSupply: "08" } } as Props);
+    expect(pageTexts(await render(purchase))[0]).toContain("Place of Supply : Maharashtra (27)");
+  });
+});
+
+describe("TallyInvoicePDF's amounts (B-28)", () => {
+  // A supplier's bill read with a 4-decimal weight keeps the bill's taxable (B-12): weight × rate is 62,298.03.
+  const doc = {
+    ...props,
+    invoice: {
+      ...props.invoice,
+      items: [{ ...props.invoice.items[0], qty: 10.124, rate: 6153.5, amount: 64163.81, igst: 1868.85 }],
+      totalIGST: 1868.85, total: 64163.81,
+    },
+  } as Props;
+
+  it("prints each line's taxable as stored, on the line and in the tax table", async () => {
+    const text = pageTexts(await render(doc))[0];
+    expect(text.match(/62,294\.96/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(text).not.toContain("62,298.03");
+  });
+});
+
+describe("TallyInvoicePDF's round-off (B-42)", () => {
+  const rounded = (roundedOff: number, total: number) =>
+    render({ ...props, invoice: { ...props.invoice, roundedOff, total } } as Props).then((pdf) => pageTexts(pdf)[0]);
+
+  it("takes off what the total drops", async () => {
+    const text = await rounded(-0.2, 62739);
+    expect(text).toContain("Less :");
+    expect(text).toContain("(-)0.20");
+    expect(text).not.toContain("Add :");
+  });
+
+  it("adds what the total gains", async () => {
+    const text = await rounded(0.8, 62740);
+    expect(text).toContain("Add :");
+    expect(text).toContain("(+)0.80");
+    expect(text).not.toContain("Less :");
+  });
+
+  it("calls a purchase's TCS or cess past a rupee other charges, not rounding (review of G8, S2)", async () => {
+    const pdf = await render(asPurchase({ ...props, invoice: { ...props.invoice, roundedOff: 641.68, total: 63380.88 } } as Props));
+    const text = pageTexts(pdf)[0];
+    expect(text).toContain("Other Charges");
+    expect(text).not.toContain("Rounded Off");
+    expect(text).toContain("(+)641.68");
+  });
+});

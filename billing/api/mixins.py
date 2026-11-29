@@ -50,6 +50,10 @@ class AuditLogMixin:
             data[field.name] = str(value) if value is not None else None
         return data
 
+    def audit_extra(self, instance) -> dict:
+        """What else an update's entry keeps for its undo, under keys no field has."""
+        return {}
+
     def _compute_changes(self, old_snapshot: dict, new_snapshot: dict) -> dict:
         changes = {}
         for key in old_snapshot:
@@ -97,7 +101,7 @@ class AuditLogMixin:
             details = f"Updated {changed_fields}"
             self._log(
                 "updated", serializer.instance, self.request.user,
-                changes=changes, details=details, snapshot=full_old,
+                changes=changes, details=details, snapshot={**full_old, **self.audit_extra(serializer.instance)},
             )
 
     def perform_destroy(self, instance):

@@ -1,9 +1,10 @@
 from decimal import Decimal
 
+from django.contrib.auth import get_user_model
 from django.urls import reverse
 from rest_framework import status
 
-from billing.models import LineItem
+from billing.models import Invoice, LineItem
 from billing.tests.test_base import BaseAPITestCase
 
 
@@ -168,3 +169,58 @@ class LineItemInvoiceTotalTestCase(BaseAPITestCase):
         self.assertEqual(
             self.invoice.total_amount, initial_total + new_line_item.amount
         )
+
+
+class HistoryRevertTotalTest(BaseAPITestCase):
+    """The admin's history Revert writes a version back whole, its total too, but not its lines: reverted to its
+    creation, a bill kept a total of 0 beside lines of 10,300. A version saved without a load takes its total from the
+    lines as they stand."""
+
+    def setUp(self):
+        super().setUp()
+        self.bill = Invoice.objects.create(workspace_id=1, business=self.business, customer=self.customer,
+                                           invoice_number="RV-1", invoice_date="2026-07-15", type_of_invoice="outward",
+                                           total_amount=Decimal("0"))
+        LineItem.objects.create(workspace_id=1, invoice=self.bill, customer=self.customer, product_name="Gold Chain",
+                                hsn_code="711319", gst_tax_rate=Decimal("0.03"), quantity=Decimal("1"), rate=Decimal("10000"),
+                                amount=Decimal("10300"), cgst=Decimal("150"), sgst=Decimal("150"), igst=Decimal("0"))
+        self.created = self.bill.history.order_by("history_date").first()
+        self.assertEqual(self.created.total_amount, Decimal("0"))
+
+    def _total(self):
+        return Invoice.objects.get(pk=self.bill.pk).total_amount
+
+    def test_a_version_saved_back_keeps_the_lines_total(self):
+        self.created.instance.save()
+        self.assertEqual(self._total(), Decimal("10300"))
+
+    def test_the_admins_revert_keeps_the_lines_total(self):
+        admin = get_user_model().objects.create_superuser("rv-admin", "rv-admin@example.com", "rv-admin-pass-1")
+        self.client.force_login(admin)
+        r = self.client.post(reverse("admin:billing_invoice_simple_history", args=[self.bill.pk, self.created.history_id]), {
+            "customer": self.customer.pk, "business": self.business.pk, "invoice_number": "RV-1",
+            "invoice_date": "2026-07-15", "type_of_invoice": "outward"})
+        self.assertEqual(r.status_code, 302, getattr(r, "context_data", {}).get("errors") if hasattr(r, "context_data") else r)
+        self.assertEqual(self._total(), Decimal("10300"))
+
+    def test_a_loaded_bill_keeps_the_total_it_holds(self):
+        # Only a version built without a load is re-summed: an ordinary save adds no query (Invoice.save).
+        Invoice.objects.filter(pk=self.bill.pk).update(total_amount=Decimal("1"))
+        Invoice.objects.get(pk=self.bill.pk).save()
+        self.assertEqual(self._total(), Decimal("1"))
+
+    def test_a_bill_with_no_lines_keeps_its_total(self):
+        # Nothing to re-sum it from: fix_invoice_totals lists such a bill and never zeroes it, and nor does a revert.
+        bare = Invoice.objects.create(workspace_id=1, business=self.business, customer=self.customer,
+                                      invoice_number="RV-3", invoice_date="2026-07-15", type_of_invoice="outward",
+                                      total_amount=Decimal("0"))
+        Invoice.objects.filter(pk=bare.pk).update(total_amount=Decimal("500"))
+        bare.history.order_by("history_date").first().instance.save()
+        self.assertEqual(Invoice.objects.get(pk=bare.pk).total_amount, Decimal("500"))
+
+    def test_a_bill_created_with_its_own_id_keeps_its_total(self):
+        # Built without a load too, but there is nothing stored to re-sum it from yet.
+        Invoice.objects.create(id=9001, workspace_id=1, business=self.business, customer=self.customer,
+                               invoice_number="RV-2", invoice_date="2026-07-15", type_of_invoice="outward",
+                               total_amount=Decimal("500"))
+        self.assertEqual(Invoice.objects.get(pk=9001).total_amount, Decimal("500"))

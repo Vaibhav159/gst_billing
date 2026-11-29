@@ -35,3 +35,22 @@ if (typeof window !== "undefined") {
     }),
   });
 }
+
+// React Router's data routers build a Request per navigation with an AbortSignal from jsdom, which the Request that
+// Node provides here refuses ("Expected signal to be an instance of AbortSignal"): every navigation then failed. Such
+// a Request is made without the signal; no test aborts one.
+if (typeof window !== "undefined" && typeof globalThis.Request === "function") {
+  const NativeRequest = globalThis.Request;
+  globalThis.Request = new Proxy(NativeRequest, {
+    construct(target, args: [RequestInfo | URL, RequestInit?], newTarget) {
+      const [input, init] = args;
+      try {
+        return Reflect.construct(target, args, newTarget);
+      } catch (error) {
+        if (!init?.signal) throw error;
+        const { signal: _ignored, ...rest } = init;
+        return Reflect.construct(target, [input, rest], newTarget);
+      }
+    },
+  });
+}

@@ -185,6 +185,37 @@ class MonthlyTaxTest(BaseAPITestCase):
         )
         self.assertAlmostEqual(sum(m["outward_tax"] for m in months.values()), db_total, places=2)
 
+    def test_monthly_inward_tax_is_the_months_input_credit(self):
+        """C-13: the GST page's tax trend plotted invoice totals as tax; it
+        needs each month's input credit beside its output tax."""
+        self._mk("MAY-1", [(10, 100, "0.03")])
+        inv = Invoice.objects.create(
+            workspace_id=1, business=self.business, customer=self.customer, invoice_number="BUY-MAY",
+            invoice_date="2026-05-20", type_of_invoice=INVOICE_TYPE_INWARD, total_amount=0)
+        for _ in range(2):
+            LineItem.objects.create(
+                workspace_id=1, customer=self.customer, invoice=inv, product_name="Item", hsn_code="711319",
+                gst_tax_rate=D("0.03"), quantity=D("10"), rate=D("100"), cgst=D("15"), sgst=D("15"), igst=D("0"),
+                amount=D("1030"), unit="gms")
+        months = {(m["year"], m["month"]): m for m in self.client.get(reverse("invoice-stats")).data["monthly"]}
+        self.assertAlmostEqual(months[(2026, 5)]["inward_tax"], 60.0, places=2)
+        self.assertAlmostEqual(months[(2026, 5)]["outward_tax"], 30.0, places=2)
+
+    def test_the_tax_distribution_is_of_sales_only(self):
+        """C-14: the Reports pie added input credit to the tax collected."""
+        self._mk("MAY-2", [(10, 100, "0.03")])
+        inv = Invoice.objects.create(
+            workspace_id=1, business=self.business, customer=self.customer, invoice_number="BUY-IGST",
+            invoice_date="2026-05-20", type_of_invoice=INVOICE_TYPE_INWARD, total_amount=0)
+        LineItem.objects.create(
+            workspace_id=1, customer=self.customer, invoice=inv, product_name="Item", hsn_code="711319",
+            gst_tax_rate=D("0.03"), quantity=D("100"), rate=D("100"), cgst=D("0"), sgst=D("0"), igst=D("300"),
+            amount=D("10300"), unit="gms")
+        dist = self.client.get(reverse("invoice-stats")).data["tax_distribution"]
+        sales = LineItem.objects.filter(invoice__type_of_invoice=INVOICE_TYPE_OUTWARD)
+        self.assertEqual(dist["igst"], 0.0)
+        self.assertAlmostEqual(dist["cgst"], float(sum(li.cgst for li in sales)), places=2)
+
     def test_per_direction_counts_match_total(self):
         """Cards pair full-period money with counts — same base, or they lie."""
         r = self.client.get(reverse("invoice-stats"))

@@ -5,6 +5,7 @@ import { formatApiError } from "@/utils/apiError";
 import type { Invoice } from "@/hooks/useDataStore";
 import { fetchAllInvoices } from "@/hooks/useDataStore";
 import { toCSV, downloadCSV } from "@/utils/csv";
+import { gstTypeOf } from "@/utils/taxRules";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { Link, useOutletContext, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -35,6 +36,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import MobileFilterSheet from "@/components/mobile/MobileFilterSheet";
 import { shareInvoice } from "@/utils/shareInvoice";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
+import { everyCustomer } from "@/utils/everyCustomer";
 import { narrowPeriod } from "@/utils/periodName";
 
 interface OutletCtx { selectedFY: string }
@@ -47,7 +49,7 @@ export default function InvoiceList() {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const { items: businesses } = useBusinesses();
-  const { items: customers } = useCustomers();
+  const { items: customers, hasMore: moreCustomers } = useCustomers();
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 400);
   const [bizFilter, setBizFilter] = useState("all");
@@ -75,13 +77,15 @@ export default function InvoiceList() {
 
   // Drill-down URL params from DataQualityBanner.
   // `?dups=1` → only colliding invoice numbers, `?empty=1` → no-item invoices,
-  // `?no_hsn=1` → invoices with line items missing HSN. The user lands here
+  // `?no_hsn=1` → invoices with line items missing HSN, `?bad_hsn=1` → sales
+  // with an HSN that isn't 4, 6 or 8 digits (C-19). The user lands here
   // already filtered; clearing happens via the existing Clear button below.
   const [searchParams, setSearchParams] = useSearchParams();
   const dupsFilter = searchParams.get("dups") === "1";
   const emptyFilter = searchParams.get("empty") === "1";
   const noHsnFilter = searchParams.get("no_hsn") === "1";
-  const hasHygieneFilter = dupsFilter || emptyFilter || noHsnFilter;
+  const badHsnFilter = searchParams.get("bad_hsn") === "1";
+  const hasHygieneFilter = dupsFilter || emptyFilter || noHsnFilter || badHsnFilter;
   // Reconciliation drill-down from the GST page: ?gst_rate=3&start_date=…&
   // end_date=…&business_id=…&type=outward lands here pre-filtered to the
   // exact invoices behind a rate-slab figure.
@@ -118,7 +122,8 @@ export default function InvoiceList() {
     dups: dupsFilter || undefined,
     empty: emptyFilter || undefined,
     noHsn: noHsnFilter || undefined,
-  }), [debouncedSearch, bizFilter, custFilter, typeFilter, paymentFilter, fyFilter, monthFilter, dupsFilter, emptyFilter, noHsnFilter, hasHygieneFilter, hasSlabDrill, gstRateParam, segParam, drillStart, drillEnd, drillBiz, drillType]);
+    badHsn: badHsnFilter || undefined,
+  }), [debouncedSearch, bizFilter, custFilter, typeFilter, paymentFilter, fyFilter, monthFilter, dupsFilter, emptyFilter, noHsnFilter, badHsnFilter, hasHygieneFilter, hasSlabDrill, gstRateParam, segParam, drillStart, drillEnd, drillBiz, drillType]);
 
   // The period the list shows, for its heading and its Excel's name: a drill-down's month, a picked month, or the FY.
   const period = narrowPeriod(apiFilters) ?? `FY ${apiFilters.fyFilter === "all" ? "All" : apiFilters.fyFilter}`;
@@ -172,12 +177,14 @@ export default function InvoiceList() {
   const handleExportCSV = async () => {
     // Every page that matches the filters, not the 50 currently loaded (A16).
     let all: Invoice[];
-    try { all = await fetchAllInvoices(apiFilters); } catch (e) {
+    // With its lines: the GST type is the tax they store, not the party's prediction (B-39).
+    try { all = await fetchAllInvoices(apiFilters, { withItems: true }); } catch (e) {
       toast({ title: "Export failed", description: formatApiError(e, "Could not load invoices."), variant: "destructive" });
       return;
     }
-    const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Payment", "Subtotal", "Tax", "Total", "GST Type"];
-    const rows = all.map((inv) => [inv.invoiceNumber, inv.invoice_date, inv.customerName, inv.businessName, inv.type, inv.paymentMode || "", inv.subtotal, inv.totalTax, inv.total, inv.isIGST ? "IGST" : "CGST/SGST"]);
+    // A total is its subtotal, tax and round-off (B-42): without the round-off no row added up (review of G8, M3).
+    const headers = ["Invoice #", "Date", "Customer", "Business", "Type", "Payment", "Subtotal", "Tax", "Round off", "Total", "GST Type"];
+    const rows = all.map((inv) => [inv.invoiceNumber, inv.invoice_date, inv.customerName, inv.businessName, inv.type, inv.paymentMode || "", inv.subtotal, inv.totalTax, inv.roundedOff || 0, inv.total, gstTypeOf(inv)]);
     downloadCSV(toCSV([headers, ...rows]), "invoices-export.csv");
     toast({ title: "Exported", description: `${all.length} invoices exported to CSV` });
   };
@@ -206,7 +213,7 @@ export default function InvoiceList() {
     setBizFilter("all"); setCustFilter("all"); setTypeFilter("all"); setPaymentFilter("all"); setFyFilter(selectedFY); setMonthFilter("all"); setSearch("");
     // Also drop hygiene URL params so "Clear" really does clear everything.
     if (hasHygieneFilter) {
-      searchParams.delete("dups"); searchParams.delete("empty"); searchParams.delete("no_hsn");
+      searchParams.delete("dups"); searchParams.delete("empty"); searchParams.delete("no_hsn"); searchParams.delete("bad_hsn");
       setSearchParams(searchParams, { replace: true });
     }
     if (hasSlabDrill) {
@@ -222,7 +229,9 @@ export default function InvoiceList() {
       ? "Invoices with zero line items"
       : noHsnFilter
         ? "Invoices with HSN-less line items"
-        : null;
+        : badHsnFilter
+          ? "Invoices with an HSN that isn't 4, 6 or 8 digits"
+          : null;
 
   // ─── MOBILE VIEW ───
   if (isMobile) {
@@ -454,7 +463,15 @@ export default function InvoiceList() {
                   toast({ title: "Export failed", description: formatApiError(e, "Could not load invoices."), variant: "destructive" });
                   return;
                 }
-                downloadReportExcel({ invoices: all, businesses, customers }, `GST Invoices ${narrowPeriod(apiFilters) ?? apiFilters.fyFilter}.xlsx`, { includePayment: includeSplit });
+                try {
+                  // Every buyer named, past the first 1,000 too (review of G6).
+                  const everyone = await everyCustomer(customers, !!moreCustomers);
+                  downloadReportExcel({ invoices: all, businesses, customers: everyone }, `GST Invoices ${narrowPeriod(apiFilters) ?? apiFilters.fyFilter}.xlsx`, { includePayment: includeSplit });
+                } catch (e) {
+                  // It made no file, said nothing, and toasted "Excel Exported" (C-10).
+                  toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
+                  return;
+                }
                 toast({ title: "Excel Exported", description: `${all.length} invoices${includeSplit ? " · with cash/bank split" : ""}` });
               }}>
                 <FileSpreadsheet className="w-4 h-4 mr-2" /> Export to Excel
