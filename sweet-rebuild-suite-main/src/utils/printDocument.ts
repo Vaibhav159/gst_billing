@@ -62,6 +62,17 @@ export function bankDetailRows(b: BankFields): Array<[string, string]> {
 }
 
 /**
+ * What a bill's QR code holds on every print, for QR Verify to find that one bill (B-40): its number, the firm's GSTIN,
+ * its date and its total. Bulk PDF's held JSON with the firm's name and no date; QR Verify still reads those.
+ */
+export function invoiceQrText(
+  inv: { invoiceNumber: string; invoice_date: string; total: number },
+  biz?: { gst_number?: string | null } | null,
+): string {
+  return `${inv.invoiceNumber}|${biz?.gst_number || ""}|${inv.invoice_date}|${inv.total}`;
+}
+
+/**
  * The renderer can only embed a signature it does not have to fetch: nginx
  * serves /media/ through signed URLs only, so a raw URL fails inside
  * react-pdf and the whole batch wedges at "Preparing n/N". The API ships the

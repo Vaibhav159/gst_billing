@@ -1,11 +1,14 @@
 import { useState, useRef, useEffect } from "react";
 import { Search, ChevronDown } from "lucide-react";
 import { cn } from "@/utils/utils";
+import { phoneDigits } from "@/utils/phone";
 
 interface Option {
   value: string;
   label: string;
   sublabel?: string;
+  // Matched as typed, not shown (B-41): a customer's mobile.
+  keywords?: string;
 }
 
 interface SearchableSelectProps {
@@ -13,11 +16,17 @@ interface SearchableSelectProps {
   onChange: (value: string) => void;
   options: Option[];
   placeholder?: string;
+  // Sizes the wrapper; triggerClassName styles the box itself, as the bill form's line picker sets its height (B-06).
   className?: string;
+  triggerClassName?: string;
   // Told what is typed, for a page whose options are only some of them to ask its server for more (B-08).
   onSearch?: (text: string) => void;
   // What an empty list says, while that page asks or when it couldn't (review of G6).
   emptyText?: string;
+  // The picker's name for a screen reader, read with what it holds: "Customer: LOCAL BUYER" (B-38). `id` is its
+  // button's, for a <label htmlFor> beside it.
+  id?: string;
+  label?: string;
 }
 
 export default function SearchableSelect({
@@ -26,8 +35,11 @@ export default function SearchableSelect({
   options,
   placeholder = "Search...",
   className,
+  triggerClassName,
   onSearch,
   emptyText = "No results found",
+  id,
+  label,
 }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -40,9 +52,14 @@ export default function SearchableSelect({
 
   const selectedOption = options.find((o) => String(o.value) === String(value));
 
-  // By name or by what it shows beside it (a GSTIN, an HSN): a customer a server found by GSTIN showed as no result.
+  // By name, by what it shows beside it (a GSTIN, an HSN), or by its keywords (a mobile, B-41): a customer a server
+  // found by GSTIN or mobile showed as no result. A search written as a mobile is, "98290 12345", "98290-12345" or
+  // "+91 98290 12345", is also matched by its digits (review of B-41).
+  const typed = search.toLowerCase();
+  const typedPhone = /^[\d\s()+.-]+$/.test(search.trim()) ? phoneDigits(search) : "";
   const filtered = search.trim()
-    ? options.filter((o) => `${o.label}\n${o.sublabel || ""}`.toLowerCase().includes(search.toLowerCase()))
+    ? options.filter((o) => `${o.label}\n${o.sublabel || ""}\n${o.keywords || ""}`.toLowerCase().includes(typed)
+      || (!!typedPhone && !!o.keywords && o.keywords.replace(/\D/g, "").includes(typedPhone)))
     : options;
 
   // Close on click outside
@@ -113,6 +130,8 @@ export default function SearchableSelect({
       {/* Trigger button */}
       <button
         ref={triggerRef}
+        id={id}
+        aria-label={label && `${label}: ${selectedOption ? selectedOption.label : placeholder}`}
         type="button"
         onClick={() => (isOpen ? setIsOpen(false) : open())}
         // Tab to the picker and type: the first letter opens the search with it (B-23).
@@ -126,7 +145,8 @@ export default function SearchableSelect({
         }}
         className={cn(
           "premium-select w-full text-left flex items-center justify-between gap-2",
-          !selectedOption && "text-muted-foreground"
+          !selectedOption && "text-muted-foreground",
+          triggerClassName
         )}
       >
         <span className="truncate text-[13px]" title={selectedOption ? selectedOption.label : placeholder}>

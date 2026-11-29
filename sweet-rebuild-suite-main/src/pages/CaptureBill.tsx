@@ -5,6 +5,7 @@ import { useBusinesses } from "@/hooks/useDataStore";
 import { createCapture } from "@/hooks/useInwardBills";
 import { useToast } from "@/hooks/use-toast";
 import Breadcrumbs from "@/components/Breadcrumbs";
+import { formatApiError } from "@/utils/apiError";
 
 /**
  * Exhibition mode: photograph a supplier bill in seconds and keep selling.
@@ -36,8 +37,9 @@ export default function CaptureBill() {
       setSession((p) => [{ id: res.id, name: f.name, hint: supplierHint.trim() }, ...p]);
       setSupplierHint("");
       toast({ title: "Captured", description: "In the inbox — fill it in later from Inward Bills." });
-    } catch (e: any) {
-      toast({ title: "Capture failed", description: e?.response?.data?.error || "Try again.", variant: "destructive" });
+    } catch (e) {
+      // The server's words: a viewer's refusal comes as DRF's detail, which "Try again." hid (A-41).
+      toast({ title: "Capture failed", description: formatApiError(e, "Try again."), variant: "destructive" });
     } finally {
       setUploading(false);
       if (inputRef.current) inputRef.current.value = "";

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { defaultPlaceOfSupply, gstStateName, gstTypeOf, hsnProblem, isIntraState, placeFromHeads, placeLabel, stateCode, stateInfo } from "./taxRules";
+import ewayCases from "@/test/fixtures/eway-required.json";
+import { defaultPlaceOfSupply, ewayRequired, gstStateName, gstTypeOf, hsnProblem, isIntraState, placeFromHeads, placeLabel, stateCode, stateInfo } from "./taxRules";
 
 describe("stateCode", () => {
   it("takes the first two digits of a GSTIN", () => {
@@ -164,5 +165,19 @@ describe("gstTypeOf (B-39)", () => {
   it("goes by the prediction for a bill that stores no tax", () => {
     expect(gstTypeOf({ isIGST: true, items: [line(0, 0, 0)] })).toBe("IGST");
     expect(gstTypeOf({ isIGST: false, items: [] })).toBe("CGST/SGST");
+  });
+});
+
+// billing/tests/test_eway_and_users.py reads the same cases, so the bill page's prompt and the server agree (B-31).
+describe("ewayRequired, as tax_rules.eway_required", () => {
+  it.each(ewayCases.cases)("$case", ({ type, lines, required }) => {
+    const items = lines.map((given) => {
+      const line = { ...ewayCases.line_defaults, ...given };
+      return {
+        hsn: line.hsn, unit: line.unit, qty: Number(line.quantity), rate: Number(line.rate), amount: Number(line.amount),
+        cgst: Number(line.cgst), sgst: Number(line.sgst), igst: Number(line.igst),
+      };
+    });
+    expect(ewayRequired(type, items)).toBe(required);
   });
 });

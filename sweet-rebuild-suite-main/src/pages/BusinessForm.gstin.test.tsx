@@ -34,7 +34,8 @@ async function addFirm(gstin: string, answer: boolean) {
   renderAt("/billing/business/new", <BusinessForm />);
   type(/Business Name/, "KIRAN GOLD HOUSE PVT LTD");
   type(/Mobile Number/, "9876543210");
-  type("Address", "Johari Bazaar, Jaipur");
+  // PR 3's form marks Address required ("Address *"), so its label is matched from the start (Email Address aside).
+  type(/^Address/, "Johari Bazaar, Jaipur");
   type(/GST Number/, gstin);
   fireEvent.click(screen.getByRole("button", { name: /Create Business/ }));
   return asked;

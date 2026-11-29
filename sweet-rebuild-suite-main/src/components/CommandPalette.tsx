@@ -5,6 +5,7 @@ import { CommandDialog, CommandInput, CommandList, CommandEmpty, CommandGroup, C
 import { formatCurrency } from "@/utils/mockData";
 import { cn } from "@/utils/utils";
 import { useInvoices, useCustomers, useProducts, useBusinesses } from "@/hooks/useDataStore";
+import { usePermission } from "@/hooks/usePermission";
 import api from "@/utils/api";
 
 // A shortcut letter here must be one KeyboardShortcuts answers to (D-20): B, W, R, G and S were shown and did nothing.
@@ -31,6 +32,10 @@ const pages = [
 export default function CommandPalette() {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
+  // User Management for an admin alone, as the top bar and the phone drawers offer it (D-14): the server's users
+  // routes are admin only, and anyone else who picked it got "Access Denied" (review R-1).
+  const { canManageUsers } = usePermission();
+  const shownPages = pages.filter((p) => canManageUsers || p.href !== "/billing/users");
   // Hook signatures: useCustomers/useProducts(fy?, businessId?, enabled?),
   // useBusinesses(fy?, enabled?). Previous version passed `open` (boolean)
   // as the FY positional arg, which the hooks tried to use as an FY
@@ -128,7 +133,7 @@ export default function CommandPalette() {
           </CommandGroup>
         )}
         <CommandGroup heading="Pages">
-          {pages.map((p) => (
+          {shownPages.map((p) => (
             <CommandItem key={p.href} onSelect={() => go(p.href)} className="gap-3">
               <p.icon className="w-4 h-4 text-muted-foreground group-data-[selected=true]:text-accent-foreground" />
               <span className="flex-1">{p.label}</span>

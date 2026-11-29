@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useParams, Link, useOutletContext } from "react-router-dom";
 import { formatCompactCurrency, formatDate, currentFY } from "@/utils/mockData";
 import { formatMoney } from "@/utils/money";
@@ -6,6 +6,7 @@ import Breadcrumbs from "@/components/Breadcrumbs";
 import { ArrowLeft, Printer, Receipt, Download, Users, Loader2 } from "lucide-react";
 import { downloadStatementPDF } from "@/utils/generateStatementPDF";
 import { exportFileName } from "@/utils/pdfFileName";
+import { dayMonth } from "@/utils/periodName";
 
 import { cn } from "@/utils/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -20,6 +21,17 @@ import { formatApiError } from "@/utils/apiError";
 const kindOf = (type: string) => (type === "OUTWARD" ? "Sale" : "Purchase");
 // To the paisa, as the PDF and the books hold it: whole rupees disagreed with both (B-28).
 const signedCurrency = (n: number) => `${n < 0 ? "−" : ""}${formatMoney(Math.abs(n))}`;
+/**
+ * The one firm whose bills these are, or "all" (C-29). A customer of one firm opens on it, so the statement, printed or
+ * as a PDF, says whose it is. Read off the bills: a bill made in the form doesn't add its firm to the customer's own.
+ */
+const onlyFirmOf = (bills: Invoice[]) => {
+  const firms = new Set(bills.map((inv) => String(inv.businessId)));
+  return firms.size === 1 ? [...firms][0] : "all";
+};
+/** The bills dated from `start` to `end`, as "YYYY-MM-DD", read off the strings. */
+const datedWithin = (bills: Invoice[], start: string, end: string) =>
+  bills.filter((inv) => (inv.invoice_date || "") >= start && (inv.invoice_date || "") <= end);
 
 export default function CustomerStatement() {
   const { id } = useParams<{ id: string }>();
@@ -27,6 +39,7 @@ export default function CustomerStatement() {
   // with a silently truncated ledger is wrong in the way that costs money (A16).
   const { toast } = useToast();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [bizFilter, setBizFilter] = useState("all");
   useEffect(() => {
     if (!id) return;
     fetchAllInvoices({ customerId: id })
@@ -46,7 +59,14 @@ export default function CustomerStatement() {
     setStartDate(`${fyStartYear}-04-01`);
     setEndDate(`${fyStartYear + 1}-03-31`);
   }, [fyStartYear]);
-  const [bizFilter, setBizFilter] = useState("all");
+  // The firm the statement opens on (C-29): the one firm whose bills fill the year shown, else All. Set when the bills
+  // come and again when the year at the top changes, unless a firm was picked by hand, while they came too (review
+  // S-4): it read every year's bills, and a customer of AARAV's last year and KIRAN's this year opened on All.
+  const openingFirm = onlyFirmOf(datedWithin(invoices, `${fyStartYear}-04-01`, `${fyStartYear + 1}-03-31`));
+  const pickedByHand = useRef(false);
+  useEffect(() => {
+    if (!pickedByHand.current) setBizFilter(openingFirm);
+  }, [openingFirm]);
 
   if (!customer && customerLoading) return (
     <div className="p-10 flex justify-center text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin" /></div>
@@ -82,9 +102,29 @@ export default function CustomerStatement() {
   let runningBalance = 0;
   const sortedFiltered = [...filtered].sort((a, b) => new Date(a.invoice_date || "").getTime() - new Date(b.invoice_date || "").getTime());
 
+  // Reset filters, on the phone and the desktop alike: the year's dates, and the firm the year opens on (C-29, S-4).
+  const resetFilters = () => {
+    setStartDate(`${fyStartYear}-04-01`);
+    setEndDate(`${fyStartYear + 1}-03-31`);
+    pickedByHand.current = false;
+    setBizFilter(openingFirm);
+  };
+
+  // The firm it is from, for the printout and the PDF (C-29); null on a statement of every firm's bills.
+  const firm = businesses.find((b) => String(b.id) === String(bizFilter));
+  const issuer = firm ? { name: firm.name, gstin: firm.gst_number || undefined } : null;
+
   return (
     <div className={cn("space-y-5 max-w-[1440px] mx-auto", isMobile ? "p-4 pb-24" : "p-6 lg:p-10 space-y-7")}>
       <div className="no-print"><Breadcrumbs items={[{ label: "Customers", href: "/billing/customer/list" }, { label: customer.name, href: `/billing/customer/${id}` }, { label: "Statement" }]} /></div>
+
+      {/* The printout's own header, in print only (C-29): the heading below is app chrome, hidden in print, so the
+          statement printed with no title, customer or firm. Paper-styled, as the print page's preview is. */}
+      <div className="hidden print:block">
+        <p className="text-[15px] font-bold text-black">Statement · {customer.name}</p>
+        <p className="text-[12px] text-neutral-600">{issuer ? `From ${issuer.name}${issuer.gstin ? ` · GSTIN ${issuer.gstin}` : ""}` : "All firms"}</p>
+        <p className="text-[12px] text-neutral-600">{startDate && endDate ? `${dayMonth(startDate, true)} to ${dayMonth(endDate, true)}` : ""}</p>
+      </div>
 
       {/* Header — the buttons and breadcrumb are app chrome, not statement */}
       <div className="flex flex-col gap-3 print:hidden">
@@ -114,6 +154,7 @@ export default function CustomerStatement() {
               dateRange: { from: formatDate(startDate), to: formatDate(endDate) },
               invoices: stmtInvoices,
               totals: { outward: totalOutward, inward: totalInward, net: netAmount },
+              firm: issuer,
             // The customer, the period and what it is (C-17).
             }, exportFileName(customer.name, startDate, endDate, "statement", "pdf"));
           }} className="premium-btn-outline text-[12px] h-8"><Download className="w-3.5 h-3.5" /> PDF</button>
@@ -137,7 +178,7 @@ export default function CustomerStatement() {
           </div>
           <div className="space-y-1">
             <label className="text-[10px] text-muted-foreground uppercase font-semibold">Business</label>
-            <select value={bizFilter} onChange={(e) => setBizFilter(e.target.value)} className="premium-select w-full text-[12px]">
+            <select value={bizFilter} onChange={(e) => { pickedByHand.current = true; setBizFilter(e.target.value); }} className="premium-select w-full text-[12px]">
               <option value="all">All</option>
               {businesses.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
             </select>
@@ -205,7 +246,7 @@ export default function CustomerStatement() {
               <div className="p-8 text-center text-sm text-muted-foreground">
                 <Receipt className="w-8 h-8 mx-auto mb-2 opacity-30" />
                 <p className="font-medium text-foreground/70">No invoices in this period</p>
-                <button onClick={() => { setStartDate(`${fyStartYear}-04-01`); setEndDate(`${fyStartYear + 1}-03-31`); setBizFilter("all"); }} className="mt-2 text-[12px] text-primary hover:underline font-medium">Reset filters</button>
+                <button onClick={resetFilters} className="mt-2 text-[12px] text-primary hover:underline font-medium">Reset filters</button>
               </div>
             )}
           </div>
@@ -232,7 +273,7 @@ export default function CustomerStatement() {
                   <tr><td colSpan={7} className="text-center py-12 text-muted-foreground">
                     <Receipt className="w-8 h-8 mx-auto mb-2 opacity-30" />
                     <p className="text-sm font-medium text-foreground/70">No invoices in this period</p>
-                    <button onClick={() => { setStartDate(`${fyStartYear}-04-01`); setEndDate(`${fyStartYear + 1}-03-31`); setBizFilter("all"); }} className="mt-2 text-[12px] text-primary hover:underline font-medium">Reset filters</button>
+                    <button onClick={resetFilters} className="mt-2 text-[12px] text-primary hover:underline font-medium">Reset filters</button>
                   </td></tr>
                 )}
               </tbody>

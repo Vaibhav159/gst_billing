@@ -17,7 +17,8 @@ export default function OfflineBanner() {
         >
           <div className="flex items-center justify-center gap-2 py-2 px-4 text-[12px] font-medium">
             <WifiOff className="w-3.5 h-3.5" />
-            <span>You're offline. Changes will sync when connection returns.</span>
+            {/* Nothing is queued to send later (D-19): a save made offline fails. */}
+            <span>You're offline. Nothing can be saved until you reconnect.</span>
           </div>
         </motion.div>
       )}

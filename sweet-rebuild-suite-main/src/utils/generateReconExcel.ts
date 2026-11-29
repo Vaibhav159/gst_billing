@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx-js-style";
+import { paymentModeLabel } from "./mockData";
 
 /**
  * Sales Reconciliation workbook — the CA's year-end working, one sheet:
@@ -80,7 +81,8 @@ export function buildReconWorkbook(data: ReconPayload, includePayment: boolean) 
     ["MODE", "GROSS", "TAXABLE", "CGST", "SGST", "IGST", "ROUND OFF", "SHARE %"].forEach((h, c) => sc(ws, r, c, h, hdr()));
     r++;
     data.payment_split.forEach((m) => {
-      sc(ws, r, 0, m.mode, dataS(false));
+      // The mode as the CA Excel, the PDF and the bill list name it (B-29, review S-1); "(not set)" as sent.
+      sc(ws, r, 0, paymentModeLabel(m.mode) || m.mode, dataS(false));
       sc(ws, r, 1, n(m.gross), dataS(), NF);
       sc(ws, r, 2, n(m.taxable), dataS(), NF);
       sc(ws, r, 3, n(m.cgst), dataS(), NF);

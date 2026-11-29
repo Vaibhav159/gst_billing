@@ -21,7 +21,7 @@ describe("useInvoices().update", () => {
     await act(() => result.current.update(9, { paymentMode: "bank", items: [line] as never }));
     expect(post).toHaveBeenCalledWith("invoices/9/update_line_items/", expect.objectContaining({
       invoice: expect.objectContaining({ payment_mode: "bank" }),
-    }));
+    }), expect.anything());
   });
 
   it("sends a mode set back to not recorded as blank", async () => {
@@ -61,5 +61,50 @@ describe("useInvoices() and a sale's place of supply (B-05)", () => {
     const { result } = renderHook(() => useInvoices());
     await act(() => result.current.update(9, { placeOfSupply: "32", items: [line] as never }));
     expect(post.mock.calls[0][1].invoice).toHaveProperty("place_of_supply", "32");
+  });
+});
+
+describe("useInvoices().update and the version the form opened (W-5)", () => {
+  it("sends the version with the lines, so a bill changed since is refused, not overwritten", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { items: [line] as never }, "2026-11-21T10:15:02.123456+05:30"));
+    expect(post.mock.calls[0][1]).toHaveProperty("version", "2026-11-21T10:15:02.123456+05:30");
+  });
+
+  it("sends none when it has none, as before", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { items: [line] as never }));
+    expect(post.mock.calls[0][1]).not.toHaveProperty("version");
+  });
+});
+
+describe("useInvoices().update's time limit (review R1-4, W-7)", () => {
+  // The create's 45 s: an edit never answered showed "Saving…" for good, Go back and Escape off.
+  it("gives the edit's save the create's time limit", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { items: [line] as never }, "2026-11-21T10:15:02.123456+05:30"));
+    const [url, , config] = post.mock.calls[0];
+    expect(url).toBe("invoices/9/update_line_items/");
+    expect(config).toEqual(expect.objectContaining({ timeout: 45_000 }));
+  });
+});
+
+describe("useInvoices() sends the quantity typed (W-13)", () => {
+  // A 0 went as 1, and the server refused "amount 0 is not quantity x rate (6500)" about a figure nobody typed.
+  it("with an edited bill", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.update(9, { items: [{ ...line, qty: 0, amount: 0, cgst: 0, sgst: 0 }] as never }));
+    expect(post.mock.calls[0][1].line_items[0]).toHaveProperty("quantity", 0);
+  });
+
+  it("with a new bill", async () => {
+    post.mockResolvedValue(saved);
+    const { result } = renderHook(() => useInvoices());
+    await act(() => result.current.create({ items: [{ ...line, qty: 0, amount: 0, cgst: 0, sgst: 0 }] as never }));
+    expect(post.mock.calls[0][1].line_items[0]).toHaveProperty("quantity", 0);
   });
 });

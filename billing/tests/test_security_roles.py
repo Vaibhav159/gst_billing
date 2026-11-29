@@ -63,6 +63,39 @@ class UserManagementGuardTest(TestCase):
     def test_the_owner_can_manage_another_owner(self):
         partner = _user("partner", owner=True)
         self.assertEqual(self._patch(self.owner, user_id=partner.id, is_active=False).status_code, 200)
+        self.assertEqual(self._patch(self.owner, user_id=partner.id, password="N3w-pass-45678").status_code, 200)
+
+    def test_an_owners_role_isnt_changed_here(self):
+        # Review "wave", W2: an owner is an admin whatever their groups (get_user_role), so the owner setting a partner
+        # owner to viewer left him an admin, while the log said "Changed the role from admin to viewer".
+        partner = _user("partner", owner=True)
+        partner.groups.add(Group.objects.get_or_create(name="admin")[0])
+        Group.objects.get_or_create(name="viewer")
+        r = self._patch(self.owner, user_id=partner.id, role="viewer")
+        self.assertEqual((r.status_code, r.data["error"]), (400, "An owner's role can't be changed here."))
+        partner.refresh_from_db()
+        self.assertEqual(list(partner.groups.values_list("name", flat=True)), ["admin"])
+        self.assertFalse(AuditLog.objects.exists())
+        # Sent as it is, it changes nothing, and is no refusal.
+        self.assertEqual(self._patch(self.owner, user_id=partner.id, role="admin").status_code, 200)
+        self.assertFalse(AuditLog.objects.exists())
+
+    def test_a_django_admin_login_is_the_owners_to_change_too(self):
+        # R4, S4: a staff admin could set the password of an is_staff account that isn't an owner (an accountant's
+        # limited Django-admin login, say), then sign in to the Django admin as them.
+        accountant = User.objects.create_user(username="accountant", password=PASSWORD, is_staff=True)
+        accountant.groups.add(Group.objects.get_or_create(name="viewer")[0])
+        for change in ({"password": "N3w-pass-45678"}, {"is_active": False}, {"role": "editor"}):
+            r = self._patch(self.admin, user_id=accountant.id, **change)
+            self.assertEqual(r.status_code, 403, (change, r.data))
+        accountant.refresh_from_db()
+        self.assertTrue(accountant.check_password(PASSWORD))
+        self.assertTrue(accountant.is_active)
+        self.assertEqual(list(accountant.groups.values_list("name", flat=True)), ["viewer"])
+        # The list says which they are, for the page to offer nothing on them; the owner changes them.
+        rows = {u["username"]: u for u in _client(self.admin).get(self.url).data}
+        self.assertEqual((rows["accountant"]["is_staff"], rows["staff_admin"]["is_staff"]), (True, False))
+        self.assertEqual(self._patch(self.owner, user_id=accountant.id, password="N3w-pass-45678").status_code, 200)
 
     def test_no_one_changes_their_own_role_or_status(self):
         # Deactivating yourself, or demoting yourself as the last admin, left the shop with no admin.
@@ -73,10 +106,22 @@ class UserManagementGuardTest(TestCase):
         self.assertTrue(self.admin.is_active)
         self.assertEqual(list(self.admin.groups.values_list("name", flat=True)), ["admin"])
 
-    def test_your_own_password_stays_yours_to_change(self):
-        # Sent with the role and status as they are, as a form may send them.
-        r = self._patch(self.admin, user_id=self.admin.id, password="N3w-pass-45678", role="admin", is_active=True)
-        self.assertEqual(r.status_code, 200, r.data)
+    def test_your_own_password_is_changed_on_profile_not_here(self):
+        # Reverses PR 1's "your own password stays yours to change", decided when Profile had no way to change one:
+        # here it needs no current password, so anyone at an admin's or the owner's open session could set it and lock
+        # them out (review of D-24). Profile asks for the current one. Sent with the role and status as they are, as a
+        # form may send them.
+        for me in (self.admin, self.owner):
+            r = self._patch(me, user_id=me.id, password="N3w-pass-45678", role="admin", is_active=True)
+            self.assertEqual(r.status_code, 400, r.data)
+            self.assertEqual(r.data["error"], "Change your own password on Profile.")
+            me.refresh_from_db()
+            self.assertTrue(me.check_password(PASSWORD))
+
+    def test_your_own_password_is_refused_before_it_is_judged(self):
+        # The refusal comes first (review of D-24, S-6): a weak one gets the same answer, not the validators' verdict.
+        r = self._patch(self.admin, user_id=self.admin.id, password="12345678")
+        self.assertEqual((r.status_code, r.data["error"]), (400, "Change your own password on Profile."))
 
     def test_the_list_says_who_is_an_owner(self):
         rows = {u["username"]: u for u in _client(self.admin).get(self.url).data}
@@ -276,6 +321,92 @@ class FirmAdminFieldsTest(TestCase):
     def test_an_admin_can(self):
         r = self.admin.patch(self.url, {"gst_number": "22DDDDD0000D1Z5", "bank_account_number": "99999999"}, format="json")
         self.assertEqual(r.status_code, 200, r.data)
+
+
+class UserChangesWrittenDownTest(TestCase):
+    """R4, S5: a password set, a role or a status changed on the users page left no audit entry, so a staff admin could
+    set another admin's password, sign in as them and act under their name with nothing to show it was set."""
+
+    def setUp(self):
+        self.boss = _user("boss", "admin")
+        self.meera = _user("meera", "admin")
+        Group.objects.get_or_create(name="viewer")
+        self.url = reverse("user-management")
+
+    def _patch(self, **data):
+        return _client(self.boss).patch(self.url, {"user_id": self.meera.id, **data}, format="json")
+
+    def test_each_change_is_one_entry_saying_who_did_what_to_whom_and_never_the_password(self):
+        new = "N3w-pass-45678"
+        for change in ({"password": new}, {"role": "viewer"}, {"is_active": False}, {"is_active": True}):
+            self.assertEqual(self._patch(**change).status_code, 200, change)
+        rows = AuditLog.objects.filter(entity="user").order_by("id")
+        self.assertEqual({(r.action, r.entity_id, r.entity_name, r.user_id) for r in rows},
+                         {("updated", self.meera.id, "meera", self.boss.id)})
+        self.assertEqual([r.details for r in rows],
+                         ["Set a new password", "Changed the role from admin to viewer", "Deactivated", "Activated"])
+        self.assertEqual(rows[1].changes, {"role": {"old": "admin", "new": "viewer"}})
+        self.meera.refresh_from_db()
+        written = json.dumps(list(AuditLog.objects.values()), default=str)
+        for secret in (new, self.meera.password):
+            self.assertNotIn(secret, written)
+
+    def test_an_account_made_here_is_one_entry_with_its_role_and_never_the_password(self):
+        # Review "wave", W3: a staff admin made "temp" an admin, worked under it and turned it off, and nothing said who
+        # made it or that it was given admin.
+        new = "N3w-pass-45678"
+        r = _client(self.boss).post(self.url, {"username": "temp", "password": new, "role": "admin"}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        temp = User.objects.get(username="temp")
+        row = AuditLog.objects.get()
+        self.assertEqual((row.action, row.entity, row.entity_id, row.entity_name, row.user_id, row.details),
+                         ("created", "user", temp.id, "temp", self.boss.id, "Created the account as admin"))
+        written = json.dumps(list(AuditLog.objects.values()), default=str)
+        for secret in (new, temp.password):
+            self.assertNotIn(secret, written)
+        # One refused writes nothing.
+        self.assertEqual(_client(self.boss).post(self.url, {"username": "temp2", "password": "12345678"},
+                                                 format="json").status_code, 400)
+        self.assertEqual(AuditLog.objects.count(), 1)
+
+    def test_what_changes_nothing_writes_nothing(self):
+        # The role and status sent as they are, and a password refused.
+        self.assertEqual(self._patch(role="admin", is_active=True).status_code, 200)
+        self.assertEqual(self._patch(password="12345678").status_code, 400)
+        self.assertFalse(AuditLog.objects.filter(entity="user").exists())
+
+
+class UserEntriesForAdminsTest(TestCase):
+    """Review "wave", W1: users/ is an admin's, but every role reads the Audit Log, so a viewer or an editor read who was
+    made an admin, given a new password or turned off, and by whom ("meera · Changed the role from editor to admin ·
+    boss"), on the log and the Dashboard's Recent Activity."""
+
+    def setUp(self):
+        boss = _user("boss", "admin")
+        self.meera = _user("meera", "editor")
+        Group.objects.get_or_create(name="admin")
+        for change in ({"role": "admin"}, {"password": "N3w-pass-45678"}, {"is_active": False}):
+            r = _client(boss).patch(reverse("user-management"), {"user_id": self.meera.id, **change}, format="json")
+            self.assertEqual(r.status_code, 200, r.data)
+        firm = Business.objects.create(name="KIRAN GOLD HOUSE", gst_number="22AAAAA0000A1Z5")
+        AuditLog.objects.create(action="created", entity="business", entity_id=firm.pk, entity_name=firm.name)
+
+    def _read(self, user, **query):
+        r = _client(user).get(reverse("auditlog-list"), query)
+        self.assertEqual(r.status_code, 200)
+        return sorted((x["entity"], x["details"]) for x in r.data["results"])
+
+    def test_a_viewer_and_an_editor_read_none_of_them(self):
+        for who in (_user("vikas", "viewer"), _user("esha", "editor")):
+            self.assertEqual(self._read(who), [("business", "")], who.username)
+            self.assertEqual(self._read(who, entity="user"), [], who.username)
+
+    def test_a_staff_admin_and_the_owner_read_them(self):
+        users_rows = [("user", "Changed the role from editor to admin"), ("user", "Deactivated"),
+                      ("user", "Set a new password")]
+        for who in (_user("staff_admin", "admin"), _user("owner", owner=True)):
+            self.assertEqual(self._read(who), [("business", ""), *users_rows], who.username)
+            self.assertEqual(self._read(who, entity="user"), users_rows, who.username)
 
 
 class AuditLogPostTest(TestCase):

@@ -9,9 +9,11 @@ interface Props {
   invoiceId: string;
   onClose: () => void;
   onSaved?: () => void;
+  /** A viewer's: the saved details shown, every box locked, nothing to save (D-14). */
+  readOnly?: boolean;
 }
 
-export default function EwayBillForm({ invoiceId, onClose, onSaved }: Props) {
+export default function EwayBillForm({ invoiceId, onClose, onSaved, readOnly = false }: Props) {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -70,7 +72,7 @@ export default function EwayBillForm({ invoiceId, onClose, onSaved }: Props) {
         <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-secondary/50 text-muted-foreground"><X className="w-4 h-4" /></button>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <fieldset disabled={readOnly} className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
         <div className="space-y-1">
           <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">E-way Bill Number</label>
           <input value={form.eway_bill_number} onChange={(e) => set("eway_bill_number", e.target.value)} placeholder="e.g. 123456789012" className="premium-input text-[13px] font-mono" />
@@ -107,13 +109,15 @@ export default function EwayBillForm({ invoiceId, onClose, onSaved }: Props) {
           <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Distance (KM)</label>
           <input type="number" value={form.distance_km} onChange={(e) => set("distance_km", e.target.value)} placeholder="Approx distance" className="premium-input text-[13px]" min={0} />
         </div>
-      </div>
+      </fieldset>
 
       <div className="flex gap-2 justify-end pt-2">
-        <button onClick={onClose} className="premium-btn-ghost text-[12px]">Cancel</button>
-        <button onClick={handleSave} disabled={saving} className="premium-btn-primary text-[12px]">
-          {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save E-way Bill
-        </button>
+        <button onClick={onClose} className="premium-btn-ghost text-[12px]">{readOnly ? "Close" : "Cancel"}</button>
+        {!readOnly && (
+          <button onClick={handleSave} disabled={saving} className="premium-btn-primary text-[12px]">
+            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save E-way Bill
+          </button>
+        )}
       </div>
     </motion.div>
   );

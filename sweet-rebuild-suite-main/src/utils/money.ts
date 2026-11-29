@@ -81,6 +81,9 @@ export function roundOffLabel(n: number): string {
   return isRounding(n) ? "Round off" : "Other charges";
 }
 
+/** What a round-off past a rupee is, in the CA Excel's note and the report preview's hover text (P1-e). */
+export const OTHER_CHARGES_NOTE = "Other charges on the supplier's bill (TCS, cess or another rate), not a rounding.";
+
 /** A round-off for people to read, signed as the PDF's (+) and (−) are: "−₹0.32", "+₹0.50". */
 export function formatRoundOff(n: number): string {
   return `${n > 0 ? "+" : n < 0 ? "−" : ""}${formatMoney(Math.abs(n))}`;

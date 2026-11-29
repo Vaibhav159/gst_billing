@@ -1,8 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-from rest_framework_simplejwt.views import TokenVerifyView
 
-from .auth import ThrottledTokenObtainPairView, ThrottledTokenRefreshView
+from .auth import ThrottledTokenBlacklistView, ThrottledTokenObtainPairView, ThrottledTokenRefreshView
 from .gstin_lookup import GstinLookupView
 from .inward_bills import (
     InwardBillDetailView,
@@ -30,7 +29,6 @@ from .views import (
     LineItemViewSet,
     ProductViewSet,
     ProfileView,
-    ReportView,
     UserManagementView,
 )
 
@@ -46,7 +44,6 @@ router.register(r"filed-periods", FiledPeriodViewSet)
 urlpatterns = [
     # Explicit paths BEFORE router to avoid router's <pk> catching them
     path("invoices/bulk-import/", BulkInvoiceImportView.as_view(), name="bulk-invoice-import"),
-    path("reports/generate/", ReportView.as_view(), name="generate-report"),
     path("csv/import/", CSVImportView.as_view(), name="csv-import"),
     # Inward Bills module (explicit paths BEFORE router)
     path("inward-bills/", InwardBillListCreateView.as_view(), name="inward-bill-list"),
@@ -86,5 +83,6 @@ urlpatterns = [
     # JWT Authentication endpoints
     path("token/", ThrottledTokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("token/refresh/", ThrottledTokenRefreshView.as_view(), name="token_refresh"),
-    path("token/verify/", TokenVerifyView.as_view(), name="token_verify"),
+    # Sign out, on the server too (R4, S2): the refresh token sent is blacklisted, so a copy of it renews nothing.
+    path("token/blacklist/", ThrottledTokenBlacklistView.as_view(), name="token_blacklist"),
 ]

@@ -26,7 +26,7 @@ vi.mock("@/hooks/useDataStore", () => ({
   useInvoices: () => ({ items: [] }),
   generateId: (prefix: string) => `${prefix}1`,
 }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true, canEdit: true, role: "owner" }) }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: true, canEdit: true, isAdmin: true, role: "admin" }) }));
 vi.mock("@/utils/api", () => ({ default: { get: vi.fn(() => Promise.resolve({ data: [] })), post } }));
 
 afterEach(() => post.mockReset());

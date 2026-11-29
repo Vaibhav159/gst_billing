@@ -53,7 +53,7 @@ describe("InvoiceForm's HSN warning (C-19)", () => {
   it("goes once the product is picked again with its corrected code", async () => {
     renderEdit();
     await screen.findByRole("note", { name: "Tax warnings" });
-    fireEvent.click(screen.getAllByRole("button", { name: "Silver Chain" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Product, line 1: Silver Chain" }));
     fireEvent.click(screen.getByText("711311"));
     await waitFor(() => expect(screen.queryByRole("note", { name: "Tax warnings" })).toBeNull());
   });

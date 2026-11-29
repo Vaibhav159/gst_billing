@@ -205,6 +205,8 @@ class TwoRateBillTests(TestCase):
         inv = Invoice.objects.get(pk=old.pk)
         self.assertEqual(len(self._lots(inv)), 2)
         self.assertEqual((inv.round_off, inv.total_amount), (Decimal("0"), Decimal("114800")))
+        # A changed bill, to a bill form that had it open (W-5): its version moves.
+        self.assertGreater(inv.updated_at, old.updated_at)
         self.assertEqual((result.repaired_invoices, result.created_invoices, result.skipped_duplicates), (1, 0, 0))
         self.assertTrue(any("J-2R" in d and "18%" in d for d in result.repaired_detail), result.repaired_detail)
         # A repair of bills already stored, logged as the repair commands log theirs.

@@ -5,8 +5,6 @@
  * the toast said "3 PDFs downloaded as ZIP", and single downloads of "30.pdf"
  * overwrote each other in the Downloads folder.
  */
-import JSZip from "jszip";
-
 type Named = { invoiceNumber?: string; invoice_date?: string; businessName?: string };
 type Firm = { name?: string | null; invoice_prefix?: string | null } | null | undefined;
 
@@ -44,14 +42,19 @@ export function invoicePdfName(inv: Named, firm?: Firm): string {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** "FY2026-27" for 1 April to 31 March; "Sep-2026" for a whole month; else "01-Sep-2026_to_15-Sep-2026". */
-function periodPart(start: string, end: string): string {
+/**
+ * "FY2026-27" for 1 April to 31 March; "Sep-2026" for a whole month; "14-Sep-2026" for one day (review S-2); else
+ * "01-Sep-2026_to_15-Sep-2026". No dates is a list of every year: "All-years" (P1-b).
+ */
+function periodPart(start: string | undefined, end: string | undefined): string {
+  if (!start || !end) return "All-years";
   const [sy, sm, sd] = start.split("-").map(Number);
   const [ey, em, ed] = end.split("-").map(Number);
   if (sm === 4 && sd === 1 && em === 3 && ed === 31 && ey === sy + 1) return `FY${fyOf(start)}`;
   // The last day of the month: day 0 of the next.
   if (sy === ey && sm === em && sd === 1 && ed === new Date(ey, em, 0).getDate()) return `${MONTHS[sm - 1]}-${sy}`;
   const day = (y: number, m: number, d: number) => `${String(d).padStart(2, "0")}-${MONTHS[m - 1]}-${y}`;
+  if (start === end) return day(sy, sm, sd);
   return `${day(sy, sm, sd)}_to_${day(ey, em, ed)}`;
 }
 
@@ -60,8 +63,13 @@ function periodPart(start: string, end: string): string {
  * downloads said a year at most, often the year picked rather than the one held: "GST Report 2026-27.xlsx",
  * "GSTR1_September.json", "Reconciliation_2026-27.xlsx".
  */
-export function exportFileName(firm: string | null | undefined, start: string, end: string, kind: string, ext: string): string {
+export function exportFileName(firm: string | null | undefined, start: string | undefined, end: string | undefined, kind: string, ext: string): string {
   return `${[safe(firm || "ALL-FIRMS", 40) || "ALL-FIRMS", periodPart(start, end), safe(kind, 40)].join("_")}.${ext}`;
+}
+
+/** What a download holds, a sales-only or purchases-only one said: "GST-report-sales" (review of G6). */
+export function exportKind(kind: string, type?: string): string {
+  return type === "OUTWARD" ? `${kind}-sales` : type === "INWARD" ? `${kind}-purchases` : kind;
 }
 
 /** A namer that never hands out a name twice, comparing as Windows and macOS do (ignoring case). */
@@ -75,15 +83,6 @@ export function uniqueNames(): (name: string) => string {
     taken.add(candidate.toLowerCase());
     return candidate;
   };
-}
-
-/** A ZIP of the files, each under its own name; `written` counts the files it holds. */
-export async function zipPdfs(files: { name: string; blob: Blob }[]): Promise<{ zip: Blob; written: number }> {
-  const zip = new JSZip();
-  const unique = uniqueNames();
-  for (const f of files) zip.file(unique(f.name), f.blob);
-  const written = Object.values(zip.files).filter((f) => !f.dir).length;
-  return { zip: await zip.generateAsync({ type: "blob" }), written };
 }
 
 /** The toast after a ZIP: what it holds, and an error when that is fewer than were picked. */

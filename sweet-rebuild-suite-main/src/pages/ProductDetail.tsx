@@ -1,6 +1,7 @@
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useParams, Link, useNavigate, useOutletContext } from "react-router-dom";
 import { formatCurrency, formatCompactCurrency, formatDate } from "@/utils/mockData";
-import { useInvoices, useCustomers, useProduct } from "@/hooks/useDataStore";
+import { useProduct, fetchProductSales } from "@/hooks/useDataStore";
+import { useLatest } from "@/hooks/useLatest";
 import api from "@/utils/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import {
@@ -22,12 +23,15 @@ export default function ProductDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
-  // Admins only: the API refuses DELETE for editors and viewers.
-  const { canDelete } = usePermission();
+  // Admins only: the API refuses DELETE for editors and viewers. A viewer edits nothing (D-14).
+  const { canDelete, canEdit } = usePermission();
   const isMobile = useIsMobile();
+  const { selectedFY } = useOutletContext<{ selectedFY: string }>();
   const { item: product, isLoading: productLoading } = useProduct(id);
-  const { items: invoices } = useInvoices();
-  const { items: customers } = useCustomers();
+  // The product's own figures for the year picked at the top, in one answer (D-11, review S2): the tiles as the product
+  // list counts them, the chart, buyers and bills. The page added up line items the invoice list doesn't send: ₹0.
+  const { data: sales, loading: salesLoading, failed: salesFailed } =
+    useLatest(() => (id ? fetchProductSales(id, selectedFY) : Promise.resolve(null)), [id, selectedFY]);
   const [deleteOpen, setDeleteOpen] = useState(false);
   type HsnVariant = { hsn_code: string; lines: number; quantity: string; amount: string; first_used: string; last_used: string; matches_catalog: boolean };
   const [hsnUsage, setHsnUsage] = useState<{ catalog_hsn: string; variants: HsnVariant[] } | null>(null);
@@ -64,40 +68,39 @@ export default function ProductDetail() {
     </div>
   );
 
-  const productInvoiceItems = invoices.flatMap((inv) =>
-    inv.items.filter((it) => it.productId === id).map((it) => ({ ...it, invoice: inv }))
-  );
-  const totalRevenue = productInvoiceItems.reduce((s, it) => s + it.amount, 0);
-  const totalQty = productInvoiceItems.reduce((s, it) => s + it.qty, 0);
-  const totalTax = productInvoiceItems.reduce((s, it) => s + it.cgst + it.sgst + it.igst, 0);
-  const usageCount = productInvoiceItems.length;
-  const avgRate = totalQty > 0 ? totalRevenue / totalQty : 0;
+  // "—" until the figures come (or if they don't).
+  const shows = (v: number | undefined, f: (n: number) => string) => (v === undefined ? "—" : f(v));
+  const totalRevenue = sales ? Number(sales.total_revenue) || 0 : undefined;
+  const totalQty = sales ? Number(sales.qty_sold) || 0 : undefined;
+  const usageCount = sales ? Number(sales.usage_count) || 0 : undefined;
+  const totalTax = sales ? Number(sales.tax) || 0 : undefined;
+  const avgRate = totalRevenue === undefined ? undefined : totalQty ? totalRevenue / totalQty : 0;
   const initials = product.name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
 
-  // Build monthly data based on FY (Apr-Mar). Product has no `financialYear`
-  // field on the model — fall back to current FY based on today's date.
+  // Build monthly data for the FY picked at the top (Apr-Mar).
   const today = new Date();
-  const fyStartYear = today.getMonth() + 1 >= 4 ? today.getFullYear() : today.getFullYear() - 1;
+  const fyStartYear = parseInt(selectedFY, 10) || (today.getMonth() + 1 >= 4 ? today.getFullYear() : today.getFullYear() - 1);
   const monthlyData = Array.from({ length: 12 }, (_, i) => {
     const calMonth = i < 9 ? i + 3 : i - 9; // Apr=3, May=4, ..., Mar=2
     const calYear = i < 9 ? fyStartYear : fyStartYear + 1;
     const month = new Date(calYear, calMonth, 1);
     const monthStr = month.toLocaleDateString("en-IN", { month: "short" });
-    const qty = productInvoiceItems
-      .filter((it) => { const d = new Date(it.invoice.invoice_date || ""); return d.getMonth() === calMonth && d.getFullYear() === calYear; })
-      .reduce((s, it) => s + it.qty, 0);
-    return { month: monthStr, qty };
+    const sold = sales?.monthly.find((m) => m.year === calYear && m.month === calMonth + 1);
+    return { month: monthStr, qty: Number(sold?.qty) || 0 };
   });
 
-  const customerUsage = [...new Set(productInvoiceItems.map((it) => it.invoice.customerId))].map((cid) => {
-    const cust = customers.find((c) => c.id === cid);
-    const items = productInvoiceItems.filter((it) => it.invoice.customerId === cid);
-    return { id: cid, name: cust?.name || "Unknown", qty: items.reduce((s, it) => s + it.qty, 0), revenue: items.reduce((s, it) => s + it.amount, 0) };
-  }).sort((a, b) => b.revenue - a.revenue).slice(0, 6);
+  const customerUsage = (sales?.top_customers || []).map((c) => ({ id: String(c.id), name: c.name, qty: Number(c.qty) || 0, revenue: Number(c.revenue) || 0 }));
 
-  const recentInvoices = [...new Set(productInvoiceItems.map((it) => it.invoice))]
-    .sort((a, b) => new Date(b.invoice_date || 0).getTime() - new Date(a.invoice_date || 0).getTime()).slice(0, 8);
+  // A phone's rows show no Type, so they list sales only: a purchase there looked like a sale (review M3). Its latest
+  // sales come apart: filtered from the latest bills of both kinds, eight restocks left none (round-2 review M-2). The
+  // desktop's table keeps both kinds, with its Type column.
+  const recentInvoices = (isMobile ? sales?.recent_sales : sales?.recent_invoices) || [];
+  // Not "(0)" and "No invoices yet" while they load, when they don't, or in a year without sales, as the firm page's
+  // Top Customers (review of D-11, M1).
+  const noBills = salesLoading
+    ? <><Loader2 className="w-4 h-4 animate-spin inline mr-2" />Loading…</>
+    : salesFailed ? "Couldn't load this product's bills." : `No sales in FY ${selectedFY}`;
 
   return (
     <div className={cn("space-y-6 max-w-[1440px] mx-auto", isMobile ? "p-4 pb-24" : "p-6 lg:p-10 space-y-7")}>
@@ -123,7 +126,7 @@ export default function ProductDetail() {
         {!isMobile && (
           <div className="flex items-center gap-2.5">
             <button onClick={() => navigate(-1)} className="premium-btn-ghost text-[13px] h-9"><ArrowLeft className="w-4 h-4" /> Back</button>
-            <Link to={`/billing/product/edit/${id}`} className="premium-btn-outline text-[13px] h-9 border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>
+            {canEdit && <Link to={`/billing/product/edit/${id}`} className="premium-btn-outline text-[13px] h-9 border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>}
             {canDelete && <button onClick={() => setDeleteOpen(true)} className="premium-btn-outline text-[13px] h-9 border-destructive/30 text-destructive"><Trash2 className="w-4 h-4" /> Delete</button>}
           </div>
         )}
@@ -132,11 +135,12 @@ export default function ProductDetail() {
       {/* Stats */}
       <div className={cn("grid gap-3", isMobile ? "grid-cols-2" : "grid-cols-2 md:grid-cols-3 lg:grid-cols-5")}>
         {[
-          { label: "Revenue", value: formatCompactCurrency(totalRevenue), full: formatCurrency(totalRevenue), color: "text-success" },
-          { label: "Qty Sold", value: totalQty.toLocaleString("en-IN"), full: `${totalQty} units across all invoices`, color: "text-chart-3" },
-          { label: "Times Used", value: usageCount.toLocaleString("en-IN"), full: `${usageCount} line items reference this product`, color: "text-chart-1" },
-          { label: "Tax Collected", value: formatCompactCurrency(totalTax), full: formatCurrency(totalTax), color: "text-chart-4" },
-          { label: "Avg Rate", value: formatCompactCurrency(avgRate), full: formatCurrency(avgRate) + " per unit", color: "text-primary" },
+          // Each tooltip names the year (review S7).
+          { label: "Revenue", value: shows(totalRevenue, formatCompactCurrency), full: `${shows(totalRevenue, formatCurrency)} in FY ${selectedFY}`, color: "text-success" },
+          { label: "Qty Sold", value: shows(totalQty, (n) => n.toLocaleString("en-IN")), full: `${shows(totalQty, String)} units sold in FY ${selectedFY}`, color: "text-chart-3" },
+          { label: "Times Used", value: shows(usageCount, (n) => n.toLocaleString("en-IN")), full: `${shows(usageCount, String)} invoice lines name this product in FY ${selectedFY}`, color: "text-chart-1" },
+          { label: "Tax Collected", value: shows(totalTax, formatCompactCurrency), full: `${shows(totalTax, formatCurrency)} in FY ${selectedFY}`, color: "text-chart-4" },
+          { label: "Avg Rate", value: shows(avgRate, formatCompactCurrency), full: `${shows(avgRate, (n) => formatCurrency(n) + " per unit")} in FY ${selectedFY}`, color: "text-primary" },
         ].map((s) => (
           <div key={s.label} className="elevated-card rounded-2xl p-4" title={s.full}>
             <p className="text-[10px] text-muted-foreground font-semibold uppercase tracking-wider">{s.label}</p>
@@ -222,45 +226,42 @@ export default function ProductDetail() {
           {/* Recent Invoices */}
           <div className="elevated-card rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-border/30">
-              <h2 className="text-xs font-display font-semibold text-muted-foreground uppercase tracking-wider">Recent Invoices ({recentInvoices.length})</h2>
+              <h2 className="text-xs font-display font-semibold text-muted-foreground uppercase tracking-wider">Recent Invoices ({sales ? recentInvoices.length : "—"})</h2>
             </div>
             {isMobile ? (
               <div className="divide-y divide-border/30">
-                {recentInvoices.map((inv) => {
-                  const items = inv.items.filter((it) => it.productId === id);
-                  const amount = items.reduce((s, it) => s + it.amount, 0);
-                  return (
+                {recentInvoices.map((inv) => (
                     <Link key={inv.id} to={`/billing/invoice/${inv.id}`} className="flex items-center gap-3 p-4 hover:bg-secondary/20">
                       <div className="flex-1 min-w-0">
-                        <p className="text-[13px] font-semibold text-primary">{inv.invoiceNumber}</p>
-                        <p className="text-[11px] text-muted-foreground">{formatDate(inv.invoice_date || "")} · {inv.customerName}</p>
+                        <p className="text-[13px] font-semibold text-primary">{inv.invoice_number}</p>
+                        <p className="text-[11px] text-muted-foreground">{formatDate(inv.invoice_date || "")} · {inv.customer_name}</p>
                       </div>
-                      <p className="text-[13px] font-bold text-success tabular-nums">{formatCurrency(amount)}</p>
+                      <p className="text-[13px] font-bold text-success tabular-nums">{formatCurrency(Number(inv.amount) || 0)}</p>
                     </Link>
-                  );
-                })}
-                {recentInvoices.length === 0 && <div className="p-8 text-center text-sm text-muted-foreground">No invoices yet</div>}
+                ))}
+                {recentInvoices.length === 0 && <div className="p-8 text-center text-sm text-muted-foreground">{noBills}</div>}
               </div>
             ) : (
               <table className="table-premium w-full">
                 <thead><tr>{["Invoice #", "Date", "Customer", "Qty", "Amount", "Type", ""].map((h) => <th key={h} className="text-[11px]">{h}</th>)}</tr></thead>
                 <tbody>
                   {recentInvoices.map((inv) => {
-                    const items = inv.items.filter((it) => it.productId === id);
-                    const qty = items.reduce((s, it) => s + it.qty, 0);
-                    const amount = items.reduce((s, it) => s + it.amount, 0);
+                    const type = (inv.type_of_invoice || "").toUpperCase();
                     return (
                       <tr key={inv.id}>
-                        <td><Link to={`/billing/invoice/${inv.id}`} className="text-primary hover:underline font-semibold text-[13px]">{inv.invoiceNumber}</Link></td>
+                        <td><Link to={`/billing/invoice/${inv.id}`} className="text-primary hover:underline font-semibold text-[13px]">{inv.invoice_number}</Link></td>
                         <td className="text-muted-foreground text-[13px]">{formatDate(inv.invoice_date || "")}</td>
-                        <td><Link to={`/billing/customer/${inv.customerId}`} className="text-[13px] text-foreground hover:text-primary">{inv.customerName}</Link></td>
-                        <td className="text-[13px] font-semibold tabular-nums">{qty}</td>
-                        <td className="text-[13px] font-bold text-success tabular-nums">{formatCurrency(amount)}</td>
-                        <td><span className={cn("premium-badge text-[10px]", inv.type === "OUTWARD" ? "bg-success/12 text-success" : "bg-warning/12 text-warning")}>{inv.type}</span></td>
+                        <td><Link to={`/billing/customer/${inv.customer_id}`} className="text-[13px] text-foreground hover:text-primary">{inv.customer_name}</Link></td>
+                        <td className="text-[13px] font-semibold tabular-nums">{Number(inv.qty) || 0}</td>
+                        <td className="text-[13px] font-bold text-success tabular-nums">{formatCurrency(Number(inv.amount) || 0)}</td>
+                        <td><span className={cn("premium-badge text-[10px]", type === "OUTWARD" ? "bg-success/12 text-success" : "bg-warning/12 text-warning")}>{type}</span></td>
                         <td><Link to={`/billing/invoice/${inv.id}`} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-secondary/50 text-muted-foreground"><Eye className="w-3.5 h-3.5" /></Link></td>
                       </tr>
                     );
                   })}
+                  {recentInvoices.length === 0 && (
+                    <tr><td colSpan={7} className="py-8 text-center text-sm text-muted-foreground">{noBills}</td></tr>
+                  )}
                 </tbody>
               </table>
             )}
@@ -269,10 +270,11 @@ export default function ProductDetail() {
       </div>
 
       {/* Mobile Bottom Actions */}
-      {isMobile && (
+      {/* Edit and Delete, neither of them a viewer's: no empty bar for one (D-14). */}
+      {isMobile && (canEdit || canDelete) && (
         <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
           <div className="flex items-center gap-2">
-            <Link to={`/billing/product/edit/${id}`} className="premium-btn-outline flex-1 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>
+            {canEdit && <Link to={`/billing/product/edit/${id}`} className="premium-btn-outline flex-1 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>}
             {canDelete && <button onClick={() => setDeleteOpen(true)} className="premium-btn-outline flex-1 text-[12px] h-10 border-destructive/30 text-destructive"><Trash2 className="w-3.5 h-3.5" /> Delete</button>}
           </div>
         </div>

@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { X, Download, FileSpreadsheet } from "lucide-react";
 import type { Invoice, Business, Customer } from "@/hooks/useDataStore";
+import { isRounding, OTHER_CHARGES_NOTE } from "@/utils/money";
 
 interface Props {
   isOpen: boolean;
@@ -115,27 +116,29 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
       // not perform.
       className="fixed inset-0 z-50 bg-background flex flex-col"
     >
-            {/* Header */}
-            <div className="shrink-0 border-b border-border/60 px-4 sm:px-6 py-3.5 flex items-center gap-3">
-              <div className="flex-1 min-w-0">
+            {/* Header. In one row on a phone the title ran under the split box and the file name was cut to
+                "GS…" (C-42). There it wraps: the title, its file name in full, and Close on the first row, the split
+                box and Download on the next, at its right. From sm it is one row, as before. */}
+            <div className="shrink-0 border-b border-border/60 px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
+              <div className="min-w-0 flex-1 basis-[calc(100%-3.5rem)] sm:basis-0">
                 <h2 className="text-lg font-display font-bold leading-tight">Report Preview</h2>
-                <p className="text-xs text-muted-foreground truncate">
+                <p className="text-xs text-muted-foreground break-words sm:truncate">
                   {filename} · {invoices.length} {invoices.length === 1 ? "invoice" : "invoices"}
                 </p>
               </div>
               {onSplitChange && (
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer select-none whitespace-nowrap">
+                <label className="order-2 sm:order-none inline-flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer select-none whitespace-nowrap">
                   <input type="checkbox" checked={!!splitChecked} onChange={(e) => onSplitChange(e.target.checked)} className="rounded" />
                   Cash/bank split
                 </label>
               )}
-              <button onClick={onDownload} disabled={preparing} className="premium-btn-primary text-[13px] h-9 disabled:opacity-60">
+              <button onClick={onDownload} disabled={preparing} className="order-2 sm:order-none premium-btn-primary text-[13px] h-9 disabled:opacity-60">
                 <Download className="w-3.5 h-3.5" /> {preparing ? "Preparing…" : "Download Excel"}
               </button>
               <button
                 onClick={onClose}
                 aria-label="Close preview"
-                className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/50 transition-colors"
+                className="order-1 sm:order-none p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/50 transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -188,7 +191,11 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                 {/* No bottom padding on this scroller: the sticky TOTAL row
                     must sit flush on the scrollport edge — padding leaves a
                     strip where rows show through beneath it. */}
-                <table className="w-full min-w-[68rem] text-[12px] border-collapse">
+                {/* Below 1536 px every cell has 4 px less padding a side (the [&_td] rules outrank a cell's px-3), and
+                    Commodity, the party and the firm end at 9rem with "…" (their full names on hover), so a shop's 13
+                    columns fit a laptop without a sideways scroll (P1-d; review, m7). Bill No. is never cut. From 1536 px
+                    as before; tablets and phones scroll it, as before. */}
+                <table className="w-full min-w-[68rem] text-[12px] border-collapse [&_th]:px-2 [&_td]:px-2 min-[1536px]:[&_th]:px-3 min-[1536px]:[&_td]:px-3">
                   {/* Sticky surfaces are opaque (bg-card on every th/td):
                       anything translucent here lets scrolled rows ghost
                       through the header and the pinned TOTAL row. */}
@@ -217,8 +224,8 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                           <td className="px-3 py-2 text-muted-foreground">{idx + 1}</td>
                           <td className="px-3 py-2 font-medium whitespace-nowrap">{inv.invoiceNumber}</td>
                           <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{fd(inv.invoice_date)}</td>
-                          <td className="px-3 py-2 max-w-[13rem] truncate" title={inv.customerName}>{inv.customerName}</td>
-                          <td className="px-3 py-2 text-muted-foreground text-[11px] max-w-[11rem] truncate" title={biz?.name || undefined}>{biz?.name || "-"}</td>
+                          <td className="px-3 py-2 max-w-[9rem] min-[1536px]:max-w-[13rem] truncate" title={inv.customerName}>{inv.customerName}</td>
+                          <td className="px-3 py-2 text-muted-foreground text-[11px] max-w-[9rem] min-[1536px]:max-w-[11rem] truncate" title={biz?.name || undefined}>{biz?.name || "-"}</td>
                           <td className="px-3 py-2 text-center">
                             <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
                               inv.type === "OUTWARD"
@@ -228,12 +235,13 @@ export default function ReportPreviewModal({ isOpen, invoices, businesses, custo
                               {inv.type === "OUTWARD" ? "OUT" : "IN"}
                             </span>
                           </td>
-                          <td className="px-3 py-2 text-muted-foreground max-w-[13rem] truncate" title={inv.items[0]?.productName || undefined}>{inv.items[0]?.productName || "-"}</td>
+                          <td className="px-3 py-2 text-muted-foreground max-w-[9rem] min-[1536px]:max-w-[13rem] truncate" title={inv.items[0]?.productName || undefined}>{inv.items[0]?.productName || "-"}</td>
                           <td className={NUM}>{fmt(inv.subtotal)}</td>
                           <td className={NUM}>{fmt(inv.totalCGST)}</td>
                           <td className={NUM}>{fmt(inv.totalSGST)}</td>
                           <td className={NUM}>{fmt(inv.totalIGST)}</td>
-                          <td className={NUM}>{fmt(inv.roundedOff || 0)}</td>
+                          {/* Past a rupee it's a purchase's TCS or cess, as the Excel's note says (P1-e). */}
+                          <td className={NUM} title={isRounding(inv.roundedOff || 0) ? undefined : OTHER_CHARGES_NOTE}>{fmt(inv.roundedOff || 0)}</td>
                           <td className={`${NUM} font-semibold`}>{fmt(inv.total)}</td>
                         </tr>
                       );

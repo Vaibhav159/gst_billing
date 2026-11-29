@@ -27,7 +27,8 @@ export default function InvoiceHTMLPreview({ invoice, business, customer }: {
   const taxable = round2(items.reduce((s: number, it) => s + lineTaxable(it), 0));
 
   return (
-    <div className="mx-auto max-w-xl bg-white text-black rounded-lg shadow-md overflow-hidden text-[12px] leading-snug" style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}>
+    // data-paper: index.css's dark-theme print rule passes it by, so it prints in its own black ink (review of D-34).
+    <div data-paper className="mx-auto max-w-xl bg-white text-black rounded-lg shadow-md overflow-hidden text-[12px] leading-snug" style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}>
       {/* Header */}
       <div className="border-b-2 border-black p-3 text-center">
         <p className="text-[10px] uppercase tracking-widest text-neutral-500">Tax Invoice</p>

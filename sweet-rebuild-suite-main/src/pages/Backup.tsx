@@ -18,12 +18,15 @@ import { downloadReportExcel } from "@/utils/generateReportExcel";
 import { everyCustomer } from "@/utils/everyCustomer";
 import api from "@/utils/api";
 import { todayLocal } from "@/utils/localDate";
+import { narrowPeriod } from "@/utils/periodName";
 import { usePermission } from "@/hooks/usePermission";
 
 const LAST_BACKUP_KEY = "gst_last_backup";
 
 export default function Backup() {
-  const { isAdmin } = usePermission();
+  // Imports and the restore create records, which the server refuses a viewer row by row: the Import panel is for those
+  // who import (D-14), a firm's import for an admin (D-16). The exports and the full backup are everyone's.
+  const { isAdmin, canImport } = usePermission();
   const { toast } = useToast();
   const isMobile = useIsMobile();
   const { items: businesses } = useBusinesses();
@@ -146,7 +149,9 @@ export default function Backup() {
       const includeSplit = (() => { try { return localStorage.getItem("gst_export_split_pref") === "1"; } catch { return false; } })();
       // Every buyer named, past the first 1,000 too (review of G6).
       const everyone = await everyCustomer(customers, !!moreCustomers);
-      downloadReportExcel({ invoices: fullInvoices, businesses, customers: everyone }, `gst-backup-${todayLocal()}.xlsx`, { includePayment: includeSplit });
+      // Its Summary names the firm and the period picked (C-39).
+      const period = narrowPeriod({ startDate: fyStartDate, endDate: fyEndDate }) ?? undefined;
+      downloadReportExcel({ invoices: fullInvoices, businesses, customers: everyone, firm: bizName || null, period }, `gst-backup-${todayLocal()}.xlsx`, { includePayment: includeSplit });
       toast({ title: "Excel Downloaded", description: `${scopeLabel} · ${fullInvoices.length.toLocaleString("en-IN")} invoices exported.` });
     } catch (err) {
       logger.error("Excel export failed", err);
@@ -254,7 +259,9 @@ export default function Backup() {
           <Filter className="w-4 h-4 text-primary" />
           <h3 className="text-[12px] font-display font-semibold text-foreground">Export Filters</h3>
         </div>
-        <div className={cn("grid gap-3", isMobile ? "grid-cols-1" : "grid-cols-2 lg:grid-cols-4")}>
+        {/* From 1024 to 1279 px the date range takes 1.4 shares of the row, so each date shows whole beside its calendar
+            (122 px; equal columns gave it 100: "09/30/202…", audit rerun D-08). From 1280 px equal columns, as before. */}
+        <div className={cn("grid gap-3", isMobile ? "grid-cols-1" : "grid-cols-2 lg:grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.4fr)] xl:grid-cols-4")}>
           <div className="space-y-1">
             <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1"><Building2 className="w-3 h-3" /> Business</label>
             <select value={bizFilter} onChange={(e) => setBizFilter(e.target.value)} className="premium-select w-full text-[12px]">
@@ -279,10 +286,11 @@ export default function Backup() {
           <div className="space-y-1">
             <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Date Range (optional)</label>
             <div className="flex items-center gap-1.5">
-              {/* min-w-0: side by side, the two date fields ran 36 px past a 360 px phone. */}
-              <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="premium-input text-[11px] flex-1 min-w-0" placeholder="From" />
+              {/* min-w-0: side by side, the two date fields ran 36 px past a 360 px phone. 8 px padding: at 1024 px
+                  the date was cut to "11/07/202" (D-08). */}
+              <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="premium-input px-2 text-[11px] flex-1 min-w-0" placeholder="From" />
               <span className="text-[10px] text-muted-foreground">to</span>
-              <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="premium-input text-[11px] flex-1 min-w-0" placeholder="To" />
+              <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="premium-input px-2 text-[11px] flex-1 min-w-0" placeholder="To" />
             </div>
           </div>
         </div>
@@ -291,7 +299,7 @@ export default function Backup() {
         </p>
       </motion.div>
 
-      <motion.div variants={stagger} initial="hidden" animate="visible" className={cn("grid gap-5", isMobile ? "grid-cols-1" : "grid-cols-1 lg:grid-cols-2 gap-6")}>
+      <motion.div variants={stagger} initial="hidden" animate="visible" className={cn("grid gap-5", isMobile || !canImport ? "grid-cols-1" : "grid-cols-1 lg:grid-cols-2 gap-6")}>
         {/* Export Panel */}
         <motion.div variants={fadeUp} className={cn("elevated-card rounded-2xl space-y-5", isMobile ? "p-4" : "p-7")}>
           <div className="flex items-center gap-3">
@@ -333,7 +341,7 @@ export default function Backup() {
         </motion.div>
 
         {/* Import Panel */}
-        <motion.div variants={fadeUp} className={cn("elevated-card rounded-2xl space-y-5", isMobile ? "p-4" : "p-7")}>
+        {canImport && <motion.div variants={fadeUp} className={cn("elevated-card rounded-2xl space-y-5", isMobile ? "p-4" : "p-7")}>
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-success/10 flex items-center justify-center">
               <Upload className="w-5 h-5 text-success" />
@@ -413,7 +421,7 @@ export default function Backup() {
               </div>
             </div>
           )}
-        </motion.div>
+        </motion.div>}
       </motion.div>
     </div>
   );

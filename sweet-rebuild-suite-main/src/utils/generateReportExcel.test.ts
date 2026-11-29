@@ -10,6 +10,7 @@ import { buildReconWorkbook, type ReconPayload } from "./generateReconExcel";
 import * as XLSX from "xlsx-js-style";
 import { generateReportExcel } from "./generateReportExcel";
 import { mapDjangoInvoice } from "@/hooks/useDataStore";
+import JSZip from "jszip";
 
 // Mirrors the adapter (useDataStore mapDjangoInvoice): total is the
 // whole-rupee rounded figure, roundedOff the signed difference.
@@ -251,7 +252,15 @@ describe("buildReconWorkbook", () => {
     const head = rowOf(ws, "ROUND OFF");
     const row = (r: number) => [0, 1, 2, 3, 4, 5, 6, 7].map((c) => at(ws, r, c));
     expect(row(head)).toEqual(["MODE", "GROSS", "TAXABLE", "CGST", "SGST", "IGST", "ROUND OFF", "SHARE %"]);
-    expect(row(head + 1)).toEqual(["bank", 411.6, 400, 6, 6, 0, -0.4, 100]);
+    expect(row(head + 1)).toEqual(["Bank", 411.6, 400, 6, 6, 0, -0.4, 100]);
+  });
+
+  // Review S-1: its MODE column wrote the stored word ("bank", "cash") where the CA Excel and the PDF say "Bank", "Cash".
+  it("names each payment mode as the CA Excel and the PDF name it (B-29)", () => {
+    const mode = (name: string) => ({ ...payload.payment_split[0], mode: name });
+    const ws = Object.values(buildReconWorkbook({ ...payload, payment_split: [mode("bank"), mode("cash"), mode("(not set)")] }, true).Sheets)[0];
+    const head = rowOf(ws, "MODE");
+    expect([1, 2, 3].map((n) => at(ws, head + n, 0))).toEqual(["Bank", "Cash", "(not set)"]);
   });
 });
 
@@ -460,5 +469,110 @@ describe("generateReportExcel's Round Off, as the server stores it (B-42)", () =
     const r = findRow(ws, 14, "Round Off (₹)") + 1;
     expect([num(ws, r, 14), num(ws, r, 15)]).toEqual([-0.32, 64173]);
     expect(num(ws, r, 10) + num(ws, r, 11) + num(ws, r, 12) + num(ws, r, 13) + num(ws, r, 14)).toBeCloseTo(64173, 2);
+  });
+});
+
+describe("generateReportExcel's quantities, in their own units (B-26, C-39)", () => {
+  // A diamond in carats on a bill of its own, and imitation jewellery in pieces with hallmarking by number on another:
+  // none of them grams, and all three were headed "Qty (gm)" at "Rate (₹/gm)".
+  const diamond = { productId: "1", productName: "Diamond", hsn: "710239", gstRate: 0.25, qty: 1.641, rate: 50000, unit: "ct" as const, amount: 82255.13, cgst: 102.57, sgst: 102.56, igst: 0 };
+  const imitation = { productId: "2", productName: "Imitation Jewellery", hsn: "711719", gstRate: 3, qty: 6, rate: 250, unit: "pcs" as const, amount: 1545, cgst: 22.5, sgst: 22.5, igst: 0 };
+  const hallmark = { productId: "3", productName: "Hallmarking", hsn: "998346", gstRate: 18, qty: 4, rate: 45, unit: "nos" as const, amount: 212.4, cgst: 16.2, sgst: 16.2, igst: 0 };
+  const bills = [
+    tInv({ id: "1", invoiceNumber: "D-1", items: [diamond] }),
+    tInv({ id: "2", invoiceNumber: "D-2", items: [imitation, hallmark] }),
+  ];
+  const firmSheet = async () => (await workbookOf(generateReportExcel({ invoices: bills, businesses: tBusinesses, customers: tCustomers }))).Sheets["TEST JEWELLERS"];
+
+  it("heads the columns Qty and Rate (₹/unit)", async () => {
+    const ws = await firmSheet();
+    const head = rowOf(ws, "S.No.");
+    expect([at(ws, head, 8), at(ws, head, 9)]).toEqual(["Qty", "Rate (₹/unit)"]);
+  });
+
+  it("shows each quantity with its line's unit, and keeps it a number", async () => {
+    const ws = await firmSheet();
+    const qty = (product: string) => ws[XLSX.utils.encode_cell({ r: rowOf(ws, product), c: 8 })] as XLSX.CellObject;
+    for (const [product, value, shown] of [["Diamond", 1.641, "1.641 ct"], ["Imitation Jewellery", 6, "6.000 pcs"], ["Hallmarking", 4, "4.000 nos"]] as const) {
+      expect(qty(product).t, product).toBe("n");
+      expect(qty(product).v, product).toBe(value);
+      expect(qty(product).w, product).toBe(shown);
+    }
+  });
+});
+
+describe("generateReportExcel's title (C-39)", () => {
+  const titleOf = async (scope: { firm?: string | null; period?: string }) =>
+    at((await workbookOf(generateReportExcel({ invoices: [tInv()], businesses: tBusinesses, customers: tCustomers, ...scope }))).Sheets.Summary, 0, 0);
+
+  it("names the firm and the period the file holds", async () => {
+    expect(await titleOf({ firm: "TEST JEWELLERS", period: "Sep 2026" })).toBe("GST INVOICE SUMMARY – TEST JEWELLERS – SEP 2026");
+  });
+
+  it("says all firms when none was picked", async () => {
+    expect(await titleOf({ firm: null, period: "FY 2026-27" })).toBe("GST INVOICE SUMMARY – ALL FIRMS – FY 2026-27");
+  });
+});
+
+describe("generateReportExcel's other charges (P1-e)", () => {
+  const NOTE = "Other charges on the supplier's bill (TCS, cess or another rate), not a rounding.";
+  // A GSTR-2A purchase keeps its supplier's TCS or cess in its round-off: past a rupee, it isn't a rounding.
+  const line = tInv().items[0];
+  const invoices = [
+    tInv({ id: "1", invoiceNumber: "P-1", type: "INWARD", total: 1671.68, roundedOff: 641.68 }),
+    tInv({ id: "2", invoiceNumber: "P-2", type: "INWARD", items: [line, { ...line, productName: "Gold" }], total: 2101, roundedOff: 41 }),
+    tInv({ id: "3", invoiceNumber: "S-1", total: 1029.6, roundedOff: -0.4 }),
+  ];
+  const roundOffs = async () => {
+    const ws = (await workbookOf(generateReportExcel({ invoices, businesses: tBusinesses, customers: tCustomers }))).Sheets["TEST JEWELLERS"];
+    return (bill: string) => ws[XLSX.utils.encode_cell({ r: rowOf(ws, bill), c: 14 })] as XLSX.CellObject;
+  };
+
+  it("notes a Round Off past ₹1 as other charges, on a bill of one line and on the first line of several", async () => {
+    const roundOff = await roundOffs();
+    expect(roundOff("P-1").v).toBe(641.68);
+    expect(roundOff("P-1").c?.map((note) => note.t)).toEqual([NOTE]);
+    expect(roundOff("P-2").c?.map((note) => note.t)).toEqual([NOTE]);
+  });
+
+  it("writes the notes to show on hover, as Excel's are, not open over the cells beside them", async () => {
+    const zip = await JSZip.loadAsync(await tBlobToArrayBuffer(generateReportExcel({ invoices, businesses: tBusinesses, customers: tCustomers })));
+    const drawings = await Promise.all(Object.keys(zip.files).filter((name) => name.endsWith(".vml")).map((name) => zip.file(name)!.async("string")));
+    expect(drawings.join("").match(/ObjectType="Note"/g)).toHaveLength(2);
+    expect(drawings.join("")).not.toContain("<x:Visible/>");
+  });
+
+  it("leaves a rounding without a note", async () => {
+    expect((await roundOffs())("S-1").c).toBeUndefined();
+  });
+});
+
+// Review M-1: the toggle's test read "Cash" and "Bank" off the split block; each bill's own Payment cell went unchecked.
+describe("generateReportExcel's Payment column (B-29, review M-1)", () => {
+  it("names each bill's payment in its own row, as the bill form and the PDF name it", async () => {
+    const invoices = [tInv(), tInv({ id: "2", invoiceNumber: "T-2", paymentMode: "bank" }), tInv({ id: "3", invoiceNumber: "T-3", paymentMode: "" })];
+    const ws = (await workbookOf(generateReportExcel({ invoices, businesses: tBusinesses, customers: tCustomers, includePayment: true }))).Sheets["TEST JEWELLERS"];
+    expect(at(ws, rowOf(ws, "S.No."), 16)).toBe("Payment");
+    expect(["T-1", "T-2", "T-3"].map((bill) => at(ws, rowOf(ws, bill), 16) ?? "")).toEqual(["Cash", "Bank", ""]);
+  });
+});
+
+// Review M-3: LineItem.unit is free text, and the AI and the imports keep whatever unit they read. A quote or a
+// backslash would end the number format's text early, and Excel would "repair" the CA's file and drop its formats.
+describe("generateReportExcel's quantities with odd units, and their column (B-26, review M-3)", () => {
+  const withUnit = (id: string, unit: string) =>
+    tInv({ id, invoiceNumber: `U-${id}`, items: [{ ...tInv().items[0], unit: unit as unknown as Invoice["items"][number]["unit"] }] });
+
+  it("leaves a quote or a backslash out of the unit in the number format", async () => {
+    const blob = generateReportExcel({ invoices: [withUnit("1", 'in"'), withUnit("2", "a\\b")], businesses: tBusinesses, customers: tCustomers });
+    const ws = XLSX.read(await tBlobToArrayBuffer(blob), { type: "array", cellNF: true }).Sheets["TEST JEWELLERS"];
+    const format = (bill: string) => (ws[XLSX.utils.encode_cell({ r: rowOf(ws, bill), c: 8 })] as XLSX.CellObject).z;
+    expect([format("U-1"), format("U-2")]).toEqual(['#,##0.000 "in"', '#,##0.000 "ab"']);
+  });
+
+  it("gives the Qty column 16 characters, so a long weight with its unit never shows as ####", async () => {
+    const blob = generateReportExcel({ invoices: [tInv()], businesses: tBusinesses, customers: tCustomers });
+    const ws = XLSX.read(await tBlobToArrayBuffer(blob), { type: "array", cellStyles: true }).Sheets["TEST JEWELLERS"];
+    expect(ws["!cols"]?.[8]?.wch).toBe(16);
   });
 });

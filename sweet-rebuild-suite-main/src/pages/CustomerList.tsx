@@ -3,14 +3,17 @@ import DataError from "@/components/DataError";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import {
   Search, Plus, Download, Upload, Eye, Pencil, Trash2,
-  Building2, Users, TrendingUp, Phone, MapPin, Star,
+  Building2, Users, TrendingUp, Phone, MapPin,
   GitMerge, CheckCircle2, ArrowRight, SlidersHorizontal, Loader2, ArrowUpDown,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { formatCurrency, formatCompactCurrency } from "@/utils/mockData";
-import { useCustomers, useBusinesses } from "@/hooks/useDataStore";
+import { useCustomers, useBusinesses, type Customer } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
-import { cn } from "@/utils/utils";
+import { cn, pluralize } from "@/utils/utils";
+import { toCSV, downloadCSV } from "@/utils/csv";
+import { exportFileName } from "@/utils/pdfFileName";
+import { fyBounds } from "@/utils/localDate";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
@@ -25,16 +28,16 @@ import { mergeAsks } from "@/utils/mergeParties";
 
 export default function CustomerList() {
   const { toast } = useToast();
-  // Admins only: the API refuses DELETE for editors and viewers.
-  const { canDelete } = usePermission();
+  // Admins only: the API refuses DELETE for editors and viewers, and a merge for anyone else too (D-26). A viewer's
+  // writes are refused: no Add, Import or Edit for one (D-14).
+  const { canDelete, isAdmin, canCreate, canEdit, canImport } = usePermission();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const { selectedFY } = useOutletContext<{ selectedFY: string }>();
-  const { items: customers, remove: removeCustomer, totalCount, hasMore, loadMore, isLoadingMore, error: loadError, refetch: retryLoad } = useCustomers(selectedFY);
+  const { items: customers, remove: removeCustomer, totalCount, hasMore, loadMore, fetchAll, isLoadingMore, error: loadError, refetch: retryLoad } = useCustomers(selectedFY);
   const { items: businesses } = useBusinesses(selectedFY);
   const [search, setSearch] = useState("");
   const [bizFilter, setBizFilter] = useState("all");
-  const [tagFilter, setTagFilter] = useState("all");
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
   const [viewMode, setViewMode] = useState<"table" | "cards">("table");
   const [showMergeModal, setShowMergeModal] = useState(false);
@@ -54,15 +57,13 @@ export default function CustomerList() {
   const getCustomerRevenue = (c: any) => Number(c.total_revenue) || 0;
   const getCustomerInvoiceCount = (c: any) => c.invoice_count || 0;
 
-  // Collect unique tags
-  const allTags = ["VIP", "Wholesale", "Retail"]; // Hardcoded for now since tags are removed from DRF
-  const filtered = customers.filter((c) => {
+  // The rows the list shows, of the rows given: search and filters applied, in the order picked.
+  const shown = (rows: Customer[]) => rows.filter((c) => {
     const q = search.toLowerCase();
     const cAny = c as any;
     const matchSearch = !q || c.name.toLowerCase().includes(q) || (c.gst_number && c.gst_number.toLowerCase().includes(q)) || (c.mobile_number && c.mobile_number.includes(q)) || (cAny.email && cAny.email.toLowerCase().includes(q));
     const matchBiz = bizFilter === "all" || (c.businesses && Array.isArray(c.businesses) ? c.businesses.some((bid: any) => String(bid) === String(bizFilter)) : false);
-    const matchTag = tagFilter === "all" || (cAny.tags && cAny.tags.includes(tagFilter));
-    return matchSearch && matchBiz && matchTag;
+    return matchSearch && matchBiz;
   }).sort((a, b) => {
     const dir = sortDir === "asc" ? 1 : -1;
     if (sortBy === "name") return dir * a.name.localeCompare(b.name);
@@ -70,6 +71,29 @@ export default function CustomerList() {
     if (sortBy === "invoices") return dir * (getCustomerInvoiceCount(a) - getCustomerInvoiceCount(b));
     return 0;
   });
+  const filtered = shown(customers);
+
+  // Export downloads the customers shown, with their firms and the year's figures (D-10): it only said "CSV
+  // Exported". Past the first 1,000 the list holds, the rest of the same list is fetched first.
+  const handleExport = async () => {
+    try {
+      const rows = hasMore ? shown(await fetchAll()) : filtered;
+      const firmName = (bid: string | number) => businesses.find((b) => String(b.id) === String(bid))?.name;
+      const { start, end } = fyBounds(parseInt(selectedFY, 10));
+      downloadCSV(toCSV([
+        // Each customer's figures across every firm, whatever firm the file is named for (review of D-10, M1).
+        ["Name", "Mobile", "GSTIN", "PAN", "Email", "State", "Address", "Firms", `Sales FY${selectedFY}, all firms (₹)`,
+          "Bills (sales + purchases), all firms"],
+        ...rows.map((c) => [
+          c.name, c.mobile_number || "", c.gst_number || "", c.pan_number || "", c.email || "", c.state_name || "", c.address || "",
+          (c.businesses || []).map(firmName).filter(Boolean).join("; "), getCustomerRevenue(c), getCustomerInvoiceCount(c),
+        ]),
+      ]), exportFileName(bizFilter === "all" ? null : firmName(bizFilter), start, end, "customers", "csv"));
+      toast({ title: "CSV Exported", description: `${pluralize(rows.length, "customer")} exported.` });
+    } catch (err) {
+      toast({ title: `Export Failed ${errorTag(err)}`, description: formatApiError(err, "Could not load every customer."), variant: "destructive" });
+    }
+  };
 
   const totalFilteredPages = Math.max(1, Math.ceil(filtered.length / ITEMS_PER_PAGE));
   const paginatedCustomers = filtered.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE);
@@ -79,7 +103,6 @@ export default function CustomerList() {
 
   // Stats
   const totalCustomers = totalCount;
-  const vipCustomers = customers.filter((c) => (c as any).tags?.includes("VIP")).length;
   const totalRevenue = customers.reduce((sum, c) => sum + (Number(c.total_revenue) || 0), 0);
   const statesCount = new Set(customers.map((c) => c.state_name)).size;
 
@@ -96,7 +119,6 @@ export default function CustomerList() {
         <div className="flex gap-3 overflow-x-auto pb-1 -mx-4 px-4 snap-x scrollbar-hide">
           {[
             { label: "Total", value: totalCustomers.toString(), color: "text-chart-1" },
-            { label: "VIP", value: vipCustomers.toString(), color: "text-chart-4" },
             { label: "Revenue", value: formatCompactCurrency(totalRevenue), color: "text-success" },
             { label: "States", value: statesCount.toString(), color: "text-chart-3" },
           ].map((s) => (
@@ -116,7 +138,7 @@ export default function CustomerList() {
           </div>
           <button onClick={() => setFilterOpen(true)}
             className={cn("w-11 h-11 rounded-xl border flex items-center justify-center transition-all",
-              (bizFilter !== "all" || tagFilter !== "all") ? "border-primary/40 bg-primary/10 text-primary" : "border-border bg-input/50 text-muted-foreground"
+              bizFilter !== "all" ? "border-primary/40 bg-primary/10 text-primary" : "border-border bg-input/50 text-muted-foreground"
             )}>
             <SlidersHorizontal className="w-4 h-4" />
           </button>
@@ -172,7 +194,7 @@ export default function CustomerList() {
               {loadError ? <DataError message={loadError} onRetry={retryLoad} /> : <p className="text-sm font-medium text-foreground/70">No customers found</p>}
               {(search || bizFilter !== "all") ? (
                 <button onClick={() => { setSearch(""); setBizFilter("all"); resetPage(); }} className="text-[12px] text-primary hover:underline font-medium">Clear filters</button>
-              ) : (
+              ) : canCreate && (
                 <Link to="/billing/customer/new" className="inline-flex items-center gap-1.5 text-[12px] text-primary hover:underline font-medium">
                   <Plus className="w-3 h-3" /> Add your first customer
                 </Link>
@@ -199,24 +221,21 @@ export default function CustomerList() {
         )}
 
         {/* FAB */}
-        <Link to="/billing/customer/new" className="mobile-fab">
-          <Plus className="w-6 h-6" />
-        </Link>
+        {canCreate && (
+          <Link to="/billing/customer/new" className="mobile-fab">
+            <Plus className="w-6 h-6" />
+          </Link>
+        )}
 
         <MobileFilterSheet
           open={filterOpen}
           onOpenChange={setFilterOpen}
-          onClear={() => { setBizFilter("all"); setTagFilter("all"); }}
+          onClear={() => setBizFilter("all")}
           filters={[
             {
               label: "Business", value: bizFilter,
               options: [{ label: "All Businesses", value: "all" }, ...businesses.map((b) => ({ label: b.name, value: b.id }))],
               onChange: setBizFilter,
-            },
-            {
-              label: "Tag", value: tagFilter,
-              options: [{ label: "All Tags", value: "all" }, ...allTags.map((t) => ({ label: t, value: t }))],
-              onChange: setTagFilter,
             },
           ]}
         />
@@ -250,23 +269,22 @@ export default function CustomerList() {
           </div>
         </div>
         <div className="flex items-center gap-2.5">
-          <button onClick={() => { setShowMergeModal(true); setMergeSource(null); setMergeTarget(null); setMergeSearch(""); }}
-            className="premium-btn-outline text-[13px] gap-1.5 border-chart-4/30 text-chart-4"><GitMerge className="w-4 h-4" /> Merge</button>
-          <Link to="/billing/customer/import" className="premium-btn-ghost text-[13px] gap-1.5"><Upload className="w-4 h-4" /> Import</Link>
-          <button onClick={() => toast({ title: "CSV Exported", description: `${filtered.length} exported.` })} className="premium-btn-ghost text-[13px] gap-1.5"><Download className="w-4 h-4" /> Export</button>
-          <Link to="/billing/customer/new" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> Add Customer</Link>
+          {isAdmin && <button onClick={() => { setShowMergeModal(true); setMergeSource(null); setMergeTarget(null); setMergeSearch(""); }}
+            className="premium-btn-outline text-[13px] gap-1.5 border-chart-4/30 text-chart-4"><GitMerge className="w-4 h-4" /> Merge</button>}
+          {canImport && <Link to="/billing/customer/import" className="premium-btn-ghost text-[13px] gap-1.5"><Upload className="w-4 h-4" /> Import</Link>}
+          <button onClick={handleExport} className="premium-btn-ghost text-[13px] gap-1.5"><Download className="w-4 h-4" /> Export</button>
+          {canCreate && <Link to="/billing/customer/new" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> Add Customer</Link>}
         </div>
       </motion.div>
 
-      {/* Stats Row — 5-col compact-currency layout, matches InvoiceList /
-          ProductList. Added "Avg Revenue/Customer" tile since the bare
+      {/* Stats Row — four tiles since the VIP one went (always 0: the server sends no tags, D-27), compact
+          currency as InvoiceList / ProductList. Added "Avg Revenue/Customer" tile since the bare
           customer count + total don't tell you whether you're high-volume-
           low-ticket or vice versa. Title attr holds the full ₹ value for
           screen readers / hover. */}
-      <motion.div variants={stagger} initial="hidden" animate="visible" className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+      <motion.div variants={stagger} initial="hidden" animate="visible" className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
           { label: "Total Customers", value: totalCustomers.toLocaleString("en-IN"), full: `${totalCustomers} customers`, icon: Users, color: "text-chart-1" },
-          { label: "VIP Customers", value: vipCustomers.toLocaleString("en-IN"), full: `${vipCustomers} VIP-tagged customers`, icon: Star, color: "text-chart-4" },
           { label: "Total Revenue", value: formatCompactCurrency(totalRevenue), full: formatCurrency(totalRevenue), icon: TrendingUp, color: "text-success" },
           { label: "Avg Revenue", value: formatCompactCurrency(totalCustomers > 0 ? totalRevenue / totalCustomers : 0), full: formatCurrency(totalCustomers > 0 ? totalRevenue / totalCustomers : 0) + " per customer", icon: TrendingUp, color: "text-chart-2" },
           { label: "States Covered", value: statesCount.toLocaleString("en-IN"), full: `${statesCount} unique states`, icon: MapPin, color: "text-chart-3" },
@@ -319,7 +337,7 @@ export default function CustomerList() {
       </motion.div>
 
       {/* Results count */}
-      {(search || bizFilter !== "all" || tagFilter !== "all" || totalFilteredPages > 1) && (
+      {(search || bizFilter !== "all" || totalFilteredPages > 1) && (
         <p className="text-xs text-muted-foreground">
           {filtered.length > 0 ? (
             <>Showing <span className="font-semibold text-foreground">{(currentPage - 1) * ITEMS_PER_PAGE + 1}–{Math.min(currentPage * ITEMS_PER_PAGE, filtered.length)}</span> of {filtered.length}{filtered.length < totalCustomers ? ` (${totalCustomers} total)` : ""}</>
@@ -415,7 +433,7 @@ export default function CustomerList() {
                     <td>
                       <div className="flex items-center gap-0.5">
                         <Link to={`/billing/customer/${c.id}`} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-secondary/50 text-muted-foreground hover:text-foreground transition-colors" title="View"><Eye className="w-4 h-4" /></Link>
-                        <Link to={`/billing/customer/edit/${c.id}`} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Edit"><Pencil className="w-4 h-4" /></Link>
+                        {canEdit && <Link to={`/billing/customer/edit/${c.id}`} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Edit"><Pencil className="w-4 h-4" /></Link>}
                         {canDelete && (<button onClick={() => setDeleteTarget({ id: c.id, name: c.name })} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors" title="Delete"><Trash2 className="w-4 h-4" /></button>)}
                       </div>
                     </td>
@@ -430,7 +448,7 @@ export default function CustomerList() {
                       {loadError ? <DataError message={loadError} onRetry={retryLoad} /> : <p className="text-sm font-medium text-foreground/70">No customers found</p>}
                       {(search || bizFilter !== "all") ? (
                         <button onClick={() => { setSearch(""); setBizFilter("all"); resetPage(); }} className="text-[12px] text-primary hover:underline font-medium">Clear filters</button>
-                      ) : (
+                      ) : canCreate && (
                         <Link to="/billing/customer/new" className="inline-flex items-center gap-1.5 text-[12px] text-primary hover:underline font-medium">
                           <Plus className="w-3 h-3" /> Add your first customer
                         </Link>
@@ -511,7 +529,7 @@ export default function CustomerList() {
               {loadError ? <DataError message={loadError} onRetry={retryLoad} /> : <p className="text-sm font-medium text-foreground/70">No customers found</p>}
               {(search || bizFilter !== "all") ? (
                 <button onClick={() => { setSearch(""); setBizFilter("all"); resetPage(); }} className="text-[12px] text-primary hover:underline font-medium">Clear filters</button>
-              ) : (
+              ) : canCreate && (
                 <Link to="/billing/customer/new" className="inline-flex items-center gap-1.5 text-[12px] text-primary hover:underline font-medium">
                   <Plus className="w-3 h-3" /> Add your first customer
                 </Link>

@@ -2,10 +2,12 @@ import { useLocation } from "react-router-dom";
 import { useEffect } from "react";
 import { motion } from "framer-motion";
 import { stagger, fadeUp, scaleIn } from "@/utils/animations";
+import { logger } from "@/utils/logger";
 
 const NotFound = () => {
   const location = useLocation();
-  useEffect(() => { console.error("404:", location.pathname); }, [location.pathname]);
+  // An address that isn't a page is a slip, not a fault: a warning in development only, not an error (D-38).
+  useEffect(() => { logger.warn("404:", location.pathname); }, [location.pathname]);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background">

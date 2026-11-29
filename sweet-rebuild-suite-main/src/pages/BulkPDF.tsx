@@ -1,6 +1,6 @@
 import { logger } from "@/utils/logger";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import { formatCurrency, formatCompactCurrency, formatDate, financialYears, currentFY } from "@/utils/mockData";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import {
@@ -19,8 +19,10 @@ import { BlobProvider } from "@react-pdf/renderer";
 import TallyInvoicePDF from "@/components/TallyInvoicePDF";
 import { PDFDocument } from "pdf-lib";
 import QRCode from "qrcode";
-import { withSignatureForPdf } from "@/utils/printDocument";
-import { invoicePdfName, zipPdfs, zipResultToast } from "@/utils/pdfFileName";
+import { invoiceQrText, withSignatureForPdf } from "@/utils/printDocument";
+import { exportFileName, exportKind, invoicePdfName, zipResultToast } from "@/utils/pdfFileName";
+import { zipPdfs } from "@/utils/zipPdfs";
+import { periodDates } from "@/utils/periodName";
 import { billedTo } from "@/utils/billedTo";
 
 export default function BulkPDF() {
@@ -29,7 +31,10 @@ export default function BulkPDF() {
   const MONTHS = ["April", "May", "June", "July", "August", "September", "October", "November", "December", "January", "February", "March"];
   // Default to "all" so the page lands with results visible instead of an empty current month.
   const [month, setMonth] = useState("all");
-  const [selectedFY, setSelectedFY] = useState(currentFY);
+  // It starts from the year picked at the top and follows it, as Reports does (C-07); its own FY box picks another (P1-b).
+  const topFY = useOutletContext<{ selectedFY?: string } | undefined>()?.selectedFY || currentFY;
+  const [selectedFY, setSelectedFY] = useState(topFY);
+  useEffect(() => setSelectedFY(topFY), [topFY]);
   const [bizFilter, setBizFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const { items: businesses } = useBusinesses();
@@ -72,6 +77,13 @@ export default function BulkPDF() {
   // Filter invoices based on selections
   const monthIndex = MONTHS.indexOf(month);
   const actualMonth = monthIndex < 9 ? monthIndex + 4 : monthIndex - 8;
+  // The ZIP and the merged print are named as the app's other downloads (C-17): the firm, the period and what they
+  // hold (P1-b). The ZIP was "invoices_FY2026-27_September.zip"; the print opened with no name.
+  const fileName = (kind: string, ext: string) => {
+    const dates = periodDates({ fyFilter: selectedFY, monthFilter: month === "all" ? "all" : String(actualMonth) });
+    const firm = bizFilter === "all" ? null : businesses.find((b) => String(b.id) === bizFilter)?.name;
+    return exportFileName(firm, dates?.start, dates?.end, exportKind(kind, typeFilter), ext);
+  };
   const matchingInvoices = invoices.filter((inv) => {
     const d = new Date(inv.invoice_date || "");
     const monthMatch = month === "all" || d.getMonth() + 1 === actualMonth;
@@ -159,6 +171,7 @@ export default function BulkPDF() {
         if (downloadMode === "print") {
           // Merge all PDFs into one and open for printing
           const merged = await PDFDocument.create();
+          merged.setTitle(fileName("invoices", "pdf"), { showInWindowTitleBar: true });
           for (const inv of pdfQueue) {
             const blob = pdfBlobs.get(inv.id);
             if (!blob) continue;
@@ -197,7 +210,7 @@ export default function BulkPDF() {
           const url = window.URL.createObjectURL(zipBlob);
           const a = document.createElement("a");
           a.href = url;
-          a.download = `invoices_FY${selectedFY}${month !== "all" ? `_${month}` : ""}.zip`;
+          a.download = fileName("invoice-PDFs", "zip");
           document.body.appendChild(a);
           a.click();
           window.URL.revokeObjectURL(url);
@@ -303,10 +316,11 @@ export default function BulkPDF() {
       </div>
 
       {/* Filter row — horizontal grid that wraps. Previously 6 stacked
-          form rows in a sidebar card; now ~2 rows on desktop, all
-          one-click access. */}
+          form rows in a sidebar card; now one row from 1280 px and two
+          full rows from 1024, all one-click access: seven cells in one
+          row at 1024 cut the selects' labels ("All businesse", D-08). */}
       <div className="elevated-card rounded-2xl p-4">
-        <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
           <div>
             <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1 mb-1"><Calendar className="w-3 h-3" /> Month</label>
             <select value={month} onChange={(e) => setMonth(e.target.value)} className="premium-select w-full text-[12px]">
@@ -335,7 +349,9 @@ export default function BulkPDF() {
               <option value="INWARD">Inward (Purchases)</option>
             </select>
           </div>
-          <div>
+          {/* Two cells at every width, a phone's whole row: in one, From and To had 49 px of text each at 1280 and 29 on a
+              phone (D-08). */}
+          <div className="col-span-2">
             <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1 mb-1"><FileText className="w-3 h-3" /> Invoice # range</label>
             <div className="flex items-center gap-1.5">
               <input type="number" value={invoiceFrom} onChange={(e) => setInvoiceFrom(e.target.value)} placeholder="From" className="premium-input w-full text-[12px]" min="1" />
@@ -343,7 +359,8 @@ export default function BulkPDF() {
               <input type="number" value={invoiceTo} onChange={(e) => setInvoiceTo(e.target.value)} placeholder="To" className="premium-input w-full text-[12px]" min="1" />
             </div>
           </div>
-          <div>
+          {/* The rest of its row below xl, so no row is left part-filled. */}
+          <div className="col-span-2 sm:col-span-3 lg:col-span-2 xl:col-span-1">
             <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1 mb-1"><Search className="w-3 h-3" /> Find</label>
             <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="# or customer…" className="premium-input w-full text-[12px]" />
           </div>
@@ -387,7 +404,10 @@ export default function BulkPDF() {
                   <motion.tr key={inv.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i * 0.02, 0.4) }}
                     className={cn(selectedInvoices.has(inv.id) && "!bg-primary/5")}>
                     <td>
-                      <button onClick={() => toggleInvoice(inv.id)} className="text-muted-foreground hover:text-primary">
+                      {/* 44 px to tap around the 16 px box, drawn as before, 14 px each side inside the cell's 20 px
+                          padding; and named, with the firm: three firms' bill 1 were all "Select 1" (D-25, review). */}
+                      <button onClick={() => toggleInvoice(inv.id)} role="checkbox" aria-checked={selectedInvoices.has(inv.id)}
+                        aria-label={`Select invoice ${inv.invoiceNumber}, ${inv.businessName}`} className="relative after:absolute after:-inset-[14px] text-muted-foreground hover:text-primary">
                         {selectedInvoices.has(inv.id) ? <CheckSquare className="w-4 h-4 text-primary" /> : <Square className="w-4 h-4" />}
                       </button>
                     </td>
@@ -446,8 +466,8 @@ function BlobProviderWrapper({ invoice, business, customer, onBlob }: {
   const called = useRef(false);
 
   useEffect(() => {
-    const data = JSON.stringify({ inv: invoice.invoiceNumber, biz: business?.name, total: invoice.total });
-    QRCode.toDataURL(data, { width: 100, margin: 1 }).then(setQr).catch(() => setQr(""));
+    // The one format, as the print page's (B-40): it was JSON with the firm's name and no date.
+    QRCode.toDataURL(invoiceQrText(invoice, business), { width: 100, margin: 1 }).then(setQr).catch(() => setQr(""));
   }, [invoice, business]);
 
   if (!qr && !called.current) return null; // wait for QR

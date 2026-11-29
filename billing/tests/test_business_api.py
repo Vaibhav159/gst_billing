@@ -113,3 +113,63 @@ class BusinessAPITestCase(BaseAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["count"], 1)
         self.assertEqual(response.data["results"][0]["name"], "Another Business")
+
+
+class UniqueCustomersTest(BaseAPITestCase):
+    """The firms list's "Customers" tile counts each customer once (D-27): it added up each firm's own count, so a
+    customer who buys from two firms counted twice under "unique customers"."""
+
+    def setUp(self):
+        super().setUp()
+        from billing.models import Business, Customer
+
+        self.second = Business.objects.create(name="Second Firm", address="Jaipur", gst_number="08BBBBB0000B1Z5",
+                                              mobile_number="9876543219")
+        both = Customer.objects.create(name="BUYS FROM BOTH")
+        both.businesses.add(self.business, self.second)
+        Customer.objects.create(name="SECOND ONLY").businesses.add(self.second)
+        # On file but linked to no firm: no firm's customer.
+        Customer.objects.create(name="NO FIRM")
+
+    ASK = {"unique_customers": "1"}
+
+    def listed(self, **params):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        with CaptureQueriesContext(connection) as queries:
+            resp = self.client.get(reverse("business-list"), params)
+        self.assertEqual(resp.status_code, 200)
+        # A count read from the customers themselves; the page's own query counts each firm's from the firms.
+        counted = [q["sql"] for q in queries if 'FROM "billing_customer" ' in q["sql"] and "COUNT(" in q["sql"].upper()]
+        return resp.data, len(queries), counted
+
+    def test_each_customer_once_across_the_firms(self):
+        data = self.client.get(reverse("business-list"), self.ASK).data
+        # The fixture's customer is the first firm's.
+        self.assertEqual(sorted(r["customer_count"] for r in data["results"]), [2, 2])
+        self.assertEqual(data["unique_customers"], 3)
+
+    def test_over_every_firm_listed_not_the_page(self):
+        data = self.client.get(reverse("business-list"), {"page_size": 1, **self.ASK}).data
+        self.assertEqual(len(data["results"]), 1)
+        self.assertEqual(data["unique_customers"], 3)
+
+    def test_the_firms_the_search_finds(self):
+        data = self.client.get(reverse("business-list"), {"search": "Second", **self.ASK}).data
+        self.assertEqual(data["unique_customers"], 2)
+
+    def test_in_one_query(self):
+        _, _, counted = self.listed(**self.ASK)
+        self.assertEqual(len(counted), 1, counted)
+
+    def test_only_when_asked(self):
+        # About 25 screens list the firms, and only the firms page shows the count (round-2 review S-7): each paid for
+        # it with one more query.
+        plain, plain_queries, plain_counted = self.listed()
+        asked, asked_queries, asked_counted = self.listed(**self.ASK)
+        self.assertNotIn("unique_customers", plain)
+        self.assertEqual(plain_counted, [])
+        self.assertEqual((asked["unique_customers"], len(asked_counted)), (3, 1))
+        self.assertEqual(asked_queries, plain_queries + 1)
+        self.assertEqual(plain["results"], asked["results"])

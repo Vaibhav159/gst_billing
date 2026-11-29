@@ -55,10 +55,13 @@ const unreadable = (s: string) => s.includes(",") && !GROUPED.test(s);
  * Why a typed figure can't go on the bill, or null. Unreadable (M2), or more
  * than the 3 decimals a line's quantity and rate keep (B-12): 10.1235 g was
  * stored as 10.124 while the amount and tax kept 10.1235, so the printed line
- * no longer added up to the total.
+ * no longer added up to the total. A minus (W-14, review R2-1): refused at the
+ * key with words gone at the next one, "-2" typed became 2 without a word; it
+ * stays in the box, flagged as a comma-decimal is, in the field's own words.
  */
-export function figureProblem(text: string | number | null | undefined): string | null {
+export function figureProblem(text: string | number | null | undefined, field: "qty" | "rate" = "qty"): string | null {
   const s = String(text ?? "").trim();
+  if (s.includes("-")) return field === "rate" ? "A rate can't be below 0." : "A quantity can't be below 0. Goods that came back go on a credit note.";
   if (unreadable(s)) return "Use a point for decimals (10.5); a comma only groups digits (1,23,456).";
   if ((s.split(".")[1] ?? "").replace(/0+$/, "").length > 3) return "Use at most 3 digits after the point (10.125). The bill keeps 3.";
   return null;
@@ -71,9 +74,13 @@ export function typedNumber(text: string | number | null | undefined): number {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+// A line's figure; one with a minus anywhere bills nothing, as "-2" does, while the box flags it (W-14): parseFloat read
+// "10-2", typed on the end of an edit's 10, as 10.
+const lineFigure = (text: string | number) => (String(text ?? "").includes("-") ? 0 : typedNumber(text));
+
 /** The quantity a line bills. An empty field is the 1 its placeholder shows. */
-export const lineQty = (line: { qty: string | number }) => (String(line.qty ?? "").trim() === "" ? 1 : typedNumber(line.qty));
-export const lineRate = (line: { rate: string | number }) => typedNumber(line.rate);
+export const lineQty = (line: { qty: string | number }) => (String(line.qty ?? "").trim() === "" ? 1 : lineFigure(line.qty));
+export const lineRate = (line: { rate: string | number }) => lineFigure(line.rate);
 
 /**
  * Quantity and rate for a line that may be amount-only: imports stored a gross

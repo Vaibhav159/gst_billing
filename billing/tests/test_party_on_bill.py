@@ -402,11 +402,6 @@ class FiledMonthReadersTest(PartyBase):
         self.assertEqual([(row["sply_ty"], row["pos"]) for row in r.data["file"]["b2cs"]], [("INTRA", "22")])
         self.assertEqual(party(sale)[3], "CHHATTISGARH")
 
-    def test_the_line_export_gives_its_gstin(self):
-        rows = LineItem.get_line_item_data_for_download("2026-03-01", "2026-03-31", self.business)
-        # (number, date, party name, party GSTIN, ...)
-        self.assertEqual({row[2:4] for row in rows}, {("Test Customer", "22BBBBB0000B1Z5")})
-
 
 class ImportedBillTest(PartyBase):
     def test_a_bulk_imported_bill_keeps_its_party(self):

@@ -1,7 +1,7 @@
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { formatDate } from "@/utils/mockData";
 import { formatMoney, formatRoundOff, roundOffLabel } from "@/utils/money";
-import { gstTypeOf, placeLabel } from "@/utils/taxRules";
+import { ewayRequired, gstTypeOf, placeLabel } from "@/utils/taxRules";
 import { hasGstin } from "@/utils/gstin";
 import { useInvoice, useInvoices, useBusiness, useCustomer, businessSlug } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -25,7 +25,6 @@ import { useToast } from "@/hooks/use-toast";
 import { motion } from "framer-motion";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { shareViaWhatsApp } from "@/utils/shareInvoice";
 import { billedTo } from "@/utils/billedTo";
 
 // A line's weight with its unit: the page showed "10.125" beside a figure that includes the tax (B-28).
@@ -43,9 +42,16 @@ export default function InvoiceDetail() {
   const [showEway, setShowEway] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const { canDelete } = usePermission();
+  // A viewer edits nothing, makes no bill and saves no e-way bill (a POST): none of those for one (D-14, B-34). A saved
+  // e-way bill shows only in its form, so a viewer opens that read-only once there is one: its number, or the details
+  // saved "pending" before it (review R-3).
+  const { canDelete, canCreate, canEdit } = usePermission();
   const { item: inv, isLoading, candidates, refetch: refetchInvoice } = useInvoice(slug, bizSlug, fy);
-  const { items: invoices, remove: removeInvoice } = useInvoices(inv ? { customerId: inv.customerId } : undefined, !!inv);
+  const ewaySaved = !!(inv && (inv.eway_bill_number || inv.transporter_name || inv.transporter_gstin
+    || inv.vehicle_number || inv.distance_km));
+  const ewayOpens = canEdit || ewaySaved;
+  // Six of the buyer's bills, for the five others listed below: one may be this bill (B-24). It read 50.
+  const { items: invoices, remove: removeInvoice } = useInvoices(inv ? { customerId: inv.customerId } : undefined, !!inv, 6);
   const { item: biz } = useBusiness(inv?.businessId);
   const { item: customer } = useCustomer(inv?.customerId);
 
@@ -286,7 +292,14 @@ export default function InvoiceDetail() {
     }
   };
   // ⋯ holds Delete, so only those who may delete (admins) get it.
-  const moreMenu = (className: string) => canDelete && (
+  const duplicate = () => {
+    navigate("/billing/invoice/add", { state: { duplicateFrom: inv } });
+    toast({ title: "Duplicating", description: `Creating copy of ${inv.invoiceNumber}` });
+  };
+  // On a phone the ⋯ menu also starts the next bill, or a copy of this one (B-22): the next bill was 3-4 taps away.
+  // The desktop header has both as buttons.
+  const phoneNew = isMobile && canCreate;
+  const moreMenu = (className: string) => (canDelete || phoneNew) && (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button type="button" aria-label="More actions" title="More actions" className={className}>
@@ -294,9 +307,17 @@ export default function InvoiceDetail() {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-44">
-        <DropdownMenuItem onClick={() => setConfirmDelete(true)} className="text-destructive focus:text-destructive">
-          <Trash2 className="w-4 h-4 mr-2" /> Delete invoice
-        </DropdownMenuItem>
+        {phoneNew && (
+          <>
+            <DropdownMenuItem onClick={() => navigate("/billing/invoice/add")}><Plus className="w-4 h-4 mr-2" /> New bill</DropdownMenuItem>
+            <DropdownMenuItem onClick={duplicate}><Copy className="w-4 h-4 mr-2" /> Duplicate</DropdownMenuItem>
+          </>
+        )}
+        {canDelete && (
+          <DropdownMenuItem onClick={() => setConfirmDelete(true)} className="text-destructive focus:text-destructive">
+            <Trash2 className="w-4 h-4 mr-2" /> Delete invoice
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -336,11 +357,11 @@ export default function InvoiceDetail() {
             <button onClick={handleCopyLink} className="premium-btn-ghost text-[13px]" title="Copy a shareable link to this invoice">
               {linkCopied ? <Check className="w-4 h-4 text-success" /> : <LinkIcon className="w-4 h-4" />} {linkCopied ? "Copied" : "Copy link"}
             </button>
-            <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline text-[13px] border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>
-            <button onClick={() => { navigate("/billing/invoice/add", { state: { duplicateFrom: inv } }); toast({ title: "Duplicating", description: `Creating copy of ${inv.invoiceNumber}` }); }} className="premium-btn-ghost text-[13px]"><Copy className="w-4 h-4" /> Duplicate</button>
-            <button onClick={() => setShowEway(!showEway)} className="premium-btn-ghost text-[13px]"><Truck className="w-4 h-4" /> E-way Bill</button>
+            {canEdit && <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline text-[13px] border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>}
+            {canCreate && <button onClick={duplicate} className="premium-btn-ghost text-[13px]"><Copy className="w-4 h-4" /> Duplicate</button>}
+            {ewayOpens && <button onClick={() => setShowEway(!showEway)} className="premium-btn-ghost text-[13px]"><Truck className="w-4 h-4" /> E-way Bill</button>}
             <Link to={printUrl} className="premium-btn-primary text-[13px] bg-success"><Printer className="w-4 h-4" /> View Bill</Link>
-            <Link to="/billing/invoice/add" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> New</Link>
+            {canCreate && <Link to="/billing/invoice/add" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> New</Link>}
             {moreMenu("premium-btn-ghost text-[13px] px-3")}
           </div>
         )}
@@ -387,21 +408,23 @@ export default function InvoiceDetail() {
         </div>
       )}
 
-      {/* E-way Bill Prompt */}
-      {inv && inv.total > 50000 && !inv.eway_bill_number && !showEway && (
+      {/* E-way Bill Prompt: a sale's goods outside Chapter 71 over Rs 50,000, until its number is saved (B-31). */}
+      {inv && ewayRequired(inv.type, inv.items) && !inv.eway_bill_number && !showEway && (
         <motion.div initial={{ opacity: 0, y: -5 }} animate={{ opacity: 1, y: 0 }}
           className="flex items-center gap-3 px-5 py-3 rounded-xl border border-amber-500/30 bg-amber-500/5">
           <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
           <span className="text-[13px] text-foreground flex-1">Invoice total exceeds Rs.50,000 — E-way bill may be required for transport.</span>
-          <button onClick={() => setShowEway(true)} className="premium-btn-outline text-[12px] h-8 border-amber-500/30 text-amber-500">
-            <Truck className="w-3.5 h-3.5" /> Generate
-          </button>
+          {canEdit && (
+            <button onClick={() => setShowEway(true)} className="premium-btn-outline text-[12px] h-8 border-amber-500/30 text-amber-500">
+              <Truck className="w-3.5 h-3.5" /> Generate
+            </button>
+          )}
         </motion.div>
       )}
 
       {/* E-way Bill Form */}
       {showEway && dbId && (
-        <EwayBillForm invoiceId={dbId} onClose={() => setShowEway(false)} onSaved={refetchInvoice} />
+        <EwayBillForm invoiceId={dbId} onClose={() => setShowEway(false)} onSaved={refetchInvoice} readOnly={!canEdit} />
       )}
 
       <div className={cn("grid gap-6", isMobile ? "grid-cols-1" : "grid-cols-1 lg:grid-cols-3")}>
@@ -613,7 +636,7 @@ export default function InvoiceDetail() {
                 <h3 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider mb-3">Quick Actions</h3>
                 <Link to={printUrl} className="premium-btn-primary w-full text-[13px]"><Printer className="w-4 h-4" /> Print / PDF</Link>
                 <Link to={`${printUrl}?share=1`} className="premium-btn-outline w-full text-[13px]"><Share2 className="w-4 h-4" /> Share PDF</Link>
-                <button onClick={() => shareViaWhatsApp(inv, customer?.mobile_number ?? undefined)} className="premium-btn-outline w-full text-[13px] border-success/30 text-success"><MessageCircle className="w-4 h-4" /> WhatsApp {customer?.mobile_number ? `(${customer.mobile_number})` : ""}</button>
+                <button onClick={() => navigate(printUrl)} className="premium-btn-outline w-full text-[13px] border-success/30 text-success"><MessageCircle className="w-4 h-4" /> WhatsApp {customer?.mobile_number ? `(${customer.mobile_number})` : ""}</button>
                 <Link to={printUrl} className="premium-btn-ghost w-full text-[13px]"><Download className="w-4 h-4" /> Download PDF</Link>
               </div>
 
@@ -658,12 +681,15 @@ export default function InvoiceDetail() {
           a transform, which made it the bar's containing block (UX4). */}
       {isMobile && createPortal(
         <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
-          <div className="flex items-center gap-2">
-            <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline flex-1 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>
-            <Link to={printUrl} className="premium-btn-primary flex-1 text-[12px] h-10 bg-success"><Printer className="w-3.5 h-3.5" /> Print</Link>
-            <button onClick={() => setShowEway(true)} className="premium-btn-outline h-10 px-3 text-[12px] border-chart-2/30 text-chart-2" title="E-way Bill"><Truck className="w-3.5 h-3.5" /></button>
-            <button onClick={() => shareViaWhatsApp(inv, customer?.mobile_number ?? undefined)} className="premium-btn-outline h-10 px-3 text-[12px] border-success/30 text-success" title="WhatsApp"><MessageCircle className="w-3.5 h-3.5" /></button>
-            {moreMenu("premium-btn-outline h-10 px-3 text-[12px] border-border text-muted-foreground")}
+          {/* Fits 320-390 px (D-37; review, m8): every button 12 px a side (!px-3: the premium buttons' px-4 and px-5
+              beat a plain px-3, so the icon buttons were 48 px), 4 px gaps below 360 px, 6 from 360. Edit and Print
+              still grow into any room. */}
+          <div className="flex items-center gap-1 min-[360px]:gap-1.5">
+            {canEdit && <Link to={`/billing/invoice/edit/${dbId}`} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>}
+            <Link to={printUrl} className="premium-btn-primary flex-1 !px-3 text-[12px] h-10 bg-success"><Printer className="w-3.5 h-3.5" /> Print</Link>
+            {ewayOpens && <button onClick={() => setShowEway(true)} className="premium-btn-outline h-10 !px-3 text-[12px] border-chart-2/30 text-chart-2" title="E-way Bill"><Truck className="w-3.5 h-3.5" /></button>}
+            <button onClick={() => navigate(`${printUrl}?share=1`)} className="premium-btn-outline h-10 !px-3 text-[12px] border-success/30 text-success" title="WhatsApp"><MessageCircle className="w-3.5 h-3.5" /></button>
+            {moreMenu("premium-btn-outline h-10 !px-3 text-[12px] border-border text-muted-foreground")}
           </div>
         </div>,
         document.body,

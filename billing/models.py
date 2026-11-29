@@ -4,13 +4,10 @@ from types import SimpleNamespace
 
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
-from django.db.models import CharField, Count, F, IntegerField, Sum, Value
+from django.db.models import Count, F, IntegerField, Sum
 from django.db.models.functions import (
     Cast,
     Coalesce,
-    Concat,
-    ExtractDay,
-    ExtractMonth,
     ExtractYear,
 )
 from django.utils import timezone
@@ -513,10 +510,13 @@ class Invoice(AbstractBaseModel):
         the admin), given the lines' total before: a sale whose lines' money
         moved is rounded again, as the bill form's edit rounds it (B-42;
         review of G8, S1). A purchase, or a sale whose money stayed, keeps the
-        round-off stored. update(), as the line signals write the total."""
+        round-off stored. update(), as the line signals write the total; it moves updated_at, the version a bill
+        form opened, which update() doesn't (W-5)."""
         self.round_off = Invoice.objects.nocache().filter(pk=self.pk).values_list("round_off", flat=True).first() or 0
         self.round_off, self.total_amount = bill_total(self, self.lines_total(), before=before)
-        Invoice.objects.filter(pk=self.pk).update(round_off=self.round_off, total_amount=self.total_amount)
+        self.updated_at = timezone.now()
+        Invoice.objects.filter(pk=self.pk).update(round_off=self.round_off, total_amount=self.total_amount,
+                                                  updated_at=self.updated_at)
         invalidate(Invoice)
 
     def book_lots(self):
@@ -804,72 +804,6 @@ class LineItem(AbstractBaseModel):
         invoice_summary_data["total_amount"] = total
 
         return invoice_summary_data
-
-    @classmethod
-    def get_line_item_data_for_download(cls, start_date, end_date, business):
-
-        # convert invoice date to 21/04/2021 format
-        # quantity as 1.000 gm, rate as 1 / g
-
-        line_item_data = (
-            cls.objects.filter(
-                invoice__invoice_date__range=[start_date, end_date],
-                invoice__business=business,
-            )
-            .annotate(
-                gst_tax=Concat(
-                    F("gst_tax_rate") * 100, Value("%"), output_field=CharField()
-                ),
-                invoice_date=Concat(
-                    ExtractDay("invoice__invoice_date"),
-                    Value("/"),
-                    ExtractMonth("invoice__invoice_date"),
-                    Value("/"),
-                    ExtractYear("invoice__invoice_date"),
-                    output_field=CharField(),
-                ),
-                # Use the line's own unit — this used to hardcode " gm" and
-                # " / g", so a row sold in pcs or kg exported as grams.
-                quantity_with_unit=Concat(
-                    F("quantity"),
-                    Value(" "),
-                    F("unit"),
-                    output_field=CharField(),
-                ),
-                rate_with_unit=Concat(
-                    F("rate"),
-                    Value(" / "),
-                    F("unit"),
-                    output_field=CharField(),
-                ),
-                amount_before_tax=line_taxable_expr(),
-                # Include invoice type and ID to avoid additional queries
-                invoice_type=F("invoice__type_of_invoice"),
-                invoice_id_for_filter=F("invoice__id"),
-            )
-            .values_list(
-                "invoice__invoice_number",
-                "invoice_date",
-                # The party as on the bill (C-23).
-                "invoice__party_name",
-                "invoice__party_gstin",
-                "product_name",
-                "hsn_code",
-                "gst_tax",
-                "quantity_with_unit",
-                "rate_with_unit",
-                "amount_before_tax",
-                "cgst",
-                "sgst",
-                "igst",
-                "amount",
-                "invoice_type",  # Add invoice type to the result
-                "invoice_id_for_filter",  # Add invoice ID to the result
-            )
-            .order_by("invoice__invoice_date", "invoice__invoice_number")
-        )
-
-        return line_item_data
 
 
 class Product(AbstractBaseModel):

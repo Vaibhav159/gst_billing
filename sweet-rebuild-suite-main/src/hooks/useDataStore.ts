@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from "react";
-import type { DjangoInvoice, DjangoProduct } from "@/types/api";
+import { useState, useEffect, useCallback, useRef } from "react";
+import type { DjangoInvoice, DjangoProduct, ProductSalesResponse } from "@/types/api";
 import api from "@/utils/api";
 import { logger } from "@/utils/logger";
 import { formatApiError } from "@/utils/apiError";
@@ -8,6 +8,8 @@ import { Invoice, Product } from "@/utils/mockData";
 import { rateToPercent, lineItemToStoredRate, percentToRate } from "@/utils/gstRate";
 import { fyBounds, fyMonthBounds } from "@/utils/localDate";
 import { halveTax, lineTaxable, round2 } from "@/utils/money";
+import { SAVE_TIME_LIMIT_MS } from "@/utils/billIntent";
+import { invoiceCreateBody, type InvoiceToSend } from "@/utils/invoiceBody";
 // Re-exported: several pages import { Invoice } from this module because it
 // is where the invoice hooks live.
 export type { Invoice, Product };
@@ -144,10 +146,15 @@ export interface DashboardStats {
     total: number;
   }[];
   top_products: {
+    // The product on file by that name, null when there's none (B-32).
+    id?: number | null;
     name: string;
     total: number;
     qty: number;
     hsn?: string;
+    unit?: string;
+    // How many units its lines carry: more than one, and the quantity adds them up (review of C-36, M-2).
+    unit_variants?: number;
   }[];
   recent_invoices: any[];
 }
@@ -241,6 +248,14 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     roundedOff,
     paymentMode: inv.payment_mode || "",
     placeOfSupply: inv.place_of_supply || "",
+    // Once saved, the bill page stops asking for one (B-31). List rows don't carry it.
+    eway_bill_number: inv.eway_bill_number || "",
+    // Saved "pending", before the number: a viewer's bill page opens the e-way form read-only on these too (review
+    // R-3). Not the vehicle type or mode, which every bill holds by default.
+    transporter_name: inv.transporter_name || "",
+    transporter_gstin: inv.transporter_gstin || "",
+    vehicle_number: inv.vehicle_number || "",
+    distance_km: inv.distance_km ?? undefined,
     party: inv.party_name === undefined ? undefined : {
       name: inv.party_name || "", address: inv.party_address || "", gst_number: inv.party_gstin || "", state_name: inv.party_state || "",
     },
@@ -287,6 +302,9 @@ export interface InvoiceFilters {
   empty?: boolean;      // only invoices with zero line items
   noHsn?: boolean;      // only invoices with at least one HSN-less line item
   badHsn?: boolean;     // only sales with an HSN that isn't 4, 6 or 8 digits (C-19)
+  // The list's sort, as the server's `ordering` ("-total_amount"): the server sorts every bill, not the page loaded
+  // (B-14). None is the server's own order, newest first. The stat cards' request leaves it out.
+  ordering?: string;
 }
 
 /**
@@ -344,6 +362,7 @@ export function buildInvoiceParams(f: InvoiceFilters = {}): URLSearchParams {
   if (f.empty) params.set("empty", "1");
   if (f.noHsn) params.set("no_hsn", "1");
   if (f.badHsn) params.set("bad_hsn", "1");
+  if (f.ordering) params.set("ordering", f.ordering);
   return params;
 }
 
@@ -360,7 +379,8 @@ export async function fetchAllInvoices(filters?: InvoiceFilters, opts: { withIte
   return rows.map(mapDjangoInvoice);
 }
 
-export function useInvoices(filters?: InvoiceFilters, enabled = true) {
+// pageSize: how many the first page holds. A page showing five asks for few (B-24): the bill page read 50 to show 5.
+export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize = 50) {
   const [items, setItems] = useState<Invoice[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -370,49 +390,118 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
 
   // Serialize filters to a stable string for useCallback dep
   const filterKey = JSON.stringify(filters || {});
+  // The list's own query, and whether a delete has moved the bills under the next page (review of B-37, I1).
+  const queryRef = useRef(new URLSearchParams());
+  const pagesMovedRef = useRef(false);
+  // Whether the last page-1 reload failed, which stops the list asking for it again by itself (review of B-37, F1).
+  const reloadFailedRef = useRef(false);
+  // Each new list is numbered and an answer for an earlier one dropped, as useLatest does (review of B-14, M2): a
+  // slower answer to the sort before replaced the rows of the sort picked last, and a Load More page asked for before
+  // a sort was added to the new rows.
+  const listRef = useRef(0);
+  // The order the rows on hand came in, which a page's day headers follow until the next order's rows come (review
+  // of B-14, S2). undefined is the server's own, newest first.
+  const [rowsOrdering, setRowsOrdering] = useState<string | undefined>(undefined);
+  // The bills deleted in this list, kept out of every later answer: one asked for before a delete brought its bill back
+  // (review of B-37, S1). `fresh` gives an answer's rows without them, and how many it dropped.
+  const deletedRef = useRef(new Set<string>());
+  const fresh = (rows: Invoice[]) => {
+    const kept = rows.filter((inv) => !deletedRef.current.has(String(inv.id)));
+    return { kept, dropped: rows.length - kept.length };
+  };
 
   const fetchInvoices = useCallback(async () => {
     if (!enabled || !localStorage.getItem("gst_access_token")) return;
+    const list = ++listRef.current;
     setIsLoading(true);
     setError(null);
     try {
       const params = buildInvoiceParams(filters || {});
-      // Increase page size to get more results
-      params.set("page_size", "50");
+      params.set("page_size", String(pageSize));
+      queryRef.current = params;
+      pagesMovedRef.current = false;
+      reloadFailedRef.current = false;
 
       const qs = params.toString();
       const url = `invoices/${qs ? `?${qs}` : ""}`;
       const res = await api.get(url);
+      if (list !== listRef.current) return;
       const data = res.data;
       const results = Array.isArray(data) ? data : (data.results || []);
-      setItems(results.map(mapDjangoInvoice));
+      const { kept, dropped } = fresh(results.map(mapDjangoInvoice));
+      setItems(kept);
+      setRowsOrdering(filters?.ordering);
       setNextUrl(parseNextUrl(data.next || null));
-      setTotalCount(data.count ?? results.length);
+      setTotalCount((data.count ?? results.length) - dropped);
     } catch (e) {
+      if (list !== listRef.current) return;
       logger.error("Failed to fetch invoices", e);
       setError(formatApiError(e, "Could not load invoices."));
     } finally {
-      setIsLoading(false);
+      if (list === listRef.current) setIsLoading(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterKey, enabled]);
+  }, [filterKey, enabled, pageSize]);
 
   const loadMore = useCallback(async () => {
-    if (!nextUrl || isLoadingMore) return;
+    // Not while a new list loads: its next page isn't known yet, and the old list's was added under the new rows
+    // (review of B-14, m1).
+    if (!nextUrl || isLoadingMore || isLoading) return;
+    const list = listRef.current;
+    const reload = pagesMovedRef.current;
     setIsLoadingMore(true);
     try {
+      if (reload) {
+        // After a delete every later bill has moved up: the next page skipped as many bills as were deleted, and at a
+        // page's end it no longer existed (a 404 at each press). Page 1 again, for every row shown and 50 more, in
+        // their place (review of B-37, I1). As whole pages of 50, and the next link a page of 50 after them: every
+        // later press asked as many as the reload had, 199 or up to 1,000 a press (review of B-37, S6).
+        const size = Math.min(Math.ceil((items.length + 50) / 50) * 50, 1000);
+        const params = new URLSearchParams(queryRef.current);
+        params.set("page_size", String(size));
+        // Cleared as it is asked for: a delete while it is on its way moves the pages again.
+        pagesMovedRef.current = false;
+        const res = await api.get(`invoices/?${params.toString()}`);
+        if (list !== listRef.current) return;
+        const data = res.data;
+        const { kept, dropped } = fresh((data.results || []).map(mapDjangoInvoice));
+        setItems(kept);
+        params.set("page", String(size / 50 + 1));
+        params.set("page_size", "50");
+        setNextUrl(data.next ? `invoices/?${params.toString()}` : null);
+        setTotalCount((data.count ?? kept.length + dropped) - dropped);
+        // A press that works ends an earlier press's error, here and below: it stayed, and the list, once emptied, said
+        // "Couldn't load this data" (review of B-37, F1).
+        reloadFailedRef.current = false;
+        setError(null);
+        return;
+      }
       const res = await api.get(nextUrl);
+      if (list !== listRef.current) return;
       const data = res.data;
-      const results = (data.results || []).map(mapDjangoInvoice);
-      setItems((prev) => [...prev, ...results]);
+      const { kept } = fresh((data.results || []).map(mapDjangoInvoice));
+      setItems((prev) => [...prev, ...kept]);
       setNextUrl(parseNextUrl(data.next || null));
+      setError(null);
     } catch (e) {
+      if (list !== listRef.current) return;
+      // A page-1 reload that failed leaves the pages moved, so the next press asks for page 1 again: the next link from
+      // before the delete skips bills, or is past the end (a 404).
+      if (reload) { pagesMovedRef.current = true; reloadFailedRef.current = true; }
       logger.error("Failed to load more invoices", e);
       setError(formatApiError(e, "Could not load more invoices."));
     } finally {
       setIsLoadingMore(false);
     }
-  }, [nextUrl, isLoadingMore]);
+  }, [nextUrl, isLoadingMore, isLoading, items.length]);
+
+  // A delete that empties the rows on screen while more remain brings the next ones at once: the list said "No
+  // invoices found" above "Load More (0 of 30)" (review of B-37, S2). Not again after that reload failed, which shows
+  // its error and Retry: it would be asked for again at once, and again, while the server failed. Only after its own
+  // failure: any Load More's error stopped it (review of B-37, F1).
+  useEffect(() => {
+    if (items.length === 0 && nextUrl && pagesMovedRef.current && !reloadFailedRef.current) void loadMore();
+  }, [items.length, nextUrl, loadMore]);
 
   useEffect(() => {
     fetchInvoices();
@@ -422,50 +511,27 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
     return items.find((it) => String(it.id) === String(id)) || null;
   }, [items]);
 
-  const create = async (data: Partial<Invoice>) => {
+  /**
+   * `intentKey` is the bill's key (walkthrough W-1; CONTRACT.md §1): every create of one bill sends the same, and the
+   * server books it once. `overrideWarnings` records a purchase the server called a duplicate (W-2).
+   */
+  const create = async (data: InvoiceToSend) => {
     // Single-round-trip create: invoice fields + line items in one POST.
     // Backend (InvoiceViewSet.create) bulk-creates the items + sets the
     // total in the same transaction.
-    const apiPayload: Record<string, any> = {};
+    const apiPayload = invoiceCreateBody(data);
 
-    if (data.customerId) apiPayload.customer = data.customerId;
-    if (data.businessId) apiPayload.business = data.businessId;
-    if (data.invoiceNumber) apiPayload.invoice_number = data.invoiceNumber;
-    if (data.invoice_date) apiPayload.invoice_date = data.invoice_date;
-    if (data.type) apiPayload.type_of_invoice = data.type.toLowerCase();
-    if (data.paymentMode !== undefined) apiPayload.payment_mode = data.paymentMode;
-    if (data.placeOfSupply !== undefined) apiPayload.place_of_supply = data.placeOfSupply;
-    if (data.total !== undefined) apiPayload.total_amount = data.total;
-
-    if (data.items && data.items.length > 0) {
-      apiPayload.line_items = data.items.map((it: any) => {
-        // gstRate is percent (3), gst_tax_rate is the stored fraction (0.03).
-        // Resolve by which key is present, not by magnitude — the magnitude
-        // test stored 0.25% as 25% and 1% as 100%.
-        const gstDecimal = lineItemToStoredRate(it);
-        return {
-          product_name: it.productName || it.product_name || "",
-          hsn_code: it.hsn || it.hsn_code || "",
-          gst_tax_rate: gstDecimal,
-          quantity: it.qty || it.quantity || 1,
-          rate: it.rate || 0,
-          unit: it.unit || "pcs",
-          cgst: it.cgst || 0,
-          sgst: it.sgst || 0,
-          igst: it.igst || 0,
-          amount: it.amount || 0,
-        };
-      });
-    }
-
-    const res = await api.post<any>("invoices/", apiPayload);
+    // Its own time limit (W-7), not every request's: a save never answered showed "Saving…" for good.
+    const res = await api.post<any>("invoices/", apiPayload, { timeout: SAVE_TIME_LIMIT_MS });
     const createdInvoice = res.data;
 
     setItems((prev) => [...prev, mapDjangoInvoice(createdInvoice)]);
     return createdInvoice;
   };
 
-  const update = async (id: string | number, updates: Partial<Invoice>) => {
+  // `version`: the bill's updated_at as the form loaded it. The server refuses a bill changed since with a 409, where
+  // the second of two tabs' saves took it whole and the first change was lost (W-5).
+  const update = async (id: string | number, updates: Partial<Invoice>, version?: string) => {
     // Map frontend field names to Django API field names
     const invoiceFields: Record<string, any> = {};
     if (updates.customerId) invoiceFields.customer = updates.customerId;
@@ -481,6 +547,7 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
     // (was 3+s on Neon Singapore, now ~500ms).
     if (updates.items && updates.items.length > 0) {
       const res = await api.post<any>(`invoices/${id}/update_line_items/`, {
+        ...(version ? { version } : {}),
         invoice: invoiceFields,
         line_items: updates.items.map((it: any) => {
           const gstDecimal = lineItemToStoredRate(it);
@@ -488,7 +555,7 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
             product_name: it.productName || it.product_name || "",
             hsn_code: it.hsn || it.hsn_code || "",
             gst_tax_rate: gstDecimal,
-            quantity: it.qty || it.quantity || 1,
+            quantity: it.qty ?? it.quantity ?? 1,
             rate: it.rate || 0,
             unit: it.unit || "pcs",
             cgst: it.cgst || 0,
@@ -499,7 +566,8 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
             ...(it.storedLineId ? { stored_line_id: it.storedLineId } : {}),
           };
         }),
-      });
+        // The create's time limit (review R1-4, W-7): an edit never answered showed "Saving…" for good.
+      }, { timeout: SAVE_TIME_LIMIT_MS });
       setItems((prev) => prev.map((it) => (String(it.id) === String(id) ? mapDjangoInvoice(res.data) : it)));
       return;
     }
@@ -512,9 +580,13 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true) {
   const remove = async (id: string | number) => {
     await api.delete(`invoices/${id}/`);
     setItems((prev) => prev.filter((it) => String(it.id) !== String(id)));
+    // The count goes with the row: the list's heading kept saying 7 after 2 of 7 were deleted (B-37).
+    setTotalCount((n) => Math.max(0, n - 1));
+    pagesMovedRef.current = true;
+    deletedRef.current.add(String(id));
   };
 
-  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, refetch: fetchInvoices, error };
+  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, refetch: fetchInvoices, error, rowsOrdering };
 }
 
 export function useCustomers(fy?: string, businessId?: string, enabled = true) {
@@ -525,22 +597,26 @@ export function useCustomers(fy?: string, businessId?: string, enabled = true) {
   const [nextUrl, setNextUrl] = useState<string | null>(null);
   const [totalCount, setTotalCount] = useState(0);
 
+  const firstPage = (() => {
+    const params = new URLSearchParams();
+    if (fy && fy !== "all") {
+      const { start_date, end_date } = buildDateRange(fy);
+      if (start_date) params.set("start_date", start_date);
+      if (end_date) params.set("end_date", end_date);
+    }
+    if (businessId && businessId !== "all") {
+      params.set("business_id", businessId);
+    }
+    const qs = params.toString();
+    return `customers/${qs ? `?${qs}&` : "?"}page_size=1000`;
+  })();
+
   const fetchCustomers = useCallback(async () => {
     if (!enabled || !localStorage.getItem("gst_access_token")) return;
     setIsLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
-      if (fy && fy !== "all") {
-        const { start_date, end_date } = buildDateRange(fy);
-        if (start_date) params.set("start_date", start_date);
-        if (end_date) params.set("end_date", end_date);
-      }
-      if (businessId && businessId !== "all") {
-        params.set("business_id", businessId);
-      }
-      const qs = params.toString();
-      const res = await api.get(`customers/${qs ? `?${qs}&` : "?"}page_size=1000`);
+      const res = await api.get(firstPage);
       const data = res.data;
       const results = Array.isArray(data) ? data : (data.results || []);
       setItems(results);
@@ -552,7 +628,10 @@ export function useCustomers(fy?: string, businessId?: string, enabled = true) {
     } finally {
       setIsLoading(false);
     }
-  }, [enabled, fy, businessId]);
+  }, [enabled, firstPage]);
+
+  // Every customer of this list, all pages, for an export (D-10): the list holds the first 1,000.
+  const fetchAll = useCallback(() => fetchAllPages<Customer>(firstPage), [firstPage]);
 
   const loadMore = useCallback(async () => {
     if (!nextUrl || isLoadingMore) return;
@@ -562,6 +641,9 @@ export function useCustomers(fy?: string, businessId?: string, enabled = true) {
       const data = res.data;
       setItems((prev) => [...prev, ...(data.results || [])]);
       setNextUrl(parseNextUrl(data.next || null));
+      // A press that works ends an earlier press's error, as the invoices' does (review W8): a search matching nothing
+      // loaded said "Couldn't load this data" instead of "No customers found".
+      setError(null);
     } catch (e) {
       logger.error("Failed to load more customers", e);
       setError(formatApiError(e, "Could not load more customers."));
@@ -595,7 +677,7 @@ export function useCustomers(fy?: string, businessId?: string, enabled = true) {
     setItems((prev) => prev.filter((it) => String(it.id) !== String(id)));
   };
 
-  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, refetch: fetchCustomers, error };
+  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, fetchAll, refetch: fetchCustomers, error };
 }
 
 export function useProducts(fy?: string, businessId?: string, enabled = true) {
@@ -644,6 +726,8 @@ export function useProducts(fy?: string, businessId?: string, enabled = true) {
       const results = (data.results || []).map(mapDjangoProduct);
       setItems((prev) => [...prev, ...results]);
       setNextUrl(parseNextUrl(data.next || null));
+      // A press that works ends an earlier press's error, as the invoices' does (review W8).
+      setError(null);
     } catch (e) {
       logger.error("Failed to load more products", e);
       setError(formatApiError(e, "Could not load more products."));
@@ -685,6 +769,13 @@ export function useProducts(fy?: string, businessId?: string, enabled = true) {
   };
 
   return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, refetch: fetchProducts, error };
+}
+
+/** A product's figures, sales by month, top buyers and latest bills in a year (D-11). */
+export async function fetchProductSales(id: string, fy?: string): Promise<ProductSalesResponse> {
+  const { start_date, end_date } = buildDateRange(fy);
+  const qs = start_date && end_date ? `?${new URLSearchParams({ start_date, end_date })}` : "";
+  return (await api.get<ProductSalesResponse>(`products/${id}/sales/${qs}`)).data;
 }
 
 export function useProduct(id: string | undefined) {
@@ -911,9 +1002,14 @@ export function useDashboardStats(filters?: InvoiceFilters, enabled = true) {
   const [data, setData] = useState<DashboardStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  // Each question is numbered and an answer to an earlier one dropped, as useInvoices does (NEW 3 of the audit rerun):
+  // a firm and then "Last Month" picked at once on Reports showed whichever answer came last, the year's figures
+  // under October's dates. A refetch is a question of its own, so its answer still shows.
+  const askedRef = useRef(0);
 
   const fetchStats = useCallback(async () => {
     if (!enabled || !localStorage.getItem("gst_access_token")) return;
+    const asked = ++askedRef.current;
     setIsLoading(true);
     setError(null);
     try {
@@ -924,12 +1020,14 @@ export function useDashboardStats(filters?: InvoiceFilters, enabled = true) {
 
       const qs = params.toString();
       const res = await api.get<DashboardStats>(`invoices/stats/${qs ? `?${qs}` : ""}`);
+      if (asked !== askedRef.current) return;
       setData(res.data);
     } catch (e) {
+      if (asked !== askedRef.current) return;
       logger.error("Failed to fetch dashboard stats", e);
       setError(formatApiError(e, "Could not load dashboard stats."));
     } finally {
-      setIsLoading(false);
+      if (asked === askedRef.current) setIsLoading(false);
     }
   }, [enabled, JSON.stringify(filters)]);
 
@@ -967,39 +1065,65 @@ export function useBusiness(id: string | undefined) {
   return { item, isLoading, refetch: fetchBusiness, error };
 }
 
-export function useBusinesses(fy?: string, enabled = true) {
+/** The address with one query parameter set to a value, or taken out (null). */
+function withParam(url: string, name: string, value: string | null): string {
+  const [path, query = ""] = url.split("?");
+  const params = new URLSearchParams(query);
+  if (value === null) params.delete(name);
+  else params.set(name, value);
+  const qs = params.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
+/**
+ * The firms. `uniqueCustomers`: also ask for their customers counted once (D-27), which the firms page alone shows:
+ * the server counted them, one query more, for each of the ~25 screens that list the firms (round-2 review S-7).
+ */
+export function useBusinesses(fy?: string, enabled = true, { uniqueCustomers: askUnique = false }: { uniqueCustomers?: boolean } = {}) {
   const [items, setItems] = useState<Business[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [nextUrl, setNextUrl] = useState<string | null>(null);
   const [totalCount, setTotalCount] = useState(0);
+  // The listed firms' customers, each once however many of the firms they buy from, as the server counts them (D-27).
+  const [uniqueCustomers, setUniqueCustomers] = useState<number | null>(null);
+
+  const firstPage = (() => {
+    const params = new URLSearchParams();
+    if (fy && fy !== "all") {
+      const { start_date, end_date } = buildDateRange(fy);
+      if (start_date) params.set("start_date", start_date);
+      if (end_date) params.set("end_date", end_date);
+    }
+    const qs = params.toString();
+    return `businesses/${qs ? `?${qs}` : ""}`;
+  })();
 
   const fetchBusinesses = useCallback(async () => {
     if (!enabled || !localStorage.getItem("gst_access_token")) return;
     setIsLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
-      if (fy && fy !== "all") {
-        const { start_date, end_date } = buildDateRange(fy);
-        if (start_date) params.set("start_date", start_date);
-        if (end_date) params.set("end_date", end_date);
-      }
-      const qs = params.toString();
-      const res = await api.get(`businesses/${qs ? `?${qs}` : ""}`);
+      const res = await api.get(askUnique ? withParam(firstPage, "unique_customers", "1") : firstPage);
       const data = res.data;
       const results = Array.isArray(data) ? data : (data.results || []);
       setItems(results);
-      setNextUrl(parseNextUrl(data.next || null));
+      // The next page is more firms, not counted again.
+      const next = parseNextUrl(data.next || null);
+      setNextUrl(next && withParam(next, "unique_customers", null));
       setTotalCount(data.count ?? results.length);
+      setUniqueCustomers(typeof data.unique_customers === "number" ? data.unique_customers : null);
     } catch (e) {
       logger.error("Failed to fetch", e);
       setError(formatApiError(e, "Could not load."));
     } finally {
       setIsLoading(false);
     }
-  }, [enabled, fy]);
+  }, [enabled, firstPage, askUnique]);
+
+  // Every firm of this list, all pages, for an export (D-10): the list holds the first page.
+  const fetchAll = useCallback(() => fetchAllPages<Business>(firstPage), [firstPage]);
 
   const loadMore = useCallback(async () => {
     if (!nextUrl || isLoadingMore) return;
@@ -1009,6 +1133,8 @@ export function useBusinesses(fy?: string, enabled = true) {
       const data = res.data;
       setItems((prev) => [...prev, ...(data.results || [])]);
       setNextUrl(parseNextUrl(data.next || null));
+      // A press that works ends an earlier press's error, as the invoices' does (review W8).
+      setError(null);
     } catch (e) {
       logger.error("Failed to load more businesses", e);
       setError(formatApiError(e, "Could not load more businesses."));
@@ -1041,7 +1167,7 @@ export function useBusinesses(fy?: string, enabled = true) {
     setItems((prev) => prev.filter((it) => String(it.id) !== String(id)));
   };
 
-  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, loadMore, refetch: fetchBusinesses, error };
+  return { items, create, update, remove, getById, isLoading, isLoadingMore, hasMore: !!nextUrl, totalCount, uniqueCustomers, loadMore, fetchAll, refetch: fetchBusinesses, error };
 }
 
 export function generateId(prefix: string = "") {

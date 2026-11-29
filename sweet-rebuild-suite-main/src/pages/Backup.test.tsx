@@ -20,7 +20,8 @@ vi.mock("@/hooks/useDataStore", () => ({
   fetchAllPages: vi.fn(async () => []),
 }));
 vi.mock("@/utils/api", () => ({ default: { get: (url: string) => get(url), post: vi.fn(async () => ({ data: {} })) } }));
-const { perm } = vi.hoisted(() => ({ perm: { isAdmin: true } }));
+// An admin; isAdmin false is an editor, who imports too; canImport false as well is a viewer.
+const { perm } = vi.hoisted(() => ({ perm: { isAdmin: true, canImport: true } }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => perm }));
 
 import Backup from "./Backup";
@@ -135,5 +136,61 @@ describe("Backup's restore question (the scoped re-check's RR-7)", () => {
     } finally {
       asked.mockRestore();
     }
+  });
+});
+
+// A viewer's imports and restore were each refused by the server, row by row (D-14): the panel is for those who import.
+describe("Backup's imports and restore by role (D-14)", () => {
+  it("aren't offered to a viewer; the exports and the full backup stay", async () => {
+    get.mockImplementation(async (url: string) => answer(url));
+    Object.assign(perm, { isAdmin: false, canImport: false });
+    try {
+      renderPage();
+      expect(await screen.findByRole("heading", { name: "Export Data" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /JSON Backup/ })).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Import Data" })).toBeNull();
+      expect(screen.queryByText("customers")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Restore Backup/ })).toBeNull();
+      expect(document.getElementById("backup-input")).toBeNull();
+    } finally {
+      Object.assign(perm, { isAdmin: true, canImport: true });
+    }
+  });
+
+  it("are offered to an editor, a firm's import apart", async () => {
+    get.mockImplementation(async (url: string) => answer(url));
+    perm.isAdmin = false;
+    try {
+      renderPage();
+      expect(await screen.findByRole("heading", { name: "Import Data" })).toBeInTheDocument();
+      expect(screen.getByText("products")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Restore Backup/ })).toBeInTheDocument();
+    } finally {
+      perm.isAdmin = true;
+    }
+  });
+});
+
+// With their 11 px text (D-07) the dates fit from 1280 px, but at 1024 the 16 px padding cut "11/07/2026" to
+// "11/07/202" (review of D-08, M5). jsdom has no layout, so this checks the boxes' padding.
+describe("Backup's date range (D-08)", () => {
+  it("pads both date boxes 8 px", async () => {
+    get.mockImplementation(async (url: string) => answer(url));
+    renderPage();
+    const dates = [...document.querySelectorAll<HTMLInputElement>('input[type="date"]')];
+    expect(dates).toHaveLength(2);
+    for (const box of dates) expect(box).toHaveClass("px-2", "text-[11px]");
+  });
+
+  // Padded 8 px, each date still needed 122 px and got 100 at 1024: "09/30/202…" (audit rerun, D-08). From 1024 to
+  // 1279 px the Date Range column takes 1.4 shares of the filter row, the three pickers one each: 130 px a date.
+  // From 1280 px the four columns are equal again, as before.
+  it("gives the date range a wider column from 1024 px, and equal columns again from 1280", async () => {
+    get.mockImplementation(async (url: string) => answer(url));
+    renderPage();
+    const grid = document.querySelector('input[type="date"]')!.closest(".grid")!;
+    expect(grid).toHaveClass("grid-cols-2", "lg:grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.4fr)]", "xl:grid-cols-4");
+    expect(grid).not.toHaveClass("lg:grid-cols-4");
+    expect(within(grid as HTMLElement).getByText("Date Range (optional)").closest(".grid > *")).toBe(grid.lastElementChild);
   });
 });

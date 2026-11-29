@@ -9,14 +9,18 @@ import { renderAt } from "@/test/renderRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InvoiceForm from "./InvoiceForm";
 import QuickCustomerModal from "@/components/QuickCustomerModal";
+import { toLocalDateString } from "@/utils/localDate";
+import api from "@/utils/api";
 
-const { update, stored, phone } = vi.hoisted(() => ({
+const { update, stored, phone, toast } = vi.hoisted(() => ({
   phone: { on: false },
+  toast: vi.fn(),
   update: vi.fn().mockResolvedValue({}),
   // A 0.25% ruby whose line id (7) is also a catalog product's id.
   stored: {
     id: 9, business: 1, customer: 5, invoice_number: "H17-1", invoice_date: "2026-03-31",
-    type_of_invoice: "outward", payment_mode: "cash", is_igst_applicable: false, financial_year: "2025-26",
+    // No financial_year: the API sends none (B-30).
+    type_of_invoice: "outward", payment_mode: "cash", is_igst_applicable: false,
     customer_name: "LOCAL BUYER", business_name: "KIRAN GOLD HOUSE",
     line_items: [{
       id: 7, product_name: "Ruby (Cut)", hsn_code: "710391", gst_tax_rate: "0.0025", quantity: "2.000",
@@ -25,7 +29,9 @@ const { update, stored, phone } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@/hooks/useDataStore", () => ({
+vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
+  // The bill page's own mapping, which the lines of a bill duplicated from the list go through (B-13).
+  mapDjangoInvoice: (await importOriginal<typeof import("@/hooks/useDataStore")>()).mapDjangoInvoice,
   useInvoices: () => ({ create: vi.fn(), update }),
   useBusinesses: () => ({ items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO", state_name: "RAJASTHAN" }] }),
   useCustomers: () => ({ items: [{ id: "5", name: "LOCAL BUYER", gst_number: "", state_name: "RAJASTHAN" }] }),
@@ -42,6 +48,7 @@ vi.mock("@/utils/api", () => ({
 }));
 
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => phone.on }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 
 function renderEdit() {
   return renderAt("/billing/invoice/edit/:id", <InvoiceForm mode="edit" />, "/billing/invoice/edit/9");
@@ -93,10 +100,113 @@ describe("InvoiceForm, editing a stored invoice", () => {
     expect(update.mock.calls.at(-1)![1]).toEqual(expect.objectContaining({ paymentMode: "bank", items: [expect.anything()] }));
   });
 
-  it("doesn't call 31 March outside its FY (M20)", async () => {
+  it("doesn't call 31 March outside its FY (M20), nor a bill of an earlier year (B-30)", async () => {
     renderEdit();
     await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
     expect(screen.queryByText(/outside FY/i)).toBeNull();
+  });
+});
+
+describe("the bill form's names, for a screen reader (B-38)", () => {
+  // The labels of Business, Customer, Invoice Number, Date, Type and Payment were tied to nothing, and the pickers,
+  // the unit boxes and the remove buttons had no name.
+  it("ties each label to its field, and reads a picker with what it holds", async () => {
+    renderEdit();
+    await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
+    expect(screen.getByLabelText("Invoice Number")).toHaveValue("H17-1");
+    expect(screen.getByLabelText("Date")).toHaveValue("2026-03-31");
+    expect(screen.getByLabelText("Type")).toHaveValue("OUTWARD");
+    expect(screen.getByLabelText("Payment")).toHaveValue("cash");
+    expect(screen.getByLabelText(/^Business/)).toBe(screen.getByRole("button", { name: "Business: KIRAN GOLD HOUSE" }));
+    expect(screen.getByLabelText(/^Customer/)).toBe(screen.getByRole("button", { name: "Customer: LOCAL BUYER" }));
+  });
+
+  // Review of B-38: the picker's own name matched the label's text above, with or without the label tied to it.
+  it("ties the Business and Customer labels to their pickers", async () => {
+    renderEdit();
+    await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
+    const label = (text: RegExp) => screen.getByText(text, { selector: "label" }) as HTMLLabelElement;
+    expect(label(/^Business/).control).toBe(screen.getByRole("button", { name: "Business: KIRAN GOLD HOUSE" }));
+    expect(label(/^Customer/).control).toBe(screen.getByRole("button", { name: "Customer: LOCAL BUYER" }));
+  });
+
+  it.each([["the lines table", false], ["the phone's line card", true]])("names each line's product, unit and remove button in %s", async (_where, onPhone) => {
+    phone.on = onPhone;
+    try {
+      renderEdit();
+      await waitFor(() => expect(screen.getByDisplayValue("H17-1")).toBeInTheDocument());
+      expect(screen.getByRole("button", { name: "Product, line 1: Ruby (Cut)" })).toBeInTheDocument();
+      expect(screen.getByRole("combobox", { name: "Unit, line 1" })).toHaveValue("ct");
+      expect(screen.getByRole("button", { name: "Remove line 1" })).toBeDisabled();
+      fireEvent.click(screen.getAllByRole("button", { name: /Item$/ })[0]);
+      expect(screen.getByRole("button", { name: "Product, line 2: Search Product" })).toBeInTheDocument();
+      expect(screen.getByRole("combobox", { name: "Unit, line 2" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Remove line 2" })).toBeEnabled();
+    } finally {
+      phone.on = false;
+    }
+  });
+});
+
+describe("the bill date's warning (B-30)", () => {
+  // The API sends no FY, so every date was checked against today's: a paper bill of an earlier year, typed in later,
+  // warned "Date is outside FY".
+  const renderCreate = () => renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, "/billing/invoice/add");
+  const dateBox = () => document.querySelector<HTMLInputElement>('input[type="date"]')!;
+  const daysFromToday = (days: number) => toLocalDateString(new Date(Date.now() + days * 86_400_000));
+
+  it("says nothing of a paper bill from an earlier year", () => {
+    renderCreate();
+    // 400 days back is always before this FY began.
+    fireEvent.change(dateBox(), { target: { value: daysFromToday(-400) } });
+    expect(screen.queryByText(/outside FY/i)).toBeNull();
+  });
+
+  it("still says a date after today is in the future", async () => {
+    renderCreate();
+    fireEvent.change(dateBox(), { target: { value: daysFromToday(1) } });
+    expect(await screen.findByText("Date is in the future")).toBeInTheDocument();
+  });
+});
+
+describe("Duplicate from the invoice list (B-13)", () => {
+  // A list row carries no lines, only their count: the copy had the firm and buyer and one empty line, where the bill
+  // page's Duplicate copied every line.
+  const listRow = { id: "9", invoiceNumber: "H17-1", businessId: "1", customerId: "5", type: "OUTWARD", paymentMode: "cash",
+    isIGST: false, placeOfSupply: "08", items: [], lineItemCount: 1 };
+  const duplicate = (duplicateFrom: Record<string, unknown>) =>
+    renderAt("/billing/invoice/add", <InvoiceForm mode="create" />, { pathname: "/billing/invoice/add", state: { duplicateFrom } });
+  beforeEach(() => { vi.mocked(api.get).mockClear(); });
+
+  it("fetches the bill and copies its lines, as the bill page does", async () => {
+    duplicate(listRow);
+    expect(await screen.findByRole("textbox", { name: "Quantity, line 1" })).toHaveValue("2");
+    expect(screen.getByRole("textbox", { name: "Rate, line 1" })).toHaveValue("20000");
+    expect(screen.getByDisplayValue("ct")).toBeInTheDocument();
+    expect(screen.getAllByText("Ruby (Cut)").length).toBeGreaterThan(0);
+    expect(api.get).toHaveBeenCalledWith("invoices/9/");
+  });
+
+  it("fetches nothing for a copy that has its lines, from the bill page", async () => {
+    duplicate({ ...listRow, items: [{ productName: "Ruby (Cut)", hsn: "710391", gstRate: 0.25, qty: 2, rate: 20000, unit: "ct",
+      amount: 40100, cgst: 50, sgst: 50, igst: 0 }] });
+    expect(await screen.findByRole("textbox", { name: "Quantity, line 1" })).toHaveValue("2");
+    expect(api.get).not.toHaveBeenCalledWith("invoices/9/");
+  });
+
+  it("still opens with the firm and buyer, on one empty line, when the bill can't be fetched, and says so", async () => {
+    const answer = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation((url: string) => (url === "invoices/9/" ? Promise.reject(new Error("offline")) : answer(url)));
+    try {
+      duplicate(listRow);
+      expect(await screen.findByRole("textbox", { name: "Quantity, line 1" })).toHaveValue("");
+      expect(screen.getByText("KIRAN GOLD HOUSE")).toBeInTheDocument();
+      expect(screen.getByText("LOCAL BUYER")).toBeInTheDocument();
+      // The one sign a copy opened without its lines (review of B-13).
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Items not copied", description: "offline", variant: "destructive" }));
+    } finally {
+      vi.mocked(api.get).mockImplementation(answer);
+    }
   });
 });
 
@@ -173,14 +283,14 @@ describe("typing a line's quantity and rate (UX7)", () => {
 
 describe("Quick Add Customer's mobile number (UX7)", () => {
   it("opens the phone's number pad", () => {
-    render(<QuickCustomerModal open onClose={() => {}} onCreated={() => {}} />);
+    render(<QuickCustomerModal open onClose={() => {}} businessIds={["1"]} onCreated={() => {}} />);
     const mobile = screen.getByPlaceholderText("10-digit (optional)");
     expect(mobile).toHaveAttribute("type", "tel");
     expect(mobile).toHaveAttribute("inputmode", "numeric");
   });
 
   it("takes a pasted number with +91 and spaces as its 10 digits (D-23)", () => {
-    render(<QuickCustomerModal open onClose={() => {}} onCreated={() => {}} />);
+    render(<QuickCustomerModal open onClose={() => {}} businessIds={["1"]} onCreated={() => {}} />);
     const mobile = screen.getByPlaceholderText("10-digit (optional)");
     expect(mobile).not.toHaveAttribute("maxlength");
     fireEvent.change(mobile, { target: { value: "+91 98765 43210" } });
@@ -188,11 +298,25 @@ describe("Quick Add Customer's mobile number (UX7)", () => {
   });
 
   it("refuses a landline typed as a mobile (review of G8, S6)", async () => {
-    render(<QuickCustomerModal open onClose={() => {}} onCreated={() => {}} />);
+    render(<QuickCustomerModal open onClose={() => {}} businessIds={["1"]} onCreated={() => {}} />);
     const mobile = screen.getByPlaceholderText("10-digit (optional)");
     fireEvent.change(mobile, { target: { value: "0141 2345678" } });
     fireEvent.submit(mobile.closest("form")!);
     expect(await screen.findByText("Enter a 10-digit mobile number, starting with 6, 7, 8 or 9.")).toBeInTheDocument();
+  });
+});
+
+describe("Quick Add Customer's names, for a screen reader (review of B-38)", () => {
+  // The pop-up the bill form opens: no label was tied to its field, and the State box had no name at all.
+  it("ties each label to its field, the State box's among them", () => {
+    render(<QuickCustomerModal open onClose={() => {}} businessIds={["1"]} onCreated={() => {}} />);
+    expect(screen.getByLabelText(/^Name/)).toBe(screen.getByPlaceholderText("Customer name"));
+    expect(screen.getByLabelText("Mobile")).toBe(screen.getByPlaceholderText("10-digit (optional)"));
+    expect(screen.getByLabelText("GST Number")).toBe(screen.getByPlaceholderText("e.g. 27AABCK5461H1ZO"));
+    expect(screen.getByRole("combobox", { name: "State" })).toHaveValue("");
+    expect(screen.getByLabelText("Email")).toBe(screen.getByPlaceholderText("email@example.com"));
+    expect(screen.getByLabelText("PAN")).toBe(screen.getByPlaceholderText("AABCK5461H"));
+    expect(screen.getByLabelText("Address")).toBe(screen.getByPlaceholderText("House, street, town (printed on the bill)"));
   });
 });
 

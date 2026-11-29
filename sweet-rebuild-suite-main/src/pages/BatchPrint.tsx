@@ -13,8 +13,9 @@ import api from "@/utils/api";
 import { PDFDocument } from "pdf-lib";
 import type { Invoice } from "@/utils/mockData";
 import type { Business, Customer } from "@/hooks/useDataStore";
-import { withSignatureForPdf } from "@/utils/printDocument";
-import { invoicePdfName, zipPdfs, zipResultToast } from "@/utils/pdfFileName";
+import { invoiceQrText, withSignatureForPdf } from "@/utils/printDocument";
+import { exportFileName, exportKind, invoicePdfName, zipResultToast } from "@/utils/pdfFileName";
+import { zipPdfs } from "@/utils/zipPdfs";
 import { billedTo } from "@/utils/billedTo";
 
 /** Fetch a single invoice with full line items from the API */
@@ -26,9 +27,8 @@ async function fetchFullInvoice(id: string): Promise<Invoice> {
 /** Generate a QR data URL for an invoice */
 async function generateQR(inv: Invoice, biz?: Business): Promise<string | undefined> {
   if (!inv || !biz) return undefined;
-  const qrText = `${inv.invoiceNumber}|${biz.gst_number || ""}|${inv.invoice_date}|${inv.total}`;
   try {
-    return await QRCode.toDataURL(qrText, { width: 150, margin: 1 });
+    return await QRCode.toDataURL(invoiceQrText(inv, biz), { width: 150, margin: 1 });
   } catch {
     return undefined;
   }
@@ -39,6 +39,19 @@ interface InvoiceWithMeta {
   business: Business;
   customer: Customer;
   qrDataUrl?: string;
+}
+
+/**
+ * A batch's ZIP and joined print, named as the app's other downloads (C-17, P1-b; review S-2): the firm when the bills
+ * are all one firm's, the days from the first bill to the last, and what they hold. The ZIP was "invoices_batch_2.zip",
+ * and the print opened with no title.
+ */
+function batchFileName(items: InvoiceWithMeta[], kind: string, ext: string): string {
+  const firms = new Set(items.map((item) => String(item.invoice.businessId)));
+  const types = new Set(items.map((item) => item.invoice.type));
+  const days = items.map((item) => item.invoice.invoice_date).filter(Boolean).sort();
+  return exportFileName(firms.size === 1 ? items[0]?.business?.name : null, days[0], days[days.length - 1],
+    exportKind(kind, types.size === 1 ? [...types][0] : undefined), ext);
 }
 
 export default function BatchPrint() {
@@ -161,6 +174,7 @@ export default function BatchPrint() {
       setGenerating(true);
       try {
         const merged = await PDFDocument.create();
+        merged.setTitle(batchFileName(invoiceData, "invoices", "pdf"), { showInWindowTitleBar: true });
         for (const item of invoiceData) {
           const blob = pdfBlobs.get(item.invoice.id);
           if (!blob) continue;
@@ -221,7 +235,7 @@ export default function BatchPrint() {
       const url = URL.createObjectURL(zip);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `invoices_batch_${invoiceData.length}.zip`;
+      a.download = batchFileName(invoiceData, "invoice-PDFs", "zip");
       a.click();
       URL.revokeObjectURL(url);
       toast(zipResultToast(written, invoiceIds.length));

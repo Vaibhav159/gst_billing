@@ -4,6 +4,7 @@
  */
 
 import { hasGstin } from "./gstin";
+import { lineTaxable } from "./money";
 
 /**
  * Two-digit GST state code, or "" when there is no GSTIN. A placeholder ("NA",
@@ -223,6 +224,31 @@ export function bookedInterstate(inv: { totalCGST?: number; totalSGST?: number; 
   const local = !!Number(inv.totalCGST) || !!Number(inv.totalSGST);
   const inter = !!Number(inv.totalIGST);
   return local === inter ? null : inter;
+}
+
+/**
+ * Whether a bill may need an e-way bill (B-31): a sale whose goods outside Chapter 71 come to more than ₹50,000, tax
+ * included (CGST Rule 138). Chapter 71, the precious metals, stones and jewellery, moves without one (Rule 138(14)),
+ * except 7117, imitation jewellery; a service (SAC 99xx: making charges, hallmarking) isn't goods, which alone an e-way
+ * bill covers (review of B-31, M3). A line is worth its taxable as stored and its tax. The prompt asked for one on
+ * every bill over ₹50,000, gold and purchases too. Mirrors tax_rules.eway_required; src/test/fixtures/
+ * eway-required.json holds the cases for both.
+ */
+export function ewayRequired(
+  type: string,
+  items: Array<{ hsn?: string; amount?: number; cgst?: number; sgst?: number; igst?: number; qty?: number; rate?: number; unit?: string }>,
+): boolean {
+  if (type.toLowerCase() !== "outward") return false;
+  const exempt = (hsn?: string) => {
+    const code = (hsn || "").trim();
+    return code.startsWith("99") || (code.startsWith("71") && !code.startsWith("7117"));
+  };
+  // In whole thousandths, as the server keeps a line's tax heads, so ₹50,000 exactly is no more than ₹50,000. Rounding
+  // each line to paise disagreed with the server on a head kept to the thousandth (review of B-31, S4).
+  const k = (n?: number) => Math.round((n || 0) * 1000);
+  const thousandths = items.filter((it) => !exempt(it.hsn))
+    .reduce((sum, it) => sum + k(lineTaxable(it)) + k(it.cgst) + k(it.sgst) + k(it.igst), 0);
+  return thousandths > 50000 * 1000;
 }
 
 /**

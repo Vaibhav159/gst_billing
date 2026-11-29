@@ -1,8 +1,7 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import Breadcrumbs from "@/components/Breadcrumbs";
-import { Settings as SettingsIcon, Save, Building2, FileText, Calculator, Keyboard, Sparkles, RotateCcw, Database, Download, Trash2, HardDrive, AlertTriangle, Check } from "lucide-react";
-import { financialYears } from "@/utils/mockData";
+import { Settings as SettingsIcon, Save, Building2, FileText, Keyboard, Sparkles, Database, Download, Trash2, HardDrive, AlertTriangle, Check } from "lucide-react";
 import { useBusinesses } from "@/hooks/useDataStore";
 import api from "@/utils/api";
 import { useToast } from "@/hooks/use-toast";
@@ -11,46 +10,27 @@ import { cn } from "@/utils/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useMobileMode } from "@/contexts/MobileModeContext";
 import { Switch } from "@/components/ui/switch";
-import { resetOnboarding } from "@/components/OnboardingWizard";
 // Invoice template removed — Tally format is the standard
 
 import { fetchPreferences, patchPreferences, SETTINGS_STORAGE_KEY } from "@/hooks/usePreferences";
 import { todayLocal } from "@/utils/localDate";
-import { signedInHere, writeUserKey } from "@/utils/userStorage";
+import { removeUserKey, settingsUnsentHere, signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
 
-function getCurrentFinancialYear(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth(); // 0-indexed, so March = 2
-  // Indian FY runs Apr–Mar: if month >= March (index 3), FY starts this year
-  const startYear = month >= 3 ? year : year - 1;
-  const endYear = startYear + 1;
-  return `${startYear}-${String(endYear).slice(-2)}`;
-}
-
+// No Financial Year, Default GST, Auto-detect IGST, Show HSN codes or Amount in words (D-13): nothing read them. A
+// copy the server still holds is left there, and goes back with a save as it came.
 interface SettingsForm {
   defaultBusinessId: string;
-  defaultFinancialYear: string;
   invoicePrefix: string;
   invoiceStartNumber: number;
-  defaultGstRate: number;
   currency: string;
-  autoDetectIGST: boolean;
-  showHSN: boolean;
-  amountInWords: boolean;
 }
 
 function loadSettings(fallbackBusinessId: string): SettingsForm {
   const defaults = {
     defaultBusinessId: fallbackBusinessId,
-    defaultFinancialYear: getCurrentFinancialYear(),
     invoicePrefix: "SGJ",
     invoiceStartNumber: 108,
-    defaultGstRate: 3,
     currency: "INR",
-    autoDetectIGST: true,
-    showHSN: true,
-    amountInWords: true,
   };
   try {
     const stored = localStorage.getItem(SETTINGS_STORAGE_KEY);
@@ -69,14 +49,17 @@ export default function Settings() {
   const { mobileMode, setMobileMode } = useMobileMode();
   const { items: businesses } = useBusinesses();
   const [settings, setSettings] = useState(() => loadSettings(businesses[0]?.id || ""));
+  // The settings kept here are a save that didn't reach the server (review "wave", W6): opened again, the page said
+  // "All changes saved" over them, with no Save. They open unsaved, saying so, until a save gets through.
+  const [unsent, setUnsent] = useState(settingsUnsentHere);
 
   // Server copy wins over the localStorage mirror once it arrives, so the
-  // same preferences follow the user to any device.
+  // same preferences follow the user to any device. Not over an unsent save: it fills only what that lacks.
   useEffect(() => {
     let alive = true;
     fetchPreferences().then((server) => {
       if (alive && server && Object.keys(server).length > 0) {
-        setSettings((p) => ({ ...p, ...server }));
+        setSettings((p) => (settingsUnsentHere() ? { ...server, ...p } : { ...p, ...server }));
       }
     });
     return () => { alive = false; };
@@ -85,7 +68,7 @@ export default function Settings() {
   // `dirty` tracks whether any field has changed since the last save.
   // Drives the save bar's enabled state + label, so the sticky button isn't
   // a phantom CTA when nothing's pending.
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(unsent);
 
   // useState initializer runs before businesses load (async fetch), so
   // defaultBusinessId starts empty and stays empty even after the dropdown
@@ -125,12 +108,17 @@ export default function Settings() {
     try {
       await patchPreferences(settings);
       setDirty(false);
+      removeUserKey(USER_KEYS.settingsUnsent, owner);
+      setUnsent(false);
       toast({ title: "Settings Saved", description: "Saved to your account — they follow you to any device." });
     } catch {
-      // Offline or server hiccup: keep the local mirror so nothing is lost.
+      // Offline or server hiccup: keep the local mirror so nothing is lost, marked as not on the server (W6).
       writeUserKey(SETTINGS_STORAGE_KEY, JSON.stringify(settings), owner);
-      setDirty(false);
-      toast({ title: "Saved locally", description: "Could not reach the server — will apply on this device.", variant: "destructive" });
+      writeUserKey(USER_KEYS.settingsUnsent, "1", owner);
+      setUnsent(true);
+      // Not saved, as the offline banner says (D-19), and Save stays to try again: it said "Saved locally — will apply
+      // on this device", and the bar "All changes saved" (review of D-13, S-6).
+      toast({ title: "Settings not saved", description: "Could not reach the server. Nothing can be saved until you reconnect; then save again.", variant: "destructive" });
     }
   };
 
@@ -141,8 +129,9 @@ export default function Settings() {
         <div className="flex items-center justify-between p-4 rounded-xl bg-secondary/20">
           <div>
             <p className="text-[13px] font-semibold text-foreground">{mobileMode === "easy" ? "Easy Mode" : "Expert Mode"}</p>
+            {/* Kept by this phone, not with the account's preferences the page's subtitle names (review of D-13, S-6). */}
             <p className="text-[11px] text-muted-foreground mt-0.5">
-              {mobileMode === "easy" ? "Simplified daily workflow" : "Full features & reports"}
+              {mobileMode === "easy" ? "Simplified daily workflow" : "Full features & reports"} · On this phone
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -161,7 +150,6 @@ export default function Settings() {
       fields: (
         <div className={cn("grid gap-4", isMobile ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2")}>
           <div className="space-y-1.5"><label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Default Business</label><select value={settings.defaultBusinessId} onChange={(e) => set("defaultBusinessId", e.target.value)} className="premium-select w-full">{businesses.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
-          <div className="space-y-1.5"><label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Financial Year</label><select value={settings.defaultFinancialYear} onChange={(e) => set("defaultFinancialYear", e.target.value)} className="premium-select w-full">{financialYears.map((fy) => <option key={fy} value={fy}>FY {fy}</option>)}</select></div>
         </div>
       ),
     },
@@ -171,19 +159,6 @@ export default function Settings() {
         <div className={cn("grid gap-4", isMobile ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2")}>
           <div className="space-y-1.5"><label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Next Invoice Number</label><div className="premium-input bg-secondary/20 cursor-default flex items-center">{nextInvoiceInfo || "Select a business above"}</div><p className="text-[10px] text-muted-foreground">Invoice prefix is set per business (edit business to change)</p></div>
           <div className="space-y-1.5"><label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Currency</label><div className="premium-input bg-secondary/20 cursor-default flex items-center">₹ INR</div><p className="text-[10px] text-muted-foreground">All amounts are in Indian rupees; other currencies are not supported</p></div>
-        </div>
-      ),
-    },
-    {
-      title: "Tax Config", icon: Calculator,
-      fields: (
-        <div className={cn("grid gap-4", isMobile ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2")}>
-          <div className="space-y-1.5"><label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Default GST</label><select value={settings.defaultGstRate} onChange={(e) => set("defaultGstRate", Number(e.target.value))} className="premium-select w-full">{[0, 3, 5, 12, 18, 28].map((r) => <option key={r} value={r}>{r}%</option>)}</select></div>
-          <div className="space-y-3 pt-1">
-            <label className="flex items-center gap-3 cursor-pointer"><input type="checkbox" checked={settings.autoDetectIGST} onChange={(e) => set("autoDetectIGST", e.target.checked)} className="accent-primary w-4 h-4" /><span className="text-[13px] text-foreground">Auto-detect IGST</span></label>
-            <label className="flex items-center gap-3 cursor-pointer"><input type="checkbox" checked={settings.showHSN} onChange={(e) => set("showHSN", e.target.checked)} className="accent-primary w-4 h-4" /><span className="text-[13px] text-foreground">Show HSN codes</span></label>
-            <label className="flex items-center gap-3 cursor-pointer"><input type="checkbox" checked={settings.amountInWords} onChange={(e) => set("amountInWords", e.target.checked)} className="accent-primary w-4 h-4" /><span className="text-[13px] text-foreground">Amount in words</span></label>
-          </div>
         </div>
       ),
     },
@@ -209,10 +184,8 @@ export default function Settings() {
       ),
     }] : []),
     // Invoice template removed — using Tally Classic format
-    // Data Management + Setup folded into one card — the "Setup" card had
-    // a single row, and the actions are cousins anyway. Destructive action
-    // ("Clear Local Settings") lives in its own dedicated Danger Zone
-    // card below so a misclick is less likely.
+    // The destructive action ("Clear Local Settings") lives in its own
+    // Danger Zone card below so a misclick is less likely.
     {
       title: "Data Management", icon: Database,
       fields: (
@@ -244,16 +217,6 @@ export default function Settings() {
               <HardDrive className="w-3.5 h-3.5" /> Open
             </Link>
           </div>
-          <div className="flex items-center justify-between p-3 rounded-xl bg-secondary/20">
-            <div>
-              <p className="text-[13px] font-semibold text-foreground">Onboarding Wizard</p>
-              <p className="text-[11px] text-muted-foreground mt-0.5">Re-run the getting-started flow</p>
-            </div>
-            <button onClick={() => { resetOnboarding(); toast({ title: "Onboarding Reset", description: "Visit Dashboard to see the wizard." }); }}
-              className="px-3 py-1.5 rounded-lg text-[12px] font-medium bg-primary/10 text-primary hover:bg-primary/20 transition-colors flex items-center gap-1.5">
-              <RotateCcw className="w-3.5 h-3.5" /> Reset
-            </button>
-          </div>
         </div>
       ),
     },
@@ -269,9 +232,11 @@ export default function Settings() {
           <button onClick={async () => {
             if (!confirm("Reset all preferences to defaults? Business data is untouched.")) return;
             localStorage.removeItem(SETTINGS_STORAGE_KEY);
+            localStorage.removeItem(USER_KEYS.settingsUnsent);
             const defaults = loadSettings(businesses[0]?.id || "");
             setSettings(defaults);
             setDirty(false);
+            setUnsent(false);
             try { await patchPreferences(Object.fromEntries(Object.keys(defaults).map((k) => [k, null]))); } catch { /* offline — mirror already cleared */ }
             toast({ title: "Preferences Reset", description: "Back to defaults.", variant: "destructive" });
           }}
@@ -290,7 +255,9 @@ export default function Settings() {
         <div className={cn("rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center", isMobile ? "w-10 h-10" : "w-12 h-12")}><SettingsIcon className="w-5 h-5 text-primary" /></div>
         <div className="flex-1 min-w-0">
           <h1 className={cn("font-display font-bold text-foreground tracking-tight", isMobile ? "text-xl" : "text-3xl")}>Settings</h1>
-          <p className="text-xs text-muted-foreground mt-0.5">App preferences and defaults · saved locally to your browser</p>
+          <p className="text-xs text-muted-foreground mt-0.5">Preferences are saved to your account</p>
+          {/* In the Unsaved changes mark's words' colour and weight: the change is here, not on the server (W6). */}
+          {unsent && <p className="text-[11px] font-semibold text-warning mt-0.5">Not saved yet: save again once you're online.</p>}
         </div>
         {/* Unsaved-changes indicator — gives the user a peripheral signal so
             they don't navigate away mid-edit and lose the change. */}
@@ -317,10 +284,11 @@ export default function Settings() {
         })}
       </div>
       {/* Sticky save bar — disabled when nothing's pending. Label flips to
-          "All changes saved" so the bar is informative even at rest. */}
+          "All changes saved" so the bar is informative even at rest. On a
+          phone it sticks above the tab bar, not behind it. */}
       <div className={cn(
-        "sticky bottom-0 z-30 -mx-4 px-4 py-3 bg-card/95 backdrop-blur-md border-t border-border/50",
-        isMobile ? "-mx-4 px-4" : "-mx-6 lg:-mx-8 px-6 lg:px-8"
+        "sticky z-30 -mx-4 px-4 py-3 bg-card/95 backdrop-blur-md border-t border-border/50",
+        isMobile ? "above-tab-bar -mx-4 px-4" : "bottom-0 -mx-6 lg:-mx-8 px-6 lg:px-8"
       )}>
         <div className={cn("flex items-center gap-3 max-w-4xl mx-auto", isMobile ? "justify-between" : "justify-end")}>
           {!dirty && (

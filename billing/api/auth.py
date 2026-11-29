@@ -11,10 +11,16 @@ single runserver).
 import hashlib
 import logging
 
+from django.contrib.auth import get_user_model
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.settings import api_settings
 from rest_framework.throttling import ScopedRateThrottle
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.settings import api_settings as jwt_settings
+from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
+from rest_framework_simplejwt.views import TokenBlacklistView, TokenObtainPairView, TokenRefreshView
 
+from .password_sessions import PASSWORD_CHANGED, SIGN_IN_AGAIN, issued_under_current_password, stamp
 from .serializers import CustomTokenObtainPairSerializer
 
 logger = logging.getLogger(__name__)
@@ -73,6 +79,50 @@ class ThrottledTokenObtainPairView(TokenObtainPairView):
     throttle_scope = "login"
 
 
+class PasswordBoundTokenRefreshSerializer(TokenRefreshSerializer):
+    """A refresh token issued under an earlier password renews nothing (D-24), however the password was changed."""
+
+    def validate(self, attrs):
+        refresh = self.token_class(attrs["refresh"])
+        user_id = refresh.payload.get(jwt_settings.USER_ID_CLAIM)
+        user = get_user_model().objects.filter(**{jwt_settings.USER_ID_FIELD: user_id}).first()
+        if user is None:
+            # Deleted in the Django admin: SimpleJWT's own lookup below raised, a 500, and the browser kept the tokens
+            # (review "wave", X1). Refused, in the words SimpleJWT's access check uses.
+            raise AuthenticationFailed("User not found", code="user_not_found")
+        if not issued_under_current_password(refresh, user):
+            raise AuthenticationFailed(PASSWORD_CHANGED, code="password_changed")
+        unmarked = refresh.get(jwt_settings.REVOKE_TOKEN_CLAIM) is None
+        if unmarked and not OutstandingToken.objects.filter(jti=refresh[jwt_settings.JTI_CLAIM]).exists():
+            # Signed in before 18 Aug, when the blacklist app came (11629dc9): with no row no sweep reaches it, and
+            # with no mark the check above lets it through, so its renewal took the new password's mark (R4, M1).
+            raise AuthenticationFailed(SIGN_IN_AGAIN, code="token_not_valid")
+        data = super().validate(attrs)
+        if unmarked and "refresh" in data:
+            # A session from before the mark leaves its renewal marked (review of D-24, M-1): unmarked, it renewed
+            # unmarked for as long as it was used. The mark is the password as read before the checks, so a change
+            # landing during this renewal still ends the pair it gets.
+            renewed = stamp(self.token_class(data["refresh"], verify=False), user)
+            data = {"access": str(renewed.access_token), "refresh": str(renewed)}
+        return data
+
+
 class ThrottledTokenRefreshView(TokenRefreshView):
+    serializer_class = PasswordBoundTokenRefreshSerializer
     throttle_classes = [DynamicScopedRateThrottle]
     throttle_scope = "token_refresh"
+
+
+class ThrottledTokenBlacklistView(TokenBlacklistView):
+    """Sign out (R4, S2), throttled as renewal is. Under DRF's default throttles the anonymous rate (100 a day per
+    address in production) covered it, and past that the browser's Sign out ended nothing on the server: the refresh
+    token renewed for 30 days (review "wave", W7)."""
+
+    throttle_classes = [DynamicScopedRateThrottle]
+    throttle_scope = "token_refresh"
+
+
+def fresh_tokens(user):
+    """A new pair, as a sign-in gives, for the device that changed the person's password: the others are over (D-24)."""
+    refresh = CustomTokenObtainPairSerializer.get_token(user)
+    return {"access": str(refresh.access_token), "refresh": str(refresh)}
