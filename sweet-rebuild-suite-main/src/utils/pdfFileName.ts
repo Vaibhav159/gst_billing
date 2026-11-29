@@ -28,7 +28,7 @@ type Party = { name?: string | null } | null | undefined;
  */
 function safe(part: string, max: number): string {
   const trim = (s: string) => s.replace(/^[-.]+|[-.]+$/g, "");
-  return trim(cut(trim(part.replace(/[\u200C\u200D\uFE00-\uFE0F\u20E3]/g, "").replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-")), max));
+  return trim(cut(trim(part.replace(/\u200C|\u200D|\u20E3|[\uFE00-\uFE0F]/g, "").replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-")), max));
 }
 
 // Intl.Segmenter, which this project's ES2020 lib doesn't type: every browser of the last few years has it.
