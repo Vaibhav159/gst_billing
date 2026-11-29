@@ -42,7 +42,8 @@ export async function generateBulkPDFZip(
       // props, so the component element needs the same cast BlobProvider makes.
       const element = createElement(TallyInvoicePDF, { invoice: inv, business: biz, customer, qrDataUrl }) as unknown as ReactElement<DocumentProps>;
       const blob = await pdf(element).toBlob();
-      files.push({ name: invoicePdfName(inv, firm), blob });
+      // Named for the party it is made out to, as the bill's own download is.
+      files.push({ name: invoicePdfName(inv, firm, { party: customer }), blob });
     } catch (e) {
       console.error(`Failed to generate PDF for invoice ${inv.invoiceNumber}`, e);
       failed.push(inv.invoiceNumber || `${i + 1}`);

@@ -19,8 +19,13 @@ const { data, saved } = vi.hoisted(() => ({
     businesses: { items: [{ id: "14", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }] },
     customers: { items: [{ id: "5", name: "LOCAL BUYER" }] },
   },
-  saved: { years: [] as string[], downloads: [] as string[], titles: [] as string[] },
+  saved: { years: [] as string[], downloads: [] as string[], titles: [] as string[], files: [] as string[] },
 }));
+// The ZIP is the real one; what it was given to hold is kept.
+vi.mock("@/utils/zipPdfs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/utils/zipPdfs")>();
+  return { ...real, zipPdfs: (files: Parameters<typeof real.zipPdfs>[0]) => { saved.files.push(...files.map((f) => f.name)); return real.zipPdfs(files); } };
+});
 
 vi.mock("@react-pdf/renderer", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@react-pdf/renderer")>()),
@@ -47,7 +52,7 @@ vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
 vi.mock("@/utils/api", () => ({ default: { post: () => Promise.resolve({}) } }));
 
 beforeEach(() => {
-  saved.years = []; saved.downloads = []; saved.titles = [];
+  saved.years = []; saved.downloads = []; saved.titles = []; saved.files = [];
   localStorage.setItem("gst_access_token", "token");
   URL.createObjectURL = vi.fn(() => "blob:bulk");
   URL.revokeObjectURL = vi.fn();
@@ -104,6 +109,14 @@ describe("Bulk PDF's file names (P1-b)", () => {
     await ready();
     fireEvent.click(screen.getByRole("button", { name: /Download 1 PDFs/ }));
     await waitFor(() => expect(saved.downloads).toEqual(["KIRAN-GOLD-HOUSE_Sep-2025_invoice-PDFs.zip"]));
+  });
+
+  // As the bill's own download is (the user's pick, 29 Nov): Customer_Number_Firm_Year.
+  it("names each PDF in the ZIP for its party, number, firm and year", async () => {
+    await ready();
+    fireEvent.click(screen.getByRole("button", { name: /Download 1 PDFs/ }));
+    await waitFor(() => expect(saved.downloads).toHaveLength(1));
+    expect(saved.files).toEqual(["LOCAL-BUYER_31_KIRAN-GOLD-HOUSE_2025-26.pdf"]);
   });
 
   it("says when the ZIP holds only sales, and names a whole year by its FY", async () => {

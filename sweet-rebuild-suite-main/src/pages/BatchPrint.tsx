@@ -226,7 +226,7 @@ export default function BatchPrint() {
     if (zipping) return;
     const files = invoiceData.flatMap((item) => {
       const blob = pdfBlobs.get(item.invoice.id);
-      return blob ? [{ name: invoicePdfName(item.invoice, item.business), blob }] : [];
+      return blob ? [{ name: invoicePdfName(item.invoice, item.business, { party: item.customer }), blob }] : [];
     });
     if (!files.length) return;
     setZipping(true);

@@ -4,11 +4,16 @@
  * firms held a single 1.pdf (JSZip overwrites a name it already has) while
  * the toast said "3 PDFs downloaded as ZIP", and single downloads of "30.pdf"
  * overwrote each other in the Downloads folder.
+ *
+ * Since 29 Nov 2026 the party comes first, as the owner files and sends bills by
+ * customer (the user's pick: "Customer, number, firm, year"), the same for a bill
+ * downloaded alone and in a ZIP: "Ramesh-Soni_30_LODHA_2026-27.pdf".
  */
 import type { PrintKind } from "@/utils/printDocument";
 
-type Named = { invoiceNumber?: string; invoice_date?: string; businessName?: string };
+type Named = { invoiceNumber?: string; invoice_date?: string; businessName?: string; customerName?: string; party?: { name?: string | null } };
 type Firm = { name?: string | null; invoice_prefix?: string | null } | null | undefined;
+type Party = { name?: string | null } | null | undefined;
 
 /**
  * A piece of a file name. Letters, combining marks (a Devanagari vowel sign
@@ -30,18 +35,24 @@ export function fyOf(isoDate?: string): string {
 }
 
 /**
- * "LODHA-JEWELLERS_2026-27_30.pdf": the firm (its invoice prefix when it has
- * one), the financial year and the number. A number that already carries the
- * prefix and the year ("SGJ/2026-27/108") stands alone. A challan's or credit note's number carries its DC/ or CN/;
- * a practice bill is no firm's and no year's: "PRACTICE-3.pdf".
+ * "Ramesh-Soni_30_LODHA_2026-27.pdf": the party, the number, the firm (its
+ * invoice prefix when it has one) and the financial year.
+ * - The party is the one the PDF is made out to: `party`, the caller's (billedTo: the bill's copy over the record),
+ *   else the bill's own copy (B-27), else its customer's name. A purchase's is its supplier. Cut at 40; with no name
+ *   on the bill, the part is left out.
+ * - A number that already carries the prefix and the year ("SGJ/2026-27/108") stands with the party alone:
+ *   "Ramesh-Soni_SGJ-2026-27-108.pdf".
+ * - A challan's or credit note's number carries its DC/ or CN/. A practice bill is no firm's, year's or party's:
+ *   "PRACTICE-3.pdf".
  */
-export function invoicePdfName(inv: Named, firm?: Firm, kind?: PrintKind): string {
+export function invoicePdfName(inv: Named, firm?: Firm, { kind, party }: { kind?: PrintKind; party?: Party } = {}): string {
   const number = safe(inv.invoiceNumber || "", 60) || "invoice";
   if (kind === "practice") return `${number}.pdf`;
+  const who = safe(party?.name || inv.party?.name || inv.customerName || "", 40);
   const firmPart = safe(firm?.invoice_prefix || firm?.name || inv.businessName || "", 40);
   const fy = fyOf(inv.invoice_date);
   const saysItAll = !!firmPart && !!fy && number.toUpperCase().startsWith(firmPart.toUpperCase()) && number.includes(fy);
-  return `${(saysItAll ? [number] : [firmPart, fy, number].filter(Boolean)).join("_")}.pdf`;
+  return `${[who, number, ...(saysItAll ? [] : [firmPart, fy])].filter(Boolean).join("_")}.pdf`;
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

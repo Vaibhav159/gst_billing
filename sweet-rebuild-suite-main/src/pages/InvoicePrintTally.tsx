@@ -86,8 +86,9 @@ export default function InvoicePrintTally() {
   if (!inv) return <div className="p-8 text-muted-foreground">Invoice not found.</div>;
   if (!biz || !customer) return <div className="p-8 text-muted-foreground">Business or customer not found.</div>;
 
-  // "LODHA-JEWELLERS_2026-27_30.pdf", not "30.pdf": #30 exists in every firm and year (UX2).
-  const fileName = invoicePdfName(inv, biz);
+  // "Ramesh-Soni_30_LODHA_2026-27.pdf", not "30.pdf": #30 exists in every firm and year (UX2), named for the party
+  // the PDF is made out to, as in a ZIP.
+  const fileName = invoicePdfName(inv, biz, { party: customer });
   // A purchase record is the supplier's invoice: there are no copies of it for us to mark.
   const picker = !isInwardDocument(inv) && (
     <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
