@@ -886,6 +886,9 @@ class AuditLog(models.Model):
         ("business", "Business"),
         ("itc_ledger", "ECRRS ledger"),
         ("inward_capture", "Phone capture"),
+        ("bill_draft", "Saved draft"),
+        ("challan", "Delivery challan"),
+        ("credit_note", "Credit note"),
     ]
 
     action = models.CharField(max_length=10, choices=ACTION_CHOICES)
@@ -1022,3 +1025,202 @@ class InwardCapture(AbstractBaseModel):
 
     def __str__(self):
         return f"Capture #{self.pk} ({self.status})"
+
+
+# ── Documents beside the bills ─────────────────────────────────────────────
+# Saved drafts, delivery challans and credit notes live in their own tables,
+# never as a new type_of_invoice: every return reader treats an invoice that
+# isn't a sale as a purchase (gstr1._months counts its tax as input credit) and
+# a restore makes any other type a sale. A challan or a draft is read by its own
+# API alone, so it can't reach a total, a return, a report or the CA's Excel.
+
+
+def financial_year_of(field):
+    """The FY (its starting year) of a date column, for a unique constraint."""
+    return models.expressions.ExpressionWrapper(
+        ExtractYear(field)
+        - models.Case(
+            models.When(**{f"{field}__month__lt": 4}, then=models.Value(1)),
+            default=models.Value(0),
+            output_field=IntegerField(),
+        ),
+        output_field=IntegerField(),
+    )
+
+
+class PartyCopy(models.Model):
+    """The party as the document was made out to them, as a bill keeps it (B-27)."""
+
+    party_name = models.CharField(max_length=255, blank=True, default="")
+    party_address = models.CharField(max_length=255, blank=True, default="")
+    party_gstin = models.CharField(max_length=255, blank=True, default="")
+    party_state = models.CharField(max_length=255, blank=True, default="")
+    place_of_supply = models.CharField(
+        max_length=2, blank=True, default="",
+        help_text="2-digit State code where the goods are supplied; blank = the buyer's State.",
+    )
+
+    # A document sent to a buyer is a sale's for the tax rules (supply_interstate).
+    type_of_invoice = INVOICE_TYPE_OUTWARD
+    PARTY_FIELDS = PARTY_FIELDS
+
+    class Meta:
+        abstract = True
+
+    def copy_party(self):
+        for field, source in self.PARTY_FIELDS.items():
+            setattr(self, field, getattr(self.customer, source, "") or "")
+
+    @property
+    def party(self):
+        return SimpleNamespace(**{source: getattr(self, field) for field, source in self.PARTY_FIELDS.items()})
+
+
+class DocumentLine(models.Model):
+    """A line's goods and money, as a bill's line holds them."""
+
+    product_name = models.CharField(max_length=255)
+    hsn_code = models.CharField(max_length=255, blank=True, default="")
+    unit = models.CharField(max_length=20, blank=True, default="gms")
+    gst_tax_rate = models.DecimalField(max_digits=13, decimal_places=4, default=GST_TAX_RATE)
+    quantity = models.DecimalField(max_digits=10, decimal_places=BILLING_DECIMAL_PLACE_PRECISION)
+    rate = models.DecimalField(max_digits=12, decimal_places=BILLING_DECIMAL_PLACE_PRECISION)
+    cgst = models.DecimalField(max_digits=10, decimal_places=BILLING_DECIMAL_PLACE_PRECISION, default=0)
+    sgst = models.DecimalField(max_digits=10, decimal_places=BILLING_DECIMAL_PLACE_PRECISION, default=0)
+    igst = models.DecimalField(max_digits=10, decimal_places=BILLING_DECIMAL_PLACE_PRECISION, default=0)
+    amount = models.DecimalField(max_digits=12, decimal_places=BILLING_DECIMAL_PLACE_PRECISION)
+    position = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        abstract = True
+
+
+class BillDraft(AbstractBaseModel):
+    """A new bill saved part-made by the Save draft button, for anyone in the
+    shop to finish. Not a bill until someone creates it: no number is taken,
+    and nothing but the drafts API reads it."""
+
+    business = models.ForeignKey(Business, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    customer = models.ForeignKey(Customer, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    label = models.CharField(max_length=255, blank=True, default="", help_text="The party's name, for the list.")
+    invoice_number = models.CharField(max_length=255, blank=True, default="")
+    invoice_date = models.DateField(null=True, blank=True)
+    data = models.JSONField(default=dict, help_text="The bill form and its lines, as the form saved them.")
+    total = models.DecimalField(max_digits=12, decimal_places=BILLING_DECIMAL_PLACE_PRECISION, default=0,
+                                help_text="The form's total, for the list only.")
+    created_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    updated_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    version = models.PositiveIntegerField(default=1, help_text="Raised by each save, so a save over another's is refused.")
+    # One intent, one draft (W-9; contract §4): a Save draft sent again with it finds this draft. Every draft has one,
+    # the page's or one made at the create, to pass on to the bill made from it. Unique where set.
+    intent_key = models.CharField(
+        max_length=64, null=True, blank=True, unique=True, editable=False,
+        help_text="The page's key for the intent this draft was saved from, or one made for it; a bill made from it "
+                  "takes it.",
+    )
+
+    class Meta:
+        ordering = ["-updated_at", "-id"]
+
+    def __str__(self):
+        return f"Draft {self.pk}: {self.label or 'no party yet'}"
+
+
+class DeliveryChallan(PartyCopy, AbstractBaseModel):
+    """Goods sent to a buyer on approval (CGST Rule 55, s.31(7)). Not a sale:
+    a piece is billed only when the buyer keeps it, by a bill made from here."""
+
+    business = models.ForeignKey(Business, on_delete=models.PROTECT, related_name="challans")
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name="challans")
+    challan_number = models.CharField(max_length=64)
+    challan_date = models.DateField()
+    note = models.CharField(max_length=255, blank=True, default="", help_text="Courier and AWB, or anything else.")
+    created_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    # One intent, one challan (W-8; contract §4): a create sent again with it finds this challan. Unique where set.
+    intent_key = models.CharField(
+        max_length=64, null=True, blank=True, unique=True, editable=False,
+        help_text="The page's key for the intent this challan was saved from; blank on challans saved without one.",
+    )
+
+    class Meta:
+        ordering = ["-challan_date", "-id"]
+        indexes = [models.Index(fields=["business", "challan_date"])]
+        constraints = [
+            models.UniqueConstraint(
+                models.F("business"), models.F("challan_number"), financial_year_of("challan_date"),
+                condition=~models.Q(challan_number=""),
+                name="uniq_challan_number_per_business_fy",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Challan {self.challan_number}"
+
+    def save(self, *args, **kwargs):
+        if self._state.adding or not self.party_name:
+            self.copy_party()
+        super().save(*args, **kwargs)
+
+
+class DeliveryChallanLine(DocumentLine, AbstractBaseModel):
+    """A piece on a challan: with the buyer, billed (it has a bill) or back
+    (it has a date). Deleting the bill puts it back with the buyer."""
+
+    challan = models.ForeignKey(DeliveryChallan, on_delete=models.CASCADE, related_name="lines")
+    invoice = models.ForeignKey(Invoice, on_delete=models.SET_NULL, null=True, blank=True, related_name="challan_lines")
+    returned_on = models.DateField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["position", "id"]
+
+    @property
+    def state(self):
+        return "billed" if self.invoice_id else "returned" if self.returned_on else "with_buyer"
+
+
+class CreditNote(PartyCopy, AbstractBaseModel):
+    """Goods that came back after a sale (C-30, CGST Act s.34): filed in
+    GSTR-1 in its own month, against the bill it credits."""
+
+    REASON_CHOICES = [("returned", "Goods returned")]
+
+    business = models.ForeignKey(Business, on_delete=models.PROTECT, related_name="credit_notes")
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name="credit_notes")
+    invoice = models.ForeignKey(Invoice, on_delete=models.PROTECT, related_name="credit_notes")
+    # Rule 53(1A): a serial number of at most 16 characters, unique in the FY.
+    note_number = models.CharField(max_length=16)
+    note_date = models.DateField()
+    reason = models.CharField(max_length=20, choices=REASON_CHOICES, default="returned")
+    round_off = models.DecimalField(max_digits=12, decimal_places=BILLING_DECIMAL_PLACE_PRECISION, default=0)
+    total_amount = models.DecimalField(max_digits=12, decimal_places=BILLING_DECIMAL_PLACE_PRECISION, default=0)
+    created_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    # One intent, one note (W-3; contract §4): a create sent again with it finds this note. Unique where set.
+    intent_key = models.CharField(
+        max_length=64, null=True, blank=True, unique=True, editable=False,
+        help_text="The page's key for the intent this note was saved from; blank on notes saved without one.",
+    )
+
+    class Meta:
+        ordering = ["-note_date", "-id"]
+        indexes = [models.Index(fields=["business", "note_date"])]
+        constraints = [
+            models.UniqueConstraint(
+                models.F("business"), models.F("note_number"), financial_year_of("note_date"),
+                name="uniq_credit_note_number_per_business_fy",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Credit note {self.note_number}"
+
+
+class CreditNoteLine(DocumentLine, AbstractBaseModel):
+    """What came back of one of the bill's lines, with its own copy of the
+    goods and the money credited: editing a bill replaces its line rows."""
+
+    note = models.ForeignKey(CreditNote, on_delete=models.CASCADE, related_name="lines")
+    source_line_id = models.IntegerField(null=True, blank=True,
+                                         help_text="The bill's line when the note was made (not a key).")
+
+    class Meta:
+        ordering = ["position", "id"]

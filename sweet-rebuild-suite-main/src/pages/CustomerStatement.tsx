@@ -8,17 +8,38 @@ import { downloadStatementPDF } from "@/utils/generateStatementPDF";
 import { exportFileName } from "@/utils/pdfFileName";
 import { dayMonth } from "@/utils/periodName";
 
-import { cn } from "@/utils/utils";
+import { cn, pluralize } from "@/utils/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useCustomer, useBusinesses, fetchAllInvoices } from "@/hooks/useDataStore";
 import type { Invoice } from "@/hooks/useDataStore";
+import type { DjangoCreditNote } from "@/types/api";
+import { allCreditNotes } from "@/utils/creditNotesForExport";
 import { useToast } from "@/hooks/use-toast";
 import { formatApiError } from "@/utils/apiError";
 
 
-// Sales add, purchases take away: a running total of what was billed, not a balance owed (C-08).
+// Sales add, purchases take away: a running total of what was billed, not a balance owed (C-08). A credit note (goods
+// that came back after a sale) takes its value away too, the opposite way a sale moves it (C-30).
 // Sale or Purchase, as the PDF says (review of G6).
 const kindOf = (type: string) => (type === "OUTWARD" ? "Sale" : "Purchase");
+/** One row of the statement: a bill, or a credit note against one. */
+interface Entry {
+  key: string;
+  href: string;
+  label: string;
+  date: string;
+  businessId: string;
+  businessName: string;
+  kind: "Sale" | "Purchase" | "Credit note";
+  amount: number;
+  /** +1 a sale, -1 a purchase or a credit note. */
+  sign: 1 | -1;
+  /** For the PDF: the bill's number, or the note's. */
+  number: string;
+  type: string;
+}
+const kindTone = { Sale: "text-success", Purchase: "text-warning", "Credit note": "text-primary" } as const;
+const kindBadge = { Sale: "bg-success/10 text-success", Purchase: "bg-warning/10 text-warning", "Credit note": "bg-primary/10 text-primary" } as const;
 // To the paisa, as the PDF and the books hold it: whole rupees disagreed with both (B-28).
 const signedCurrency = (n: number) => `${n < 0 ? "−" : ""}${formatMoney(Math.abs(n))}`;
 /**
@@ -45,6 +66,14 @@ export default function CustomerStatement() {
     fetchAllInvoices({ customerId: id })
       .then(setInvoices)
       .catch((e) => toast({ title: "Could not load invoices", description: formatApiError(e, "The statement may be incomplete."), variant: "destructive" }));
+  }, [id, toast]);
+  // The party's credit notes, every page (C-30): each lowers the running total on its own date.
+  const [notes, setNotes] = useState<DjangoCreditNote[]>([]);
+  useEffect(() => {
+    if (!id) return;
+    allCreditNotes({ customer: id })
+      .then(setNotes)
+      .catch((e) => toast({ title: "Could not load credit notes", description: formatApiError(e, "The statement may be incomplete."), variant: "destructive" }));
   }, [id, toast]);
   const { items: businesses } = useBusinesses();
   const isMobile = useIsMobile();
@@ -93,14 +122,33 @@ export default function CustomerStatement() {
     return String(inv.customerId) === String(id) && d >= new Date(startDate) && d <= new Date(endDate) && (bizFilter === "all" || String(inv.businessId) === String(bizFilter));
   });
 
+  // By the note's own date and firm, read off the strings as the bills' dates are.
+  const filteredNotes = notes.filter((n) => String(n.customer) === String(id) && n.note_date >= startDate && n.note_date <= endDate
+    && (bizFilter === "all" || String(n.business) === String(bizFilter)));
+
   const outward = filtered.filter((i) => i.type === "OUTWARD");
   const inward = filtered.filter((i) => i.type === "INWARD");
   const totalOutward = outward.reduce((s, i) => s + i.total, 0);
   const totalInward = inward.reduce((s, i) => s + i.total, 0);
-  const netAmount = totalOutward - totalInward;
+  const totalNotes = filteredNotes.reduce((s, n) => s + (Number(n.total_amount) || 0), 0);
+  const netAmount = totalOutward - totalNotes - totalInward;
 
   let runningBalance = 0;
-  const sortedFiltered = [...filtered].sort((a, b) => new Date(a.invoice_date || "").getTime() - new Date(b.invoice_date || "").getTime());
+  // Bills and notes by date; on the same day a note comes after the bills (it is made against one).
+  const entries: Entry[] = [
+    ...filtered.map((inv): Entry => ({
+      key: `bill-${inv.id}`, href: `/billing/invoice/${inv.id}`, label: inv.invoiceNumber, date: inv.invoice_date || "",
+      businessId: String(inv.businessId), businessName: inv.businessName, kind: kindOf(inv.type), amount: inv.total,
+      sign: inv.type === "OUTWARD" ? 1 : -1, number: inv.invoiceNumber, type: inv.type,
+    })),
+    ...filteredNotes.map((n): Entry => ({
+      key: `note-${n.id}`, href: `/billing/credit-note/${n.id}`, label: `Credit note ${n.note_number} against bill ${n.invoice_number}`,
+      date: n.note_date, businessId: String(n.business), businessName: n.business_name, kind: "Credit note",
+      amount: Number(n.total_amount) || 0, sign: -1, number: n.note_number, type: "CREDIT_NOTE",
+    })),
+  ];
+  const sortedFiltered = entries.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
+    || Number(a.kind === "Credit note") - Number(b.kind === "Credit note"));
 
   // Reset filters, on the phone and the desktop alike: the year's dates, and the firm the year opens on (C-29, S-4).
   const resetFilters = () => {
@@ -142,10 +190,10 @@ export default function CustomerStatement() {
           <button onClick={() => window.print()} className="premium-btn-primary text-[12px] h-8"><Printer className="w-3.5 h-3.5" /> Print</button>
           <button onClick={() => {
             let bal = 0;
-            const stmtInvoices = sortedFiltered.map(inv => {
-              bal += inv.type === "OUTWARD" ? inv.total : -inv.total;
-              const biz = businesses.find(b => String(b.id) === String(inv.businessId));
-              return { invoiceNumber: inv.invoiceNumber, date: formatDate(inv.invoice_date || ""), businessName: biz?.name || "", type: inv.type, amount: inv.total, balance: bal };
+            const stmtInvoices = sortedFiltered.map(row => {
+              bal += row.sign * row.amount;
+              const biz = businesses.find(b => String(b.id) === String(row.businessId));
+              return { invoiceNumber: row.number, date: formatDate(row.date), businessName: biz?.name || row.businessName || "", type: row.type, amount: row.amount, balance: bal };
             });
             downloadStatementPDF({
               customerName: customer.name,
@@ -153,7 +201,8 @@ export default function CustomerStatement() {
               customerAddress: (customer as any).address || "",
               dateRange: { from: formatDate(startDate), to: formatDate(endDate) },
               invoices: stmtInvoices,
-              totals: { outward: totalOutward, inward: totalInward, net: netAmount },
+              // A credit note's row says so, and the notes have their own total line (C-30). Its net is the screen's.
+              totals: { outward: totalOutward, inward: totalInward, notes: totalNotes, net: netAmount },
               firm: issuer,
             // The customer, the period and what it is (C-17).
             }, exportFileName(customer.name, startDate, endDate, "statement", "pdf"));
@@ -197,7 +246,7 @@ export default function CustomerStatement() {
           {
             label: "Net billed",
             value: `${netAmount < 0 ? "−" : ""}${formatCompactCurrency(Math.abs(netAmount))}`,
-            full: `Sales less purchases: ${netAmount < 0 ? "−" : ""}${formatMoney(Math.abs(netAmount))}`,
+            full: `${filteredNotes.length ? "Sales less credit notes and purchases" : "Sales less purchases"}: ${netAmount < 0 ? "−" : ""}${formatMoney(Math.abs(netAmount))}`,
             color: "text-foreground",
           },
         ].map((s) => (
@@ -208,27 +257,30 @@ export default function CustomerStatement() {
         ))}
       </div>
 
-      <p className="text-[11px] text-muted-foreground -mt-2">Amounts billed. The app keeps no payments, so a bill paid by bank or cash still counts here.</p>
+      <p className="text-[11px] text-muted-foreground -mt-2">
+        Amounts billed. The app keeps no payments, so a bill paid by bank or cash still counts here.
+        {filteredNotes.length > 0 && ` ${pluralize(filteredNotes.length, "credit note")} for goods that came back take ${formatMoney(totalNotes)} off.`}
+      </p>
 
       {/* Transactions */}
       <div className="elevated-card rounded-2xl overflow-hidden">
         <div className="px-5 py-3 border-b border-border/30">
-          <h2 className="text-[12px] font-display font-semibold text-foreground uppercase tracking-wider">Transactions ({filtered.length})</h2>
+          <h2 className="text-[12px] font-display font-semibold text-foreground uppercase tracking-wider">Transactions ({sortedFiltered.length})</h2>
         </div>
         {isMobile ? (
           <div className="divide-y divide-border/30">
-            {sortedFiltered.map((inv) => {
-              runningBalance += inv.type === "OUTWARD" ? inv.total : -inv.total;
+            {sortedFiltered.map((row) => {
+              runningBalance += row.sign * row.amount;
               return (
-                <Link key={inv.id} to={`/billing/invoice/${inv.id}`} className="block p-4 hover:bg-secondary/20">
+                <Link key={row.key} to={row.href} className="block p-4 hover:bg-secondary/20">
                   <div className="flex items-center gap-3">
                     <div className="flex-1 min-w-0">
-                      <p className="text-[13px] font-semibold text-primary">{inv.invoiceNumber}</p>
-                      <p className="text-[11px] text-muted-foreground">{formatDate(inv.invoice_date || "")}</p>
+                      <p className="text-[13px] font-semibold text-primary">{row.label}</p>
+                      <p className="text-[11px] text-muted-foreground">{formatDate(row.date)}</p>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-[13px] font-bold text-foreground tabular-nums">{formatMoney(inv.total)}</p>
-                      <span className={cn("text-[10px] font-bold", inv.type === "OUTWARD" ? "text-success" : "text-warning")}>{kindOf(inv.type)}</span>
+                      <p className="text-[13px] font-bold text-foreground tabular-nums">{formatMoney(row.amount)}</p>
+                      <span className={cn("text-[10px] font-bold", kindTone[row.kind])}>{row.kind}</span>
                     </div>
                   </div>
                   {/* Running balance — the entire point of a statement.
@@ -242,7 +294,7 @@ export default function CustomerStatement() {
                 </Link>
               );
             })}
-            {filtered.length === 0 && (
+            {sortedFiltered.length === 0 && (
               <div className="p-8 text-center text-sm text-muted-foreground">
                 <Receipt className="w-8 h-8 mx-auto mb-2 opacity-30" />
                 <p className="font-medium text-foreground/70">No invoices in this period</p>
@@ -255,21 +307,21 @@ export default function CustomerStatement() {
             <table className="table-premium w-full">
               <thead><tr>{["#", "Invoice", "Date", "Business", "Type", "Total", "Running total"].map((h) => <th key={h} className="text-[11px]">{h}</th>)}</tr></thead>
               <tbody>
-                {(() => { let rb = 0; return sortedFiltered.map((inv, idx) => {
-                  rb += inv.type === "OUTWARD" ? inv.total : -inv.total;
+                {(() => { let rb = 0; return sortedFiltered.map((row, idx) => {
+                  rb += row.sign * row.amount;
                   return (
-                    <tr key={inv.id}>
+                    <tr key={row.key}>
                       <td className="text-muted-foreground text-[12px]">{idx + 1}</td>
-                      <td><Link to={`/billing/invoice/${inv.id}`} className="text-primary hover:underline font-semibold text-[13px]">{inv.invoiceNumber}</Link></td>
-                      <td className="text-muted-foreground text-[13px] tabular-nums">{formatDate(inv.invoice_date || "")}</td>
-                      <td className="text-[13px]">{inv.businessName}</td>
-                      <td><span className={cn("premium-badge text-[10px]", inv.type === "OUTWARD" ? "bg-success/10 text-success" : "bg-warning/10 text-warning")}>{kindOf(inv.type)}</span></td>
-                      <td className="tabular-nums text-[13px] font-semibold">{formatMoney(inv.total)}</td>
+                      <td><Link to={row.href} className="text-primary hover:underline font-semibold text-[13px]">{row.label}</Link></td>
+                      <td className="text-muted-foreground text-[13px] tabular-nums">{formatDate(row.date)}</td>
+                      <td className="text-[13px]">{row.businessName}</td>
+                      <td><span className={cn("premium-badge text-[10px]", kindBadge[row.kind])}>{row.kind}</span></td>
+                      <td className="tabular-nums text-[13px] font-semibold">{formatMoney(row.amount)}</td>
                       <td className="tabular-nums text-[13px] font-bold text-foreground">{signedCurrency(rb)}</td>
                     </tr>
                   );
                 }); })()}
-                {filtered.length === 0 && (
+                {sortedFiltered.length === 0 && (
                   <tr><td colSpan={7} className="text-center py-12 text-muted-foreground">
                     <Receipt className="w-8 h-8 mx-auto mb-2 opacity-30" />
                     <p className="text-sm font-medium text-foreground/70">No invoices in this period</p>

@@ -1,6 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import {
-  Building2, BarChart3, Calculator, HardDrive, Settings, History, LogOut, User, Users, ReceiptText } from "lucide-react";
+  Building2, BarChart3, Calculator, HardDrive, Settings, History, LogOut, User, Users, ReceiptText, PenLine } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { usePermission } from "@/hooks/usePermission";
 import BottomSheet, { SheetLink } from "./BottomSheet";
@@ -9,6 +9,8 @@ const moreItems = [
   // Photographing a supplier bill is a phone job, but the module was only
   // in the desktop top nav — unreachable here except by typing the URL.
   { label: "Inward Bills", href: "/billing/inward-bills", icon: ReceiptText },
+  // A practice bill, kept on this phone only (board 6): its way in on a phone.
+  { label: "Practice", href: "/billing/practice", icon: PenLine },
   { label: "Profile", href: "/billing/profile", icon: User },
   { label: "Businesses", href: "/billing/business/list", icon: Building2 },
   { label: "Reports", href: "/billing/reports", icon: BarChart3 },

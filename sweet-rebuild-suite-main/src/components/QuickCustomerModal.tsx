@@ -22,9 +22,12 @@ interface QuickCustomerModalProps {
   // address and pan: the invoice form's tax warnings read them (a blank one is a real blank, not "not loaded").
   // The customer to put on the bill: the one just added, or the one already on file that "Use them" picks (B-17).
   onCreated: (customer: { id: string; name: string; gst: string; state: string; mobile: string; address: string; pan: string }) => void;
+  // Practice (local): the customer is kept only with the practice bill, never sent: no POST and no name look-up. It
+  // comes back with a negative id, which no customer on file has.
+  local?: boolean;
 }
 
-export default function QuickCustomerModal({ open, onClose, businessIds, onCreated }: QuickCustomerModalProps) {
+export default function QuickCustomerModal({ open, onClose, businessIds, onCreated, local = false }: QuickCustomerModalProps) {
   const { toast } = useToast();
   // Only to create: the list is never shown, and loaded 1,000 customers with the form (B-24); onCreated hands the
   // form the new one.
@@ -97,7 +100,7 @@ export default function QuickCustomerModal({ open, onClose, businessIds, onCreat
     }));
     // A name it fills in is looked up as a typed one is, which raised no strip (review of B-17).
     const filled = !form.name.trim() && (d.trade_name || d.legal_name);
-    if (filled) {
+    if (filled && !local) {
       nameNow.current = filled;
       void checkName(filled);
     }
@@ -130,6 +133,14 @@ export default function QuickCustomerModal({ open, onClose, businessIds, onCreat
     const errs = validate();
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
+      return;
+    }
+    if (local) {
+      onCreated({
+        id: String(-Date.now()), name: form.name.trim(), gst: form.gst, state: form.state, mobile: form.mobile,
+        address: form.address, pan: form.pan,
+      });
+      reset();
       return;
     }
     setSubmitting(true);
@@ -188,7 +199,9 @@ export default function QuickCustomerModal({ open, onClose, businessIds, onCreat
                 </div>
                 <div>
                   <DialogTitle className="text-base font-display font-bold text-foreground">Quick Add Customer</DialogTitle>
-                  <DialogDescription className="text-[12px] text-muted-foreground">Create without leaving the invoice</DialogDescription>
+                  <DialogDescription className="text-[12px] text-muted-foreground">
+                    {local ? "Kept only with this practice bill, on this device" : "Create without leaving the invoice"}
+                  </DialogDescription>
                 </div>
               </div>
             </div>
@@ -196,7 +209,7 @@ export default function QuickCustomerModal({ open, onClose, businessIds, onCreat
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label="Name" icon={UserPlus} required error={errors.name}>
-                  <input type="text" value={form.name} onChange={(e) => handleChange("name", e.target.value)} onBlur={() => void checkName(form.name)}
+                  <input type="text" value={form.name} onChange={(e) => handleChange("name", e.target.value)} onBlur={() => { if (!local) void checkName(form.name); }}
                     placeholder="Customer name" className={cn("premium-input", errors.name && "border-destructive/50", clash && "border-amber-500")} />
                 </Field>
                 <Field label="Mobile" icon={Phone} error={errors.mobile}>
@@ -243,7 +256,7 @@ export default function QuickCustomerModal({ open, onClose, businessIds, onCreat
               <div className="flex gap-3 pt-2">
                 <button type="button" onClick={onClose} className="premium-btn-ghost flex-1 h-10 text-[13px]">Cancel</button>
                 <button type="submit" disabled={submitting} className="premium-btn-primary flex-1 h-10 text-[13px] disabled:opacity-60">
-                  <Save className="w-4 h-4" /> Create Customer
+                  <Save className="w-4 h-4" /> {local ? "Add to practice bill" : "Create Customer"}
                 </button>
               </div>
             </form>

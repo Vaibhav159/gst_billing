@@ -2,6 +2,8 @@
 // GST BILLING APP — CENTRAL MOCK DATA STORE
 // ============================================================
 
+import type { BillDocuments } from "@/types/api";
+
 export type InvoiceType = "OUTWARD" | "INWARD";
 
 /** Legacy camelCase demo shape. Nothing in the app receives these any more —
@@ -177,6 +179,8 @@ export interface Invoice extends TallyInvoiceMeta {
   createdAt: string;
   updatedAt: string;
   lineItemCount?: number;
+  // On the bill's own GET only: its credit notes and the challans whose pieces it billed, which lock it (C1, I1).
+  documents?: BillDocuments;
   // E-way bill fields
   eway_bill_number?: string;
   transporter_name?: string;

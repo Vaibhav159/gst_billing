@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router-dom";
-import { Settings, LogOut, Wrench, User, ReceiptText, Building2, Database, History, Users } from "lucide-react";
+import { Settings, LogOut, Wrench, User, ReceiptText, Building2, Database, History, Users, PenLine } from "lucide-react";
 import { useMobileMode } from "@/contexts/MobileModeContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { usePermission } from "@/hooks/usePermission";
@@ -9,6 +9,8 @@ const items = [
   // Inward Bills — recording a purchase bill is a phone-first job, and this
   // drawer was the only place left to reach it from.
   { label: "Inward Bills", href: "/billing/inward-bills", icon: ReceiptText },
+  // A practice bill, kept on this phone only (board 6).
+  { label: "Practice", href: "/billing/practice", icon: PenLine },
   { label: "Profile", href: "/billing/profile", icon: User },
   { label: "Businesses", href: "/billing/business/list", match: "/billing/business", icon: Building2 },
   { label: "Backup & Restore", href: "/billing/backup", icon: Database },

@@ -473,6 +473,9 @@ export function parseInvoiceExcel(data: ArrayBuffer): ParsedExcelResult {
       continue;
     }
 
+    // The CA Excel's Credit Notes sheet is no bills: read as one, every note came back a sale (C-30).
+    if (sheetName.toLowerCase() === "credit notes") continue;
+
     const ws = wb.Sheets[sheetName];
     if (!ws["!ref"]) continue;
     const parsed = parseSheet(ws, sheetName, !!wb.Workbook?.WBProps?.date1904);

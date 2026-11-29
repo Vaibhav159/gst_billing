@@ -5,6 +5,8 @@ import { billedTo } from "./billedTo";
 import { gstr1Of, STATE_CODES, stateInfo } from "./taxRules";
 import { format } from "date-fns";
 import { isRounding, OTHER_CHARGES_NOTE } from "./money";
+import { rateToPercent } from "./gstRate";
+import type { DjangoCreditNote } from "@/types/api";
 
 interface ReportOptions {
   invoices: Invoice[];
@@ -14,6 +16,9 @@ interface ReportOptions {
    *  words the page names it by ("Sep 2026", "FY 2026-27"). */
   firm?: string | null;
   period?: string;
+  /** The period's credit notes, for the same firm and dates (C-30): their own sheet, and taken off the sales in the
+   *  summaries. Delivery challans and drafts are never in the file. */
+  creditNotes?: DjangoCreditNote[];
 }
 
 const DARK_BLUE = "1F3864";
@@ -130,27 +135,27 @@ const hdrGstinS = () => ({
   border: bdr(),
 });
 
-/** Write a section header block (4 rows) and return new row offset */
-function writeHeader(ws: any, merges: any[], r: number, bizName: string, supplyType: string, monthLabel: string, gstin: string): number {
+/** Write a section header block (4 rows), `width` columns wide, and return new row offset */
+function writeHeader(ws: XLSX.WorkSheet, merges: XLSX.Range[], r: number, bizName: string, supplyType: string, monthLabel: string, gstin: string, width = tc()): number {
   // Business name - dark blue bg, white bold text, centered
   sc(ws, r, 0, bizName.toUpperCase(), hdrBizS());
-  fillR(ws, r, tc(), hdrBizS());
-  merges.push({ s: { r, c: 0 }, e: { r, c: tc() - 1 } });
+  fillR(ws, r, width, hdrBizS());
+  merges.push({ s: { r, c: 0 }, e: { r, c: width - 1 } });
   r++;
   // Supply type - light blue bg, dark blue bold text, centered
   sc(ws, r, 0, supplyType, hdrSupplyS());
-  fillR(ws, r, tc(), hdrSupplyS());
-  merges.push({ s: { r, c: 0 }, e: { r, c: tc() - 1 } });
+  fillR(ws, r, width, hdrSupplyS());
+  merges.push({ s: { r, c: 0 }, e: { r, c: width - 1 } });
   r++;
   // Month - light blue bg, grey text, centered
   sc(ws, r, 0, `Month: ${monthLabel}`, hdrMonthS());
-  fillR(ws, r, tc(), hdrMonthS());
-  merges.push({ s: { r, c: 0 }, e: { r, c: tc() - 1 } });
+  fillR(ws, r, width, hdrMonthS());
+  merges.push({ s: { r, c: 0 }, e: { r, c: width - 1 } });
   r++;
   // GSTIN - amber bg, dark blue bold text, centered
   sc(ws, r, 0, `GSTIN: ${gstin}`, hdrGstinS());
-  fillR(ws, r, tc(), hdrGstinS());
-  merges.push({ s: { r, c: 0 }, e: { r, c: tc() - 1 } });
+  fillR(ws, r, width, hdrGstinS());
+  merges.push({ s: { r, c: 0 }, e: { r, c: width - 1 } });
   r++;
   return r;
 }
@@ -303,7 +308,104 @@ function writePaymentSplit(ws: any, merges: any[], r: number, invs: Invoice[]): 
   return r + 1;
 }
 
-export function generateReportExcel({ invoices, businesses, customers, firm, period, includePayment = false }: ReportOptions & { includePayment?: boolean }) {
+// ── Credit notes (C-30) ──
+// The notes' own sheet, one row a note line, laid out as a firm's sheet is: per firm and month, a header block, the
+// lines, a TOTAL. "Against Bill" names the bill credited. No header here reads as a bill table to the importer
+// (parseInvoiceExcel wants "S.No." with "Bill No." or "Invoice"), so a re-imported workbook never books a note as a sale.
+const NOTE_HDRS = [
+  "S.No.", "Note No.", "Note Date", "Party Name", "GST Number", "Against Bill", "Bill Date",
+  "Commodity", "HSN Code", "GST Rate", "Quantity", "Rate (₹/unit)",
+  "Taxable Value (₹)", "CGST (₹)", "SGST (₹)", "IGST (₹)", "Total (₹)",
+];
+const NOTE_W = [
+  { wch: 6 }, { wch: 16 }, { wch: 13 }, { wch: 30 }, { wch: 20 }, { wch: 14 }, { wch: 13 },
+  { wch: 26 }, { wch: 10 }, { wch: 10 }, { wch: 16 }, { wch: 14 },
+  { wch: 18 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 18 },
+];
+
+/** A period's notes as the summaries take them off the sales: their lines' taxable and heads, their round-off and value. */
+function noteTotals(notes: DjangoCreditNote[]) {
+  const sum = (pick: (n: DjangoCreditNote) => number) => r2(notes.reduce((s, n) => s + pick(n), 0));
+  const lines = (n: DjangoCreditNote, field: "taxable" | "cgst" | "sgst" | "igst") =>
+    n.lines.reduce((s, line) => s + (Number(line[field]) || 0), 0);
+  return {
+    count: notes.length,
+    taxable: sum((n) => lines(n, "taxable")),
+    cgst: sum((n) => lines(n, "cgst")),
+    sgst: sum((n) => lines(n, "sgst")),
+    igst: sum((n) => lines(n, "igst")),
+    roundOff: sum((n) => Number(n.round_off) || 0),
+    total: sum((n) => Number(n.total_amount) || 0),
+  };
+}
+
+function writeNoteLines(ws: XLSX.WorkSheet, r: number, notes: DjangoCreditNote[], custMap: Record<string, Customer>): number {
+  const startR = r;
+  notes.forEach((note, n) => {
+    const pan = (custMap[String(note.customer)] as { pan_number?: string } | undefined)?.pan_number;
+    const gst = note.party_gstin || (pan ? `${pan} (PAN)` : "-");
+    const lines = [...note.lines].sort((a, b) => a.position - b.position);
+    lines.forEach((line, idx) => {
+      const ev = (r - startR) % 2 === 0;
+      const first = idx === 0;
+      sc(ws, r, 0, first ? n + 1 : "", dS(ev, "center"));
+      sc(ws, r, 1, first ? note.note_number : "", dS(ev, "center"));
+      sc(ws, r, 2, first ? fd(note.note_date) : "", dS(ev, "center"));
+      sc(ws, r, 3, first ? note.party_name : "", dS(ev, "left"));
+      sc(ws, r, 4, first ? gst : "", dS(ev, "left"));
+      sc(ws, r, 5, first ? note.invoice_number : "", dS(ev, "center"));
+      sc(ws, r, 6, first ? fd(note.invoice_date) : "", dS(ev, "center"));
+      sc(ws, r, 7, line.product_name, dS(ev, "left"));
+      sc(ws, r, 8, line.hsn_code || "", dS(ev, "center"));
+      sc(ws, r, 9, `${rateToPercent(line.gst_tax_rate)}%`, dS(ev, "center"));
+      sc(ws, r, 10, Number(line.quantity) || 0, dS(ev, "right"), qtyFormat(line.unit));
+      sc(ws, r, 11, r2(Number(line.rate) || 0), dS(ev, "right"), NF);
+      sc(ws, r, 12, r2(Number(line.taxable) || 0), dS(ev, "right"), NF);
+      sc(ws, r, 13, r2(Number(line.cgst) || 0), dS(ev, "right"), NF);
+      sc(ws, r, 14, r2(Number(line.sgst) || 0), dS(ev, "right"), NF);
+      sc(ws, r, 15, r2(Number(line.igst) || 0), dS(ev, "right"), NF);
+      // The note's value, as credited (rounded as its bill was), on its first line: as a bill's sheet puts its value.
+      sc(ws, r, 16, first ? r2(Number(note.total_amount) || 0) : "", dS(ev, "right"), first ? NF : undefined);
+      r++;
+    });
+  });
+  const t = noteTotals(notes);
+  const ts = totS(); const tsr = { ...ts, alignment: { horizontal: "right" as const } };
+  sc(ws, r, 0, "TOTAL", ts);
+  for (let c = 1; c <= 11; c++) sc(ws, r, c, "", ts);
+  [t.taxable, t.cgst, t.sgst, t.igst, t.total].forEach((v, i) => sc(ws, r, 12 + i, v, tsr, NF));
+  return r + 1;
+}
+
+/** The "Credit Notes" sheet: per firm, per month of the note's date. */
+function writeCreditNotesSheet(wb: XLSX.WorkBook, notes: DjangoCreditNote[], bizMap: Record<string, Business>,
+  custMap: Record<string, Customer>, used: Set<string>) {
+  const ws: XLSX.WorkSheet = {};
+  const merges: XLSX.Range[] = [];
+  const byFirm = new Map<string, DjangoCreditNote[]>();
+  [...notes]
+    .sort((a, b) => a.note_date.localeCompare(b.note_date) || a.note_number.localeCompare(b.note_number, undefined, { numeric: true }))
+    .forEach((note) => byFirm.set(String(note.business), [...(byFirm.get(String(note.business)) || []), note]));
+  let r = 0;
+  byFirm.forEach((list, bizId) => {
+    const biz = bizMap[bizId];
+    const name = biz?.name || list[0].business_name || bizId;
+    const gstin = (biz as (Business & { gst?: string }) | undefined)?.gst_number || (biz as (Business & { gst?: string }) | undefined)?.gst || "-";
+    const byMonth = new Map<string, DjangoCreditNote[]>();
+    list.forEach((note) => byMonth.set(mk(note.note_date), [...(byMonth.get(mk(note.note_date)) || []), note]));
+    [...byMonth.keys()].sort().forEach((month) => {
+      r = writeHeader(ws, merges, r, name, "Credit Notes", ml(month), gstin, NOTE_HDRS.length);
+      NOTE_HDRS.forEach((h, c) => sc(ws, r, c, h, hdrS()));
+      r = writeNoteLines(ws, r + 1, byMonth.get(month)!, custMap);
+    });
+  });
+  ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(r, 1), c: NOTE_HDRS.length - 1 } });
+  ws["!merges"] = merges;
+  ws["!cols"] = NOTE_W;
+  XLSX.utils.book_append_sheet(wb, ws, sheetName("Credit Notes", used));
+}
+
+export function generateReportExcel({ invoices, businesses, customers, firm, period, creditNotes = [], includePayment = false }: ReportOptions & { includePayment?: boolean }) {
   PAY = includePayment;
   const wb = XLSX.utils.book_new();
 
@@ -327,6 +429,11 @@ export function generateReportExcel({ invoices, businesses, customers, firm, per
     numericInvoiceCompare(a.invoiceNumber, b.invoiceNumber)
   ));
   const bizIds = Object.keys(byBiz);
+  // The period's credit notes by firm (C-30): a firm with notes and no bill in the period still gets its summary row.
+  const notesByBiz: Record<string, DjangoCreditNote[]> = {};
+  creditNotes.forEach((n) => { (notesByBiz[String(n.business)] ||= []).push(n); });
+  const summaryIds = [...bizIds, ...Object.keys(notesByBiz).filter((id) => !byBiz[id])];
+  const notesTotal = (notes: DjangoCreditNote[] = []) => notes.reduce((s, n) => s + (Number(n.total_amount) || 0), 0);
 
   // ── Summary Sheet ──
   const ws: any = {};
@@ -353,17 +460,19 @@ export function generateReportExcel({ invoices, businesses, customers, firm, per
 
   // Column headers
   // Net: sales less purchases. "Net Total" added purchases to sales (C-15).
-  const subHdrs = ["Firm Name", "Invoices", "Taxable Value (\u20b9)", "CGST (\u20b9)", "SGST (\u20b9)", "IGST (\u20b9)", "Round Off (\u20b9)", "Total Invoice Value (\u20b9)", "Invoices", "Taxable Value (\u20b9)", "CGST (\u20b9)", "SGST (\u20b9)", "IGST (\u20b9)", "Round Off (\u20b9)", "Total Invoice Value (\u20b9)", "Net: Sales less Purchases (\u20b9)"];
+  // With credit notes it is sales less the notes and the purchases (C-30).
+  const subHdrs = ["Firm Name", "Invoices", "Taxable Value (\u20b9)", "CGST (\u20b9)", "SGST (\u20b9)", "IGST (\u20b9)", "Round Off (\u20b9)", "Total Invoice Value (\u20b9)", "Invoices", "Taxable Value (\u20b9)", "CGST (\u20b9)", "SGST (\u20b9)", "IGST (\u20b9)", "Round Off (\u20b9)", "Total Invoice Value (\u20b9)",
+    creditNotes.length ? "Net: Sales less Credit Notes and Purchases (\u20b9)" : "Net: Sales less Purchases (\u20b9)"];
   subHdrs.forEach((h, c) => sc(ws, 2, c, h, hdrS()));
 
   let row = 3;
-  bizIds.forEach((bizId, idx) => {
-    const biz = bizMap[bizId]; const list = byBiz[bizId];
+  summaryIds.forEach((bizId, idx) => {
+    const biz = bizMap[bizId]; const list = byBiz[bizId] || [];
     const out = list.filter((i) => i.type === "OUTWARD");
     const inw = list.filter((i) => i.type === "INWARD");
     const ev = idx % 2 === 0;
 
-    sc(ws, row, 0, biz?.name || bizId, dS(ev, "left"));
+    sc(ws, row, 0, biz?.name || notesByBiz[bizId]?.[0]?.business_name || bizId, dS(ev, "left"));
     // Outward columns
     sc(ws, row, 1, out.length, dS(ev, "center"));
     sc(ws, row, 2, r2(out.reduce((s, i) => s + i.subtotal, 0)), dS(ev, "right"), NF);
@@ -380,8 +489,8 @@ export function generateReportExcel({ invoices, businesses, customers, firm, per
     sc(ws, row, 12, r2(inw.reduce((s, i) => s + i.totalIGST, 0)), dS(ev, "right"), NF);
     sc(ws, row, 13, r2(inw.reduce((s, i) => s + ro(i), 0)), dS(ev, "right"), NF);
     sc(ws, row, 14, r2(inw.reduce((s, i) => s + i.total, 0)), dS(ev, "right"), NF);
-    // Net: sales less purchases
-    sc(ws, row, 15, r2(out.reduce((s, i) => s + i.total, 0) - inw.reduce((s, i) => s + i.total, 0)), dS(ev, "right"), NF);
+    // Net: sales less the credit notes and the purchases
+    sc(ws, row, 15, r2(out.reduce((s, i) => s + i.total, 0) - notesTotal(notesByBiz[bizId]) - inw.reduce((s, i) => s + i.total, 0)), dS(ev, "right"), NF);
     row++;
   });
 
@@ -404,7 +513,26 @@ export function generateReportExcel({ invoices, businesses, customers, firm, per
   sc(ws, row, 12, r2(inwAll.reduce((s, i) => s + i.totalIGST, 0)), gtr, NF);
   sc(ws, row, 13, r2(inwAll.reduce((s, i) => s + ro(i), 0)), gtr, NF);
   sc(ws, row, 14, r2(inwAll.reduce((s, i) => s + i.total, 0)), gtr, NF);
-  sc(ws, row, 15, r2(outAll.reduce((s, i) => s + i.total, 0) - inwAll.reduce((s, i) => s + i.total, 0)), gtr, NF);
+  sc(ws, row, 15, r2(outAll.reduce((s, i) => s + i.total, 0) - notesTotal(creditNotes) - inwAll.reduce((s, i) => s + i.total, 0)), gtr, NF);
+
+  // Under the sales: the period's credit notes as minus figures, and the sales net of them (C-30).
+  if (creditNotes.length) {
+    const t = noteTotals(creditNotes);
+    const sales = [outAll.reduce((s, i) => s + i.subtotal, 0), outAll.reduce((s, i) => s + i.totalCGST, 0),
+      outAll.reduce((s, i) => s + i.totalSGST, 0), outAll.reduce((s, i) => s + i.totalIGST, 0),
+      outAll.reduce((s, i) => s + ro(i), 0), outAll.reduce((s, i) => s + i.total, 0)];
+    const less = [t.taxable, t.cgst, t.sgst, t.igst, t.roundOff, t.total];
+    row++;
+    sc(ws, row, 0, "Less: credit notes", dS(false, "left"));
+    sc(ws, row, 1, t.count, dS(false, "center"));
+    less.forEach((v, i) => sc(ws, row, 2 + i, r2(-v), dS(false, "right"), NF));
+    for (let c = 8; c < SC; c++) sc(ws, row, c, "", dS(false));
+    row++;
+    sc(ws, row, 0, "Net sales", gt);
+    sc(ws, row, 1, "", gtc);
+    sales.forEach((v, i) => sc(ws, row, 2 + i, r2(v - less[i]), gtr, NF));
+    for (let c = 8; c < SC; c++) sc(ws, row, c, "", gt);
+  }
 
   ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: row, c: SC - 1 } });
   ws["!merges"] = sMerges;
@@ -504,6 +632,26 @@ export function generateReportExcel({ invoices, businesses, customers, firm, per
         r++;
       }
 
+      // The firm's credit notes of the period under its sales, as minus figures, and the sales net of them (C-30).
+      const firmNotes = notesByBiz[bizId] || [];
+      const noted = noteTotals(firmNotes);
+      if (firmNotes.length) {
+        const sales = [allOut.reduce((s, i) => s + i.subtotal, 0), allOut.reduce((s, i) => s + i.totalCGST, 0),
+          allOut.reduce((s, i) => s + i.totalSGST, 0), allOut.reduce((s, i) => s + i.totalIGST, 0),
+          allOut.reduce((s, i) => s + ro(i), 0), allOut.reduce((s, i) => s + i.total, 0)];
+        const less = [noted.taxable, noted.cgst, noted.sgst, noted.igst, noted.roundOff, noted.total];
+        sc(bws, r, 0, `Less: credit notes (${firmNotes.length})`, rowS(false));
+        fillR(bws, r, 10, rowS(false));
+        merges.push({ s: { r, c: 0 }, e: { r, c: 9 } });
+        less.forEach((v, i) => sc(bws, r, 10 + i, r2(-v), rowSR(false), NF));
+        r++;
+        sc(bws, r, 0, "Net sales", rowS(true));
+        fillR(bws, r, 10, rowS(true));
+        merges.push({ s: { r, c: 0 }, e: { r, c: 9 } });
+        sales.forEach((v, i) => sc(bws, r, 10 + i, r2(v - less[i]), rowSR(true), NF));
+        r++;
+      }
+
       // Inward row
       if (allIn.length > 0) {
         sc(bws, r, 0, `Inward Supply (${allIn.length} invoices)`, rowS(false));
@@ -520,17 +668,19 @@ export function generateReportExcel({ invoices, businesses, customers, firm, per
 
       // The net, sales less purchases: the tax columns give output tax less
       // credit. "GRAND TOTAL" added purchases to sales, and ITC to output tax (C-15).
+      // The credit notes come off the sales first: the net tax is (sales' tax less the notes') less the purchases' (C-30).
       const ts = totS(); const tsr = { ...ts, alignment: { horizontal: "right" as const } };
-      const net = (pick: (i: Invoice) => number) => r2(allOut.reduce((s, i) => s + pick(i), 0) - allIn.reduce((s, i) => s + pick(i), 0));
-      sc(bws, r, 0, "NET: SALES LESS PURCHASES", ts);
+      const net = (pick: (i: Invoice) => number, notes: number) =>
+        r2(allOut.reduce((s, i) => s + pick(i), 0) - notes - allIn.reduce((s, i) => s + pick(i), 0));
+      sc(bws, r, 0, firmNotes.length ? "NET: SALES LESS CREDIT NOTES AND PURCHASES" : "NET: SALES LESS PURCHASES", ts);
       fillR(bws, r, 10, ts);
       merges.push({ s: { r, c: 0 }, e: { r, c: 9 } });
-      sc(bws, r, 10, net((i) => i.subtotal), tsr, NF);
-      sc(bws, r, 11, net((i) => i.totalCGST), tsr, NF);
-      sc(bws, r, 12, net((i) => i.totalSGST), tsr, NF);
-      sc(bws, r, 13, net((i) => i.totalIGST), tsr, NF);
-      sc(bws, r, 14, net(ro), tsr, NF);
-      sc(bws, r, 15, net((i) => i.total), tsr, NF);
+      sc(bws, r, 10, net((i) => i.subtotal, noted.taxable), tsr, NF);
+      sc(bws, r, 11, net((i) => i.totalCGST, noted.cgst), tsr, NF);
+      sc(bws, r, 12, net((i) => i.totalSGST, noted.sgst), tsr, NF);
+      sc(bws, r, 13, net((i) => i.totalIGST, noted.igst), tsr, NF);
+      sc(bws, r, 14, net(ro, noted.roundOff), tsr, NF);
+      sc(bws, r, 15, net((i) => i.total, noted.total), tsr, NF);
       r++;
     }
 
@@ -540,6 +690,8 @@ export function generateReportExcel({ invoices, businesses, customers, firm, per
 
     XLSX.utils.book_append_sheet(wb, bws, sheetName(bizName, sheetsUsed));
   });
+
+  if (creditNotes.length) writeCreditNotesSheet(wb, creditNotes, bizMap, custMap, sheetsUsed);
 
   const wbOut = XLSX.write(wb, { bookType: "xlsx", type: "array" });
   return new Blob([wbOut], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });

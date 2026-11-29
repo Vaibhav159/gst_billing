@@ -1,8 +1,16 @@
 import type { Invoice } from "@/utils/mockData";
 import { lineItemToStoredRate } from "@/utils/gstRate";
 
-/** What a bill's create is given: the invoice, with its key and whether a duplicate warning was overridden (W-1, W-2). */
-export type InvoiceToSend = Partial<Invoice> & { intentKey?: string; overrideWarnings?: boolean };
+/**
+ * What a bill's create is given: the invoice, with its key and whether a duplicate warning was overridden (W-1, W-2);
+ * `draftId`, the saved draft the bill is made from, removed with it; `challanLines`, the challan pieces it bills, marked
+ * billed with it (billing/api/documents.py consume_for_bill), in the same transaction; `draftOwn`, without `draftId`,
+ * whether a draft under the key may be the form's own lost Save draft (CHECK-2's fixes, 10.3): false, the server names
+ * such a draft (409 draft_changed) instead of taking it with the bill.
+ */
+export type InvoiceToSend = Partial<Invoice> & {
+  intentKey?: string; overrideWarnings?: boolean; draftId?: number; draftVersion?: number; draftOwn?: boolean; challanLines?: { id: number; quantity: string }[];
+};
 
 /**
  * The body of a bill's create, as POST invoices/ is sent it: one function, so the bill form sets what is on file
@@ -18,6 +26,12 @@ export function invoiceCreateBody(data: InvoiceToSend): Record<string, unknown> 
   const apiPayload: Record<string, unknown> = {};
   if (data.intentKey) apiPayload.intent_key = data.intentKey;
   if (data.overrideWarnings) apiPayload.override_warnings = true;
+  if (data.draftId) apiPayload.draft_id = data.draftId;
+  // The draft's version the form holds: one saved since is a 409 draft_changed (the root fix's S3).
+  if (data.draftId && data.draftVersion !== undefined) apiPayload.draft_version = data.draftVersion;
+  // Without the draft it is made from: whether a draft under its key may be the form's own lost Save draft (10.3, S1).
+  if (!data.draftId && data.draftOwn !== undefined) apiPayload.draft_own = data.draftOwn;
+  if (data.challanLines?.length) apiPayload.challan_lines = data.challanLines;
 
   if (data.customerId) apiPayload.customer = data.customerId;
   if (data.businessId) apiPayload.business = data.businessId;

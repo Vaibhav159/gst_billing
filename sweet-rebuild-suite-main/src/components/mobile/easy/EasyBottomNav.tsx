@@ -20,7 +20,7 @@ export default function EasyBottomNav() {
     return location.pathname.startsWith(href);
   };
 
-  const moreActive = ["/billing/settings"].some((p) => location.pathname.startsWith(p));
+  const moreActive = ["/billing/settings", "/billing/practice"].some((p) => location.pathname.startsWith(p));
 
   return (
     <>

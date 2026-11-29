@@ -24,6 +24,9 @@ vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => mobile.on }));
 vi.mock("@/utils/generateStatementPDF", () => ({
   downloadStatementPDF: (opts: { firm?: unknown }) => { firms.push(opts.firm); },
 }));
+// The party's credit notes (C-30): none here.
+vi.mock("@/utils/api", () => ({ default: { get: vi.fn(async () => ({ data: { count: 0, next: null, results: [] } })) } }));
+
 vi.mock("@/hooks/useDataStore", () => ({
   useCustomers: () => ({ items: [] }),
   useCustomer: () => ({ item: { id: "5", name: "MEHTA BULLION CO", gst_number: "", address: "" }, isLoading: false, error: null }),

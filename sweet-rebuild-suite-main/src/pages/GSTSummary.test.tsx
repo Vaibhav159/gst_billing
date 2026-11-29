@@ -1200,6 +1200,53 @@ describe("the GST page's file names (C-17)", () => {
   });
 });
 
+// I5: GSTR-3B is net of the year's credit notes; the table showed only B2B, B2C and 3B, so its columns didn't add up.
+describe("the reconciliation's credit notes (I5)", () => {
+  const cell = (taxable: string, tax: string) => ({ taxable, cgst: tax, sgst: tax, igst: "0.00" });
+  const none = cell("0.00", "0.00");
+  const yearOf = (note: ReturnType<typeof cell>) => {
+    const notes = (i: number) => (i === 2 ? note : none);
+    return {
+      ...RECON,
+      quarters: ["APR-JUN 26", "JUL-SEP 26", "OCT-DEC 26", "JAN-MAR 27"].map((label, i) => ({
+        label, invoice_count: 1,
+        gstr3b: i === 2 ? cell("60000.00", "900.00") : cell("100000.00", "1500.00"),
+        b2b: cell("70000.00", "1050.00"), b2c: cell("30000.00", "450.00"),
+        credit_notes: notes(i), credit_notes_b2b: notes(i), credit_notes_b2c: none,
+      })),
+      total: {
+        invoice_count: 4, gstr3b: cell("360000.00", "5400.00"), b2b: cell("280000.00", "4200.00"), b2c: cell("120000.00", "1800.00"),
+        credit_notes: note, credit_notes_b2b: note, credit_notes_b2c: none,
+      },
+    };
+  };
+  const open = async (year: ReturnType<typeof yearOf>) => {
+    answer(summary(zero, zero, zero));
+    const rest = get.getMockImplementation()!;
+    get.mockImplementation((url: string) => (url.startsWith("reconciliation") ? Promise.resolve({ data: year }) : rest(url)));
+    renderPage("/billing/gst-summary?tab=recon");
+    const q3 = (await screen.findByRole("link", { name: "OCT-DEC 26" })).closest("tr") as HTMLElement;
+    const cells = (row: HTMLElement) => within(row).getAllByRole("cell").slice(1).map((td) => td.textContent);
+    return { q3: cells(q3), total: cells(screen.getByText("TOTAL").closest("tr") as HTMLElement) };
+  };
+
+  it("takes them off beside GSTR-3B, in their own block, so B2B + B2C − notes = 3B shows", async () => {
+    const { q3, total } = await open(yearOf(cell("40000.00", "600.00")));
+    expect(screen.getByRole("columnheader", { name: "Less: credit notes" })).toHaveAttribute("colspan", "4");
+    // GSTR-3B, B2B, B2C, then the notes, each Taxable · IGST · CGST · SGST.
+    expect(q3.slice(12)).toEqual([formatMoney(40000), formatMoney(0), formatMoney(600), formatMoney(600)]);
+    expect(q3[0]).toBe(formatMoney(60000));
+    expect(total.slice(12)).toEqual([formatMoney(40000), formatMoney(0), formatMoney(600), formatMoney(600)]);
+  });
+
+  it("leaves a year without them as it was", async () => {
+    const { q3, total } = await open(yearOf(none));
+    expect(screen.queryByRole("columnheader", { name: "Less: credit notes" })).toBeNull();
+    expect(q3).toHaveLength(12);
+    expect(total).toHaveLength(12);
+  });
+});
+
 describe("the reconciliation Excel's name (C-17)", () => {
   it("names the firm and the year", async () => {
     reconFiles.length = 0;

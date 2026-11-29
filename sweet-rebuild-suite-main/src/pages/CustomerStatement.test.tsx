@@ -26,6 +26,9 @@ vi.mock("@/utils/generateStatementPDF", () => ({
   downloadStatementPDF: (opts: { firm?: unknown }, name: string) => { pdfs.push(name); firms.push(opts.firm); },
 }));
 
+// The party's credit notes (C-30): none here.
+vi.mock("@/utils/api", () => ({ default: { get: vi.fn(async () => ({ data: { count: 0, next: null, results: [] } })) } }));
+
 vi.mock("@/hooks/useDataStore", () => ({
   // Not among the customers loaded: the statement asks for it by id.
   useCustomers: () => ({ items: [] }),

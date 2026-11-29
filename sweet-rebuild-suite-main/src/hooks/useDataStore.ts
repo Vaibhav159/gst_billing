@@ -263,6 +263,7 @@ export function mapDjangoInvoice(inv: DjangoInvoice): Invoice {
     createdAt: inv.created_at || "",
     updatedAt: inv.updated_at || "",
     lineItemCount: hasItems ? items.length : (inv.line_item_count || 0),
+    documents: inv.documents,
     // Audit-trail source image (populated by AI Import): signed, expiring
     // /api/media/ links. The plain /media/ path is a 404 behind nginx.
     sourceFile: inv.source_file_url || null,
@@ -513,7 +514,11 @@ export function useInvoices(filters?: InvoiceFilters, enabled = true, pageSize =
 
   /**
    * `intentKey` is the bill's key (walkthrough W-1; CONTRACT.md §1): every create of one bill sends the same, and the
-   * server books it once. `overrideWarnings` records a purchase the server called a duplicate (W-2).
+   * server books it once. `overrideWarnings` records a purchase the server called a duplicate (W-2). `draftId`: the
+   * saved draft the bill is made from, removed with it; `challanLines`: the challan pieces it bills, marked billed with
+   * it (billing/api/documents.py consume_for_bill), in the same transaction. `draftOwn`, without `draftId`: whether a
+   * draft under the key may be the form's own lost Save draft (CHECK-2's fixes, 10.3); false, the server names such a
+   * draft (409 draft_changed) instead of taking it with the bill.
    */
   const create = async (data: InvoiceToSend) => {
     // Single-round-trip create: invoice fields + line items in one POST.

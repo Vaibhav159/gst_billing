@@ -9,7 +9,7 @@ import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import InvoiceList from "./InvoiceList";
 
-const { toast, csvs, shown } = vi.hoisted(() => {
+const { toast, csvs, shown, notesFor, excel } = vi.hoisted(() => {
   const bill = (n: number) => ({
     id: String(n), invoiceNumber: `KGH/2026-27/${n}`, invoice_date: "2026-10-05", customerName: "LOCAL BUYER",
     businessId: "14", businessName: "KIRAN GOLD HOUSE", type: "OUTWARD", paymentMode: "cash",
@@ -18,6 +18,8 @@ const { toast, csvs, shown } = vi.hoisted(() => {
   // Bills 1-3, two to a page: newest first 3 and 2, by amount low to high 1 and 2.
   return {
     toast: vi.fn(), csvs: [] as string[],
+    notesFor: vi.fn(() => Promise.resolve([{ id: 7, note_number: "CN/2026-27/1" }])),
+    excel: vi.fn(),
     shown: { newest: [bill(3), bill(2)], cheapest: [bill(1), bill(2)], one: [bill(1)] },
   };
 });
@@ -38,13 +40,14 @@ vi.mock("@/hooks/useDataStore", () => ({
 }));
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ role: "admin", isAdmin: true, canDelete: false }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
-vi.mock("@/utils/generateReportExcel", () => ({ downloadReportExcel: () => {} }));
+vi.mock("@/utils/creditNotesForExport", () => ({ creditNotesForExport: notesFor }));
+vi.mock("@/utils/generateReportExcel", () => ({ downloadReportExcel: excel }));
 vi.mock("@/utils/csv", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/utils/csv")>()),
   downloadCSV: (text: string) => { csvs.push(text); },
 }));
 
-beforeEach(() => { toast.mockClear(); csvs.length = 0; });
+beforeEach(() => { toast.mockClear(); csvs.length = 0; notesFor.mockClear(); excel.mockClear(); });
 
 function renderList() {
   render(
@@ -75,6 +78,14 @@ describe("InvoiceList's exports of one bill (review of B-37, F5; S-3)", () => {
     renderList();
     await fromTheMenu("Export to Excel");
     await waitFor(() => expect(toast).toHaveBeenCalledWith({ title: "Excel Exported", description: "1 invoice" }));
+  });
+
+  it("hand the Excel the period's credit notes, for the list's firm, party and year (C-30)", async () => {
+    renderList();
+    await fromTheMenu("Export to Excel");
+    await waitFor(() => expect(excel).toHaveBeenCalled());
+    expect(notesFor).toHaveBeenCalledWith(expect.objectContaining({ startDate: "2026-04-01", endDate: "2027-03-31" }));
+    expect(excel.mock.calls[0][0].creditNotes).toEqual([{ id: 7, note_number: "CN/2026-27/1" }]);
   });
 });
 

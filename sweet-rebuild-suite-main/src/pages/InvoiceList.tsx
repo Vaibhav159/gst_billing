@@ -3,6 +3,7 @@ import IconButton from "@/components/ui/IconButton";
 import DataError from "@/components/DataError";
 import { formatApiError } from "@/utils/apiError";
 import type { Invoice } from "@/hooks/useDataStore";
+import type { DjangoCreditNote } from "@/types/api";
 import { fetchAllInvoices } from "@/hooks/useDataStore";
 import { toCSV, downloadCSV } from "@/utils/csv";
 import { gstTypeOf } from "@/utils/taxRules";
@@ -12,7 +13,7 @@ import { Link, useOutletContext, useNavigate, useSearchParams } from "react-rout
 import {
   Search, Plus, Download, Upload, Bot, Camera, Printer, ArrowUpDown, Eye, Pencil,
   Trash2, Copy, CheckSquare, Square, LayoutGrid, LayoutList, TrendingUp,
-  TrendingDown, Receipt, IndianRupee, Calendar, FileText, SlidersHorizontal, Share2, Loader2, FileSpreadsheet, QrCode, MoreHorizontal,
+  TrendingDown, Receipt, IndianRupee, Calendar, FileText, SlidersHorizontal, Share2, Loader2, FileSpreadsheet, QrCode, MoreHorizontal, PenLine,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -36,9 +37,13 @@ import { bulkDeleteToast, deleteEach, deleteWithFeedback, invoiceDeleteName } fr
 import { useIsMobile } from "@/hooks/use-mobile";
 import MobileFilterSheet from "@/components/mobile/MobileFilterSheet";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
+import { creditNotesForExport } from "@/utils/creditNotesForExport";
 import { everyCustomer } from "@/utils/everyCustomer";
 import { dayMonth, narrowPeriod, periodDates } from "@/utils/periodName";
 import { exportFileName, exportKind } from "@/utils/pdfFileName";
+import DocumentTabs, { type SalesTab } from "@/components/documents/DocumentTabs";
+import DocumentTabPage from "@/components/documents/DocumentTabPage";
+import { useChallansOverAWeek } from "@/components/documents/useChallanBadge";
 
 interface OutletCtx { selectedFY: string }
 
@@ -50,7 +55,25 @@ const PHONE_SORTS: [string, string][] = [
   ["invoiceNumber:asc", "Invoice #, A to Z"], ["invoiceNumber:desc", "Invoice #, Z to A"],
 ];
 
+/**
+ * The Invoices page: Bills (today's list), Challans, Credit notes and Drafts (boards 1 and 2), the tab in the address
+ * as ?tab=. Only the tab open is loaded, but for one small request for the Challans tab's badge.
+ */
 export default function InvoiceList() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { canCreate } = usePermission();
+  const isMobile = useIsMobile();
+  const asked = searchParams.get("tab");
+  const tab: SalesTab = asked === "challans" || asked === "credit-notes" || (asked === "drafts" && canCreate) ? asked : "bills";
+  const overWeek = useChallansOverAWeek();
+  const tabs = (
+    <DocumentTabs tab={tab} drafts={!!canCreate} overWeek={overWeek} phone={isMobile}
+      onPick={(t) => setSearchParams(t === "bills" ? {} : { tab: t })} />
+  );
+  return tab === "bills" ? <BillsList tabs={tabs} /> : <DocumentTabPage tab={tab} tabs={tabs} phone={isMobile} />;
+}
+
+function BillsList({ tabs }: { tabs: React.ReactNode }) {
   const { selectedFY } = useOutletContext<OutletCtx>();
   const { toast } = useToast();
   // Admins only: the API refuses DELETE for editors and viewers. A viewer's writes are refused too: no New, Import,
@@ -234,7 +257,20 @@ export default function InvoiceList() {
   // The desktop's Export menu and the phone's ⋯ both (B-20).
   const handleExportExcel = async () => {
     let all: Invoice[];
-    try { all = await fetchAllInvoices(apiFilters, { withItems: true }); } catch (e) {
+    let creditNotes: DjangoCreditNote[] = [];
+    // The period's credit notes, for the same firm, party and dates (C-30). A list narrowed to some bills
+    // (a search, a slab, a payment mode, a check) has no notes of its own to set against them.
+    const narrowed = !!(apiFilters.search || apiFilters.gstRate || apiFilters.segment || apiFilters.dups
+      || apiFilters.empty || apiFilters.noHsn || apiFilters.badHsn
+      || (apiFilters.paymentFilter && apiFilters.paymentFilter !== "all"));
+    try {
+      all = await fetchAllInvoices(apiFilters, { withItems: true });
+      if (!narrowed) {
+        const dates = periodDates(apiFilters);
+        creditNotes = await creditNotesForExport({ businessId: apiFilters.businessId, customerId: apiFilters.customerId,
+          startDate: dates?.start, endDate: dates?.end, typeFilter: apiFilters.typeFilter });
+      }
+    } catch (e) {
       toast({ title: "Export failed", description: formatApiError(e, "Could not load invoices."), variant: "destructive" });
       return;
     }
@@ -243,7 +279,7 @@ export default function InvoiceList() {
       const everyone = await everyCustomer(customers, !!moreCustomers);
       // Its Summary names the firm and the period the list shows (C-39).
       const period = narrowPeriod(apiFilters) ?? (apiFilters.fyFilter === "all" ? "All years" : `FY ${apiFilters.fyFilter}`);
-      downloadReportExcel({ invoices: all, businesses, customers: everyone, firm: exportFirm, period }, exportName("GST-invoices", "xlsx"), { includePayment: includeSplit });
+      downloadReportExcel({ invoices: all, businesses, customers: everyone, firm: exportFirm, period, creditNotes }, exportName("GST-invoices", "xlsx"), { includePayment: includeSplit });
     } catch (e) {
       // It made no file, said nothing, and toasted "Excel Exported" (C-10).
       toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
@@ -340,6 +376,7 @@ export default function InvoiceList() {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
+        {tabs}
 
         {/* The two imports the desktop list has: a phone had no way into AI import (A-07). */}
         {canImport && (
@@ -605,9 +642,12 @@ export default function InvoiceList() {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+          {/* Practice (board 1): a bill made on this device only, never in the books. */}
+          <Link to="/billing/practice" className="premium-btn-outline text-[13px] !font-semibold border-warning/50 text-warning hover:bg-warning/10"><PenLine className="w-4 h-4" /> Practice</Link>
           {canCreate && <Link to="/billing/invoice/add" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> New Invoice</Link>}
         </div>
       </div>
+      {tabs}
 
       {/* Hygiene-filter banner — when the user arrives via a DataQualityBanner
           drill-down, make it explicit *why* the list looks short, and give a
