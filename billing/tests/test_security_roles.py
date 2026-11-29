@@ -472,9 +472,12 @@ class InwardAuditTrailTest(BaseAPITestCase):
 class StartupLogTest(TestCase):
     def test_the_redis_password_isnt_printed(self):
         root = Path(__file__).resolve().parents[2]
-        env = {**os.environ, "REDIS_PASSWORD": "not-a-real-redis-password"}
+        # A key of its own, an existing one winning, as test_base's load_production_settings gives: with no local.py and
+        # no DJANGO_SECRET_KEY, as on CircleCI, settings.py refuses to start and printed nothing to check.
+        env = {"DJANGO_SECRET_KEY": "test-only-not-secret", **os.environ, "REDIS_PASSWORD": "not-a-real-redis-password"}
         env.pop("DJANGO_SETTINGS_MODULE", None)
         out = subprocess.run([sys.executable, "-c", "import gst_billing.settings"], cwd=root, env=env,
                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
         self.assertNotIn("not-a-real-redis-password", out.stdout + out.stderr)
         self.assertIn("localhost", out.stdout)
