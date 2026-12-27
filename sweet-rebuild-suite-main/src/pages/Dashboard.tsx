@@ -8,7 +8,7 @@ import {
   TrendingUp, TrendingDown, Receipt, FileText,
   Users, Building2, Package, BarChart3, ArrowRight, ArrowUpRight,
   Sparkles, Activity, Eye, Pencil, Printer, Clock,
-  CalendarDays,
+  CalendarDays, ReceiptText,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { formatCurrency, formatCompactCurrency, formatDate } from "@/utils/mockData";
@@ -22,6 +22,8 @@ import EasyDashboard from "@/components/mobile/easy/EasyDashboard";
 import AnimatedCounter from "@/components/AnimatedCounter";
 import OnboardingWizard, { shouldShowOnboarding } from "@/components/OnboardingWizard";
 import DataQualityBanner from "@/components/DataQualityBanner";
+import { todayLocal, toLocalDateString } from "@/utils/localDate";
+import { usePermission } from "@/hooks/usePermission";
 
 const MONTHS = ["Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec","Jan","Feb","Mar"];
 
@@ -72,6 +74,7 @@ function getMiniTrend(
 }
 
 export default function Dashboard() {
+  const { isAdmin, canCreate } = usePermission();
   const { selectedFY } = useOutletContext<OutletCtx>();
   const [chartMode, setChartMode] = useState<"amount" | "count">("amount");
   const [selectedBusiness, setSelectedBusiness] = useState("all");
@@ -125,42 +128,43 @@ export default function Dashboard() {
 
   // At-a-glance window: use the current calendar month when it has meaningful
   // activity, otherwise fall back to the trailing 30 days so an early-month
-  // landing isn't "0 invoices · ₹0 sales" until day 5.
-  const thisMonthData = useMemo(() => {
+  // landing isn't "0 invoices · ₹0 sales" until day 5. Paper-book bills are
+  // entered later, so a month's first days often have none dated in it.
+  const monthMatch = useMemo(() => {
     const now = new Date();
-    const m = now.getMonth() + 1;
-    const y = now.getFullYear();
-    const monthMatch = (statsData?.monthly || []).find((d: any) => d.month === m && d.year === y);
-    const monthCount = monthMatch ? (Number(monthMatch.outward_count) || 0) + (Number(monthMatch.inward_count) || 0) : 0;
-
-    // If the current month is dry, use trailing-30-days from recent_invoices.
+    return (statsData?.monthly || []).find((d) => d.month === now.getMonth() + 1 && d.year === now.getFullYear());
+  }, [statsData?.monthly]);
+  const monthCount = monthMatch ? (Number(monthMatch.outward_count) || 0) + (Number(monthMatch.inward_count) || 0) : 0;
+  // The 30 days as the server counts them, asked only once the month proves dry: they were summed from the 5 newest
+  // bills by entry time, so 3 Nov showed 2 bills and ₹0 of sales against 10 bills and ₹6.16L held (B-07).
+  const last30Range = useMemo(() => {
+    // 30 days, today counted: today less 30 was 31 (review of G6).
+    const start = new Date();
+    start.setDate(start.getDate() - 29);
+    return { startDate: toLocalDateString(start), endDate: todayLocal() };
+  }, []);
+  const { data: last30 } = useDashboardStats({ ...last30Range, businessId: selectedBusiness }, !!statsData && monthCount === 0);
+  const thisMonthData = useMemo(() => {
     if (monthCount === 0) {
-      const cutoff = new Date(now);
-      cutoff.setDate(cutoff.getDate() - 30);
-      const recent = (statsData?.recent_invoices || []).filter((r: any) => {
-        const d = r.invoice_date ? new Date(r.invoice_date) : null;
-        return d && d >= cutoff && d <= now;
-      });
-      const outward30 = recent.filter((r: any) => (r.type_of_invoice || "").toLowerCase() === "outward")
-        .reduce((s: number, r: any) => s + Number(r.total_amount || 0), 0);
-      const inward30 = recent.filter((r: any) => (r.type_of_invoice || "").toLowerCase() === "inward")
-        .reduce((s: number, r: any) => s + Number(r.total_amount || 0), 0);
       return {
-        count: recent.length,
-        outward: outward30,
-        inward: inward30,
+        count: Number(last30?.totals.count) || 0,
+        outward: Number(last30?.totals.outward) || 0,
+        inward: Number(last30?.totals.inward) || 0,
         monthName: "Last 30 days",
         isTrailing: true,
+        // Nothing shown yet, not zeros, until the 30 days' answer comes (review of G6).
+        pending: !last30,
       };
     }
     return {
       count: monthCount,
-      outward: monthMatch ? Number(monthMatch.outward_total) || 0 : 0,
-      inward: monthMatch ? Number(monthMatch.inward_total) || 0 : 0,
-      monthName: now.toLocaleString("en", { month: "long", year: "numeric" }),
+      outward: Number(monthMatch.outward_total) || 0,
+      inward: Number(monthMatch.inward_total) || 0,
+      monthName: new Date().toLocaleString("en", { month: "long", year: "numeric" }),
       isTrailing: false,
+      pending: false,
     };
-  }, [statsData?.monthly, statsData?.recent_invoices]);
+  }, [monthMatch, monthCount, last30]);
 
   const customerTotals = (statsData?.top_customers || []).map(c => ({
     id: String(c.id),
@@ -182,11 +186,20 @@ export default function Dashboard() {
   const pieData = [{ name: "Outward", value: totals.outward }, { name: "Inward", value: totals.inward }];
   const PIE_COLORS = ["hsl(var(--success))", "hsl(var(--warning))"];
 
+  // Forms the server takes from this person (D-16, review of G7): a firm is an admin's to add, and an editor gets a
+  // purchase in its place; a viewer adds nothing, and gets the lists.
   const quickActions = [
-    { label: "Add Customer", href: "/billing/customer/new", icon: Users, desc: "New customer record" },
-    { label: "Add Business", href: "/billing/business/new", icon: Building2, desc: "Register business" },
-    { label: "Create Invoice", href: "/billing/invoice/add", icon: FileText, desc: "Generate new invoice" },
-    { label: "Add Product", href: "/billing/product/new", icon: Package, desc: "New product entry" },
+    ...(canCreate ? [
+      { label: "Add Customer", href: "/billing/customer/new", icon: Users, desc: "New customer record" },
+      isAdmin
+        ? { label: "Add Business", href: "/billing/business/new", icon: Building2, desc: "Register business" }
+        : { label: "Add Purchase", href: "/billing/inward-bills/add", icon: ReceiptText, desc: "Record a supplier's bill" },
+      { label: "Create Invoice", href: "/billing/invoice/add", icon: FileText, desc: "Generate new invoice" },
+      { label: "Add Product", href: "/billing/product/new", icon: Package, desc: "New product entry" },
+    ] : [
+      { label: "Invoices", href: "/billing/invoice/list", icon: FileText, desc: "Every bill on file" },
+      { label: "Customers", href: "/billing/customer/list", icon: Users, desc: "Who you bill" },
+    ]),
     { label: "View Reports", href: "/billing/reports", icon: BarChart3, desc: "Analytics & insights" },
     { label: "GST Summary", href: "/billing/gst-summary", icon: Receipt, desc: "Tax overview" },
   ];
@@ -274,7 +287,8 @@ export default function Dashboard() {
         {/* Quick Actions Grid — 2x3 */}
         <div>
           <h2 className="text-sm font-display font-semibold text-foreground mb-3">Quick Actions</h2>
-          <div className="grid grid-cols-3 gap-2.5">
+          {/* Rows kept full: a viewer's four tiles left one alone in three columns (review of G7). */}
+          <div className={cn("grid gap-2.5", quickActions.length % 3 ? "grid-cols-2" : "grid-cols-3")}>
             {quickActions.map((a) => {
               const Icon = a.icon;
               return (
@@ -472,15 +486,15 @@ export default function Dashboard() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <div className="text-center p-3 rounded-xl bg-secondary/20">
             <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground mb-1">Invoices</p>
-            <p className="text-xl font-display font-bold text-foreground"><AnimatedCounter value={thisMonthData.count.toString()} /></p>
+            <p className="text-xl font-display font-bold text-foreground"><AnimatedCounter value={thisMonthData.pending ? "…" : thisMonthData.count.toString()} /></p>
           </div>
           <div className="text-center p-3 rounded-xl bg-success/5 border border-success/10" title={formatCurrency(thisMonthData.outward)}>
             <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground mb-1">Sales</p>
-            <p className="text-xl font-display font-bold text-success tabular-nums"><AnimatedCounter value={formatCompactCurrency(thisMonthData.outward)} /></p>
+            <p className="text-xl font-display font-bold text-success tabular-nums"><AnimatedCounter value={thisMonthData.pending ? "…" : formatCompactCurrency(thisMonthData.outward)} /></p>
           </div>
           <div className="text-center p-3 rounded-xl bg-warning/5 border border-warning/10" title={formatCurrency(thisMonthData.inward)}>
             <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground mb-1">Purchases</p>
-            <p className="text-xl font-display font-bold text-warning tabular-nums"><AnimatedCounter value={formatCompactCurrency(thisMonthData.inward)} /></p>
+            <p className="text-xl font-display font-bold text-warning tabular-nums"><AnimatedCounter value={thisMonthData.pending ? "…" : formatCompactCurrency(thisMonthData.inward)} /></p>
           </div>
           {(() => {
             const due = nextGstDue();

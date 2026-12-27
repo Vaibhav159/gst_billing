@@ -9,6 +9,7 @@ import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/utils/utils";
 import { useCustomers, useBusinesses } from "@/hooks/useDataStore";
 import { formatApiError, errorTag } from "@/utils/apiError";
+import { mobileProblem, phoneDigits } from "@/utils/phone";
 
 interface QuickCustomerModalProps {
   open: boolean;
@@ -64,7 +65,8 @@ export default function QuickCustomerModal({ open, onClose, onCreated }: QuickCu
   const validate = () => {
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = "Name is required";
-    if (form.mobile && (form.mobile.length !== 10 || !/^\d+$/.test(form.mobile))) errs.mobile = "Valid 10-digit number";
+    const mobile = mobileProblem(form.mobile);
+    if (mobile) errs.mobile = mobile;
     if (form.gst) { const v = validateGstin(form.gst); if (!v.ok) errs.gst = v.reason; }
     return errs;
   };
@@ -134,8 +136,8 @@ export default function QuickCustomerModal({ open, onClose, onCreated }: QuickCu
                     placeholder="Customer name" className={cn("premium-input", errors.name && "border-destructive/50")} />
                 </Field>
                 <Field label="Mobile" icon={Phone} error={errors.mobile}>
-                  <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile} onChange={(e) => handleChange("mobile", e.target.value.replace(/\D/g, "").slice(0, 10))}
-                    placeholder="10-digit (optional)" maxLength={10} className={cn("premium-input tabular-nums", errors.mobile && "border-destructive/50")} />
+                  <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile} onChange={(e) => handleChange("mobile", phoneDigits(e.target.value))}
+                    placeholder="10-digit (optional)" className={cn("premium-input tabular-nums", errors.mobile && "border-destructive/50")} />
                 </Field>
                 <Field label="GST Number" icon={Hash} error={errors.gst}>
                   <input type="text" value={form.gst} onChange={(e) => handleGSTChange(e.target.value)}

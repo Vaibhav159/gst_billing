@@ -1,5 +1,10 @@
 import { amountToWords, formatDate, type Business, type Invoice } from "@/utils/mockData";
 import type { Customer } from "@/hooks/useDataStore";
+import { formatRoundOff, lineTaxable, round2, roundOffLabel } from "@/utils/money";
+
+// Amounts to the paisa, as the PDF prints them; a rate keeps a third decimal when it has one (B-10).
+const paise = (n: number) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const perUnit = (n: number) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 3 });
 
 /**
  * Compact HTML facsimile of the Tally invoice, for surfaces where the PDF
@@ -19,7 +24,7 @@ export default function InvoiceHTMLPreview({ invoice, business, customer }: {
   const items = invoice.items || [];
   const totalTax = items.reduce((s: number, it: any) => s + (it.cgst || 0) + (it.sgst || 0) + (it.igst || 0), 0);
   const hasIgst = items.some((it: any) => (it.igst || 0) > 0);
-  const taxable = items.reduce((s: number, it: any) => s + it.qty * it.rate, 0);
+  const taxable = round2(items.reduce((s: number, it) => s + lineTaxable(it), 0));
 
   return (
     <div className="mx-auto max-w-xl bg-white text-black rounded-lg shadow-md overflow-hidden text-[12px] leading-snug" style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}>
@@ -71,8 +76,8 @@ export default function InvoiceHTMLPreview({ invoice, business, customer }: {
                 <td className="border-b border-neutral-300 px-1.5 py-1 font-semibold">{it.productName || it.name || "Item"}</td>
                 <td className="border-b border-neutral-300 px-1.5 py-1 font-mono text-[10px]">{it.hsn || "—"}</td>
                 <td className="border-b border-neutral-300 px-1.5 py-1 text-right tabular-nums whitespace-nowrap">{it.qty} {it.unit || ""}</td>
-                <td className="border-b border-neutral-300 px-1.5 py-1 text-right tabular-nums">{Number(it.rate).toLocaleString("en-IN")}</td>
-                <td className="border-b border-neutral-300 px-1.5 py-1 text-right tabular-nums font-semibold">{Number(it.qty * it.rate).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+                <td className="border-b border-neutral-300 px-1.5 py-1 text-right tabular-nums">{perUnit(it.rate)}</td>
+                <td className="border-b border-neutral-300 px-1.5 py-1 text-right tabular-nums font-semibold">{paise(lineTaxable(it))}</td>
               </tr>
             ))}
           </tbody>
@@ -81,23 +86,26 @@ export default function InvoiceHTMLPreview({ invoice, business, customer }: {
 
       {/* Tax + total */}
       <div className="border-t border-black px-2.5 py-1.5 space-y-0.5">
-        <div className="flex justify-between text-[11px]"><span className="text-neutral-600">Taxable Value</span><span className="tabular-nums">₹{taxable.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span></div>
+        <div className="flex justify-between text-[11px]"><span className="text-neutral-600">Taxable Value</span><span className="tabular-nums">₹{paise(taxable)}</span></div>
         {hasIgst ? (
-          <div className="flex justify-between text-[11px]"><span className="text-neutral-600">IGST</span><span className="tabular-nums">₹{items.reduce((s: number, it: any) => s + (it.igst || 0), 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span></div>
+          <div className="flex justify-between text-[11px]"><span className="text-neutral-600">IGST</span><span className="tabular-nums">₹{paise(items.reduce((s: number, it) => s + (it.igst || 0), 0))}</span></div>
         ) : (
           <>
-            <div className="flex justify-between text-[11px]"><span className="text-neutral-600">CGST</span><span className="tabular-nums">₹{items.reduce((s: number, it: any) => s + (it.cgst || 0), 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span></div>
-            <div className="flex justify-between text-[11px]"><span className="text-neutral-600">SGST</span><span className="tabular-nums">₹{items.reduce((s: number, it: any) => s + (it.sgst || 0), 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span></div>
+            <div className="flex justify-between text-[11px]"><span className="text-neutral-600">CGST</span><span className="tabular-nums">₹{paise(items.reduce((s: number, it) => s + (it.cgst || 0), 0))}</span></div>
+            <div className="flex justify-between text-[11px]"><span className="text-neutral-600">SGST</span><span className="tabular-nums">₹{paise(items.reduce((s: number, it) => s + (it.sgst || 0), 0))}</span></div>
           </>
         )}
+        {invoice.roundedOff ? (
+          <div className="flex justify-between text-[11px]"><span className="text-neutral-600">{roundOffLabel(invoice.roundedOff)}</span><span className="tabular-nums">{formatRoundOff(invoice.roundedOff)}</span></div>
+        ) : null}
         <div className="flex justify-between font-bold text-[13px] border-t border-black pt-1 mt-1">
           <span>Total</span>
-          <span className="tabular-nums">₹{Number(invoice.total).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
+          <span className="tabular-nums">₹{paise(invoice.total)}</span>
         </div>
         <p className="text-[10px] text-neutral-600 pt-0.5">
           Amount Chargeable (in words): <span className="font-semibold text-black">INR {amountToWords(Number(invoice.total) || 0)}</span>
         </p>
-        <p className="text-[10px] text-neutral-500">Tax Amount: ₹{totalTax.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</p>
+        <p className="text-[10px] text-neutral-500">Tax Amount: ₹{paise(totalTax)}</p>
       </div>
 
       <p className="text-center text-[9px] text-neutral-400 border-t border-neutral-200 py-1.5">

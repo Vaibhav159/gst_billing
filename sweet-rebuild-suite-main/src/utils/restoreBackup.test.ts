@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { restoreBackup, backupInvoiceToImportRow } from "./restoreBackup";
+import fx from "@/test/fixtures/backup-restore.json";
 
 function fakeApi(existing: Record<string, string[]>, bulk = { created: 0, skipped: 0, errors: [] as string[] }) {
   const posts: { url: string; body: any }[] = [];
@@ -100,5 +101,104 @@ describe("a v4.0 backup's invoices (review of H8)", () => {
     await restoreBackup({ businesses: backup.businesses, customers, invoices: [raw] }, api);
     const sent = posts.find((p) => p.url === "invoices/bulk-import/")!.body.invoices[0];
     expect(sent).toMatchObject({ invoiceNumber: "INV/41", customerName: "Registered Buyer", customerGST: "27AAAAA0000A1Z5" });
+  });
+});
+
+describe("a backup's sale and its place of supply (review of B-05)", () => {
+  it("carries the place the sale records", () => {
+    const sale = { id: 42, invoice_number: "INV/42", invoice_date: "2026-04-01", customer: 7, customer_name: "Kerala Walk-in",
+      business: "b1", type_of_invoice: "outward", total_amount: "10300.000", place_of_supply: "32", line_items: [] };
+    expect(backupInvoiceToImportRow(sale, new Map(backup.businesses.map((b) => [b.id, b]))).placeOfSupply).toBe("32");
+  });
+});
+
+describe("a restore by someone who may not add firms (D-16, review of G7)", () => {
+  it("skips the firm the server refuses, says why, and restores the rest", async () => {
+    const { api, posts } = fakeApi({}, { created: 1, skipped: 0, errors: [] });
+    api.post.mockImplementation(async (url: string, body: any) => {
+      posts.push({ url, body });
+      if (url === "businesses/") throw Object.assign(new Error("Request failed with status code 403"), {
+        response: { status: 403, data: { detail: "Only an admin can add a firm: its GSTIN and bank account go on every bill." } } });
+      return { data: url.includes("bulk-import") ? { created: 1, skipped: 0, errors: [] } : { id: posts.length } };
+    });
+    const report = await restoreBackup(backup, api);
+    expect(report.businesses).toBe(0);
+    expect(report.skipped).toEqual(["LODHA JEWELLERS", "Existing Biz"].map((firm) =>
+      `${firm}: Only an admin can add a firm: its GSTIN and bank account go on every bill.`));
+    expect([report.products, report.customers, report.invoices.created]).toEqual([2, 2, 1]);
+  });
+});
+
+describe("a firm the server won't take as the backup has it (review of G8, I3)", () => {
+  function refusing(status: number, data: object) {
+    const { api, posts } = fakeApi({}, { created: 1, skipped: 0, errors: [] });
+    api.post.mockImplementation(async (url: string, body: unknown) => {
+      posts.push({ url, body });
+      if (url === "businesses/") throw Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data } });
+      return { data: url.includes("bulk-import") ? { created: 1, skipped: 0, errors: [] } : { id: posts.length } };
+    });
+    return { api, posts };
+  }
+
+  it("restores a firm whose prefix predates the prefix check without it, and says so", async () => {
+    // "SGJ/" was refused with a 400, and the restore stopped there: no later firm, product, customer or bill.
+    const { api, posts } = fakeApi({});
+    const report = await restoreBackup({ businesses: [{ name: "OLD FIRM", invoice_prefix: "SGJ/" }] }, api);
+    expect(posts.find((p) => p.url === "businesses/")!.body).not.toHaveProperty("invoice_prefix");
+    expect(report.businesses).toBe(1);
+    expect(report.skipped).toEqual(['OLD FIRM: its invoice prefix "SGJ/" wasn\'t restored (letters, digits and dashes only). Set a new one on the firm.']);
+  });
+
+  it("skips any firm the server refuses, says why, and restores the rest", async () => {
+    const { api } = refusing(400, { gst_number: ["Enter a valid GSTIN."] });
+    const report = await restoreBackup(backup, api);
+    expect(report.skipped).toEqual(["LODHA JEWELLERS", "Existing Biz"].map((firm) => `${firm}: gst_number: Enter a valid GSTIN.`));
+    expect([report.businesses, report.products, report.customers, report.invoices.created]).toEqual([0, 2, 2, 1]);
+  });
+
+  it("still stops at a failure that isn't the firm's", async () => {
+    const { api } = refusing(500, {});
+    await expect(restoreBackup(backup, api)).rejects.toThrow("500");
+  });
+});
+
+describe("a restore gives back the bill it saved (D-05)", () => {
+  // billing/tests/test_backup_restore.py imports fx.row and reads back fx.invoice.
+  it("sends the lines' units, the payment mode and the e-way details", () => {
+    const row = backupInvoiceToImportRow(fx.invoice, new Map([[fx.firm.id, fx.firm]]), new Map([[String(fx.customer.id), fx.customer]]));
+    expect(row).toEqual(fx.row);
+  });
+
+  it("puts back the firm's invoice prefix and the product's unit", async () => {
+    const { api, posts } = fakeApi({});
+    await restoreBackup({ businesses: [fx.firm], products: [fx.product] }, api);
+    expect(posts.find((p) => p.url === "businesses/")!.body.invoice_prefix).toBe("LJ");
+    expect(posts.find((p) => p.url === "products/")!.body.default_unit).toBe("ct");
+  });
+
+  it("puts back the firm's starting credit (review of PR 1, I4)", async () => {
+    // Restored without it, the credit chain started from nothing and the net tax was overstated.
+    const { api, posts } = fakeApi({});
+    await restoreBackup({ businesses: [fx.firm] }, api);
+    expect(posts.find((p) => p.url === "businesses/")!.body).toMatchObject({
+      opening_credit_month: "2026-04-01", opening_credit_cgst: "1200.00", opening_credit_sgst: "1200.00", opening_credit_igst: "350.50" });
+  });
+
+  it("leaves a firm's starting credit to the server when the backup has none", async () => {
+    const { api, posts } = fakeApi({});
+    await restoreBackup({ businesses: [{ name: "OLD FIRM" }] }, api);
+    expect(posts[0].body).not.toHaveProperty("opening_credit_month");
+  });
+
+  it("sends no party copy for a bill from before bills kept one", () => {
+    const { party_name: _n, party_address: _a, party_gstin: _g, party_state: _s, ...before } = fx.invoice;
+    const row = backupInvoiceToImportRow(before, new Map([[fx.firm.id, fx.firm]]), new Map([[String(fx.customer.id), fx.customer]]));
+    expect(row).not.toHaveProperty("partyName");
+  });
+
+  it("leaves a product's unit to the server when the backup has none", async () => {
+    const { api, posts } = fakeApi({});
+    await restoreBackup({ products: [{ name: "Gold Chain", gstRate: 3 }] }, api);
+    expect(posts[0].body).not.toHaveProperty("default_unit");
   });
 });

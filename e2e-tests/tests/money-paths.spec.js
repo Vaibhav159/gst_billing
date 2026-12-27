@@ -111,6 +111,53 @@ test.describe('Outward invoice — tax heads land correctly', () => {
   });
 });
 
+test.describe('Outward invoice — the place of supply decides the heads (B-05)', () => {
+  // Goods handed over at the counter are supplied in the shop's State (IGST Act
+  // s.10(1)): a walk-in from Kerala pays CGST + SGST. The form billed IGST from
+  // the buyer's home State, and the server saved what its own rule gave.
+  async function sellToKeralaWalkIn(page, chooseSent) {
+    await page.goto('/');
+    const headers = await apiToken(page);
+    await ensureCustomer(page, headers, 'E2E WALK-IN KERALA', { state_name: 'KERALA' });
+
+    await page.goto('/billing/invoice/add');
+    await pickOption(page, /Search Business/, 'TEST JEWELLERS');
+    await pickOption(page, /Search Customer/, 'E2E WALK-IN KERALA');
+    await expect(page.getByRole('radio', { name: 'At the counter · Rajasthan (08)' })).toBeChecked();
+    if (chooseSent) await page.getByRole('radio', { name: 'Sent to the buyer · Kerala (32)' }).check();
+
+    await pickOption(page, /Search Product/, 'Gold Ornaments');
+    await page.getByRole('textbox', { name: 'Quantity, line 1' }).fill('10');
+    await page.getByRole('textbox', { name: 'Rate, line 1' }).fill('7000');
+    const create = page.waitForResponse(
+      (r) => r.url().includes('/api/invoices/') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Create Invoice' }).click();
+    await page.getByRole('button', { name: /Confirm & Save/ }).click();
+    const resp = await create;
+    expect(resp.status(), await resp.text()).toBe(201);
+    const { id } = await resp.json();
+    return (await page.request.get(`/api/invoices/${id}/`, { headers })).json();
+  }
+
+  test('a walk-in from another State, served at the counter, books CGST + SGST', async ({ page }) => {
+    const inv = await sellToKeralaWalkIn(page, false);
+    const li = inv.line_items[0];
+    expect(inv.place_of_supply).toBe('08');
+    expect(Number(li.cgst)).toBeCloseTo(1050, 0);        // 70,000 × 3% ÷ 2
+    expect(Number(li.sgst)).toBeCloseTo(1050, 0);
+    expect(Number(li.igst)).toBe(0);
+  });
+
+  test('goods sent to the walk-in\'s own State book IGST', async ({ page }) => {
+    const inv = await sellToKeralaWalkIn(page, true);
+    const li = inv.line_items[0];
+    expect(inv.place_of_supply).toBe('32');
+    expect(Number(li.igst)).toBeCloseTo(2100, 0);
+    expect(Number(li.cgst)).toBe(0);
+    expect(Number(li.sgst)).toBe(0);
+  });
+});
+
 test.describe('Inward bill — capture to register', () => {
   const BILL_NO = `E2E-${RUN}`;
 

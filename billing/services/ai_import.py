@@ -6,7 +6,7 @@ view adapter. Behaviour is unchanged.
 
 import json
 import logging
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
 from django.utils import timezone
@@ -19,10 +19,18 @@ from billing.constants import INVOICE_TYPE_INWARD, INVOICE_TYPE_OUTWARD
 from billing.models import Business, Customer, Invoice, LineItem
 from billing.period_lock import assert_period_unlocked
 from billing.services.line_items import build_line_items
-from billing.tax_rules import clean_gstin, gstin_problem, itc_refusal
+from billing.tax_rules import HEADS, bill_total, clean_gstin, gstin_problem, itc_refusal, place_from_heads
 from billing.utils import AIInvoiceProcessor
 
 logger = logging.getLogger(__name__)
+
+
+def _tax_total(value):
+    """A tax total as read off the bill, or 0 when it isn't a number."""
+    try:
+        return Decimal(str(value or 0))
+    except (InvalidOperation, ValueError):
+        return Decimal("0")
 
 
 def create_from_ai(request):
@@ -250,6 +258,8 @@ def create_from_ai(request):
                 invoice_date=inv_date,
                 type_of_invoice=INVOICE_TYPE_INWARD,
                 total_amount=primary_invoice.total_amount,
+                # The sale's rounding is the purchase's too: its supplier billed it so (B-42).
+                round_off=primary_invoice.round_off,
             )
             # bulk_create: the per-line signal would re-sum the mirror
             # once per copied line; the total is set explicitly below.
@@ -332,12 +342,17 @@ def create_from_ai(request):
             )
 
         assert_period_unlocked(business.id, inv_date, "create")
+        # A sale's place of supply is the one its bill's heads give (review of
+        # B-05): the bill as issued is what the returns must match. A purchase
+        # keeps none (Invoice.save).
+        place = place_from_heads(business, customer, *(_tax_total(invoice_data.get(f"{h}_total")) for h in HEADS))
         invoice = Invoice.objects.create(
             customer=customer,
             business=business,
             invoice_number=inv_number,
             invoice_date=inv_date,
             type_of_invoice=type_of_invoice,
+            place_of_supply=place,
             total_amount=invoice_data.get("total_amount", 0) or 0,
         )
 
@@ -401,7 +416,8 @@ def create_from_ai(request):
         # `amount` is the tax-inclusive line subtotal (matches
         # InvoiceForm's contract), so its sum is the true total even if
         # the AI's `total_amount` was off.
-        invoice.total_amount = running_total
+        # A sale scanned from paper rounds to the rupee, as the paper does (B-42).
+        invoice.round_off, invoice.total_amount = bill_total(invoice, running_total)
         invoice.save()
 
         # Inter-firm: also write the INWARD mirror for the buyer firm

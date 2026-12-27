@@ -28,7 +28,7 @@ from django.db.models import Q
 
 from billing.management.commands._repair import fresh_lines, invalidate, log_repair
 from billing.models import Business, Customer, Invoice
-from billing.tax_rules import gstin_problem, has_gstin, is_interstate
+from billing.tax_rules import gstin_problem, has_gstin, supply_interstate
 
 
 def _placeholders(qs):
@@ -77,7 +77,10 @@ class Command(BaseCommand):
             unregistered = SimpleNamespace(gst_number="", state_name=c.state_name)
             refile = 0
             for inv in invoices:
-                inter = is_interstate(inv.business, unregistered)
+                # A sale's recorded place of supply (B-05) stands without the GSTIN.
+                inter = supply_interstate(SimpleNamespace(
+                    business=inv.business, party=unregistered,
+                    type_of_invoice=inv.type_of_invoice, place_of_supply=inv.place_of_supply))
                 for li in inv.lineitem_set.all():
                     on_igst = bool(li.igst) and not (li.cgst or li.sgst)
                     taxed = bool(li.igst or li.cgst or li.sgst)
@@ -116,6 +119,10 @@ class Command(BaseCommand):
         if placeholders:
             with transaction.atomic():
                 Customer.objects.filter(pk__in=[c.pk for c in placeholders]).update(gst_number="")
+                # The bills' copies too: no GSTIN files from them, but a reprint
+                # showed "GSTIN/UIN : NA" (review of B-27).
+                for c in placeholders:
+                    Invoice.objects.filter(customer=c, party_gstin=c.gst_number).update(party_gstin="")
                 log_repair("fix_placeholder_gstins", "customer",
                            f"blanked {len(placeholders)} placeholder GSTIN(s): "
                            + ", ".join(f"{c.name} ({c.gst_number!r})" for c in placeholders[:20]),

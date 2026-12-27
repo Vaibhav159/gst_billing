@@ -1,11 +1,12 @@
 import { useParams, Link, useSearchParams } from "react-router-dom";
-import { useInvoice, useBusinesses, useCustomers } from "@/hooks/useDataStore";
+import { useInvoice, useBusinesses, useCustomer } from "@/hooks/useDataStore";
 import { ArrowLeft, Download, Loader2, Printer, Share2, MessageCircle } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/utils/utils";
 import { pdf, type DocumentProps } from "@react-pdf/renderer";
 import TallyInvoicePDF from "@/components/TallyInvoicePDF";
 import InvoiceHTMLPreview from "@/components/InvoiceHTMLPreview";
+import { billedTo } from "@/utils/billedTo";
 import { useState, useEffect, useMemo, useRef, type ReactElement } from "react";
 import QRCode from "qrcode";
 import { useToast } from "@/hooks/use-toast";
@@ -34,14 +35,18 @@ export default function InvoicePrintTally() {
   const wantAutoShare = searchParams.get("share") === "1";
   const { item: inv, isLoading: isLoadingInvoice } = useInvoice(id);
   const { items: businesses, isLoading: isLoadingBiz } = useBusinesses();
-  const { items: customers, isLoading: isLoadingCust } = useCustomers();
+  // The bill's own customer, by id: from a list of the first 1,000 a later buyer was missing, and the page said
+  // "Business or customer not found" (B-08). Their record gives the mobile to send to.
+  const { item: record, isLoading: isLoadingCust } = useCustomer(inv?.customerId);
   const [downloading, setDownloading] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string | undefined>();
   const [copyChoice, setCopyChoice] = useState<CopyChoice>("original");
   const { toast } = useToast();
 
   const biz = inv ? businesses.find((b) => String(b.id) === String(inv.businessId)) : undefined;
-  const customer = inv ? customers.find((c) => String(c.id) === String(inv.customerId)) : undefined;
+  // The buyer as on the bill (B-27), with the record's mobile to send to. Memoised: a new object every render made
+  // the PDF again, and the preview never came.
+  const customer = useMemo(() => (inv ? billedTo(inv, record) : undefined), [inv, record]);
 
   useEffect(() => {
     if (!inv || !biz) return;
@@ -68,7 +73,7 @@ export default function InvoicePrintTally() {
   const copiesPdf = usePdfOf(printDoc === originalDoc ? null : printDoc);
   const printPdf = printDoc === originalDoc ? originalPdf : copiesPdf;
 
-  if (isLoadingInvoice || isLoadingBiz || isLoadingCust) {
+  if (isLoadingInvoice || isLoadingBiz || (inv?.customerId && isLoadingCust)) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-8 space-y-4">
         <Loader2 className="w-10 h-10 animate-spin text-primary" />

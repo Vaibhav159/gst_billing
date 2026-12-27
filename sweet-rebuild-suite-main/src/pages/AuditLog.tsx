@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import {
   History, Search, FileText, Users, Package, Building2,
   Settings, Plus, Pencil, Trash2, Printer, Download, Copy, Clock,
-  Loader2, ChevronDown, Undo2, Upload, GitMerge,
+  Loader2, ChevronDown, Undo2, Upload, GitMerge, BookOpen, Camera,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -15,9 +15,10 @@ import type { AuditLogEntry } from "@/hooks/useAuditLog";
 import { useToast } from "@/hooks/use-toast";
 import { todayLocal } from "@/utils/localDate";
 import { usePermission } from "@/hooks/usePermission";
+import { downloadCSV, toCSV } from "@/utils/csv";
 
 type AuditAction = "created" | "updated" | "deleted" | "printed" | "exported" | "duplicated" | "imported" | "merged";
-type AuditEntity = "invoice" | "customer" | "product" | "business" | "settings";
+type AuditEntity = "invoice" | "customer" | "product" | "business" | "settings" | "itc_ledger" | "inward_capture";
 
 const actionConfig: Record<AuditAction, { label: string; icon: typeof Plus; color: string; bg: string }> = {
   created: { label: "Created", icon: Plus, color: "text-success", bg: "bg-success/12" },
@@ -36,6 +37,9 @@ const entityConfig: Record<AuditEntity, { icon: typeof FileText; label: string }
   product: { icon: Package, label: "Product" },
   business: { icon: Building2, label: "Business" },
   settings: { icon: Settings, label: "Settings" },
+  // Written by Inward Bills and the ITC ledger since C-25 (review of G7): they showed as "Invoice".
+  itc_ledger: { icon: BookOpen, label: "ITC Ledger" },
+  inward_capture: { icon: Camera, label: "Phone capture" },
 };
 
 function getEntityLink(entity: AuditEntity, entityId: string): string | null {
@@ -134,23 +138,19 @@ export default function AuditLog() {
         {auditLog.length > 0 && (
           <button
             onClick={() => {
-              const rows = [["Timestamp", "Action", "Type", "Name", "User", "Details"]];
+              const rows = [["Timestamp", "Action", "Type", "Name", "User", "Account", "Details"]];
               auditLog.forEach((e) => rows.push([
                 e.timestamp,
                 e.action,
                 e.entity,
                 e.entityName || "",
                 e.user || "",
+                e.username || "",
                 e.details || "",
               ]));
-              const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
-              const blob = new Blob([csv], { type: "text/csv" });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement("a");
-              a.href = url;
-              a.download = `audit-log-${todayLocal()}.csv`;
-              a.click();
-              URL.revokeObjectURL(url);
+              // Through the guarded writer (B-43, review of G7): a viewer may name a printed entry anything, and
+              // Excel ran it as a formula.
+              downloadCSV(toCSV(rows), `audit-log-${todayLocal()}.csv`);
               toast({ title: "Exported", description: `${auditLog.length} entries to CSV` });
             }}
             className="premium-btn-ghost text-[12px] h-9 shrink-0"
@@ -227,7 +227,15 @@ export default function AuditLog() {
                             ? <Link to={link} className="text-[13px] font-semibold text-foreground hover:text-primary transition-colors">{entry.entityName}</Link>
                             : <span className="text-[13px] font-semibold text-foreground">{entry.entityName}</span>
                           }
-                          {entry.user && <span className="text-[10px] text-muted-foreground/60">by {entry.user}</span>}
+                          {entry.user && (
+                            <span className="text-[10px] text-muted-foreground/60">
+                              by {entry.user}
+                              {/* The account, set apart from the name anyone may type (review of G7, round 3). */}
+                              {entry.username && entry.username !== entry.user && (
+                                <> <span title="Account" className="font-mono text-muted-foreground">@{entry.username}</span></>
+                              )}
+                            </span>
+                          )}
                         </div>
 
                         {/* Changes table */}

@@ -1,6 +1,8 @@
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { formatDate } from "@/utils/mockData";
-import { formatMoney } from "@/utils/money";
+import { formatMoney, formatRoundOff, roundOffLabel } from "@/utils/money";
+import { gstTypeOf, placeLabel } from "@/utils/taxRules";
+import { hasGstin } from "@/utils/gstin";
 import { useInvoice, useInvoices, useBusiness, useCustomer, businessSlug } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 // Tally format is the only invoice print format
@@ -24,6 +26,10 @@ import { motion } from "framer-motion";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { shareViaWhatsApp } from "@/utils/shareInvoice";
+import { billedTo } from "@/utils/billedTo";
+
+// A line's weight with its unit: the page showed "10.125" beside a figure that includes the tax (B-28).
+const withUnit = (item: { qty: number; unit?: string }) => (item.unit ? `${item.qty} ${item.unit}` : String(item.qty));
 
 export default function InvoiceDetail() {
   // Route can be either /billing/invoice/:id  OR  /billing/invoice/:bizSlug/:fy/:slug
@@ -53,6 +59,11 @@ export default function InvoiceDetail() {
     (it: any) => Number(it.cgst) > 0 || Number(it.sgst) > 0
   );
   const headsMismatch = !!inv && (storedIsIGST || storedIsSplit) && storedIsIGST !== !!inv.isIGST;
+  // A walk-in from another State, from before the place of supply was recorded: CGST + SGST is right for a counter
+  // sale, IGST for goods sent there, and the bill can't say which. The repair lists it and moves nothing; its place,
+  // set on the bill, settles it (tax_rules.place_unsettled; review of G8, M7).
+  const placeUnsettled = headsMismatch && inv?.type === "OUTWARD" && !!inv.isIGST && !inv.placeOfSupply
+    && !hasGstin(inv.party?.gst_number);
   const showIGST = storedIsIGST || (!storedIsSplit && !!inv?.isIGST);
 
   // The loaded record's id. The URL slug is an id only on /billing/invoice/:id:
@@ -110,7 +121,10 @@ export default function InvoiceDetail() {
 
     const current = window.location.pathname + window.location.search;
     if (current !== target) {
-      window.history.replaceState(null, "", target);
+      // Keep the router's state on the entry. An empty one wiped its record of
+      // where this entry sits, so Back could no longer be held for a form with
+      // unsaved changes opened from here (review of B-03).
+      window.history.replaceState(window.history.state, "", target);
     }
   }, [inv?.invoiceNumber, inv?.id, inv?.businessId, inv?.invoice_date, candidates, biz?.name]);
 
@@ -287,10 +301,13 @@ export default function InvoiceDetail() {
     </DropdownMenu>
   );
 
-  const summaryCards = [
+  // The Grand Total says what it holds past the subtotal and tax, which no longer add up to it alone (B-42; review of
+  // G8, S4).
+  const summaryCards: { label: string; value: string; icon: typeof Package; color: string; note?: string }[] = [
     { label: "Subtotal", value: formatMoney(inv.subtotal), icon: Package, color: "text-foreground" },
     { label: "Total Tax", value: formatMoney(inv.totalTax), icon: Receipt, color: "text-chart-3" },
-    { label: "Grand Total", value: formatMoney(inv.total), icon: IndianRupee, color: "text-primary" },
+    { label: "Grand Total", value: formatMoney(inv.total), icon: IndianRupee, color: "text-primary",
+      note: inv.roundedOff ? `incl. ${roundOffLabel(inv.roundedOff).toLowerCase()} ${formatRoundOff(inv.roundedOff)}` : undefined },
     { label: "Items", value: pluralize(inv.items.length, "product"), icon: TrendingUp, color: "text-success" },
   ];
 
@@ -339,6 +356,7 @@ export default function InvoiceDetail() {
               <card.icon className={cn("w-3.5 h-3.5", card.color)} />
             </div>
             <p className={cn("font-display font-bold", card.color, isMobile ? "text-base" : "text-xl")}>{card.value}</p>
+            {card.note && <p className="text-[11px] text-muted-foreground mt-0.5 tabular-nums">{card.note}</p>}
           </motion.div>
         ))}
       </div>
@@ -350,10 +368,21 @@ export default function InvoiceDetail() {
         <div className="flex items-center gap-3 px-5 py-3 rounded-xl border border-amber-500/30 bg-amber-500/5">
           <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
           <span className="text-[13px] text-foreground flex-1">
-            Tax is filed under {storedIsIGST ? "IGST" : "CGST + SGST"} but this is
-            {inv?.isIGST ? " an inter-state" : " a local"} supply. Run
-            <span className="font-mono text-[12px]"> manage.py fix_tax_heads </span>
-            to correct it.
+            {/* For the shop, not a developer (B-39). */}
+            {placeUnsettled ? (
+              <>
+                This bill charges CGST + SGST to a buyer from another State, and records no place of supply: right if they
+                bought at the counter, IGST if the goods were sent to them. Edit the bill and set its place of supply: its
+                tax follows.
+              </>
+            ) : (
+              <>
+                This bill charges {storedIsIGST ? "IGST" : "CGST + SGST"}, but it's
+                {inv?.isIGST ? " an inter-state supply, which takes IGST." : " a local supply, which takes CGST + SGST."} Check
+                the buyer's GSTIN and State on this bill first: an edit to the customer can change them. If they're right,
+                ask for the tax-head repair (fix_tax_heads) to be run on the server: it corrects bills like this.
+              </>
+            )}
           </span>
         </div>
       )}
@@ -392,11 +421,13 @@ export default function InvoiceDetail() {
               address: biz?.address,
               link: null,  // we don't link to business detail from invoice — same business throughout
             };
+            // The buyer as on the bill (B-27); the record may have changed since.
+            const billed = billedTo(inv, customer);
             const customerCard = {
               entity: "customer" as const,
-              name: inv.customerName,
-              gstin: customer?.gst_number,
-              address: customer?.address,
+              name: inv.party?.name || inv.customerName,
+              gstin: billed?.gst_number,
+              address: billed?.address,
               link: `/billing/customer/${inv.customerId}`,
             };
             const fromParty = isInward ? customerCard : businessCard;
@@ -452,8 +483,10 @@ export default function InvoiceDetail() {
                       <span className="premium-badge bg-success/12 text-success text-[10px]">{item.gstRate}%</span>
                     </div>
                     <div className="flex items-center justify-between text-[12px]">
-                      <span className="text-muted-foreground">{item.qty} × {formatMoney(item.rate)}</span>
-                      <span className="font-bold text-foreground">{formatMoney(item.amount)}</span>
+                      <span className="text-muted-foreground">{`${withUnit(item)} × ${formatMoney(item.rate)}`}</span>
+                      <span className="font-bold text-foreground">
+                        {formatMoney(item.amount)} <span className="text-[10px] font-normal text-muted-foreground">incl. GST</span>
+                      </span>
                     </div>
                     <div className="text-[11px] text-muted-foreground text-right">
                       Tax: {showIGST ? formatMoney(item.igst) : `${formatMoney(item.cgst)} + ${formatMoney(item.sgst)}`}
@@ -464,7 +497,7 @@ export default function InvoiceDetail() {
             ) : (
               <table className="table-premium">
                 <thead><tr>
-                  <th>#</th><th>Product</th><th>HSN</th><th>GST%</th><th>Qty</th><th>Rate</th><th>Amount</th><th>{showIGST ? "IGST" : "CGST/SGST"}</th>
+                  <th>#</th><th>Product</th><th>HSN</th><th>GST%</th><th>Qty</th><th>Rate</th><th>Amount (incl. GST)</th><th>{showIGST ? "IGST" : "CGST/SGST"}</th>
                 </tr></thead>
                 <tbody>{inv.items.map((item, i) => (
                   <tr key={i}>
@@ -472,7 +505,7 @@ export default function InvoiceDetail() {
                     <td className="font-medium text-foreground">{item.productName}</td>
                     <td className="font-mono text-muted-foreground text-[11px]">{item.hsn}</td>
                     <td><span className="premium-badge bg-success/12 text-success">{item.gstRate}%</span></td>
-                    <td className="text-foreground font-medium">{item.qty}</td>
+                    <td className="text-foreground font-medium">{withUnit(item)}</td>
                     <td className="text-foreground">{formatMoney(item.rate)}</td>
                     <td className="font-bold text-foreground">{formatMoney(item.amount)}</td>
                     <td className="text-muted-foreground">{showIGST ? formatMoney(item.igst) : `${formatMoney(item.cgst)} + ${formatMoney(item.sgst)}`}</td>
@@ -562,6 +595,8 @@ export default function InvoiceDetail() {
                 !showIGST ? { label: "CGST", value: formatMoney(inv.totalCGST) } : null,
                 !showIGST ? { label: "SGST", value: formatMoney(inv.totalSGST) } : null,
                 { label: "Total Tax", value: formatMoney(inv.totalTax) },
+                // The bill's rounding to its total (B-42).
+                inv.roundedOff ? { label: roundOffLabel(inv.roundedOff), value: formatRoundOff(inv.roundedOff) } : null,
               ].filter(Boolean).map((row) => row && (
                 <div key={row.label} className="flex justify-between"><span className="text-muted-foreground">{row.label}</span><span className="text-foreground">{row.value}</span></div>
               ))}
@@ -587,7 +622,10 @@ export default function InvoiceDetail() {
                 {[
                   { label: "Financial Year", value: inv.financialYear },
                   { label: "Type", value: inv.type },
-                  { label: "GST Type", value: inv.isIGST ? "IGST (Interstate)" : "CGST/SGST (Intrastate)" },
+                  // The tax the bill stores, not the prediction from its party (B-39).
+                  { label: "GST Type", value: { IGST: "IGST (Interstate)", "CGST/SGST": "CGST/SGST (Intrastate)", "IGST and CGST/SGST": "IGST and CGST/SGST" }[gstTypeOf(inv)] },
+                  // The place the sale records (B-05); none on a bill from before it was.
+                  ...(inv.type === "OUTWARD" && inv.placeOfSupply ? [{ label: "Place of supply", value: placeLabel(inv.placeOfSupply) }] : []),
                   { label: "Items", value: pluralize(inv.items.length, "line item") },
                   { label: "Created", value: formatDate(inv.createdAt) },
                 ].map((d) => (

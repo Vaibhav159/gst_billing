@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useId, useMemo, useState, useEffect } from "react";
 import { isIntraState } from "@/utils/taxRules";
 import { useGstinLookup } from "@/hooks/useGstinLookup";
 import GstinStatus from "@/components/GstinStatus";
@@ -16,8 +16,10 @@ import {
 import { useBusinesses } from "@/hooks/useDataStore";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useToast } from "@/hooks/use-toast";
-import { formatCurrency } from "@/utils/mockData";
+import { formatCurrency, formatDate } from "@/utils/mockData";
+import { itcCutoff, todayLocal } from "@/utils/localDate";
 import { GST_SLABS, aiRateChoice, percentToRate } from "@/utils/gstRate";
+import { formatMoney, purchaseLine, round2 } from "@/utils/money";
 import { hasGstin } from "@/utils/gstin";
 import { cn } from "@/utils/utils";
 import {
@@ -92,17 +94,21 @@ export default function InwardBillAdd() {
   // The firm's state name too, as the server reads it (M16).
   const intra = isIntraState(registered ? supplierGstin : "", firmGstin, "", firm?.state_name);
   const lineRate = (l: FormLine) => (registered ? l.gst_percent : "0");
+  // Past Sec 16(4)'s cutoff a credit not claimed by then is lost: the form says so and saves anyway, as the credit
+  // may have been claimed in time (C-35). The cutoff day itself can still be claimed. A supplier with no GSTIN gives
+  // no credit to lose (review of G8, M8).
+  const cutoff = itcCutoff(invoiceDate);
+  const pastCutoff = registered && !!cutoff && cutoff < todayLocal();
+  const cutoffNote = useId();
+  const dateField = useId();
 
+  // Each line as the server books it, each head to the paisa: summed as floats, five lines of Rs 1,000.30 at 3% said
+  // Rs 5,151.55 for a bill the server stores at Rs 5,151.50 (review of G8, I5).
   const computed = useMemo(() => {
-    let taxable = 0, cgst = 0, sgst = 0, igst = 0;
-    for (const l of lines) {
-      const t = (parseFloat(l.quantity) || 0) * (parseFloat(l.rate) || 0);
-      const r = percentToRate(lineRate(l));
-      taxable += t;
-      if (intra) { cgst += t * r / 2; sgst += t * r / 2; }
-      else { igst += t * r; }
-    }
-    return { taxable, cgst, sgst, igst, total: taxable + cgst + sgst + igst };
+    // As typed: the server books quantity x rate from the text, to every decimal (re-review of G8, N1).
+    const booked = lines.map((l) => purchaseLine(l.quantity, l.rate, percentToRate(lineRate(l)), intra));
+    const sum = (key: "taxable" | "cgst" | "sgst" | "igst" | "amount") => round2(booked.reduce((s, b) => s + b[key], 0));
+    return { taxable: sum("taxable"), cgst: sum("cgst"), sgst: sum("sgst"), igst: sum("igst"), total: sum("amount") };
   }, [lines, intra, registered]);
 
   // Converting a phone capture: pull the stored photo through the same AI
@@ -212,7 +218,8 @@ export default function InwardBillAdd() {
       fd.append("invoice_number", invoiceNumber);
       fd.append("invoice_date", invoiceDate);
       fd.append("payment_mode", paymentMode);
-      fd.append("bill_total", computed.total.toFixed(2));
+      // No bill_total: the form's own sum isn't the supplier's printed total, and the server kept the difference as
+      // the bill's round-off (review of G8, I5). A manual purchase is its lines.
       fd.append(
         "lines",
         JSON.stringify(
@@ -245,8 +252,9 @@ export default function InwardBillAdd() {
   }
 
   return (
-    // The page margin every other page has (UX6).
-    <div className={cn("space-y-5 max-w-4xl", isMobile ? "p-4 pb-24" : "p-6 lg:p-8")}>
+    // The page margin every other page has (UX6). A bill is typed here without
+    // a <form>, so the letter shortcuts are off (review of D-20).
+    <div data-shortcuts="off" className={cn("space-y-5 max-w-4xl", isMobile ? "p-4 pb-24" : "p-6 lg:p-8")}>
       <Breadcrumbs items={[{ label: "Inward Bills", href: "/billing/inward-bills" }, { label: "Add" }]} />
       <div className="flex items-center gap-2">
         <Button variant="ghost" size="icon" onClick={() => navigate("/billing/inward-bills")}>
@@ -344,8 +352,24 @@ export default function InwardBillAdd() {
               </div>
               <Field label="Invoice #" value={invoiceNumber} onChange={setInvoiceNumber} />
               <div className="space-y-1.5">
-                <Label>Invoice date</Label>
-                <Input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} />
+                {/* Named, and the note in a live region there before it, so a screen reader in the date hears it arrive
+                    (re-review of G8, N5). */}
+                <Label htmlFor={dateField}>Invoice date</Label>
+                <Input id={dateField} type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} className={cn(pastCutoff && "border-warning")}
+                  aria-describedby={pastCutoff ? cutoffNote : undefined} />
+                <div aria-live="polite">
+                  {pastCutoff && (
+                    // The theme's warning colour: raw amber at 11px was about 2.1:1 in the light theme (review of G8, M8).
+                    <p id={cutoffNote} role="note" aria-label="Past the ITC cutoff" className="text-[11px] text-warning flex items-start gap-1">
+                      <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                      <span>
+                        <span className="font-medium">Past the ITC cutoff.</span> A bill dated {formatDate(invoiceDate)} could have its credit
+                        claimed until {formatDate(cutoff)}, or the annual return for its year if that was filed sooner (Sec 16(4)). It
+                        still saves: a credit claimed in time stays good.
+                      </span>
+                    </p>
+                  )}
+                </div>
                 <div className="mt-3 space-y-1.5">
                   <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Payment</label>
                   <select value={paymentMode} onChange={(e) => setPaymentMode(e.target.value)} className="premium-select w-full">
@@ -434,7 +458,7 @@ export default function InwardBillAdd() {
                 <Row label="IGST" value={computed.igst} />
               )}
               <div className="flex justify-between font-semibold text-base pt-1 border-t">
-                <span>Total</span><span className="tabular-nums">{formatCurrency(computed.total)}</span>
+                <span>Total</span><span className="tabular-nums">{formatMoney(computed.total)}</span>
               </div>
             </div>
 
@@ -464,7 +488,7 @@ function Field({ label, value, onChange }: { label: string; value: string; onCha
 function Row({ label, value }: { label: string; value: number }) {
   return (
     <div className="flex justify-between text-muted-foreground">
-      <span>{label}</span><span className="tabular-nums">{formatCurrency(value)}</span>
+      <span>{label}</span><span className="tabular-nums">{formatMoney(value)}</span>
     </div>
   );
 }

@@ -23,6 +23,7 @@ from django.core.management.base import BaseCommand
 from django.db.models import DecimalField, F, Sum
 from django.db.models.functions import Coalesce
 
+from billing import party
 from billing.api.inward_bills_service import fy_start, inward_number_key, supplier_key
 from billing.constants import INVOICE_TYPE_INWARD
 from billing.management.commands._repair import filed_months, scope
@@ -49,7 +50,8 @@ class Command(BaseCommand):
         for bill in bills:
             key, start = inward_number_key(bill.invoice_number), fy_start(bill.invoice_date)
             if key and start:
-                groups.setdefault((bill.business_id, supplier_key(bill.customer), start, key), []).append(bill)
+                # The supplier as on each bill, as find_duplicate reads it (review of B-27).
+                groups.setdefault((bill.business_id, supplier_key(party.on_bill(bill)), start, key), []).append(bill)
         repeats = {k: g for k, g in groups.items() if len(g) > 1}
         if not repeats:
             self.stdout.write(self.style.SUCCESS("No purchase is on file twice."))
@@ -59,7 +61,8 @@ class Command(BaseCommand):
         copies, again = 0, Decimal("0")
         for (_, _, start, key), group in sorted(repeats.items(), key=lambda kv: (kv[1][0].invoice_date, kv[0][3])):
             first = group[0]
-            self.stdout.write(f"\n{first.business.name}: {first.customer.name} ({first.customer.gst_number or 'no GSTIN'}), "
+            supplier = party.on_bill(first)
+            self.stdout.write(f"\n{first.business.name}: {supplier.name} ({supplier.gst_number or 'no GSTIN'}), "
                               f"FY {start.year}-{str(start.year + 1)[2:]}, bill {key}")
             for i, bill in enumerate(group):
                 mark = "  FILED" if (bill.business_id, bill.invoice_date.year, bill.invoice_date.month) in filed else ""

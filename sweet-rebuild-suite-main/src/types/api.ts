@@ -23,8 +23,16 @@ export interface DjangoInvoice {
   business_name?: string;
   type_of_invoice: string;
   total_amount: string;
+  // Added to the lines' amounts to make the total (B-42).
+  round_off?: string;
   is_igst_applicable?: boolean;
   payment_mode?: string | null;
+  place_of_supply?: string;
+  // The party as on the bill (B-27).
+  party_name?: string;
+  party_address?: string;
+  party_gstin?: string;
+  party_state?: string;
   // Signed /api/media/ links to the AI-import scan; the raw fields are write-only.
   source_file_url?: string | null;
   source_preview_url?: string | null;
@@ -157,8 +165,13 @@ export interface GSTSummaryResponse {
     outward: RateSlabRow[];
     inward: RateSlabRow[];
   };
+  /** The period's bills' totals, round-off and all (B-42): a slab's total is its lines'. */
+  invoice_totals?: { outward: number; inward: number };
   hsn_summary: HSNRow[];
   gstr3b: GSTR3BData;
+  /** From 1 Oct to 30 Nov: last year's purchases carrying GST in months not marked filed, before their credit closes
+   *  (Sec 16(4)). Null the rest of the year. */
+  last_year_credit?: { fy: string; closes: string; purchases: number } | null;
 }
 
 export interface RateSlabRow {

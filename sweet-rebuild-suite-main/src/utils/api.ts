@@ -37,6 +37,9 @@ api.interceptors.response.use(
       if (refreshToken) {
         try {
           const response = await axios.post("/api/token/refresh/", { refresh: refreshToken });
+          // Only for the session that asked: someone else may have signed in from another tab while it was out, or
+          // this person signed out, and their tokens were stored over (review of G7, round 2).
+          if (localStorage.getItem("gst_refresh_token") !== refreshToken) return Promise.reject(error);
           localStorage.setItem("gst_access_token", response.data.access);
           // Rotation is ON server-side: each refresh returns a NEW refresh
           // token and blacklists the old one. Not storing it would log the
@@ -48,11 +51,13 @@ api.interceptors.response.use(
           originalRequest.headers["Authorization"] = `Bearer ${response.data.access}`;
           return api(originalRequest);
         } catch (refreshError) {
-          // Refresh token failed, force logout
-          localStorage.removeItem("gst_access_token");
-          localStorage.removeItem("gst_refresh_token");
-          if (window.location.pathname !== "/login") {
-             window.location.href = "/login";
+          // Refresh token failed, force logout: only if they're still this session's tokens.
+          if (localStorage.getItem("gst_refresh_token") === refreshToken) {
+            localStorage.removeItem("gst_access_token");
+            localStorage.removeItem("gst_refresh_token");
+            if (window.location.pathname !== "/login") {
+              window.location.href = "/login";
+            }
           }
         }
       } else {

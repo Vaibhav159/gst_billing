@@ -426,7 +426,8 @@ export default function AIInvoiceImport() {
   const allDone = hasFiles && (stats.created + stats.duplicate) === files.length;
 
   return (
-    <div className="p-6 lg:p-8 space-y-6 animate-fade-in max-w-6xl mx-auto">
+    // Bills are reviewed here without a <form>, so the letter shortcuts are off (review of D-20).
+    <div data-shortcuts="off" className="p-6 lg:p-8 space-y-6 animate-fade-in max-w-6xl mx-auto">
       <Breadcrumbs items={[{ label: "Invoices", href: "/billing/invoice/list" }, { label: "AI Import" }]} />
 
       {/* Header */}

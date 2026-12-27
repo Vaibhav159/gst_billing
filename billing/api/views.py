@@ -1,9 +1,11 @@
 import contextlib
 import csv
 import logging
+import re
 from calendar import monthrange
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -14,6 +16,7 @@ from django.db.models import (
     F,
     IntegerField,
     OuterRef,
+    ProtectedError,
     Q,
     Subquery,
     Sum,
@@ -26,27 +29,39 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from num2words import num2words
 from openpyxl import Workbook
-from rest_framework import filters, permissions, status, viewsets
+from rest_framework import filters, permissions, serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from simple_history.utils import bulk_update_with_history
 
 from billing.cache import invalidate
 from billing.constants import (
     DOWNLOAD_SHEET_FIELD_NAMES,
+    GST_CODE,
     INVOICE_TYPE_INWARD,
     INVOICE_TYPE_OUTWARD,
+    PAYMENT_MODE_VALUES,
 )
+from billing.csv_cells import spreadsheet_safe
 from billing.models import AuditLog, Business, Customer, FiledPeriod, Invoice, LineItem, Product
 from billing.period_lock import assert_period_unlocked
 from billing.services import gstr1
 from billing.services.ai_import import create_from_ai
 from billing.services.bulk_import import run_bulk_import
 from billing.services.line_items import build_line_items
-from billing.tax_rules import GSTIN_SHAPE, itc_refusal
+from billing.tax_rules import (
+    GSTIN_SHAPE,
+    HEADS,
+    bill_total,
+    clean_gstin,
+    itc_refusal,
+    place_from_heads,
+    place_unsettled,
+)
 from billing.utils import (
     AIInvoiceProcessingError,
     AIInvoiceProcessor,
@@ -107,6 +122,54 @@ class BusinessViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
     serializer_class = BusinessSerializer
     permission_classes = [RoleBasedPermission]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    # The admin's and the owner's (D-16, decided 25 Oct): the GSTIN every bill
+    # files under, the bank account every sales bill asks payment into, and the
+    # credit the returns start from (C-06); and the name, address, PAN, e-mail
+    # and signature every bill prints (decided 26 Oct). An editor could change
+    # them all. Each field, with what the refusal calls it.
+    ADMIN_FIELDS = {
+        "name": "name", "address": "address", "gst_number": "GSTIN", "pan_number": "PAN", "email": "e-mail",
+        "bank_name": "bank account", "bank_account_number": "bank account", "bank_ifsc_code": "bank account",
+        "bank_branch_name": "bank account", "signature_image": "signature",
+        "opening_credit_cgst": "starting credit", "opening_credit_sgst": "starting credit",
+        "opening_credit_igst": "starting credit", "opening_credit_month": "starting credit",
+    }
+
+    def create(self, request, *args, **kwargs):
+        if get_user_role(request.user) != "admin":
+            raise PermissionDenied("Only an admin can add a firm: its GSTIN and bank account go on every bill.")
+        return super().create(request, *args, **kwargs)
+
+    def perform_update(self, serializer):
+        if get_user_role(self.request.user) != "admin":
+            data, firm = serializer.validated_data, serializer.instance
+            # The firm form sends every field: one sent back as it was is no change.
+            def same(field):
+                sent, stored = data[field], getattr(firm, field)
+                # A GSTIN stored before the form cleaned it ("22aaa…", "NA") comes back cleaned (review of G7).
+                if field == "gst_number":
+                    return clean_gstin(sent or "") == clean_gstin(stored or "")
+                if field in ("name", "address"):
+                    # Its spaces and line ends as a browser sends it back: an address saved through a signature
+                    # upload comes back with other line ends.
+                    return " ".join((sent or "").split()) == " ".join((stored or "").split())
+                if field == "signature_image":
+                    # A file sent is a new one, and none sent where one is kept takes it away.
+                    return not sent and not stored
+                return (sent or None) == (stored or None)
+
+            changed = [field for field in self.ADMIN_FIELDS if field in data and not same(field)]
+            if changed:
+                from billing.party import listed
+
+                named = list(dict.fromkeys(self.ADMIN_FIELDS[field] for field in changed))
+                raise PermissionDenied(f"Only an admin can change the firm's {listed(named)}.")
+            # What's left of these is as stored, and stays so byte for byte: saved as sent, other spaces and all, the
+            # bills printed them and the log called them the editor's change (review of G9, I1).
+            for field in self.ADMIN_FIELDS:
+                data.pop(field, None)
+        super().perform_update(serializer)
 
     def get_entity_name(self, instance):
         return instance.name
@@ -239,6 +302,58 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
     serializer_class = CustomerSerializer
     permission_classes = [RoleBasedPermission]
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+
+    def update(self, request, *args, **kwargs):
+        try:
+            return super().update(request, *args, **kwargs)
+        except _AskFirst as ask:
+            return Response(ask.payload, status=status.HTTP_409_CONFLICT)
+
+    def perform_update(self, serializer):
+        """A real change to what bills copy (a valid GSTIN or a known State for
+        another, a new name or address) may be a correction or a move: when it
+        would reach bills not yet filed, the form says which, as reach_bills
+        (review of B-27). A fill-in needs no asking (billing.party)."""
+        from billing import party
+
+        instance = serializer.instance
+        reach = self.request.data.get("reach_bills")
+        reach = None if reach is None else reach in (True, "true", "True", "1", 1)
+        if reach is None:
+            before = Customer.objects.nocache().filter(pk=instance.pk).values(*party.PARTY_FIELDS.values()).first() or {}
+            proposed = SimpleNamespace(**{source: serializer.validated_data.get(source, before.get(source))
+                                          for source in party.PARTY_FIELDS.values()})
+            open_bills = party.open_bills(instance)
+            # Only details a bill not yet filed still carries, each named with
+            # what it was and is to be, so the shop knows what it answers for.
+            carried = {field: [old, new] for field, (old, new) in party.changes(before, proposed).items()
+                       if open_bills.filter(**{field: old}).exists()}
+            real = {field: change for field, change in carried.items() if not party.needs_no_asking(field, *change)}
+            if real:
+                carrying = Q()
+                for field, (old, _new) in real.items():
+                    carrying |= Q(**{field: old})
+                bills = open_bills.filter(carrying).count()
+                raise _AskFirst({
+                    "error": f"{bills} bill{' not yet filed carries' if bills == 1 else 's not yet filed carry'} the old "
+                             f"{party.listed([party.NAMES[field] for field in real])}. Say whether it was a mistake "
+                             "(they take the new details) or a change from now on (they keep theirs).",
+                    "needs_choice": True,
+                    "bills": bills,
+                    "changes": {party.PARTY_FIELDS[field]: change for field, change in real.items()},
+                    # Filled in or put right: these reach the bills whatever the
+                    # answer. Not the same detail written another way, which the
+                    # shop didn't change ("Maharashtra" saved as "MAHARASHTRA").
+                    "fills": {party.PARTY_FIELDS[field]: change for field, change in carried.items()
+                              if field not in real and party.is_fill(field, change[0])},
+                })
+        instance._reach_bills = reach
+        super().perform_update(serializer)
+
+    def audit_extra(self, instance):
+        # The bills this edit reached, for its undo to put back (review of B-27).
+        reached = getattr(instance, "_reached_bills", None)
+        return {"_reached_bills": reached} if reached else {}
 
     def perform_create(self, serializer):
         super().perform_create(serializer)
@@ -407,6 +522,8 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
         response = HttpResponse(content_type="text/csv")
         response["Content-Disposition"] = 'attachment; filename="customers_export.csv"'
 
+        # Marked UTF-8, so a spreadsheet reads ₹ and Hindi names (B-43, review of G7).
+        response.write("\ufeff")
         # Create CSV writer
         writer = csv.writer(response)
 
@@ -432,7 +549,7 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
                 [business.name for business in customer.businesses.all()]
             )
 
-            writer.writerow(
+            writer.writerow([spreadsheet_safe(cell) for cell in
                 [
                     customer.name,
                     customer.address or "",
@@ -444,7 +561,7 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
                     customer.created_at.strftime("%Y-%m-%d %H:%M:%S"),
                     customer.updated_at.strftime("%Y-%m-%d %H:%M:%S"),
                 ]
-            )
+            ])
 
         # Log export
         with contextlib.suppress(Exception):
@@ -498,14 +615,41 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
         ):
             assert_period_unlocked(biz_id, inv_date, "edit")
 
+        # Two records that differ in GSTIN or State may be two parties: asked
+        # first, as the pop-up shows them (D-04).
+        differences = _merge_differences(source, target)
+        if differences and not request.data.get("confirm"):
+            return Response(
+                {
+                    "error": f"'{source.name}' and '{target.name}' differ in "
+                             f"{' and '.join('GSTIN' if k == 'gst_number' else 'State' for k in differences)}. "
+                             "Their bills keep the details they were made with; confirm to merge.",
+                    "needs_confirm": True,
+                    "differences": differences,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
         with transaction.atomic():
-            # Through save(), so each invoice's lines follow it and are re-filed
-            # for the target's state (M14). A queryset update skipped that: a
-            # local sale merged into an out-of-state record kept CGST + SGST.
-            moving = list(Invoice.objects.filter(customer=source).select_related("business"))
-            for invoice in moving:
-                invoice.customer = target
-                invoice.save()
+            # The target keeps its details and takes the source's where it has
+            # none, so nothing is lost. By update(): its own bills were made out
+            # without them and stay so (D-04).
+            filled = _merge_fills(source, target)
+            if filled:
+                Customer.objects.filter(pk=target.pk).update(**filled)
+            # A merge changes no bill (D-04): each keeps the party it was made
+            # out to (B-27) and its heads. By update(), so save() neither copies
+            # the target's details nor re-files the heads for its State, as M14
+            # did: a dealer's sale turned B2C, an IGST sale CGST + SGST.
+            # By a bulk update with history (review of D-04): each bill gets a
+            # version and its time, as an edit does, so an admin Revert brings
+            # back the target, not the source this deletes.
+            moving = list(Invoice.objects.nocache().filter(customer=source))
+            moved_at = timezone.now()
+            for inv in moving:
+                inv.customer, inv.updated_at = target, moved_at
+            bulk_update_with_history(moving, Invoice, ["customer", "updated_at"], batch_size=500,
+                                     default_user=request.user if request.user.is_authenticated else None)
             invoices_transferred = len(moving)
             # Every line follows its own invoice (H6). Moving lines by their
             # customer field left a drifted line on the source's invoice behind
@@ -518,7 +662,7 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
             source_name = source.name
             source_id = source.pk
             source.delete()
-        invalidate(LineItem)  # the line update above sends no signal
+        invalidate(Customer, Invoice, LineItem)  # the updates above send no signal
 
         # Log merge
         with contextlib.suppress(Exception):
@@ -528,7 +672,8 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
                 entity_id=target.pk,
                 entity_name=target.name,
                 user=request.user if request.user and request.user.is_authenticated else None,
-                details=f"Merged '{source_name}' (#{source_id}) into '{target.name}' ({invoices_transferred} invoices transferred)",
+                details=f"Merged '{source_name}' (#{source_id}) into '{target.name}' ({invoices_transferred} invoices transferred)"
+                        + (f"; took {', '.join(MERGE_FILLS[field] for field in sorted(filled))}" if filled else ""),
             )
 
         return Response(
@@ -536,6 +681,7 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
                 "message": f"Successfully merged '{source_name}' into '{target.name}'.",
                 "invoices_transferred": invoices_transferred,
                 "target_id": target.id,
+                "filled": sorted(filled),
             }
         )
 
@@ -762,6 +908,120 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
         )
 
 
+def _bad_hsn_lines():
+    """Sales lines whose HSN code isn't 4, 6 or 8 digits (C-19); a blank code is
+    "no HSN", counted apart. GSTR-1's HSN summary is of sales: a supplier's
+    code on a purchase blocks no filing of the firm's."""
+    return (LineItem.objects.filter(invoice__type_of_invoice=INVOICE_TYPE_OUTWARD)
+            .exclude(hsn_code__isnull=True).exclude(hsn_code="")
+            .exclude(hsn_code__regex=r"^ *([0-9]{4}|[0-9]{6}|[0-9]{8}) *$"))
+
+
+class _AskFirst(Exception):
+    """A customer edit that needs the form's word first; its 409 answer."""
+
+    def __init__(self, payload):
+        super().__init__(payload.get("error"))
+        self.payload = payload
+
+
+# What a merge's target takes from its source when it has none (D-04), as the audit log names it.
+MERGE_FILLS = {"gst_number": "GSTIN", "pan_number": "PAN", "address": "address", "state_name": "State",
+               "mobile_number": "mobile number", "email": "email"}
+
+
+def _merge_differences(source, target):
+    """Where two customers to merge disagree: a GSTIN or a State both have and
+    don't share (D-04). A GSTIN's State counts, as the tax rules read it."""
+    from billing.tax_rules import state_code
+
+    differences = {}
+    gstins = clean_gstin(source.gst_number), clean_gstin(target.gst_number)
+    if all(gstins) and gstins[0] != gstins[1]:
+        differences["gst_number"] = list(gstins)
+    states = state_code(source), state_code(target)
+    if all(states) and states[0] != states[1]:
+        differences["state"] = [GST_CODE.get(code, code).upper() for code in states]
+    return differences
+
+
+def _merge_fills(source, target):
+    """The source's details a merge's target has none of. None that would
+    contradict its record: a placeholder for a GSTIN, a GSTIN of another State
+    or PAN than the target's, or a State or PAN the GSTIN it ends with doesn't
+    have, its own or the one it takes (review of D-04)."""
+    from billing.tax_rules import state_code
+
+    filled = {field: getattr(source, field) for field in MERGE_FILLS
+              if (getattr(source, field) or "").strip() and not (getattr(target, field) or "").strip()}
+    pan = (target.pan_number or "").strip().upper()
+    if "gst_number" in filled:
+        gstin = clean_gstin(filled["gst_number"])
+        if not gstin or (state_code(target) and gstin[:2] != state_code(target)) or (pan and gstin[2:12] != pan):
+            del filled["gst_number"]
+    if own := clean_gstin(target.gst_number) or clean_gstin(filled.get("gst_number")):
+        if "state_name" in filled and state_code(SimpleNamespace(state_name=filled["state_name"])) != own[:2]:
+            del filled["state_name"]
+        if "pan_number" in filled and filled["pan_number"].strip().upper() != own[2:12]:
+            del filled["pan_number"]
+    return filled
+
+
+def _supplier_for_credit(invoice, moved):
+    """Whose GSTIN a purchase's input tax rests on: the supplier as on the
+    bill, while it keeps them (B-27); a supplier it moves to, as the save
+    copies them then. A supplier "changed from now on" refused the bill its
+    own credit (review of B-27). None without a supplier."""
+    from billing import party
+
+    return invoice.customer if moved else party.on_bill(invoice)
+
+
+def _supplier_key():
+    """A purchase's supplier, for telling duplicates: two suppliers may both
+    number a bill "1" (C-33). By GSTIN, or the record when it has none, as
+    inward_bills_service.supplier_key has it: one registration on two records
+    is one supplier (review of C-33). None for a sale, whose number is the firm's."""
+    from django.db.models import Case, When
+    from django.db.models.functions import Upper
+    from django.db.models.lookups import Regex
+
+    # The supplier as on the bill (B-27).
+    gstin = Trim("party_gstin")
+    by_gstin = Case(When(Regex(gstin, GSTIN_SHAPE), then=Upper(gstin)),
+                    default=Concat(Value("id:"), Cast("customer_id", CharField())), output_field=CharField())
+    return Case(When(type_of_invoice=INVOICE_TYPE_INWARD, then=by_gstin), default=None, output_field=CharField())
+
+
+def _number_place(invoice):
+    """(firm, FY start year, type): where an invoice number has to be unique."""
+    day = invoice.invoice_date
+    if not hasattr(day, "month"):
+        day = datetime.strptime(str(day), "%Y-%m-%d").date()
+    return invoice.business_id, day.year if day.month >= 4 else day.year - 1, invoice.type_of_invoice
+
+
+def _keeps_padded_twin(invoice, number, stored_place):
+    """Whether an edit keeps a number stored with spaces around it (review of B-35).
+
+    A bill stored as "108 " may sit beside a "108" from before numbers were
+    trimmed. Trimmed, it would collide on every edit of the bill, so it keeps
+    its spelling while it stays in that firm, year and type. Anywhere else, or
+    with no twin, it is saved trimmed: GSTR-1 sends the number as stored, and
+    the portal refuses spaces.
+    """
+    if number == invoice.invoice_number or number != (invoice.invoice_number or "").strip():
+        return False
+    place = _number_place(invoice)
+    if place != stored_place:
+        return False
+    firm, fy, kind = place
+    return Invoice.objects.filter(
+        business_id=firm, invoice_number=number, type_of_invoice=kind,
+        invoice_date__gte=f"{fy}-04-01", invoice_date__lte=f"{fy + 1}-03-31",
+    ).exclude(pk=invoice.pk).exists()
+
+
 @method_decorator(csrf_exempt, name="dispatch")
 class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
     audit_entity = "invoice"
@@ -860,10 +1120,11 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 pass
 
         # Reconciliation drill-down: B2B (customer holds a GSTIN) vs B2C, by
-        # the rollup's own test (has_gstin): "NA" or "URP" isn't a GSTIN.
+        # the rollup's own test (has_gstin): "NA" or "URP" isn't a GSTIN. The
+        # GSTIN as on the bill, as reconciliation reads it (C-23).
         segment = self.request.query_params.get("segment")
         if segment in ("b2b", "b2c"):
-            queryset = queryset.annotate(segment_gstin=Coalesce(Trim("customer__gst_number"), Value("")))
+            queryset = queryset.annotate(segment_gstin=Coalesce(Trim("party_gstin"), Value("")))
             registered = Q(segment_gstin__regex=GSTIN_SHAPE)
             queryset = queryset.filter(registered) if segment == "b2b" else queryset.exclude(registered)
 
@@ -894,18 +1155,27 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 Q(lineitem__hsn_code__isnull=True) | Q(lineitem__hsn_code="")
             ).distinct()
 
+        if self.request.query_params.get("bad_hsn") == "1":
+            # A sale with an HSN code that isn't 4, 6 or 8 digits (C-19).
+            queryset = queryset.filter(id__in=_bad_hsn_lines().values("invoice_id"))
+
         if self.request.query_params.get("dups") == "1":
             # Bucket by (business, number, FY, type) and keep only invoices in
             # buckets of size > 1. Done in Python because the FY needs Apr-Mar
             # math we can't easily express in SQL without a CASE expression.
+            # A purchase repeats only from its own supplier (C-33).
             from collections import defaultdict
             buckets = defaultdict(list)
-            for inv in queryset.values("id", "business_id", "invoice_number", "invoice_date", "type_of_invoice"):
+            for inv in queryset.values("id", "business_id", "invoice_number", "invoice_date", "type_of_invoice",
+                                       "customer_id", "party_gstin"):
                 d = inv["invoice_date"]
                 if not d or not inv["invoice_number"]:
                     continue
                 fy = d.year if d.month >= 4 else d.year - 1
-                key = (inv["business_id"], inv["invoice_number"], fy, inv["type_of_invoice"])
+                # By GSTIN, or the record without one, as the count (review of C-33).
+                supplier = (clean_gstin(inv["party_gstin"]) or f"id:{inv['customer_id']}"
+                            if inv["type_of_invoice"] == INVOICE_TYPE_INWARD else None)
+                key = (inv["business_id"], inv["invoice_number"], fy, inv["type_of_invoice"], supplier)
                 buckets[key].append(inv["id"])
             dup_ids = [i for ids in buckets.values() if len(ids) > 1 for i in ids]
             queryset = queryset.filter(id__in=dup_ids)
@@ -984,9 +1254,11 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 if line_items_data:
                     new_lis, new_total = build_line_items(invoice, line_items_data, source="form")
                     LineItem.objects.bulk_create(new_lis, batch_size=100)
-                    # Bypass save()'s sum() roundtrip — we already know the total.
-                    invoice.total_amount = new_total
-                    Invoice.objects.filter(pk=invoice.pk).update(total_amount=new_total)
+                    # Bypass save()'s sum() roundtrip — we already know the total,
+                    # a sale's to the rupee (B-42).
+                    invoice.round_off, invoice.total_amount = bill_total(invoice, new_total)
+                    Invoice.objects.filter(pk=invoice.pk).update(total_amount=invoice.total_amount,
+                                                                 round_off=invoice.round_off)
 
         except IntegrityError:
             # The DB-level guard (uniq_outward_number_per_business_fy) caught a
@@ -1024,10 +1296,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         # the lines on file under a new supplier's GSTIN. Other edits to a bill
         # recorded before C1b go through; check_inward_rates lists those.
         new_type = vd.get("type_of_invoice", inst.type_of_invoice)
-        supplier = vd.get("customer", inst.customer)
-        if new_type == INVOICE_TYPE_INWARD and (
-            new_type != inst.type_of_invoice or getattr(supplier, "pk", None) != inst.customer_id
-        ):
+        moved = getattr(vd.get("customer", inst.customer), "pk", None) != inst.customer_id
+        if new_type == INVOICE_TYPE_INWARD and (new_type != inst.type_of_invoice or moved):
+            supplier = vd["customer"] if moved else _supplier_for_credit(inst, False)
             lines = inst.lineitem_set.values("gst_tax_rate", "cgst", "sgst", "igst")
             problem = itc_refusal(getattr(supplier, "gst_number", ""), list(lines))
             if problem:
@@ -1061,8 +1332,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         """
         Replace all line items for an invoice in ONE round trip.
         Optionally also patches invoice-level fields (customer, business,
-        invoice_number, invoice_date, type_of_invoice) — pass them under the
-        "invoice" key — so the front-end can skip the separate PATCH call.
+        invoice_number, invoice_date, type_of_invoice, payment_mode) — pass
+        them under the "invoice" key — so the front-end can skip the separate
+        PATCH call.
 
         Optimized: bulk_create line items, compute total from incoming data
         (skip the sum() query in Invoice.save()), single transaction, single
@@ -1084,35 +1356,78 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             _incoming.get("invoice_date") or invoice.invoice_date,
             "edit",
         )
+        # Blank is "not recorded"; anything else must be one of the modes, as
+        # on create and PATCH. Edits were saved here without the mode at all.
+        mode = _incoming.get("payment_mode", "")
+        if not isinstance(mode, str) or mode not in PAYMENT_MODE_VALUES | {""}:
+            return Response(
+                {"error": "Unknown payment mode. Use bank, cash, credit or mixed, or leave it blank."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # The number is read as create reads it: trimmed, never blank (B-35).
+        # Kept as typed, "108 " was stored beside "108", which the per-FY
+        # number constraint counts as another number.
+        number = None
+        if "invoice_number" in _incoming:
+            try:
+                number = InvoiceSerializer().fields["invoice_number"].run_validation(_incoming["invoice_number"])
+            except ValidationError as e:
+                return Response(
+                    {"error": f"Invoice number: {' '.join(map(str, e.detail))}"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if number == invoice.invoice_number:
+                number = None
+        # The sale's place of supply, read as create reads it (B-05).
+        place = None
+        if "place_of_supply" in _incoming:
+            checks = InvoiceSerializer()
+            try:
+                place = checks.validate_place_of_supply(
+                    checks.fields["place_of_supply"].run_validation(_incoming["place_of_supply"]))
+            except ValidationError as e:
+                return Response(
+                    {"error": f"Place of supply: {' '.join(map(str, e.detail))}"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         line_items_data = request.data.get("line_items", [])
         invoice_data = request.data.get("invoice", {})
 
         old_total = invoice.total_amount
         old_inv_number = invoice.invoice_number
         old_inv_date = invoice.invoice_date
+        old_payment_mode = invoice.payment_mode
+        old_place = invoice.place_of_supply
 
         with transaction.atomic():
             # Two concurrent replaces persisted BOTH line sets under one total;
             # the row lock serialises them.
             invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
+            stored_place = _number_place(invoice)
+            stored_customer, stored_business = invoice.customer_id, invoice.business_id
             # 1. Patch invoice-level fields if provided (in-memory only)
             if invoice_data:
                 if "customer" in parties:
                     invoice.customer = parties["customer"]
                 if "business" in parties:
                     invoice.business = parties["business"]
-                if "invoice_number" in invoice_data:
-                    invoice.invoice_number = invoice_data["invoice_number"]
                 if "invoice_date" in invoice_data:
                     invoice.invoice_date = invoice_data["invoice_date"]
                 if "type_of_invoice" in invoice_data:
                     invoice.type_of_invoice = invoice_data["type_of_invoice"]
+                if "payment_mode" in invoice_data:
+                    invoice.payment_mode = invoice_data["payment_mode"]
+                if place is not None:
+                    invoice.place_of_supply = place
+                # Last, against the firm, year and type as patched.
+                if number is not None and not _keeps_padded_twin(invoice, number, stored_place):
+                    invoice.invoice_number = number
 
             # C1b, as on create, against the supplier as patched. Nothing has
             # been written yet, so returning here leaves the invoice as it was.
             if invoice.type_of_invoice == INVOICE_TYPE_INWARD:
-                supplier_gstin = invoice.customer.gst_number if invoice.customer_id else ""
-                problem = itc_refusal(supplier_gstin, line_items_data)
+                supplier = _supplier_for_credit(invoice, invoice.customer_id != stored_customer)
+                problem = itc_refusal(getattr(supplier, "gst_number", ""), line_items_data)
                 if problem:
                     return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1121,11 +1436,22 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # that would otherwise re-sum line items + UPDATE invoice each time.
             # We're already setting total_amount explicitly below.
             old_lis_qs = LineItem.objects.filter(invoice=invoice)
+            # The lines as stored, for those the edit left as they were.
+            kept = {str(li.pk): li for li in old_lis_qs}
+            lines_before = sum((li.amount for li in kept.values()), Decimal("0"))
+            # An old walk-in sale from another State, edited with no place sent
+            # and its parties kept: the bill can't say where the goods went, but
+            # its heads say how it was billed, as the form reads them (G2's N2).
+            # Left to the buyer's State, an unrelated edit re-filed it IGST.
+            if (place is None and (invoice.customer_id, invoice.business_id) == (stored_customer, stored_business)
+                    and place_unsettled(invoice)):
+                invoice.place_of_supply = place_from_heads(invoice.business, invoice.party, *(
+                    sum((getattr(li, head) or 0 for li in kept.values()), Decimal("0")) for head in HEADS))
             old_lis_qs._raw_delete(old_lis_qs.db)
 
-            # After the in-memory patch above, so a changed customer/business
-            # is reflected in the interstate decision.
-            new_lis, new_total = build_line_items(invoice, line_items_data, source="form")
+            # After the in-memory patch above, so a changed customer, business or
+            # place of supply is reflected in the interstate decision.
+            new_lis, new_total = build_line_items(invoice, line_items_data, source="form", kept=kept)
             if new_lis:
                 LineItem.objects.bulk_create(new_lis, batch_size=100)
 
@@ -1133,7 +1459,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             #    simple-history (this is the hot edit path, so the history table
             #    missed most real total changes) and surfaced a duplicate number
             #    as a raw 500 instead of the create path's clean 409.
-            invoice.total_amount = new_total
+            # A sale rounds again only when the edit changed its lines' money (B-42).
+            invoice.round_off, invoice.total_amount = bill_total(invoice, new_total, before=lines_before)
             try:
                 with transaction.atomic():
                     invoice.save()
@@ -1168,12 +1495,18 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # 4. Single audit log entry
             try:
                 changes = {}
-                if old_total != new_total:
-                    changes["total_amount"] = {"old": str(old_total), "new": str(new_total)}
+                # The total as stored, its round-off in it (B-42), to the column's places.
+                stored_total = Decimal(invoice.total_amount).quantize(Decimal("0.001"))
+                if old_total != stored_total:
+                    changes["total_amount"] = {"old": str(old_total), "new": str(stored_total)}
                 if old_inv_number != invoice.invoice_number:
                     changes["invoice_number"] = {"old": str(old_inv_number), "new": str(invoice.invoice_number)}
                 if str(old_inv_date) != str(invoice.invoice_date):
                     changes["invoice_date"] = {"old": str(old_inv_date), "new": str(invoice.invoice_date)}
+                if old_payment_mode != invoice.payment_mode:
+                    changes["payment_mode"] = {"old": old_payment_mode, "new": invoice.payment_mode}
+                if old_place != invoice.place_of_supply:
+                    changes["place_of_supply"] = {"old": old_place, "new": invoice.place_of_supply}
                 details = f"Updated line items ({len(line_items_data)} items)"
                 if changes:
                     details += f" + {', '.join(changes.keys())}"
@@ -1465,19 +1798,17 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             "outward_count": totals["outward_count"],
             "inward_count": totals["inward_count"],
         }
-        # Per-month output tax, aggregated on LineItem directly — joining the
-        # tax into monthly_raw's invoice-level query would re-introduce the
-        # row-multiplication bug fixed in `totals` above. The Easy-mode GST
-        # tile needs this to show a real month instead of FY totals.
+        # Per-month output tax and input credit, aggregated on LineItem
+        # directly — joining the tax into monthly_raw's invoice-level query
+        # would re-introduce the row-multiplication bug fixed in `totals`
+        # above. The Easy-mode GST tile needs the output tax to show a real
+        # month; the GST page's tax trend plots both (C-13).
         monthly_tax = {
-            (t["y"], t["m"]): float(t["tax"] or 0)
-            for t in LineItem.objects.filter(
-                invoice_id__in=queryset.values("id"),
-                invoice__type_of_invoice="outward",
-            )
+            (t["y"], t["m"], t["invoice__type_of_invoice"]): float(t["tax"] or 0)
+            for t in LineItem.objects.filter(invoice_id__in=queryset.values("id"))
             .annotate(m=ExtractMonth("invoice__invoice_date"),
                       y=ExtractYear("invoice__invoice_date"))
-            .values("y", "m")
+            .values("y", "m", "invoice__type_of_invoice")
             .annotate(tax=Sum(F("cgst") + F("sgst") + F("igst")))
         }
         results["monthly"] = [
@@ -1488,7 +1819,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 "inward_total": float(m["inward_total"]),
                 "outward_count": m["outward_count"],
                 "inward_count": m["inward_count"],
-                "outward_tax": monthly_tax.get((m["year"], m["month"]), 0.0),
+                "outward_tax": monthly_tax.get((m["year"], m["month"], "outward"), 0.0),
+                "inward_tax": monthly_tax.get((m["year"], m["month"], "inward"), 0.0),
             }
             for m in monthly_raw
         ]
@@ -1549,8 +1881,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         ).data
         results["recent_invoices"] = recent_invoices
 
-        # 6. Tax Distribution (CGST/SGST/IGST breakdown)
-        tax_agg = LineItem.objects.filter(invoice__in=queryset).aggregate(
+        # 6. Tax Distribution (CGST/SGST/IGST breakdown) of the tax on sales:
+        # the purchases' input credit was added to it (C-14).
+        tax_agg = LineItem.objects.filter(invoice__in=queryset, invoice__type_of_invoice="outward").aggregate(
             cgst=Coalesce(Sum("cgst"), Decimal("0.00")),
             sgst=Coalesce(Sum("sgst"), Decimal("0.00")),
             igst=Coalesce(Sum("igst"), Decimal("0.00")),
@@ -1580,9 +1913,11 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         Now the FY is derived from the supplied invoice_date when provided
         (falls back to today's FY), and type_of_invoice gates the lookup.
         """
-        invoice_number = request.query_params.get("invoice_number", "")
+        # Stored numbers are trimmed, so " 108 " is checked as "108".
+        invoice_number = request.query_params.get("invoice_number", "").strip()
         business_id = request.query_params.get("business_id", "")
         exclude_id = request.query_params.get("exclude_id", "")
+        customer_id = request.query_params.get("customer_id", "")
         type_of_invoice = (request.query_params.get("type_of_invoice") or "").lower()
         invoice_date_str = request.query_params.get("invoice_date", "")
 
@@ -1616,7 +1951,18 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         if exclude_id:
             qs = qs.exclude(id=exclude_id)
 
-        exists = qs.exists()
+        # A purchase named with its supplier goes by the one inward rule
+        # (find_duplicate): the supplier by GSTIN, so one supplier on two
+        # records is one supplier; the number spelt one way; that FY. Two
+        # suppliers may both number a bill "1".
+        supplier = Customer.objects.filter(pk=customer_id).first() if type_of_invoice == "inward" and customer_id else None
+        if supplier is not None:
+            from billing.api.inward_bills_service import find_duplicate
+            business = Business.objects.filter(pk=business_id).first()
+            exists = business is not None and find_duplicate(
+                business, invoice_number, supplier, target_date, exclude_id=exclude_id or None) is not None
+        else:
+            exists = qs.exists()
         return Response({
             "exists": exists,
             "message": (
@@ -1636,9 +1982,12 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                                        appear on GSTR-1 rate-slab tables)
           - line_items_missing_hsn   : line items with empty hsn_code
                                        (unfilable in GSTR-1 HSN summary)
+          - line_items_bad_hsn       : sales lines whose HSN code isn't
+                                       4, 6 or 8 digits (C-19)
           - duplicate_invoice_groups : same (business, number, FY, type)
                                        collisions — GST portal rejects these
-                                       on filing.
+                                       on filing. A purchase repeats only
+                                       from its own supplier (C-33).
 
         Counts only — drill-downs come from existing list APIs (filterable).
         """
@@ -1648,6 +1997,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         no_hsn = LineItem.objects.filter(
             Q(hsn_code__isnull=True) | Q(hsn_code="")
         ).count()
+        bad_hsn = _bad_hsn_lines().count()
 
         # Same-(business, number, FY, type) collisions.
         # FY math (Apr-Mar) used to be done in a Python loop streaming
@@ -1663,8 +2013,8 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             .exclude(invoice_date__isnull=True)
             .exclude(invoice_number__isnull=True)
             .exclude(invoice_number="")
-            .annotate(_fy=fy_year)
-            .values("business_id", "invoice_number", "_fy", "type_of_invoice")
+            .annotate(_fy=fy_year, _supplier=_supplier_key())
+            .values("business_id", "invoice_number", "_fy", "type_of_invoice", "_supplier")
             .annotate(c=Count("id"))
             .filter(c__gt=1)
             .count()
@@ -1673,8 +2023,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         return Response({
             "invoices_no_line_items": empty_inv,
             "line_items_missing_hsn": no_hsn,
+            "line_items_bad_hsn": bad_hsn,
             "duplicate_invoice_groups": dup_groups,
-            "has_issues": (empty_inv + no_hsn + dup_groups) > 0,
+            "has_issues": (empty_inv + no_hsn + bad_hsn + dup_groups) > 0,
         })
 
     @action(detail=False, methods=["get"])
@@ -1724,76 +2075,67 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             else datetime(ref_date.year, 4, 1).date()
         )
 
-        # Find the highest trailing number, but only among invoice_numbers
-        # whose shape we recognize. Without this filter, an invoice with a
-        # programmatically-generated body like "P1778291284" would extract
-        # the timestamp suffix and become the "max", leaking 1.7-billion as
-        # the suggested next number.
-        # Recognized shapes: pure digits ("100"), or PREFIX/FY/digits
-        # ("SGJ/2024-25/108"). Anything else is skipped.
+        # Only numbers whose shape we recognize count: pure digits ("100"), or
+        # PREFIX/FY/digits ("SGJ/2024-25/108", "KGH2/2024-25/108": the firm form
+        # allows digits and dashes in the prefix). Without this filter, an
+        # invoice with a programmatically-generated body like "P1778291284"
+        # would extract the timestamp suffix and become the "max", leaking
+        # 1.7-billion as the suggested next number.
         import re
+
+        recognized = r"^(?:\d+|[A-Za-z0-9-]+/\d{4}-\d{2}/\d+)\s*$"
 
         # Scope to the chosen FY (start_date .. start_date + 1 year - 1 day),
         # so a back-dated entry in FY 2024-25 doesn't get its next-number
         # inferred from FY 2025-26 invoices.
         fy_end = datetime(start_date.year + 1, 3, 31).date()
-        fy_invoices = Invoice.objects.filter(
-            business_id=business_id,
-            invoice_date__gte=start_date,
-            invoice_date__lte=fy_end,
-            type_of_invoice=invoice_type,
-        ).only("invoice_number")
 
-        recognized_pattern = re.compile(r"^(?:\d+|[A-Za-z]+/\d{4}-\d{2}/\d+)\s*$")
-        max_num = 0
-        last_invoice = None
-        for inv in fy_invoices:
-            if not recognized_pattern.match(inv.invoice_number or ""):
-                continue
-            m = re.search(r"(\d+)\s*$", inv.invoice_number)
-            if m:
-                n = int(m.group(1))
-                if n > max_num:
-                    max_num = n
-                    last_invoice = inv
-
-        next_number = 1
-        if last_invoice:
-            inv_num = last_invoice.invoice_number
-            try:
-                next_number = int(inv_num) + 1
-            except (ValueError, IndexError):
-                match = re.search(r"(\d+)\s*$", inv_num)
-                if match:
-                    next_number = int(match.group(1)) + 1
-                else:
-                    logger.warning(
-                        f"Could not parse invoice_number '{inv_num}' "
-                        f"for business {business_id}, type {invoice_type}."
-                    )
-                    next_number = 1
-
-        # Build the next invoice number
-        fy_start = start_date.year
-        fy_str = f"{fy_start}-{str(fy_start + 1)[2:]}"
-
-        # Use business's invoice_prefix field first, then fall back to detecting from existing invoices
+        # The series: the firm's own prefix. With none set, the series of the
+        # firm's newest bill of this type in that year, by date, plain numbers
+        # included; a year with none yet starts in the series of the newest bill
+        # before it. A supplier's "SRT/2026-27/0099" typed in as a purchase made
+        # the next sale "SRT/2026-27/22" when every type was read; a stray older
+        # series, or a paper bill entered late, switched a firm's series.
         try:
             biz = Business.objects.get(id=business_id)
             prefix = biz.invoice_prefix.strip() if biz.invoice_prefix else ""
         except Business.DoesNotExist:
             prefix = ""
-
         if not prefix:
-            # Fall back: detect from existing invoices
-            sample = Invoice.objects.filter(business_id=business_id).exclude(
-                invoice_number__regex=r"^\d+$"
-            ).order_by("-id").first()
-            if sample:
-                match = re.match(r"^([A-Za-z]+)/\d{4}-\d{2}/", sample.invoice_number)
-                if match:
-                    prefix = match.group(1)
+            mine = Invoice.objects.filter(
+                business_id=business_id, type_of_invoice=invoice_type, invoice_number__regex=recognized,
+            ).order_by("-invoice_date", "-id")
+            newest = (
+                mine.filter(invoice_date__gte=start_date, invoice_date__lte=fy_end).first()
+                or mine.filter(invoice_date__lt=start_date).first()
+                or mine.first()
+            )
+            if newest and "/" in newest.invoice_number:
+                prefix = newest.invoice_number.split("/", 1)[0]
 
+        fy_numbers = Invoice.objects.filter(
+            business_id=business_id,
+            invoice_date__gte=start_date,
+            invoice_date__lte=fy_end,
+            type_of_invoice=invoice_type,
+            invoice_number__regex=recognized,
+        ).values_list("invoice_number", flat=True)
+
+        # The series counts on from its own highest number this year. A series
+        # with none yet (a prefix set mid-year) carries on from the year's
+        # highest number of any series, as the paper book does (re-review of D-15).
+        in_series = re.compile(rf"^{re.escape(prefix)}/\d{{4}}-\d{{2}}/\d+\s*$") if prefix else re.compile(r"^\d+\s*$")
+        series_max = year_max = 0
+        for number in fy_numbers:
+            n = int(re.search(r"(\d+)\s*$", number).group(1))
+            year_max = max(year_max, n)
+            if in_series.match(number):
+                series_max = max(series_max, n)
+        next_number = (series_max or year_max) + 1
+
+        # Build the next invoice number
+        fy_start = start_date.year
+        fy_str = f"{fy_start}-{str(fy_start + 1)[2:]}"
         next_invoice_number_str = f"{prefix}/{fy_str}/{next_number}" if prefix else str(next_number)
 
         return Response({"next_invoice_number": next_invoice_number_str})
@@ -1830,19 +2172,27 @@ class LineItemViewSet(viewsets.ModelViewSet):
         (line,), _ = build_line_items(invoice, [item], source="form")
         return {f: getattr(line, f) for f in LineItemViewSet._BUILT_FIELDS}
 
+    # A line added, changed or removed here rounds a sale again when its
+    # lines' money moves (Invoice.rebill; review of G8, S1).
     def perform_create(self, serializer):
         invoice = serializer.validated_data["invoice"]
+        before = invoice.lines_total()
         serializer.save(customer=invoice.customer, **self._built(invoice, serializer.validated_data))
+        invoice.rebill(before)
 
     def perform_update(self, serializer):
         inv = serializer.instance.invoice
         assert_period_unlocked(inv.business_id, inv.invoice_date, "edit")
+        before = inv.lines_total()
         serializer.save(customer=inv.customer, **self._built(inv, serializer.validated_data, serializer.instance))
+        inv.rebill(before)
 
     def perform_destroy(self, instance):
         inv = instance.invoice
         assert_period_unlocked(inv.business_id, inv.invoice_date, "edit")
+        before = inv.lines_total()
         super().perform_destroy(instance)
+        inv.rebill(before)
 
     def create(self, request, *args, **kwargs):
         # Get invoice_id from URL path if available
@@ -1852,6 +2202,7 @@ class LineItemViewSet(viewsets.ModelViewSet):
             if _inv:
                 assert_period_unlocked(_inv.business_id, _inv.invoice_date, "edit")
             try:
+                before = _inv.lines_total() if _inv else Decimal("0")
                 # Use the LineItem.create_line_item_for_invoice method directly
                 # This method handles all the calculations and validations
                 line_item = LineItem.create_line_item_for_invoice(
@@ -1860,15 +2211,7 @@ class LineItemViewSet(viewsets.ModelViewSet):
                     rate=request.data.get("rate"),
                     invoice_id=invoice_id,
                 )
-
-                # Update the invoice total_amount
-                invoice_obj = Invoice.objects.get(id=invoice_id)
-                invoice_obj.total_amount = sum(
-                    LineItem.objects.filter(invoice_id=invoice_id).values_list(
-                        "amount", flat=True
-                    )
-                )
-                invoice_obj.save()
+                Invoice.objects.get(id=invoice_id).rebill(before)
 
                 # Return the serialized line item
                 serializer = self.get_serializer(line_item)
@@ -1911,6 +2254,7 @@ class LineItemViewSet(viewsets.ModelViewSet):
         if target is None:
             return Response({"error": f"Invoice with ID {invoice_id} does not exist"}, status=status.HTTP_404_NOT_FOUND)
         assert_period_unlocked(target.business_id, target.invoice_date, "edit")
+        before = target.lines_total()
 
         line_item = LineItem.create_line_item_for_invoice(
             invoice_id=invoice_id,
@@ -1918,12 +2262,8 @@ class LineItemViewSet(viewsets.ModelViewSet):
             rate=rate,
             quantity=qty,
         )
-
-        # Update invoice total
-        line_items = LineItem.objects.filter(invoice_id=invoice_id)
-        Invoice.objects.filter(id=invoice_id).update(
-            total_amount=sum(line_items.values_list("amount", flat=True))
-        )
+        # Wrote the bare line sum over a rounded sale's total (review of G8, M2).
+        target.rebill(before)
 
         return Response(LineItemSerializer(line_item).data)
 
@@ -1968,7 +2308,8 @@ class ReportView(APIView):
 
         # Helper function to create rows with proper spacing
         def create_row_with_spacing(data):
-            return ([""]) * 5 + [data]
+            # The firm's name is anyone's to type: text, never a formula (B-43, review of G7, round 3).
+            return ([""]) * 5 + [spreadsheet_safe(data)]
 
         # Return zeros if no data
         if not line_items:
@@ -1996,7 +2337,8 @@ class ReportView(APIView):
         # Add data rows and calculate totals
         for idx, item in enumerate(line_items, start=1):
             # Exclude the metadata fields (invoice_type and invoice_id_for_filter)
-            sheet.append([idx] + list(item[:14]))
+            # Text a spreadsheet would run as a formula goes in as text (B-43, review of G7, round 2).
+            sheet.append([idx] + [spreadsheet_safe(cell) for cell in item[:14]])
 
             # Extract values for totals calculation
             taxable_value = item[9]  # amount_before_tax
@@ -2192,7 +2534,9 @@ class ReportView(APIView):
         """Generate a report sheet for a specific business."""
         # Create a sheet for this business
         business_name = business.name
-        sheet_name = business_name[:31]  # Excel limits sheet names to 31 chars
+        # Excel limits sheet names to 31 chars, none of : \ / ? * [ ]: a firm named with one was a 500 (review of G7).
+        # 28 leaves openpyxl room to number a second firm whose name begins the same.
+        sheet_name = re.sub(r"[\[\]:*?/\\]", "-", business_name)[:28].strip("' ") or "Firm"
         sheet = workbook.create_sheet(title=sheet_name)
 
         # Initialize summary totals
@@ -2726,9 +3070,26 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         entity_name = request.data.get("entity_name", "")
         details = request.data.get("details", "")
 
-        ALLOWED_ACTIONS = {"printed", "exported", "imported", "merged"}
+        # Only what happens in the browser: a merge or an import the server
+        # records itself, and anyone could post one, a viewer included (D-31).
+        ALLOWED_ACTIONS = {"printed", "exported"}
         if action_type not in ALLOWED_ACTIONS:
             return Response({"error": f"Action must be one of: {ALLOWED_ACTIONS}"}, status=400)
+        # About a record that exists, by its own name, or about none (id 0):
+        # a print of a bill that doesn't exist, or one named anyhow.
+        model = {"invoice": Invoice, "customer": Customer, "product": Product, "business": Business}.get(entity)
+        if model is None:
+            return Response({"error": "Unknown record type."}, status=400)
+        try:
+            entity_id = int(entity_id or 0)
+        except (TypeError, ValueError):
+            return Response({"error": "entity_id must be a number."}, status=400)
+        if entity_id:
+            record = model.objects.filter(pk=entity_id).first()
+            if record is None:
+                return Response({"error": "No such record."}, status=400)
+            entity_name = record.invoice_number if model is Invoice else record.name
+        entity_name, details = str(entity_name)[:255], str(details)[:1000]
 
         try:
             AuditLog.objects.create(
@@ -2830,6 +3191,13 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                     try:
                         with transaction.atomic():
                             obj = model.objects.create(**kwargs)
+                            # Back with the party it was made out to (B-27): created, it took today's record over
+                            # the snapshot's copy (review of PR 1, M3). A snapshot from before the copy has none.
+                            kept = {f: kwargs[f] for f in Invoice.PARTY_FIELDS if f in kwargs} if model is Invoice else {}
+                            if kept:
+                                for field, value in kept.items():
+                                    setattr(obj, field, value)
+                                obj.save(update_fields=[*kept, "updated_at"])
                     except IntegrityError:
                         # Undone once already (or the number was reused since):
                         # the unique outward-number guard fires. A 409, not a 500.
@@ -2843,6 +3211,8 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                             **{k: (None if v in (None, "None") else v) for k, v in line.items()},
                         )
                     if snap.get("line_items"):
+                        if model is Invoice:
+                            obj.book_lots()  # a 2A lot deleted before round-off (review of G8, M6)
                         obj.save()  # re-sums total_amount from the restored lines
                     log = AuditLog.objects.create(
                         action="created",
@@ -2869,9 +3239,13 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                     # The total is the lines' sum, and the lines may have
                     # changed since the snapshot: copying it back left a header
                     # of 1,030 over lines of 2,060 (M9). Re-summed below.
-                    skip = {"id", "total_amount"} if model is Invoice else {"id"}
+                    skip = {"id", "total_amount", "round_off"} if model is Invoice else {"id"}
+                    # Only what this edit changed. The snapshot holds every
+                    # field: copied back whole, it undid later edits too, a
+                    # firm's starting credit among them (review of C-06).
+                    changed = set(entry.changes) if entry.changes else None
                     for k, v in snap.items():
-                        if k not in field_names or k in skip:
+                        if k not in field_names or k in skip or (changed is not None and k not in changed):
                             continue
                         field = model._meta.get_field(k)
                         if hasattr(field, "related_model") and field.related_model:
@@ -2881,7 +3255,15 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                                 setattr(obj, k, None if field.null else "")
                             else:
                                 setattr(obj, k, v)
+                    # A customer's bills: only those its edit reached, put back
+                    # below, and nothing its own save would reach (review of B-27).
+                    obj._leave_bills = model is Customer
                     obj.save(**({"recalc_total": True} if model is Invoice else {}))
+                    put_back = 0
+                    if model is Customer:
+                        from billing import party
+
+                        put_back = party.undo_reach(obj, snap.get("_reached_bills") or {}, entry.changes or {})
                     log = AuditLog.objects.create(
                         action="updated",
                         entity=entry.entity,
@@ -2890,7 +3272,8 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                         user=request.user if request.user.is_authenticated else None,
                         details=f"Reverted via undo to state before: {entry.details}",
                     )
-                    return _undone(Response({"message": f"Reverted {entry.entity}: {entry.entity_name}"}), log)
+                    put_back_note = f"; {put_back} bill{'' if put_back == 1 else 's'} put back" if put_back else ""
+                    return _undone(Response({"message": f"Reverted {entry.entity}: {entry.entity_name}{put_back_note}"}), log)
 
                 elif entry.action == "created":
                     # Delete the created object
@@ -2899,7 +3282,13 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                         if model is Invoice:
                             assert_period_unlocked(obj.business_id, obj.invoice_date, "delete")
                         name = str(obj)
-                        obj.delete()
+                        try:
+                            with transaction.atomic():
+                                obj.delete()
+                        except ProtectedError:
+                            # A supplier added with a purchase is still on that bill (review of G7).
+                            transaction.set_rollback(True)
+                            return Response({"error": "It's still on a bill. Undo the bill first."}, status=409)
                         log = AuditLog.objects.create(
                             action="deleted",
                             entity=entry.entity,
@@ -2920,6 +3309,18 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         except Exception as e:
             logger.exception(f"Undo failed for audit entry {pk}")
             return Response({"error": str(e)}, status=500)
+
+
+# An account's @, or a lookalike, in a typed name read as that account on the audit page, "OWNER (@owner)" (review of
+# G7, rounds 2 and 3). The account's own username, an email say, impersonates no one.
+_AT_SIGNS = ("@", "\uff20", "\ufe6b")
+
+
+def _name_problem(value, username):
+    name = str(value or "")
+    if any(sign in name for sign in _AT_SIGNS) and name != username:
+        return "A name can't hold @: the audit log uses it for the account."
+    return ""
 
 
 @method_decorator(csrf_exempt, name="dispatch")
@@ -2954,19 +3355,29 @@ class ITCReclaimLedgerView(APIView):
         return ledger, None
 
     def get(self, request, business_id):
-        ledger, err = self._get_or_create(business_id)
-        if err:
-            return err
+        # Reading writes nothing (C-31): a GET created the row, and the GST
+        # page then said the balance had been set.
+        business = Business.objects.filter(id=business_id).first()
+        if business is None:
+            return Response({"error": f"Business {business_id} not found"}, status=status.HTTP_404_NOT_FOUND)
+        from billing.models import ITCReclaimLedger
+
         from .serializers import ITCReclaimLedgerSerializer
+        ledger = ITCReclaimLedger.objects.filter(business=business).first() or ITCReclaimLedger(business=business)
         return Response(ITCReclaimLedgerSerializer(ledger).data)
 
     def patch(self, request, business_id):
+        # The admin's and the owner's, as the firm's starting credit is (D-16, decided 26 Oct).
+        if get_user_role(request.user) != "admin":
+            raise PermissionDenied("Only an admin can change the ECRRS opening balance.")
         ledger, err = self._get_or_create(business_id)
         if err:
             return err
         from .serializers import ITCReclaimLedgerSerializer
         serializer = ITCReclaimLedgerSerializer(ledger, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        fields = ("opening_cgst", "opening_sgst", "opening_igst", "opening_as_of")
+        before = {field: getattr(ledger, field) for field in fields}
         # Auto-stamp opening_as_of when the user mutates an opening_* field but
         # doesn't supply an explicit date — saves them a click on every edit.
         if "opening_as_of" not in request.data and any(
@@ -2975,6 +3386,17 @@ class ITCReclaimLedgerView(APIView):
             serializer.save(opening_as_of=timezone.localdate())
         else:
             serializer.save()
+        # Written down, as a firm's starting credit is (C-25): what changed, from and to.
+        changes = {field: {"old": None if old is None else str(old), "new": None if new is None else str(new)}
+                   for field in fields if (old := before[field]) != (new := getattr(ledger, field))}
+        if changes:
+            AuditLog.objects.create(
+                action="updated", entity="itc_ledger", entity_id=ledger.business_id,
+                entity_name=f"{ledger.business.name}: ECRRS opening balance",
+                user=request.user if request.user.is_authenticated else None,
+                details=f"Updated {', '.join(changes)}", changes=changes,
+                snapshot={field: None if value is None else str(value) for field, value in before.items()},
+            )
         return Response(serializer.data)
 
 
@@ -2996,10 +3418,16 @@ class ProfileView(APIView):
             "last_name": user.last_name,
             "full_name": user.get_full_name() or user.username,
             "date_joined": user.date_joined.isoformat(),
+            # The role as it is now, not as the login token has it (D-32).
+            "role": get_user_role(user),
+            "is_owner": user.is_superuser,
         })
 
     def patch(self, request):
         user = request.user
+        problem = next(filter(None, (_name_problem(request.data.get(f), user.username) for f in ("first_name", "last_name"))), "")
+        if problem:
+            return Response({"error": problem}, status=400)
         if "first_name" in request.data:
             user.first_name = request.data["first_name"]
         if "last_name" in request.data:
@@ -3051,6 +3479,8 @@ class UserManagementView(APIView):
                 "full_name": u.get_full_name() or u.username,
                 "role": get_user_role(u),
                 "is_active": u.is_active,
+                # The owner's account is the owner's to change (D-03).
+                "is_owner": u.is_superuser,
                 "date_joined": u.date_joined.isoformat(),
                 "last_login": u.last_login.isoformat() if u.last_login else None,
             }
@@ -3069,6 +3499,8 @@ class UserManagementView(APIView):
 
         if not username or not password:
             return Response({"error": "Username and password required"}, status=400)
+        if problem := next(filter(None, (_name_problem(n, username) for n in (first_name, last_name))), ""):
+            return Response({"error": problem}, status=400)
 
         if User.objects.filter(username=username).exists():
             return Response({"error": f"User '{username}' already exists"}, status=400)
@@ -3108,20 +3540,39 @@ class UserManagementView(APIView):
         except User.DoesNotExist:
             return Response({"error": "User not found"}, status=404)
 
+        # A staff admin reset the owner's password and locked the owner out of
+        # the app, Django admin and the SQL explorer (D-03).
+        if user.is_superuser and not request.user.is_superuser:
+            return Response({"error": "Only the owner can change the owner's account."}, status=403)
+        # Deactivating yourself, or demoting yourself as the last admin, left
+        # the shop with no one to manage it (D-03). Your password stays yours.
+        new_role = request.data.get("role")
+        # Read as it will be saved: bool("False") is True, so the guard took a string for no change (review of G7).
+        active = None
+        if "is_active" in request.data:
+            try:
+                active = serializers.BooleanField().to_internal_value(request.data["is_active"])
+            except ValidationError:
+                return Response({"error": "Status must be active or inactive."}, status=400)
+        if user.pk == request.user.pk and (
+            (new_role and new_role != get_user_role(user))
+            or (active is not None and active != user.is_active)
+        ):
+            return Response({"error": "Another admin has to change your own role or status."}, status=400)
+
         # Before any change, so a refused password leaves the role and status as they were.
         problem = request.data.get("password") and _password_problem(request.data["password"], user)
         if problem:
             return Response({"error": problem}, status=400)
 
         # Update role
-        new_role = request.data.get("role")
         if new_role and new_role in ("admin", "editor", "viewer"):
             user.groups.clear()
             user.groups.add(Group.objects.get(name=new_role))
 
         # Update active status
-        if "is_active" in request.data:
-            user.is_active = request.data["is_active"]
+        if active is not None:
+            user.is_active = active
             user.save(update_fields=["is_active"])
 
         # Update password

@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import cases from "@/test/fixtures/tax-placement.json";
-import { isIntraState, STATE_CODES, stateCodeOf } from "./taxRules";
+import { gstr1Of, isIntraState, STATE_CODES, stateCodeOf } from "./taxRules";
 
 describe("tax placement parity with billing/tax_rules.py (M16)", () => {
   it.each(cases.state_names)("state name $name resolves to '$code'", ({ name, code }) => {
@@ -18,5 +18,11 @@ describe("tax placement parity with billing/tax_rules.py (M16)", () => {
   it("lists every name in the browser's own state table", () => {
     const listed = new Set(cases.state_names.map((r) => `${r.name}|${r.code}`));
     for (const [code, name] of Object.entries(STATE_CODES)) expect(listed).toContain(`${name}|${code}`);
+  });
+
+  // Which table a sale files in, and where (review of G6): the CA Excel's columns say what classify_b2c files.
+  it.each(cases.gstr1_tables)("$case", ({ firm, party, place, total, table, pos }) => {
+    const filed = gstr1Of({ placeOfSupply: place, total }, { gst_number: party.gstin, state_name: party.state }, { gst_number: firm.gstin, state_name: firm.state });
+    expect([filed.table.toLowerCase(), filed.place]).toEqual([table, pos]);
   });
 });

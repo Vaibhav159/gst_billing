@@ -27,6 +27,7 @@ from decimal import Decimal
 
 from django.core.management.base import BaseCommand
 
+from billing import party
 from billing.constants import INVOICE_TYPE_INWARD
 from billing.models import LineItem, Product
 from billing.tax_rules import GST_SLABS, has_gstin, normalize_rate
@@ -123,7 +124,8 @@ class Command(BaseCommand):
             reasons.append(f"3% on HSN {hsn}: diamonds and precious stones are taxed at 0.25%")
             suggested = QUARTER
         on_file = (li.cgst or 0) + (li.sgst or 0) + (li.igst or 0)
-        supplier_gstin = (getattr(li.invoice.customer, "gst_number", "") or "").strip()
+        # The supplier as on the bill, as the edit checks it (review of B-27).
+        supplier_gstin = (getattr(party.on_bill(li.invoice), "gst_number", "") or "").strip()
         if on_file and not has_gstin(supplier_gstin):
             # Last, because it settles the question: no GSTIN, no credit.
             reasons.append(f"the supplier has no GSTIN ({supplier_gstin or 'blank'}): no input tax credit")

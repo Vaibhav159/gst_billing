@@ -1,0 +1,12 @@
+{
+  "_about": "A sale's total to the rupee, 50 paise or more going up (B-42, decided 25 Oct): the round-off is what is added to its lines' amounts, whose taxable value and tax stay exact. Read by billing/tests/test_round_off.py and src/utils/money.test.ts, so the bill form's totals are the bill the server stores.",
+  "bills": [
+    {"case": "49 paise go down", "lines": ["40000.24", "24173.25"], "round_off": "-0.49", "total": "64173"},
+    {"case": "50 paise go up", "lines": ["40000.24", "24173.26"], "round_off": "0.50", "total": "64174"},
+    {"case": "a whole rupee stays", "lines": ["10300.00"], "round_off": "0.00", "total": "10300"},
+    {"case": "a paisa above goes", "lines": ["10300.01"], "round_off": "-0.01", "total": "10300"},
+    {"case": "three decimals just under the half go down (rounding to paise first gives 999.50, then 1,000)", "lines": ["999.495"], "round_off": "-0.495", "total": "999"},
+    {"case": "a credit's 50 paise go away from zero", "lines": ["-1000.50"], "round_off": "-0.50", "total": "-1001"},
+    {"case": "no lines", "lines": [], "round_off": "0.00", "total": "0"}
+  ]
+}

@@ -147,3 +147,27 @@ describe.each([["the desktop header", false], ["the phone bar", true]])("Deletin
     expect(screen.queryByText("INVOICE LIST")).toBeNull();
   });
 });
+
+describe("InvoiceDetail's place of supply (B-05)", () => {
+  afterEach(() => {
+    delete (invoice as { placeOfSupply?: string }).placeOfSupply;
+    invoice.type = "OUTWARD";
+  });
+
+  it("names the place the sale records", () => {
+    Object.assign(invoice, { placeOfSupply: "08" });
+    renderDetail();
+    expect(screen.getByText("Place of supply").nextSibling).toHaveTextContent("Rajasthan (08)");
+  });
+
+  it("names none on a bill from before it was recorded", () => {
+    renderDetail();
+    expect(screen.queryByText("Place of supply")).toBeNull();
+  });
+
+  it("names none on a purchase", () => {
+    Object.assign(invoice, { placeOfSupply: "08", type: "INWARD" });
+    renderDetail();
+    expect(screen.queryByText("Place of supply")).toBeNull();
+  });
+});

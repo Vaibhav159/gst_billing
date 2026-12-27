@@ -2,7 +2,7 @@
  * Batch Print's Download gives one ZIP holding each bill as its own PDF, named as each bill's own download is (the
  * owner asked for separate bills, 19 Oct 2026). Print All still makes one document: a printer takes one job.
  */
-import type { ReactElement, ReactNode } from "react";
+import { StrictMode, type ReactElement, type ReactNode } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import JSZip from "jszip";
@@ -14,11 +14,17 @@ import { Toaster } from "@/components/ui/toaster";
 vi.mock("@react-pdf/renderer", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@react-pdf/renderer")>()),
   BlobProvider: ({ document, children }: {
-    document: ReactElement<{ invoice: { invoiceNumber: string } }>;
+    document: ReactElement<{ invoice: { invoiceNumber: string }; customer: Record<string, unknown> }>;
     children: (pdf: { blob: Blob }) => ReactNode;
-  }) => children({ blob: new Blob([`%PDF bill ${document.props.invoice.invoiceNumber}`], { type: "application/pdf" }) }),
+  }) => {
+    printedTo.push(document.props.customer);
+    return children({ blob: new Blob([`%PDF bill ${document.props.invoice.invoiceNumber}`], { type: "application/pdf" }) });
+  },
 }));
-const { join, zipping } = vi.hoisted(() => ({
+const { join, zipping, printedTo, kept } = vi.hoisted(() => ({
+  // The buyer each bill's PDF was made out to, and the copy the API gives with each bill.
+  printedTo: [] as Record<string, unknown>[],
+  kept: { party: null as null | Record<string, string> },
   join: { fails: false },
   zipping: { wait: null as Promise<void> | null, fails: false },
 }));
@@ -60,11 +66,13 @@ vi.mock("@/hooks/useDataStore", async (importOriginal) => ({
 vi.mock("@/utils/api", () => ({
   default: {
     get: (url: string) => {
+      // A customer not among those loaded is fetched by itself.
+      if (url.startsWith("customers/")) return Promise.resolve({ data: { id: 5, name: "LOCAL BUYER", address: "New Road, Surat" } });
       const id = url.match(/^invoices\/(\d+)\/$/)?.[1];
       return Promise.resolve({
         data: {
           id: Number(id), invoice_number: String(Number(id) + 27), invoice_date: "2026-09-14", business: 1, customer: 5,
-          type_of_invoice: "outward", total_amount: "18900.00", line_items: [],
+          type_of_invoice: "outward", total_amount: "18900.00", line_items: [], ...(kept.party ?? {}),
         },
       });
     },
@@ -81,6 +89,8 @@ beforeEach(() => {
   saved = null;
   saves = 0;
   join.fails = false;
+  printedTo.length = 0;
+  kept.party = null;
   zipping.wait = null;
   zipping.fails = false;
   sessionStorage.setItem("batch_print_ids", JSON.stringify(["1", "2"]));
@@ -121,6 +131,15 @@ describe("BatchPrint's Download", () => {
     expect(await zip.file("KIRAN-GOLD-HOUSE_2026-27_29.pdf")!.async("string")).toBe("%PDF bill 29");
   });
 
+  it("works under StrictMode, whose mount, unmount and mount again left the page thinking it had closed (review of G8, S5)", async () => {
+    render(<StrictMode><MemoryRouter><BatchPrint /></MemoryRouter></StrictMode>);
+    // The joined PDF is offered for Print All, and Download is ready again once its ZIP is saved.
+    expect(await screen.findByRole("button", { name: /Print All/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Download/ }));
+    await waitFor(() => expect(saved?.name).toBe("invoices_batch_2.zip"));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Download/ })).toBeEnabled());
+  });
+
   it("is offered once every bill's PDF is ready, even when joining them for Print All fails", async () => {
     join.fails = true;
     render(<MemoryRouter><BatchPrint /></MemoryRouter>);
@@ -149,5 +168,34 @@ describe("BatchPrint's Download", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
     expect(await screen.findByText(/Couldn't make the ZIP/)).toBeInTheDocument();
     expect(saves).toBe(0);
+  });
+});
+
+describe("BatchPrint's buyer (B-27)", () => {
+  it("prints each bill's buyer as on the bill", async () => {
+    kept.party = { party_name: "LOCAL BUYER", party_address: "Old Bazaar, Jaipur", party_gstin: "", party_state: "RAJASTHAN" };
+    render(<MemoryRouter><BatchPrint /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
+    await waitFor(() => expect(printedTo.length).toBeGreaterThan(0));
+    expect(printedTo[0]).toMatchObject({ name: "LOCAL BUYER", address: "Old Bazaar, Jaipur", state_name: "RAJASTHAN" });
+    // The ZIP finished, not left running past the test.
+    await waitFor(() => expect(saved).not.toBeNull());
+  });
+});
+
+describe("BatchPrint's buyer when the record isn't loaded (B-27)", () => {
+  it("prints the buyer as on the bill over the record it fetched", async () => {
+    kept.party = { party_name: "LOCAL BUYER", party_address: "Old Bazaar, Jaipur", party_gstin: "", party_state: "RAJASTHAN" };
+    const loaded = data.customers.items;
+    data.customers.items = [];
+    try {
+      render(<MemoryRouter><BatchPrint /></MemoryRouter>);
+      fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
+      await waitFor(() => expect(printedTo.length).toBeGreaterThan(0));
+      expect(printedTo[0]).toMatchObject({ address: "Old Bazaar, Jaipur", state_name: "RAJASTHAN" });
+      await waitFor(() => expect(saved).not.toBeNull());
+    } finally {
+      data.customers.items = loaded;
+    }
   });
 });

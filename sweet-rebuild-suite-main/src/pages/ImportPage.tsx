@@ -19,6 +19,7 @@ import type { ImportReadyInvoice } from "@/utils/parseInvoiceExcel";
 import { indianStates } from "@/utils/mockData";
 import { downloadSampleExcel } from "@/utils/generateSampleExcel";
 import { formatApiError, errorTag } from "@/utils/apiError";
+import { mobileProblem, phoneDigits } from "@/utils/phone";
 
 interface ImportPageProps { type: "customer" | "product" | "invoice" | "business" }
 
@@ -130,7 +131,7 @@ function roundAmount(val: number): number {
 }
 
 // ─── Quick Add Customer Modal (inline) ───
-function InlineQuickAddCustomer({
+export function InlineQuickAddCustomer({
   defaultName,
   defaultGST,
   businessIds,
@@ -157,6 +158,8 @@ function InlineQuickAddCustomer({
     address: "",
   });
   const [submitting, setSubmitting] = useState(false);
+  // Checked as the other forms check it: with the 10-character cut gone (D-23), an 11-digit typo was saved (M9).
+  const [mobileRefused, setMobileRefused] = useState(false);
   const [selectedExistingId, setSelectedExistingId] = useState<string>("");
   const [existingSearch, setExistingSearch] = useState(defaultName);
 
@@ -177,6 +180,12 @@ function InlineQuickAddCustomer({
 
   const handleSubmit = async () => {
     if (!form.name.trim()) return;
+    const mobile = mobileProblem(form.mobile);
+    setMobileRefused(!!mobile);
+    if (mobile) {
+      toast({ title: "Check the mobile number", description: mobile, variant: "destructive" });
+      return;
+    }
     setSubmitting(true);
     try {
       const payload = {
@@ -285,10 +294,10 @@ function InlineQuickAddCustomer({
             />
             <input
               value={form.mobile}
-              onChange={e => setForm(p => ({ ...p, mobile: e.target.value.replace(/\D/g, "").slice(0, 10) }))}
+              onChange={e => { setMobileRefused(false); setForm(p => ({ ...p, mobile: phoneDigits(e.target.value) })); }}
               placeholder="Mobile"
-              maxLength={10}
-              className="premium-input text-[12px] h-8 tabular-nums"
+              aria-invalid={mobileRefused || undefined}
+              className={cn("premium-input text-[12px] h-8 tabular-nums", mobileRefused && "border-destructive/50")}
             />
             <select
               value={form.state}
@@ -760,7 +769,8 @@ export default function ImportPage({ type }: ImportPageProps) {
   };
 
   return (
-    <div className="p-6 lg:p-10 space-y-7 max-w-[1440px] mx-auto">
+    // Rows are edited here without a <form>, so the letter shortcuts are off (re-review of D-20).
+    <div data-shortcuts="off" className="p-6 lg:p-10 space-y-7 max-w-[1440px] mx-auto">
       <Breadcrumbs items={config.breadcrumb} />
 
       {/* Header */}

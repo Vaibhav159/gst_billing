@@ -73,6 +73,22 @@ export function storedShowsIGST(inv: {
 }
 
 
+/**
+ * A bill's GST type from the tax its lines store (B-39), not is_igst_applicable's prediction from party data, which
+ * stayed stale for an hour after a party changed. A bill storing no tax goes by the prediction.
+ */
+export function gstTypeOf(inv: {
+  isIGST?: boolean;
+  items?: Array<{ cgst?: number; sgst?: number; igst?: number }>;
+}): "IGST" | "CGST/SGST" | "IGST and CGST/SGST" {
+  const items = inv.items ?? [];
+  const igst = items.some((it) => Number(it.igst) > 0);
+  const split = items.some((it) => Number(it.cgst) > 0 || Number(it.sgst) > 0);
+  if (igst && split) return "IGST and CGST/SGST";
+  if (igst || split) return igst ? "IGST" : "CGST/SGST";
+  return inv.isIGST ? "IGST" : "CGST/SGST";
+}
+
 /** GST state codes -> names. Single copy; the templates all read this one. */
 export const STATE_CODES: Record<string, string> = {
   "01": "Jammu & Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
@@ -91,6 +107,37 @@ const CODE_BY_NAME: Record<string, string> = Object.fromEntries(
   Object.entries(STATE_CODES).map(([code, name]) => [normalizeStateName(name), code]),
 );
 
+/** A State's name and code as a bill prints them: "Rajasthan (08)". A code the table doesn't know shows as it is. */
+export function placeLabel(code: string): string {
+  return STATE_CODES[code] ? `${STATE_CODES[code]} (${code})` : code;
+}
+
+/**
+ * The place of supply a sale starts on (B-05), as a State's 2-digit code. Goods handed over at the counter are
+ * supplied in the shop's State (IGST Act s.10(1)), so a walk-in from another State pays CGST + SGST; a registered dealer
+ * from another State starts on having the goods sent, IGST. Either can be changed on the bill.
+ */
+export function defaultPlaceOfSupply(buyerGstin: string | null | undefined, buyerCode: string, firmCode: string): string {
+  return hasGstin(buyerGstin) && buyerCode && buyerCode !== firmCode ? buyerCode : firmCode;
+}
+
+/**
+ * The place of supply a sale's own heads give (review of B-05), or "". A bill that charged CGST + SGST was supplied in
+ * the firm's State; one that charged IGST, in the buyer's, when it is known and another. Both, neither or an unknown
+ * State give none. Mirrors tax_rules.place_from_heads.
+ */
+export function placeFromHeads(
+  lines: { cgst?: number | string; sgst?: number | string; igst?: number | string }[],
+  firmCode: string,
+  buyerCode: string,
+): string {
+  const local = lines.some((line) => Number(line.cgst) > 0 || Number(line.sgst) > 0);
+  const inter = lines.some((line) => Number(line.igst) > 0);
+  if (local && !inter) return firmCode;
+  if (inter && !local) return buyerCode && buyerCode !== firmCode ? buyerCode : "";
+  return "";
+}
+
 /**
  * A party's state name and two-digit code. GSTIN prefix first; otherwise the
  * name is looked up in the table — the Tally template used to return an empty
@@ -101,4 +148,33 @@ export function stateInfo(gstin: string | null | undefined, stateName: string | 
   const fromGstin = stateCode(gstin);
   if (fromGstin && STATE_CODES[fromGstin]) return { name: STATE_CODES[fromGstin], code: fromGstin };
   return { name: stateName || "", code: stateCodeOf("", stateName) };
+}
+
+/**
+ * Why an HSN code won't file in GSTR-1's Table 12 (C-19), or "". Codes are 4, 6 or 8 of the digits 0-9: "71131" and
+ * "71" went into the portal file unremarked. A blank code is no HSN, said apart. Mirrors tax_rules.hsn_problem.
+ */
+export function hsnProblem(code: string | null | undefined): string {
+  const trimmed = (code || "").trim();
+  return trimmed && !/^([0-9]{4}|[0-9]{6}|[0-9]{8})$/.test(trimmed) ? `HSN ${trimmed} isn't 4, 6 or 8 digits` : "";
+}
+
+/**
+ * The GSTR-1 table a sale files in (C-16) and its place of supply, as tax_rules.classify_b2c gives both: B2B to a
+ * party with a GSTIN; to anyone else B2CL when supplied in another State with an invoice value over ₹1 lakh, else
+ * B2CS. The place is the bill's own when it records one; else a dealer's GSTIN State; else an unregistered buyer's
+ * State when it's another, and the firm's otherwise, a State the app doesn't know included (review of G6: the CA
+ * Excel showed "-" for those).
+ */
+export function gstr1Of(
+  inv: { placeOfSupply?: string; total: number },
+  party: { gst_number?: string | null; state_name?: string | null } | undefined,
+  firm: { gst_number?: string | null; state_name?: string | null } | undefined,
+): { table: "B2B" | "B2CL" | "B2CS"; place: string } {
+  const own = stateInfo(firm?.gst_number, firm?.state_name).code;
+  if (hasGstin(party?.gst_number)) return { table: "B2B", place: inv.placeOfSupply || stateCode(party?.gst_number) };
+  const theirs = stateInfo(party?.gst_number, party?.state_name).code;
+  const place = inv.placeOfSupply || (own && theirs && theirs !== own ? theirs : own);
+  const inter = !!own && !!place && place !== own;
+  return { table: inter && inv.total > 100000 ? "B2CL" : "B2CS", place };
 }

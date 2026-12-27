@@ -14,7 +14,9 @@
  *      net row with unedited gross rows — and added the full tax on top again.
  */
 
-import { halveTax, round2 } from "./money";
+import { halveTax, lineTaxable, round2 } from "./money";
+
+export { lineTaxable };
 
 export interface EditableLine {
   qty: number;
@@ -35,11 +37,6 @@ export interface EditableInvoice {
   totalSGST: number;
   totalIGST: number;
   total: number;
-}
-
-/** The taxable value of a line, whatever basis it arrived on. */
-export function lineTaxable(line: EditableLine): number {
-  return line.amount - (line.cgst || 0) - (line.sgst || 0) - (line.igst || 0);
 }
 
 /**

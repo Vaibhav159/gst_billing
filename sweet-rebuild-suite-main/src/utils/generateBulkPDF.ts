@@ -4,6 +4,7 @@ import { pdf, type DocumentProps } from "@react-pdf/renderer";
 import TallyInvoicePDF from "@/components/TallyInvoicePDF";
 import { withSignatureForPdf } from "@/utils/printDocument";
 import { invoicePdfName, zipPdfs } from "@/utils/pdfFileName";
+import { billedTo } from "@/utils/billedTo";
 import type { Invoice } from "./mockData";
 
 /**
@@ -33,7 +34,8 @@ export async function generateBulkPDFZip(
     try {
       const firm = businesses.find((b) => String(b.id) === String(inv.businessId));
       const biz = withSignatureForPdf(firm);
-      const customer = customers.find((c) => String(c.id) === String(inv.customerId)) || {};
+      // The buyer as on the bill (B-27): the record may have changed since.
+      const customer = billedTo(inv, customers.find((c) => String(c.id) === String(inv.customerId))) ?? {};
       const qrDataUrl = await QRCode.toDataURL(
         `${inv.invoiceNumber}|${biz?.gst_number || ""}|${inv.invoice_date}|${inv.total}`,
         { width: 150, margin: 1 },

@@ -16,7 +16,7 @@ from google.genai import types
 
 from billing.period_lock import assert_period_unlocked
 from billing.services.line_items import build_line_items, rate_for_product
-from billing.tax_rules import clean_gstin, gstin_problem, normalize_rate
+from billing.tax_rules import bill_total, clean_gstin, gstin_problem, normalize_rate
 
 GEMINI_TIMEOUT_MS = 45_000  # extraction of a 10MB photo takes ~10-20s; 45s is generous
 
@@ -658,8 +658,9 @@ def process_invoice_csv(
                     )
                     continue
                 LineItem.objects.bulk_create(new_lis, batch_size=100)
-                invoice.total_amount = new_total
-                Invoice.objects.filter(pk=invoice.pk).update(total_amount=new_total)
+                # Bills worked out from quantity and rate, as the form makes them: a sale to the rupee (B-42).
+                invoice.round_off, invoice.total_amount = bill_total(invoice, new_total)
+                Invoice.objects.filter(pk=invoice.pk).update(total_amount=invoice.total_amount, round_off=invoice.round_off)
 
     except Exception as e:
         if isinstance(e, CSVImportError):

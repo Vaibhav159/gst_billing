@@ -1,0 +1,29 @@
+{
+  "_about": "A purchase line as the Inward Bills form previews it and the server books it (review of G8, I5). Read by src/utils/money.test.ts (purchaseLine) and billing/tests/test_round_off.py (compute_lines).",
+  "lines": [
+    { "case": "Rs 1,000.30 at 3%, local: each head to the paisa", "qty": "1", "rate": "1000.30", "gst_rate": "0.03", "intra": true,
+      "cgst": "15.00", "sgst": "15.00", "igst": "0.00", "amount": "1030.30" },
+    { "case": "the same from another State", "qty": "1", "rate": "1000.30", "gst_rate": "0.03", "intra": false,
+      "cgst": "0.00", "sgst": "0.00", "igst": "30.01", "amount": "1030.31" },
+    { "case": "Rs 15 at 3%: Rs 0.225 a head, half up (floats make it 0.22)", "qty": "1", "rate": "15", "gst_rate": "0.03", "intra": true,
+      "cgst": "0.23", "sgst": "0.23", "igst": "0.00", "amount": "15.46" },
+    { "case": "Rs 5.50 at 3% from another State: Rs 0.165 (floats make it 0.16)", "qty": "1", "rate": "5.5", "gst_rate": "0.03", "intra": false,
+      "cgst": "0.00", "sgst": "0.00", "igst": "0.17", "amount": "5.67" },
+    { "case": "10.125 g at Rs 6,153.50, local: the taxable value Rs 62,304.1875, exact", "qty": "10.125", "rate": "6153.5", "gst_rate": "0.03", "intra": true,
+      "cgst": "934.56", "sgst": "934.56", "igst": "0.00", "amount": "64173.31" },
+    { "case": "2.5 ct of diamonds at Rs 40,000 and 0.25%", "qty": "2.5", "rate": "40000", "gst_rate": "0.0025", "intra": true,
+      "cgst": "125.00", "sgst": "125.00", "igst": "0.00", "amount": "100250.00" },
+    { "case": "a supplier with no GSTIN: no tax, the amount to the paisa", "qty": "3", "rate": "333.335", "gst_rate": "0", "intra": true,
+      "cgst": "0.00", "sgst": "0.00", "igst": "0.00", "amount": "1000.01" },
+    { "case": "a weight to 4 decimals, booked as typed (re-review of G8, N1): 85.9255 g at Rs 8,968.66, local", "qty": "85.9255", "rate": "8968.66", "gst_rate": "0.03", "intra": true,
+      "cgst": "11559.55", "sgst": "11559.55", "igst": "0.00", "amount": "793755.69" },
+    { "case": "10.1235 g at Rs 6,153.50 from another State", "qty": "10.1235", "rate": "6153.5", "gst_rate": "0.03", "intra": false,
+      "cgst": "0.00", "sgst": "0.00", "igst": "1868.85", "amount": "64163.81" },
+    { "case": "a rate to 4 decimals: Rs 1,000.3055", "qty": "1", "rate": "1000.3055", "gst_rate": "0.03", "intra": true,
+      "cgst": "15.00", "sgst": "15.00", "igst": "0.00", "amount": "1030.31" },
+    { "case": "2.12345 ct of diamonds at Rs 40,000 and 0.25%", "qty": "2.12345", "rate": "40000", "gst_rate": "0.0025", "intra": true,
+      "cgst": "106.17", "sgst": "106.17", "igst": "0.00", "amount": "85150.34" }
+  ],
+  "bill": { "case": "five lines of Rs 1,000.30 at 3%: Rs 5,151.50 (the form's own sum said 5,151.55, stored as a round-off of 0.05)",
+    "line": { "qty": "1", "rate": "1000.30", "gst_rate": "0.03", "intra": true }, "count": 5, "total": "5151.50" }
+}

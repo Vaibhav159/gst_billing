@@ -7,18 +7,43 @@ and export use its queryset helpers).
 
 import bisect
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import Count, F, Q, Sum
+from django.db.models import Count, Exists, F, OuterRef, Q, Sum
 from django.db.models.functions import Coalesce, ExtractMonth, ExtractYear
 from django.utils import timezone
+from django.utils.dateparse import parse_date
 from rest_framework.response import Response
 
-from billing.models import Business, Invoice, LineItem
-from billing.tax_rules import HEADS, classify_b2c, clean_gstin, gstin_problem, rate_as_percent, utilise_by_month
+from billing.models import Business, FiledPeriod, Invoice, LineItem
+from billing.tax_rules import (
+    HEADS,
+    classify_b2c,
+    clean_gstin,
+    credit_chain,
+    gstin_problem,
+    hsn_problem,
+    line_taxable,
+    line_taxable_expr,
+    place_unsettled,
+    rate_as_percent,
+    recorded_place_of_supply,
+    state_code,
+)
 
 TWO_PLACES = Decimal("0.01")
+
+
+def _heads_fix(inv):
+    """What settles a sale's heads filed the wrong way: the repair, unless the
+    bill can't say where the goods went (review of G8, M7)."""
+    return "set its place of supply on the bill, and its tax follows" if place_unsettled(inv) else "run fix_tax_heads"
+
+
+# A filed month's bill keeps the party it was filed with, and an edit to the
+# customer doesn't reach it (C-23): "correct it on the customer" fixed nothing.
+FILED_FIX = "This month is filed: amend it in a later month's GSTR-1, or unlock the month first."
 
 
 def _hsn_tab(customer):
@@ -101,9 +126,10 @@ def document_series(numbers, elsewhere=()):
 
 
 def _months(items):
-    """[(output tax, input credit), ...] per calendar month of `items`, in order.
+    """[(month, output tax, input credit), ...] per calendar month of `items`, in order.
 
-    GSTR-3B pays each month from the credit on hand then (utilise_by_month).
+    `month` is the date of its first day. GSTR-3B pays each month from the
+    credit on hand then (credit_chain).
     """
     rows = (
         items.annotate(y=ExtractYear("invoice__invoice_date"), m=ExtractMonth("invoice__invoice_date"))
@@ -115,8 +141,62 @@ def _months(items):
     months = {}
     for r in rows:
         side = 0 if r["invoice__type_of_invoice"] == "outward" else 1
-        months.setdefault((r["y"], r["m"]), ({}, {}))[side].update({h: r[h] for h in HEADS})
-    return [months[k] for k in sorted(months)]
+        months.setdefault(date(r["y"], r["m"], 1), ({}, {}))[side].update({h: r[h] for h in HEADS})
+    return [(month, *months[month]) for month in sorted(months)]
+
+
+def _period(request):
+    """The period asked for, as the invoice list filters it (both dates or
+    neither): (start, end), or (None, None) for the whole book."""
+    start, end = (parse_date(request.query_params.get(name) or "") for name in ("start_date", "end_date"))
+    return (start, end) if start and end else (None, None)
+
+
+def _whole_months(start, end):
+    """Whether a period is whole return months. GSTR-3B pays per month, so part
+    of one has no net tax of its own: chained, a mid-month range split its
+    month in two (review of C-01)."""
+    return start is None or (start.day == 1 and (end + timedelta(days=1)).day == 1)
+
+
+def _credit(business_id, items, start, end):
+    """One firm's credit over the period whose lines are `items` (C-01, C-06).
+
+    The period begins with the credit its earlier months left, worked out from
+    the firm's whole book, or from the portal balance the firm entered, counted
+    once at the start of its month (credit_chain).
+    """
+    business = Business.objects.filter(pk=business_id).first()
+    before = (LineItem.objects.filter(invoice__business_id=business_id, invoice__invoice_date__lt=start)
+              if start else LineItem.objects.none())
+    opening = {h: getattr(business, f"opening_credit_{h}") for h in HEADS} if business else None
+    return credit_chain(_months(before), _months(items), start, end or timezone.localdate(), opening,
+                        business.opening_credit_month if business else None)
+
+
+def _figures(heads):
+    return {k: float(v) for k, v in heads.items()}
+
+
+def last_year_credit(business_id, today=None):
+    """From 1 October to 30 November: last year's purchases carrying GST in
+    months not marked filed, before their input credit closes on 30 November
+    (Sec 16(4)). A month marked filed is taken as claimed. None the rest of the
+    year. The readiness checks saw the period on screen only (asked for on 26
+    Oct 2026). Past the cache: it doesn't see a month marked filed."""
+    today = today or timezone.localdate()
+    if today.month not in (10, 11):
+        return None
+    start, end = date(today.year - 1, 4, 1), date(today.year, 3, 31)
+    taxed = LineItem.objects.filter(invoice=OuterRef("pk")).filter(Q(cgst__gt=0) | Q(sgst__gt=0) | Q(igst__gt=0))
+    filed = FiledPeriod.objects.filter(business_id=OuterRef("business_id"), year=OuterRef("_year"), month=OuterRef("_month"))
+    bills = (Invoice.objects.nocache().filter(type_of_invoice="inward", invoice_date__range=(start, end))
+             .annotate(_year=ExtractYear("invoice_date"), _month=ExtractMonth("invoice_date"))
+             .filter(Exists(taxed)).exclude(Exists(filed)))
+    if business_id:
+        bills = bills.filter(business_id=business_id)
+    return {"fy": f"{start.year}-{end.year % 100:02d}", "closes": date(today.year, 11, 30).isoformat(),
+            "purchases": bills.count()}
 
 
 def gst_summary(view, request):
@@ -144,7 +224,7 @@ def gst_summary(view, request):
         items
         .values("invoice__type_of_invoice", "gst_tax_rate")
         .annotate(
-            taxable=Coalesce(Sum(F("quantity") * F("rate")), Decimal("0")),
+            taxable=Coalesce(Sum(line_taxable_expr()), Decimal("0")),
             cgst=Coalesce(Sum("cgst"), Decimal("0")),
             sgst=Coalesce(Sum("sgst"), Decimal("0")),
             igst=Coalesce(Sum("igst"), Decimal("0")),
@@ -179,7 +259,7 @@ def gst_summary(view, request):
         .filter(invoice__type_of_invoice="outward")
         .values("hsn_code")
         .annotate(
-            taxable=Coalesce(Sum(F("quantity") * F("rate")), Decimal("0")),
+            taxable=Coalesce(Sum(line_taxable_expr()), Decimal("0")),
             cgst=Coalesce(Sum("cgst"), Decimal("0")),
             sgst=Coalesce(Sum("sgst"), Decimal("0")),
             igst=Coalesce(Sum("igst"), Decimal("0")),
@@ -235,11 +315,20 @@ def gst_summary(view, request):
         "net_payable": None,
         "itc_carry_forward": None,
     }
-    if business_id:
-        months = _months(items)
-        period = utilise_by_month(months)
-        gstr3b["net_payable"] = {k: float(v) for k, v in period["cash"].items()}
-        gstr3b["itc_carry_forward"] = {k: float(v) for k, v in period["carry_forward"].items()}
+    # The credit the period begins with, per firm and whole months only (C-01),
+    # and the portal balance when it falls inside the period (review of C-06).
+    start, end = _period(request)
+    whole = _whole_months(start, end)
+    brought = applied = None
+    if business_id and whole:
+        chain = _credit(business_id, items, start, end)
+        gstr3b["net_payable"] = _figures(chain["cash"])
+        gstr3b["itc_carry_forward"] = _figures(chain["carry_forward"])
+        brought = _figures(chain["brought_forward"])
+        if chain["opening_applied"]:
+            applied = {"month": chain["opening_applied"]["month"].isoformat(),
+                       "portal": _figures(chain["opening_applied"]["portal"]),
+                       "replaced": _figures(chain["opening_applied"]["replaced"])}
 
     # ── GSTR-3B Table 4 (current portal structure as of May 2026) ──
     # Sub-rows: 4(A)(1) imports, 4(A)(5) all other ITC (= current period
@@ -257,7 +346,11 @@ def gst_summary(view, request):
     opening_balance = None
     if business_id:
         ledger = ITCReclaimLedger.objects.filter(business_id=business_id).first()
-        if ledger:
+        if ledger is None:
+            # None set yet: a zero balance, not "pick a business" (review of C-31).
+            opening_balance = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0, "total": 0.0, "as_of": None,
+                               "business_count": 1, "configured": False}
+        else:
             cgst = float(ledger.opening_cgst or 0)
             sgst = float(ledger.opening_sgst or 0)
             igst = float(ledger.opening_igst or 0)
@@ -386,35 +479,40 @@ def gst_summary(view, request):
     # (A "GSTR-1 vs 3B" variance used to sit here. Both sides summed the same
     # outward lines, so it was always about 0 and could detect nothing: M29.)
 
-    # ── Effective ITC + Net Tax including carry-forward ──
-    # The user came looking for "last year's carry-forward GST" on the
-    # main summary, not buried inside Table 4. We compute effective
-    # numbers here so the frontend can show:
+    # ── Effective ITC + Net Tax including the credit brought forward ──
     #     Output Tax            = period output
     #     Current-period ITC    = period inward tax
-    # +   Carry-forward ITC     = opening balance from ledger
-    # =   Effective ITC         = sum of the two
-    # =   Effective Net Tax     = Output - Effective ITC
-    carry_total = opening_balance["total"] if opening_balance else 0.0
+    # +   Credit brought forward = what earlier months left (C-01)
+    # ±   Portal balance        = an opening inside the period, less what it replaced
+    # =   Effective ITC         = their sum
+    # =   Effective Net Tax     = cash due after Rule 88A, month by month
+    # So Output − Effective ITC = Net Tax − the credit carried on. The ECRRS
+    # balance is credit reversed and not yet reclaimed: it pays no tax, and
+    # counting it in every period paid the same rupees again (C-06).
+    brought_total = brought["total"] if brought else 0.0
+    portal_change = applied["portal"]["total"] - applied["replaced"]["total"] if applied else 0.0
     current_itc_total = gstr3b["input_tax_credit"]["total"]
     effective = {
-        "carry_forward_itc": carry_total,
+        "brought_forward": brought_total,
         "current_itc": current_itc_total,
-        "effective_itc": current_itc_total + carry_total,
-        # Rule 88A over the period's credit plus the carry-forward, per head.
-        "effective_net_tax": None,
-        "effective_cash": None,
-        "effective_carry_forward": None,
+        "effective_itc": current_itc_total + brought_total + portal_change,
+        "effective_net_tax": gstr3b["net_payable"]["total"] if gstr3b["net_payable"] else None,
+        "effective_cash": gstr3b["net_payable"],
+        "effective_carry_forward": gstr3b["itc_carry_forward"],
     }
-    if business_id:
-        opening = {h: Decimal(str((opening_balance or {}).get(h) or 0)) for h in HEADS}
-        both = utilise_by_month(months, opening)
-        effective["effective_net_tax"] = float(both["cash"]["total"])
-        effective["effective_cash"] = {k: float(v) for k, v in both["cash"].items()}
-        effective["effective_carry_forward"] = {k: float(v) for k, v in both["carry_forward"].items()}
+
+    # The period's invoice values, round-off and all (B-42): the GST page's
+    # Outward Supply card for a month, as the stats give it for the year. The
+    # slabs' totals are their lines', so the months didn't add up to the year
+    # (review of G8, M4).
+    values = Invoice.objects.filter(id__in=invoice_ids).aggregate(
+        outward=Coalesce(Sum("total_amount", filter=Q(type_of_invoice="outward")), Decimal("0")),
+        inward=Coalesce(Sum("total_amount", filter=Q(type_of_invoice="inward")), Decimal("0")),
+    )
 
     return Response({
         "rate_slabs": rate_slabs,
+        "invoice_totals": _figures(values),
         "hsn_summary": hsn_summary,
         "gstr3b": gstr3b,
         "gstr3b_table4": gstr3b_table4,
@@ -422,14 +520,19 @@ def gst_summary(view, request):
             "buckets": aging_buckets,
             "urgent_invoices": urgent_invoices,
         },
-        "net_payable_note": None if business_id else (
-            "Net payable is worked out per GSTIN: pick one firm to see it."
+        "net_payable_note": (
+            "Net payable is worked out per GSTIN: pick one firm to see it." if not business_id
+            else "Net tax is worked out per return month: pick whole months to see it." if not whole
+            else None
         ),
-        # Promoted to top-level so the Summary view doesn't have to
-        # reach into gstr3b_table4.ecrrs_opening_balance. Keeps the old
-        # nested copy for backwards compat with the GSTR-3B tab.
-        "carry_forward_itc": opening_balance,
+        # The same, for the page to word: per_gstin, per_month or None.
+        "net_payable_reason": "per_gstin" if not business_id else "per_month" if not whole else None,
+        # The credit the period begins with, per head; none across firms or
+        # for part of a month.
+        "credit_brought_forward": brought,
+        "opening_applied": applied,
         "effective": effective,
+        "last_year_credit": last_year_credit(business_id),
     })
 
 
@@ -458,7 +561,7 @@ def gstr_export(view, request):
     # B2B: Invoices to registered dealers (customer has GSTIN)
     b2b_data = {}
     for inv in outward_invoices:
-        cust_gst = clean_gstin(inv.customer.gst_number)
+        cust_gst = clean_gstin(inv.party_gstin)
         if not cust_gst:
             continue  # Unregistered, or a placeholder like "NA"/"URP"
         items = inv.lineitem_set.all()
@@ -467,7 +570,7 @@ def gstr_export(view, request):
             inv_items.append({
                 "num": int(li.id),
                 "itm_det": {
-                    "txval": float(li.quantity * li.rate),
+                    "txval": float(line_taxable(li)),
                     "rt": float(rate_as_percent(li.gst_tax_rate)),
                     "camt": float(li.cgst),
                     "samt": float(li.sgst),
@@ -480,7 +583,7 @@ def gstr_export(view, request):
             "inum": inv.invoice_number,
             "idt": inv.invoice_date.strftime("%d-%m-%Y") if inv.invoice_date else "",
             "val": float(inv.total_amount),
-            "pos": cust_gst[:2],
+            "pos": recorded_place_of_supply(inv) or cust_gst[:2],
             "rchrg": "N",
             "inv_typ": "R",
             "itms": inv_items,
@@ -505,13 +608,16 @@ def gstr_export(view, request):
     b2cl = []
     warnings = []
     flagged = set()
+    filed = set(FiledPeriod.objects.filter(business_id__in={inv.business_id for inv in outward_invoices})
+                .values_list("business_id", "year", "month"))
     for inv in outward_invoices:
         table, inter, pos, _downgraded = classify_b2c(inv.business, inv)
         if table == "b2b":
             continue  # Registered — belongs in B2B
-        if gstin_problem(inv.customer.gst_number):
-            warnings.append(f"{inv.invoice_number}: {inv.customer.name}'s GSTIN {inv.customer.gst_number.strip()} "
-                            "isn't a GSTIN, so the sale is filed as B2C. Correct it on the customer.")
+        if gstin_problem(inv.party_gstin):
+            in_filed = inv.invoice_date and (inv.business_id, inv.invoice_date.year, inv.invoice_date.month) in filed
+            warnings.append(f"{inv.invoice_number}: {inv.party_name}'s GSTIN {inv.party_gstin.strip()} "
+                            f"isn't a GSTIN, so the sale is filed as B2C. {FILED_FIX if in_filed else 'Correct it on the customer.'}")
 
         items = inv.lineitem_set.all()
 
@@ -519,13 +625,15 @@ def gstr_export(view, request):
             b2cl.append({
                 "pos": pos,
                 "inv": [{
+                    # The app's own export: the tab links the bill by it (review of C-03).
+                    "id": inv.id,
                     "inum": inv.invoice_number,
                     "idt": inv.invoice_date.strftime("%d-%m-%Y") if inv.invoice_date else "",
                     "val": float(inv.total_amount),
                     "itms": [{
                         "num": int(li.id),
                         "itm_det": {
-                            "txval": float(li.quantity * li.rate),
+                            "txval": float(line_taxable(li)),
                             "rt": float(rate_as_percent(li.gst_tax_rate)),
                             "iamt": float(li.igst),
                         },
@@ -543,7 +651,7 @@ def gstr_export(view, request):
                 "txval": Decimal("0"), "camt": Decimal("0"),
                 "samt": Decimal("0"), "iamt": Decimal("0"),
             })
-            agg["txval"] += (li.quantity or 0) * (li.rate or 0)
+            agg["txval"] += line_taxable(li)
             agg["camt"] += li.cgst or Decimal("0")
             agg["samt"] += li.sgst or Decimal("0")
             agg["iamt"] += li.igst or Decimal("0")
@@ -555,7 +663,7 @@ def gstr_export(view, request):
                 flagged.add(inv.id)
                 heads = "CGST/SGST" if sply == "INTER" else "IGST"
                 warnings.append(
-                    f"{inv.invoice_number}: {sply.lower()}-state supply carries {heads} — run fix_tax_heads"
+                    f"{inv.invoice_number}: {sply.lower()}-state supply carries {heads} — {_heads_fix(inv)}"
                 )
 
     b2cs = [
@@ -568,12 +676,12 @@ def gstr_export(view, request):
     items_all = LineItem.objects.filter(invoice_id__in=invoice_ids)
     hsn_agg = {"hsn_b2b": {}, "hsn_b2c": {}}
     for inv in outward_invoices:
-        tab = hsn_agg[_hsn_tab(inv.customer)]
+        tab = hsn_agg[_hsn_tab(inv.party)]
         for li in inv.lineitem_set.all():
             code = li.hsn_code or "0"
             h = tab.setdefault(code, {"hsn_sc": code, "qty": 0, "txval": 0, "camt": 0, "samt": 0, "iamt": 0})
             h["qty"] += float(li.quantity)
-            h["txval"] += float(li.quantity * li.rate)
+            h["txval"] += float(line_taxable(li))
             h["camt"] += float(li.cgst)
             h["samt"] += float(li.sgst)
             h["iamt"] += float(li.igst)
@@ -586,13 +694,13 @@ def gstr_export(view, request):
     inward_items = items_all.filter(invoice__type_of_invoice="inward")
 
     ot = outward_items.aggregate(
-        txval=Coalesce(Sum(F("quantity") * F("rate")), Decimal("0")),
+        txval=Coalesce(Sum(line_taxable_expr()), Decimal("0")),
         cgst=Coalesce(Sum("cgst"), Decimal("0")),
         sgst=Coalesce(Sum("sgst"), Decimal("0")),
         igst=Coalesce(Sum("igst"), Decimal("0")),
     )
     it = inward_items.aggregate(
-        txval=Coalesce(Sum(F("quantity") * F("rate")), Decimal("0")),
+        txval=Coalesce(Sum(line_taxable_expr()), Decimal("0")),
         cgst=Coalesce(Sum("cgst"), Decimal("0")),
         sgst=Coalesce(Sum("sgst"), Decimal("0")),
         igst=Coalesce(Sum("igst"), Decimal("0")),
@@ -614,9 +722,10 @@ def gstr_export(view, request):
         # Cash per head after Rule 88A, for one GSTIN (M29); none across firms.
         "tax_pmt": None,
     }
-    if request.query_params.get("business_id"):
-        cash = utilise_by_month(_months(items_all))["cash"]
-        gstr3b["tax_pmt"] = {h: float(cash[h]) for h in ("cgst", "sgst", "igst")}
+    start, end = _period(request)
+    if request.query_params.get("business_id") and _whole_months(start, end):
+        cash = _credit(request.query_params["business_id"], items_all, start, end)["cash"]
+        gstr3b["tax_pmt"] = {h: float(cash[h]) for h in HEADS}
 
     # ── GSTR-2B Matching (basic) ──
     # Compare inward invoices against expected data
@@ -624,12 +733,12 @@ def gstr_export(view, request):
     for inv in inward_invoices:
         items = inv.lineitem_set.all()
         total_tax = sum(float(li.cgst + li.sgst + li.igst) for li in items)
-        total_taxable = sum(float(li.quantity * li.rate) for li in items)
+        total_taxable = sum(float(line_taxable(li)) for li in items)
         inward_list.append({
             "invoice_number": inv.invoice_number,
             "invoice_date": inv.invoice_date.strftime("%d-%m-%Y") if inv.invoice_date else "",
-            "supplier_name": inv.customer.name,
-            "supplier_gstin": inv.customer.gst_number or "",
+            "supplier_name": inv.party_name,
+            "supplier_gstin": inv.party_gstin,
             "taxable_value": total_taxable,
             "tax_amount": total_tax,
             "total": float(inv.total_amount),
@@ -702,7 +811,28 @@ def gstr1_portal_json(view, request):
         .order_by("invoice_date", "id")
     )
 
-    skipped, warnings = [], []
+    skipped, warnings, issues = [], [], []
+    said = set()
+    filed = FiledPeriod.objects.filter(business=business, year=year, month=month).exists()
+
+    def issue(level, title, detail, inv=None, customer=None, link="bill", amount=None):
+        """Something the file left out ("skipped") or to check before uploading
+        it ("check"), naming where to fix it, for the GSTR-1 tab to list (C-04).
+        skipped and warnings keep the same words as text for other readers.
+        A bill is named once for one problem, however many lines have it."""
+        if (level, inv.id if inv else None, detail) in said:
+            return
+        said.add((level, inv.id if inv else None, detail))
+        (skipped if level == "skipped" else warnings).append(f"{title}: {detail}")
+        issues.append({
+            "level": level, "title": title, "detail": detail, "link": link,
+            "invoice_id": inv.id if inv else None,
+            "date": inv.invoice_date.isoformat() if inv and inv.invoice_date else None,
+            "customer_id": customer.id if customer else None,
+            # A bill with no number is told apart by its amount.
+            "amount": f"{amount:.2f}" if amount is not None else None,
+        })
+
     b2b_data, b2cl_data, b2cs_agg = {}, {}, {}
     hsn_agg = {"hsn_b2b": {}, "hsn_b2c": {}}
     counts = {"b2b": 0, "b2cl": 0, "b2cs": 0}
@@ -714,7 +844,7 @@ def gstr1_portal_json(view, request):
             rt = rate_pct(li)
             s = agg.setdefault(rt, {"txval": Decimal(0), "camt": Decimal(0),
                                     "samt": Decimal(0), "iamt": Decimal(0)})
-            s["txval"] += (li.quantity or 0) * (li.rate or 0)
+            s["txval"] += line_taxable(li)
             s["camt"] += li.cgst or 0
             s["samt"] += li.sgst or 0
             s["iamt"] += li.igst or 0
@@ -722,23 +852,36 @@ def gstr1_portal_json(view, request):
 
     for inv in invoices:
         items = list(inv.lineitem_set.all())
-        label = f"{inv.invoice_number or '(no number)'} / {inv.invoice_date}"
+        label = inv.invoice_number or "Bill with no number"
         if not inv.invoice_number or not inv.invoice_date:
-            skipped.append(f"{label}: missing invoice number or date")
+            issue("skipped", label, "missing invoice number or date, so it can't be filed", inv,
+                  amount=None if inv.invoice_number else (inv.total_amount or 0))
             continue
         if not items:
-            skipped.append(f"{label}: no line items")
+            issue("skipped", label, "has no items, so it can't be filed", inv)
             continue
+        if len(inv.invoice_number) > 16:
+            # CGST Rule 46(b): the portal rejects a longer number.
+            issue("check", label, f"the number is {len(inv.invoice_number)} characters; the portal takes 16 at most "
+                  "(CGST Rule 46(b))", inv)
+        if stray := re.search(r"[^A-Za-z0-9/-]", inv.invoice_number):
+            # ...and letters, digits, "-" and "/" only (review of C-04).
+            char = "a space" if stray.group() == " " else f'"{stray.group()}"'
+            issue("check", label, f'the number has {char}; the portal takes letters, digits, "-" and "/" only '
+                  "(CGST Rule 46(b))", inv)
 
         agg = slabs(items)
         idt = inv.invoice_date.strftime("%d-%m-%Y")
         val = r2(inv.total_amount)
-        cust_gstin = clean_gstin(inv.customer.gst_number)
-        if gstin_problem(inv.customer.gst_number):
+        # The party as on the bill: a filed month files as it was filed (C-23).
+        cust_gstin = clean_gstin(inv.party_gstin)
+        if gstin_problem(inv.party_gstin):
             # On file from before the API refused typos: filed as B2C, the
             # buyer gets no credit, so say so before it goes up.
-            warnings.append(f"{label}: {inv.customer.name}'s GSTIN {inv.customer.gst_number.strip()} isn't a GSTIN, "
-                            "so the sale is filed as B2C. Correct it on the customer and download again.")
+            issue("check", label, f"{inv.party_name}'s GSTIN {inv.party_gstin.strip()} isn't a GSTIN, "
+                  "so the sale is filed as B2C and the buyer gets no credit. "
+                  + (FILED_FIX if filed else "Correct it on the customer, then download again."),
+                  inv, inv.customer, link="bill" if filed else "customer")
 
         if cust_gstin:
             itms = [
@@ -749,16 +892,40 @@ def gstr1_portal_json(view, request):
                 }}
                 for i, (rt, s) in enumerate(sorted(agg.items()))
             ]
+            pos = recorded_place_of_supply(inv) or cust_gstin[:2]
             b2b_data.setdefault(cust_gstin, {"ctin": cust_gstin, "inv": []})["inv"].append({
                 "inum": inv.invoice_number, "idt": idt, "val": val,
-                "pos": cust_gstin[:2], "rchrg": "N", "inv_typ": "R", "itms": itms,
+                "pos": pos, "rchrg": "N", "inv_typ": "R", "itms": itms,
             })
             counts["b2b"] += 1
+            firm = state_code(business)
+            local = any(s["camt"] or s["samt"] for s in agg.values())
+            if firm and pos != firm and local:
+                # Heads that contradict the row's place: the portal refuses
+                # CGST/SGST on an inter-state row and IGST on a local one
+                # (review of PR 1, I3). A walk-in whose GSTIN was filled in
+                # later takes an open month's bills here. Which heads are wrong
+                # depends on where the goods went, so both remedies are named.
+                issue("check", label, "an inter-state sale to a registered dealer carries CGST/SGST. If the goods "
+                      "were sent to them, run fix_tax_heads; if they bought at the counter, set its place of supply "
+                      "on the bill to the firm's State, and its tax follows.", inv)
+            elif firm and pos == firm and any(s["iamt"] for s in agg.values()):
+                issue("check", label, "a local sale to a registered dealer carries IGST. If they bought at the "
+                      "counter, run fix_tax_heads; if the goods were sent to another State, set that State as its "
+                      "place of supply on the bill, and its tax follows.", inv)
+            elif pos == firm != cust_gstin[:2]:
+                # A counter sale to a dealer registered elsewhere (review of
+                # B-05): their credit for CGST + SGST charged here is refused.
+                issue("check", label, f"{inv.party_name} is registered in another State and can't claim the "
+                      "CGST + SGST of a sale at the counter. If the goods were sent to them, make it IGST.", inv)
             continue
 
         table, inter, pos, downgraded = classify_b2c(business, inv)
         if downgraded:
-            warnings.append(f"{label}: inter-state but customer state unknown — filed as intra-state")
+            issue("check", label, f"{inv.party_name}'s State \"{inv.party_state.strip()}\" isn't one the "
+                  "app knows, so the sale is filed as local. "
+                  + (FILED_FIX if filed else "Correct the State on the customer."),
+                  inv, inv.customer, link="bill" if filed else "customer")
 
         if table == "b2cl":
             itms = [
@@ -772,6 +939,10 @@ def gstr1_portal_json(view, request):
                 "inum": inv.invoice_number, "idt": idt, "val": val, "itms": itms,
             })
             counts["b2cl"] += 1
+            if any(s["camt"] or s["samt"] for s in agg.values()):
+                # B2CL files IGST only: the rest dropped out in silence (review of C-03).
+                issue("check", label, "a sale to another State over ₹1 lakh carries CGST/SGST, which B2CL can't "
+                      f"file: {_heads_fix(inv)}", inv)
             continue
 
         # Consolidated B2C: intra-state at any value, inter-state <= threshold.
@@ -787,9 +958,9 @@ def gstr1_portal_json(view, request):
             b["samt"] += s["samt"]
             b["iamt"] += s["iamt"]
             if sply == "INTRA" and s["iamt"]:
-                warnings.append(f"{label}: intra-state supply carries IGST — run fix_tax_heads")
+                issue("check", label, "a local sale carries IGST: run fix_tax_heads", inv)
             if sply == "INTER" and (s["camt"] or s["samt"]):
-                warnings.append(f"{label}: inter-state supply carries CGST/SGST — run fix_tax_heads")
+                issue("check", label, f"an inter-state sale carries CGST/SGST: {_heads_fix(inv)}", inv)
         counts["b2cs"] += 1
 
     # HSN summary (table 12) over everything that made it into the file, in
@@ -798,7 +969,7 @@ def gstr1_portal_json(view, request):
     for inv in invoices:
         if not inv.invoice_number or not inv.invoice_date:
             continue
-        tab = hsn_agg[_hsn_tab(inv.customer)]
+        tab = hsn_agg[_hsn_tab(inv.party)]
         for li in inv.lineitem_set.all():
             hsn = (li.hsn_code or "").strip()
             service = _is_service(hsn)
@@ -810,12 +981,14 @@ def gstr1_portal_json(view, request):
                 "camt": Decimal(0), "samt": Decimal(0), "iamt": Decimal(0),
             })
             h["qty"] += 0 if service else (li.quantity or 0)
-            h["txval"] += (li.quantity or 0) * (li.rate or 0)
+            h["txval"] += line_taxable(li)
             h["camt"] += li.cgst or 0
             h["samt"] += li.sgst or 0
             h["iamt"] += li.igst or 0
             if not hsn:
-                warnings.append(f"{inv.invoice_number}: line '{li.product_name}' has no HSN")
+                issue("check", inv.invoice_number, f'the line "{li.product_name}" has no HSN code', inv)
+            elif problem := hsn_problem(hsn):
+                issue("check", inv.invoice_number, f'the line "{li.product_name}": {problem}', inv)
 
     fp = f"{month:02d}{year}"
     file_obj = {"gstin": gstin, "fp": fp, "version": "GST3.2.1", "hash": "hash"}
@@ -859,18 +1032,19 @@ def gstr1_portal_json(view, request):
         file_obj["doc_issue"] = {"doc_det": [{"doc_num": 1, "docs": docs}]}
     for d in docs:
         if d["cancel"] > max(10, d["net_issue"]):
-            warnings.append(
-                f"Table 13: {d['from']} to {d['to']} leaves {d['cancel']} numbers unused, filed as cancelled. "
-                "If an invoice number was mistyped, correct it before filing."
-            )
+            issue("check", "Table 13", f"numbers {d['from']} to {d['to']} leave {d['cancel']} unused, filed as "
+                  "cancelled. If a number was mistyped, correct it before filing.", link="bills")
 
-    total_txval = sum(
-        r2(b["txval"]) for b in b2cs_agg.values()
-    ) + sum(
-        i["itm_det"]["txval"] for g in b2b_data.values() for v in g["inv"] for i in v["itms"]
-    ) + sum(
-        i["itm_det"]["txval"] for g in b2cl_data.values() for v in g["inv"] for i in v["itms"]
-    )
+    # The file's own taxable value, by table, for the tab to set against the
+    # books (review of C-03); each row is rounded to the paisa.
+    by_table = {
+        "b2b": sum(i["itm_det"]["txval"] for g in b2b_data.values() for v in g["inv"] for i in v["itms"]),
+        "b2cl": sum(i["itm_det"]["txval"] for g in b2cl_data.values() for v in g["inv"] for i in v["itms"]),
+        "b2cs": sum(r2(b["txval"]) for b in b2cs_agg.values()),
+    }
+    rows = (sum(len(v["itms"]) for g in [*b2b_data.values(), *b2cl_data.values()] for v in g["inv"])
+            + len(b2cs_agg))
+    total_txval = sum(by_table.values())
 
     return Response({
         "file": file_obj,
@@ -878,7 +1052,9 @@ def gstr1_portal_json(view, request):
             "business": business.name, "gstin": gstin, "fp": fp,
             "invoice_counts": counts,
             "taxable_total": round(total_txval, 2),
-            "skipped": skipped, "warnings": warnings,
+            "taxable_by_table": {table: round(value, 2) for table, value in by_table.items()},
+            "rows": rows,
+            "skipped": skipped, "warnings": warnings, "issues": issues,
         },
     })
 

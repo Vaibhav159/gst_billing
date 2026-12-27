@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { narrowPeriod } from "./periodName";
+import { dayMonth, narrowPeriod } from "./periodName";
 
 describe("narrowPeriod: the period an invoice list shows, when it is narrower than a financial year", () => {
   it("names a drill-down of one whole month by the month", () => {
@@ -32,5 +32,13 @@ describe("narrowPeriod: the period an invoice list shows, when it is narrower th
     expect(narrowPeriod({ fyFilter: "2026-27", monthFilter: "all" })).toBeNull();
     expect(narrowPeriod({ fyFilter: "all", monthFilter: "all" })).toBeNull();
     expect(narrowPeriod({ fyFilter: "all", startDate: "2026-09-01" })).toBeNull();
+  });
+});
+
+describe("dayMonth: a day as the readiness checks name it", () => {
+  it("reads it off the string, never through a timezone", () => {
+    expect(dayMonth("2026-11-30")).toBe("30 Nov");
+    expect(dayMonth("2026-11-30", true)).toBe("30 Nov 2026");
+    expect(dayMonth("2027-04-01", true)).toBe("1 Apr 2027");
   });
 });

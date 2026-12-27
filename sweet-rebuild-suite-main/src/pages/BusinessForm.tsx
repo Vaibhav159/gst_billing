@@ -1,19 +1,23 @@
-import { useState, useEffect } from "react";
+import { Children, cloneElement, isValidElement, useEffect, useId, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { indianStates } from "@/utils/mockData";
 import { useBusinesses, useBusiness } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
+import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
+import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
 import {
   Save, X, AlertTriangle, Building2, Pencil, Phone, Mail, MapPin,
-  Hash, CreditCard, Landmark, CheckCircle2, Info, FileText, Upload, Trash2, Image,
+  Hash, CreditCard, Landmark, CheckCircle2, Info, FileText, Upload, Trash2, Image, Lock,
 } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
 import { useGstinLookup } from "@/hooks/useGstinLookup";
 import { validateGstin } from "@/utils/gstin";
 import GstinStatus from "@/components/GstinStatus";
 import { cn } from "@/utils/utils";
 import { formatApiError, errorTag } from "@/utils/apiError";
+import { usePermission } from "@/hooks/usePermission";
+import { mobileProblem, phoneDigits } from "@/utils/phone";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
@@ -32,6 +36,11 @@ const gstStateMap: Record<string, string> = {
   "36": "Telangana", "37": "Andhra Pradesh",
 };
 
+// The firm's details only an admin changes (D-16; decided 25 and 26 Oct), as the server lists them in
+// BusinessViewSet.ADMIN_FIELDS. The signature goes only as an upload, which an editor isn't offered.
+const ADMIN_FIELDS = ["name", "address", "gst_number", "pan_number", "email", "bank_name", "bank_account_number",
+  "bank_ifsc_code", "bank_branch_name"] as const;
+
 export default function BusinessForm() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -39,6 +48,10 @@ export default function BusinessForm() {
   const { create: createBusiness, update: updateBusiness } = useBusinesses();
   const isEdit = !!id;
   const { item: existing } = useBusiness(isEdit ? id : undefined);
+  // The GSTIN every bill files under and the bank account sales bills ask payment into are the admin's (D-16), and so
+  // are the name, address, PAN, e-mail and signature every bill prints (decided 26 Oct).
+  const { isAdmin } = usePermission();
+  const locked = !isAdmin;
 
   const [form, setForm] = useState({
     name: "",
@@ -77,8 +90,6 @@ export default function BusinessForm() {
   }, [existing, isEdit]);
   const [dirty, setDirty] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [showUnsavedModal, setShowUnsavedModal] = useState(false);
-  const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
   const [signatureFile, setSignatureFile] = useState<File | null>(null);
   const [signaturePreview, setSignaturePreview] = useState<string | null>(null);
   const [removeSignature, setRemoveSignature] = useState(false);
@@ -90,23 +101,10 @@ export default function BusinessForm() {
     }
   }, [existing, isEdit]);
 
-  // Browser beforeunload guard
-  useEffect(() => {
-    const handler = (e: BeforeUnloadEvent) => {
-      if (dirty) { e.preventDefault(); e.returnValue = ""; }
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [dirty]);
+  // Any way off the page asks while the form has unsaved changes: the menu,
+  // the phone's tabs, Back, a shortcut key, Cancel (B-03). After a save, leave().
+  const { blocker, leave } = useUnsavedChanges(dirty);
 
-  const safeNavigate = (to: string) => {
-    if (dirty) {
-      setPendingNavigation(to);
-      setShowUnsavedModal(true);
-    } else {
-      navigate(to);
-    }
-  };
 
   const handleChange = (field: string, val: string) => {
     const processedVal = (field === "gst_number" || field === "pan_number" || field === "bank_ifsc_code") ? val.toUpperCase() : val;
@@ -119,12 +117,14 @@ export default function BusinessForm() {
   useEffect(() => {
     if (gstinState.status !== "done" || !gstinState.data.valid) return;
     const d = gstinState.data;
+    // Not the address or PAN for an editor: filled in here, they showed in fields locked "Only an admin can change
+    // this", holding what the firm doesn't (review of G9). (A saved firm always has a name.)
     setForm((p) => ({
       ...p,
       name: p.name || d.trade_name || d.legal_name || p.name,
-      pan_number: p.pan_number || d.pan || "",
+      pan_number: locked ? p.pan_number : p.pan_number || d.pan || "",
       state_name: p.state_name || d.state_name || "",
-      address: p.address || d.address || "",
+      address: locked ? p.address : p.address || d.address || "",
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gstinState]);
@@ -141,11 +141,14 @@ export default function BusinessForm() {
   const validate = () => {
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = "Business name is required";
-    if (form.mobile_number && (form.mobile_number.length !== 10 || !/^\d+$/.test(form.mobile_number))) errs.mobile_number = "Enter valid 10-digit number";
-    if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
-    if (form.gst_number) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
-    if (form.pan_number && !/^[A-Z]{5}\d{4}[A-Z]$/.test(form.pan_number)) errs.pan_number = "Invalid PAN format (e.g. AAKPL4741M)";
-    if (form.bank_ifsc_code && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(form.bank_ifsc_code)) errs.bank_ifsc_code = "Enter valid IFSC code";
+    const mobile = mobileProblem(form.mobile_number, existing?.mobile_number || "");
+    if (mobile) errs.mobile_number = mobile;
+    // Not what this person can't change (review of G7): a GSTIN, IFSC, PAN or e-mail stored before these checks is an
+    // admin's to fix.
+    if (form.email && !locked && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
+    if (form.gst_number && !locked) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
+    if (form.pan_number && !locked && !/^[A-Z]{5}\d{4}[A-Z]$/.test(form.pan_number)) errs.pan_number = "Invalid PAN format (e.g. AAKPL4741M)";
+    if (form.bank_ifsc_code && !locked && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(form.bank_ifsc_code)) errs.bank_ifsc_code = "Enter valid IFSC code";
     return errs;
   };
 
@@ -158,6 +161,9 @@ export default function BusinessForm() {
       return;
     }
     const payload: any = { ...form, state_name: form.state_name ? form.state_name.toUpperCase() : "" };
+    // An editor's save leaves out what's the admin's: sent back, a detail an admin changed meanwhile was refused, for a
+    // field the editor never touched (review of G9). Before the lock it quietly undid the admin's change.
+    if (locked) ADMIN_FIELDS.forEach((field) => delete payload[field]);
     // Use FormData if there's a signature file to upload
     let data: any;
     if (signatureFile || removeSignature) {
@@ -178,7 +184,7 @@ export default function BusinessForm() {
         toast({ title: "Business Created", description: form.name });
       }
       setDirty(false);
-      navigate("/billing/business/list");
+      leave("/billing/business/list");
     } catch (err: any) {
       toast({ title: `Save Failed ${errorTag(err)}`, description: formatApiError(err, "Could not save business."), variant: "destructive", duration: 12000 });
     }
@@ -221,7 +227,7 @@ export default function BusinessForm() {
         )}
       </motion.div>
 
-      <form onSubmit={handleSubmit}>
+      <form onSubmit={handleSubmit} data-unsaved={dirty || undefined}>
         <motion.div variants={stagger} initial="hidden" animate="visible"
           className="grid grid-cols-1 lg:grid-cols-12 gap-6">
 
@@ -237,23 +243,23 @@ export default function BusinessForm() {
                 <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Basic Information</h2>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <FormField label="Business Name" icon={Building2} required error={errors.name}>
-                  <input type="text" value={form.name} onChange={(e) => handleChange("name", e.target.value)}
-                    placeholder="e.g. Sharma Gold Pvt Ltd" className={cn("premium-input", errors.name && "border-destructive/50 focus:ring-destructive/30")} />
+                <FormField label="Business Name" icon={Building2} required error={errors.name} locked={locked}>
+                  <input type="text" value={form.name} onChange={(e) => handleChange("name", e.target.value)} readOnly={locked}
+                    placeholder="e.g. Sharma Gold Pvt Ltd" className={cn("premium-input read-only:opacity-70", errors.name && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
                 <FormField label="Mobile Number" icon={Phone} error={errors.mobile_number}>
-                  <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile_number} onChange={(e) => handleChange("mobile_number", e.target.value.replace(/\D/g, "").slice(0, 10))}
-                    placeholder="10-digit number" maxLength={10} className={cn("premium-input tabular-nums", errors.mobile_number && "border-destructive/50 focus:ring-destructive/30")} />
+                  <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile_number} onChange={(e) => handleChange("mobile_number", phoneDigits(e.target.value))}
+                    placeholder="10-digit number" className={cn("premium-input tabular-nums", errors.mobile_number && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
-                <FormField label="Email Address" icon={Mail} error={errors.email}>
-                  <input type="email" value={form.email} onChange={(e) => handleChange("email", e.target.value)}
-                    placeholder="info@business.com" className={cn("premium-input", errors.email && "border-destructive/50 focus:ring-destructive/30")} />
+                <FormField label="Email Address" icon={Mail} error={errors.email} locked={locked}>
+                  <input type="email" value={form.email} onChange={(e) => handleChange("email", e.target.value)} readOnly={locked}
+                    placeholder="info@business.com" className={cn("premium-input read-only:opacity-70", errors.email && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
                 <FormField label="Invoice Prefix" icon={FileText} hint={form.invoice_prefix ? `Preview: ${form.invoice_prefix}/2026-27/1` : "Plain numbers (1, 2, 3...)"}>
-                  <input type="text" value={form.invoice_prefix} onChange={(e) => handleChange("invoice_prefix", e.target.value.toUpperCase())}
+                  <input type="text" value={form.invoice_prefix} onChange={(e) => handleChange("invoice_prefix", e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ""))}
                     placeholder="e.g. SGJ, LJ (optional)" className="premium-input font-mono uppercase" maxLength={20} />
                 </FormField>
 
@@ -268,10 +274,10 @@ export default function BusinessForm() {
                 </FormField>
 
                 <div className="md:col-span-2">
-                  <FormField label="Address" icon={MapPin}>
-                    <textarea value={form.address} onChange={(e) => handleChange("address", e.target.value)}
+                  <FormField label="Address" icon={MapPin} locked={locked}>
+                    <textarea value={form.address} onChange={(e) => handleChange("address", e.target.value)} readOnly={locked}
                       placeholder="Full address with pin code..." rows={3}
-                      className="premium-input h-auto py-3 resize-none" />
+                      className="premium-input h-auto py-3 resize-none read-only:opacity-70" />
                   </FormField>
                 </div>
               </div>
@@ -286,17 +292,17 @@ export default function BusinessForm() {
                 <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Tax Information</h2>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <FormField label="GST Number" icon={Hash} error={errors.gst_number} hint={gstHint}>
-                  <input type="text" value={form.gst_number} onChange={(e) => handleGSTChange(e.target.value)}
+                <FormField label="GST Number" icon={Hash} error={errors.gst_number} hint={gstHint} locked={locked}>
+                  <input type="text" value={form.gst_number} onChange={(e) => handleGSTChange(e.target.value)} readOnly={locked}
                     placeholder="e.g. 27AABCS1429B1Z1" maxLength={15}
-                    className={cn("premium-input font-mono uppercase tracking-wider", errors.gst_number && "border-destructive/50 focus:ring-destructive/30")} />
+                    className={cn("premium-input font-mono uppercase tracking-wider read-only:opacity-70", errors.gst_number && "border-destructive/50 focus:ring-destructive/30")} />
                   <GstinStatus state={gstinState} />
                 </FormField>
 
-                <FormField label="PAN Number" icon={CreditCard} error={errors.pan_number}>
-                  <input type="text" value={form.pan_number} onChange={(e) => handleChange("pan_number", e.target.value)}
+                <FormField label="PAN Number" icon={CreditCard} error={errors.pan_number} locked={locked}>
+                  <input type="text" value={form.pan_number} onChange={(e) => handleChange("pan_number", e.target.value)} readOnly={locked}
                     placeholder="e.g. AABCS1429B" maxLength={10}
-                    className={cn("premium-input font-mono uppercase tracking-wider", errors.pan_number && "border-destructive/50 focus:ring-destructive/30")} />
+                    className={cn("premium-input font-mono uppercase tracking-wider read-only:opacity-70", errors.pan_number && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
               </div>
             </div>
@@ -310,39 +316,54 @@ export default function BusinessForm() {
                 <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Bank Details</h2>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <FormField label="Bank Name" icon={Landmark}>
-                  <input type="text" value={form.bank_name} onChange={(e) => handleChange("bank_name", e.target.value)}
-                    placeholder="e.g. State Bank of India" className="premium-input" />
+                <FormField label="Bank Name" icon={Landmark} locked={locked}>
+                  <input type="text" value={form.bank_name} onChange={(e) => handleChange("bank_name", e.target.value)} readOnly={locked}
+                    placeholder="e.g. State Bank of India" className="premium-input read-only:opacity-70" />
                 </FormField>
 
-                <FormField label="Account Number" icon={CreditCard}>
-                  <input type="text" inputMode="numeric" autoComplete="off" value={form.bank_account_number} onChange={(e) => handleChange("bank_account_number", e.target.value)}
-                    placeholder="Account number" className="premium-input font-mono tabular-nums" />
+                <FormField label="Account Number" icon={CreditCard} locked={locked}>
+                  <input type="text" inputMode="numeric" autoComplete="off" value={form.bank_account_number} onChange={(e) => handleChange("bank_account_number", e.target.value)} readOnly={locked}
+                    placeholder="Account number" className="premium-input font-mono tabular-nums read-only:opacity-70" />
                 </FormField>
 
-                <FormField label="IFSC Code" icon={Hash} error={errors.bank_ifsc_code}>
-                  <input type="text" value={form.bank_ifsc_code} onChange={(e) => handleChange("bank_ifsc_code", e.target.value)}
+                <FormField label="IFSC Code" icon={Hash} error={errors.bank_ifsc_code} locked={locked}>
+                  <input type="text" value={form.bank_ifsc_code} onChange={(e) => handleChange("bank_ifsc_code", e.target.value)} readOnly={locked}
                     placeholder="e.g. SBIN0001234" maxLength={11}
-                    className={cn("premium-input font-mono uppercase tracking-wider", errors.bank_ifsc_code && "border-destructive/50 focus:ring-destructive/30")} />
+                    className={cn("premium-input font-mono uppercase tracking-wider read-only:opacity-70", errors.bank_ifsc_code && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
-                <FormField label="Branch" icon={MapPin}>
-                  <input type="text" value={form.bank_branch_name} onChange={(e) => handleChange("bank_branch_name", e.target.value)}
-                    placeholder="e.g. Zaveri Bazaar" className="premium-input" />
+                <FormField label="Branch" icon={MapPin} locked={locked}>
+                  <input type="text" value={form.bank_branch_name} onChange={(e) => handleChange("bank_branch_name", e.target.value)} readOnly={locked}
+                    placeholder="e.g. Zaveri Bazaar" className="premium-input read-only:opacity-70" />
                 </FormField>
               </div>
             </div>
 
             {/* Signature Upload */}
-            <div className="elevated-card rounded-2xl p-6 lg:p-7 space-y-6">
+            <section aria-labelledby="signature-title" className="elevated-card rounded-2xl p-6 lg:p-7 space-y-6">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-chart-1/10 flex items-center justify-center">
                   <Image className="w-4 h-4 text-chart-1" />
                 </div>
-                <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Authorised Signatory</h2>
+                <h2 id="signature-title" className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Authorised Signatory</h2>
               </div>
-              <p className="text-[11px] text-muted-foreground">Upload a signature image to appear on invoices above "Authorised Signatory".</p>
-              {signaturePreview && !removeSignature ? (
+              <p className="text-[11px] text-muted-foreground">
+                {locked ? "Printed on invoices above \"Authorised Signatory\"." : "Upload a signature image to appear on invoices above \"Authorised Signatory\"."}
+              </p>
+              {locked ? (
+                <div className="space-y-3">
+                  {signaturePreview ? (
+                    <div className="relative border border-border/50 rounded-xl p-4 bg-secondary/10 flex items-center justify-center">
+                      <img src={signaturePreview} alt="Signature" className="max-h-24 object-contain" />
+                    </div>
+                  ) : (
+                    <p className="text-[12px] text-muted-foreground">No signature yet.</p>
+                  )}
+                  <p className="text-[11px] text-muted-foreground flex items-center gap-1">
+                    <Lock className="w-3 h-3" /> Only an admin can change this.
+                  </p>
+                </div>
+              ) : signaturePreview && !removeSignature ? (
                 <div className="space-y-3">
                   <div className="relative border border-border/50 rounded-xl p-4 bg-secondary/10 flex items-center justify-center">
                     <img src={signaturePreview} alt="Signature" className="max-h-24 object-contain" />
@@ -382,7 +403,7 @@ export default function BusinessForm() {
                   }} />
                 </label>
               )}
-            </div>
+            </section>
           </motion.div>
 
           {/* ── Sidebar ── */}
@@ -391,7 +412,7 @@ export default function BusinessForm() {
               <button type="submit" className="premium-btn-primary w-full h-11 text-[14px] font-semibold">
                 <Save className="w-4 h-4" /> {isEdit ? "Update Business" : "Create Business"}
               </button>
-              <button type="button" onClick={() => safeNavigate("/billing/business/list")} className="premium-btn-ghost w-full h-11 text-[14px]">
+              <button type="button" onClick={() => navigate("/billing/business/list")} className="premium-btn-ghost w-full h-11 text-[14px]">
                 <X className="w-4 h-4" /> Cancel
               </button>
 
@@ -446,65 +467,46 @@ export default function BusinessForm() {
         </motion.div>
       </form>
 
-      {/* ── Unsaved Changes Modal ── */}
-      <AnimatePresence>
-        {showUnsavedModal && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 16 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 16 }}
-              transition={{ duration: 0.2 }}
-              className="glass-panel rounded-2xl w-full max-w-sm p-6 space-y-5"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-warning/10 flex items-center justify-center">
-                  <AlertTriangle className="w-5 h-5 text-warning" />
-                </div>
-                <div>
-                  <h2 className="text-base font-display font-bold text-foreground">Unsaved Changes</h2>
-                  <p className="text-[12px] text-muted-foreground mt-0.5">You have unsaved changes that will be lost.</p>
-                </div>
-              </div>
-              <div className="flex gap-3">
-                <button type="button"
-                  onClick={() => { setShowUnsavedModal(false); setPendingNavigation(null); }}
-                  className="premium-btn-ghost flex-1 h-10 text-[13px]">Stay</button>
-                <button type="button"
-                  onClick={() => { setShowUnsavedModal(false); setDirty(false); if (pendingNavigation) navigate(pendingNavigation); setPendingNavigation(null); }}
-                  className="flex-1 h-10 rounded-xl text-[13px] font-semibold bg-destructive text-destructive-foreground hover:brightness-110 flex items-center justify-center gap-2 transition-all">
-                  Leave Page
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <UnsavedChangesDialog blocker={blocker} />
     </div>
   );
 }
 
 /* Reusable form field wrapper */
-function FormField({ label, icon: Icon, required, error, hint, children }: {
-  label: string; icon: React.ElementType; required?: boolean; error?: string; hint?: string; children: React.ReactNode;
+function FormField({ label, icon: Icon, required, error, hint, locked, children }: {
+  label: string; icon: React.ElementType; required?: boolean; error?: string; hint?: string; locked?: boolean; children: React.ReactNode;
 }) {
+  // The label names the field and its notes describe it, for a screen reader (review of G7): the lock note was
+  // only seen, and the label named nothing.
+  const id = useId();
+  const notes = [error && `${id}-error`, hint && !error && `${id}-hint`, locked && `${id}-locked`].filter(Boolean).join(" ") || undefined;
+  let tied = false;
+  const field = Children.map(children, (child) => {
+    if (tied || !isValidElement(child) || !["input", "select", "textarea"].includes(child.type as string)) return child;
+    tied = true;
+    return cloneElement(child as React.ReactElement<Record<string, unknown>>, { id, "aria-describedby": notes });
+  });
   return (
     <div className="space-y-2">
-      <label className="flex items-center gap-1.5 text-[12px] font-semibold text-foreground uppercase tracking-wider">
+      <label htmlFor={id} className="flex items-center gap-1.5 text-[12px] font-semibold text-foreground uppercase tracking-wider">
         <Icon className="w-3 h-3 text-muted-foreground" />
         {label}
         {required && <span className="text-destructive">*</span>}
       </label>
-      {children}
+      {field}
       {error && (
-        <p className="text-[11px] text-destructive flex items-center gap-1">
+        <p id={`${id}-error`} className="text-[11px] text-destructive flex items-center gap-1">
           <AlertTriangle className="w-3 h-3" /> {error}
         </p>
       )}
       {hint && !error && (
-        <p className="text-[11px] text-chart-3 flex items-center gap-1">
+        <p id={`${id}-hint`} className="text-[11px] text-chart-3 flex items-center gap-1">
           <CheckCircle2 className="w-3 h-3" /> {hint}
+        </p>
+      )}
+      {locked && (
+        <p id={`${id}-locked`} className="text-[11px] text-muted-foreground flex items-center gap-1">
+          <Lock className="w-3 h-3" /> Only an admin can change this.
         </p>
       )}
     </div>

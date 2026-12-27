@@ -1,4 +1,5 @@
 import { hasGstin } from "./gstin";
+import { hsnProblem } from "./taxRules";
 
 /**
  * The tax warnings the invoice form shows for a sales bill. Each one only warns: Save always stays available, because
@@ -11,6 +12,9 @@ import { hasGstin } from "./gstin";
  * - Income Tax's PAN rule (Rule 114B of the 1962 Rules): a sale above ₹2,00,000 needs the buyer's PAN, or a signed Form
  *   60 from a buyer who has none. A GSTIN carries the PAN inside it.
  *
+ * - GSTR-1's HSN summary (Table 12) takes codes of 4, 6 or 8 digits (C-19). A line keeps the code it was saved with,
+ *   so a code corrected in Products reaches the bill when the product is picked again.
+ *
  * The Income-tax Act, 2025 replaced the 1961 Act from 1 April 2026 and renumbered its sections, so the words the
  * owner reads name each rule without the old numbers.
  */
@@ -18,7 +22,7 @@ export const BUYER_ADDRESS_LIMIT = 50_000;
 export const CASH_LIMIT = 200_000;
 export const PAN_LIMIT = 200_000;
 
-export type TaxWarningKey = "buyer_address" | "cash_2_lakh" | "pan";
+export type TaxWarningKey = "buyer_address" | "cash_2_lakh" | "pan" | "hsn";
 
 export interface TaxWarning {
   key: TaxWarningKey;
@@ -39,6 +43,8 @@ export interface TaxWarningInput {
   customer?: {
     name?: string | null; gst_number?: string | null; address?: string | null; pan_number?: string | null; state_name?: string | null;
   } | null;
+  /** The bill's items: a line with no name has no item picked yet. */
+  lines?: { name: string; hsn: string }[];
 }
 
 // The names a shop gives one general customer for counter sales. Such a record holds no buyer's own name, address
@@ -62,9 +68,35 @@ function missing(value: string | null | undefined): boolean {
   return !v || PLACEHOLDER.test(v);
 }
 
+// "a", "a and b", "a, b and c".
+function listed(parts: string[]): string {
+  return parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
+function hsnWarning(lines: TaxWarningInput["lines"] = []): TaxWarning | null {
+  // A draft from before lines held their own name and HSN may have neither.
+  const named = lines.map((line) => ({ name: (line.name || "").trim(), hsn: (line.hsn || "").trim() })).filter((line) => line.name);
+  const wrong = named.filter((line) => !line.hsn || hsnProblem(line.hsn));
+  const said = [...new Set(wrong.map((line) => `${line.name} has ${line.hsn || "none"}`))];
+  if (said.length === 0) return null;
+  const one = said.length === 1;
+  return {
+    key: "hsn",
+    title: "The items' HSN codes",
+    text: `GSTR-1 takes HSN codes of 4, 6 or 8 digits: ${listed(said)}. `
+      + `Correct ${one ? "it" : "them"} in Products, then pick the ${one ? "product" : "products"} again on this bill.`,
+  };
+}
+
 export function taxWarnings(input: TaxWarningInput): TaxWarning[] {
+  if ((input.type || "").toUpperCase() !== "OUTWARD") return [];
+  const hsn = hsnWarning(input.lines);
+  return [...buyerWarnings(input), ...(hsn ? [hsn] : [])];
+}
+
+function buyerWarnings(input: TaxWarningInput): TaxWarning[] {
   const c = input.customer;
-  if ((input.type || "").toUpperCase() !== "OUTWARD" || !c) return [];
+  if (!c) return [];
   const registered = hasGstin(c.gst_number);
   const counter = isCounterCustomer(c.name);
   const name = (c.name || "").trim() || "this customer";
