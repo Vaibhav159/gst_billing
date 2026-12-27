@@ -4,7 +4,6 @@
 
 - [x] Fix `inv.date` → `inv.invoice_date` in all remaining files:
   - [x] `InvoiceList.tsx` — fixed
-  - `InvoicePrint.tsx` (L109)
   - `GSTSummary.tsx` (L34)
   - `CustomerStatement.tsx` (L28, L99, L121)
   - `BulkPDF.tsx` (L26, L176)

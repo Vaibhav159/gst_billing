@@ -26,3 +26,11 @@ test.describe('Page navigation', () => {
     });
   }
 });
+
+// Tally's is the one bill layout since the classic print page went; an old link to the classic page opens it.
+test('An old classic print link opens the print page', async ({ page }) => {
+  await page.goto('/billing/invoice/1/print-classic');
+  await expect(page).toHaveURL(/\/billing\/invoice\/1\/print$/);
+  // The print page itself answered, whether or not this database has invoice 1.
+  await expect(page.getByRole('button', { name: 'Print', exact: true }).or(page.getByText(/not found/))).toBeVisible();
+});

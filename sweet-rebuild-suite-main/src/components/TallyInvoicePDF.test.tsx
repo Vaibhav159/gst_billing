@@ -55,3 +55,89 @@ describe("TallyInvoicePDF", () => {
     expect(unicodeMaps.some((map) => /<20b9>/i.test(map))).toBe(true);
   });
 });
+
+/** Each page's text in page order: the strings its content stream shows, decoded from the Times fonts' WinAnsi hex. */
+function pageTexts(pdf: Buffer): string[] {
+  return streams(pdf)
+    .filter((s) => /\bBT\b/.test(s) && /\bT[Jj]\b/.test(s))
+    .map((s) => [...s.matchAll(/<([0-9a-fA-F]*)>/g)].map(([, hex]) => Buffer.from(hex, "hex").toString("latin1")).join(""));
+}
+
+const pageCount = (pdf: Buffer) => (pdf.toString("latin1").match(/\/Type \/Page\b(?!s)/g) || []).length;
+const render = (p: Props) => renderToBuffer(<TallyInvoicePDF {...p} />);
+const asPurchase = (p: Props) => ({ ...p, invoice: { ...p.invoice, type: "INWARD" } }) as Props;
+const ALL_THREE = ["original", "duplicate", "triplicate"];
+
+describe("TallyInvoicePDF's copies (CGST Rule 48)", () => {
+  it("reads one page's text, title included", async () => {
+    const texts = pageTexts(await render(props));
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain("TAX INVOICE");
+  });
+
+  it("marks a single print ORIGINAL FOR RECIPIENT", async () => {
+    const texts = pageTexts(await render(props));
+    expect(texts[0]).toContain("ORIGINAL FOR RECIPIENT");
+    expect(texts[0]).not.toMatch(/DUPLICATE|TRIPLICATE/);
+  });
+
+  it("prints All three as three whole copies, each marked, in order", async () => {
+    const pdf = await render({ ...props, copies: ALL_THREE } as Props);
+    expect(pageCount(pdf)).toBe(3);
+    const texts = pageTexts(pdf);
+    expect(texts.map((t) => t.match(/(ORIGINAL|DUPLICATE|TRIPLICATE) FOR [A-Z]+/)?.[0])).toEqual([
+      "ORIGINAL FOR RECIPIENT", "DUPLICATE FOR TRANSPORTER", "TRIPLICATE FOR SUPPLIER",
+    ]);
+    for (const t of texts) expect(t).toContain("62,739.20");
+  });
+
+  it("marks every page of a bill that runs onto a second page", async () => {
+    const line = props.invoice.items[0];
+    const items = Array.from({ length: 45 }, (_, i) => ({ ...line, productId: `line:${i}`, productName: `Silver Item ${i + 1}` }));
+    const pdf = await render({ ...props, invoice: { ...props.invoice, items } } as Props);
+    expect(pageCount(pdf)).toBeGreaterThan(1);
+    for (const t of pageTexts(pdf)) expect(t).toContain("ORIGINAL FOR RECIPIENT");
+  });
+
+  // This bill held 18 lines on a page before the mark existed: the mark sits in the page's top margin, not on a line.
+  it("takes no room from the bill: 18 lines still fit on one page", async () => {
+    const line = props.invoice.items[0];
+    const items = Array.from({ length: 18 }, (_, i) => ({ ...line, productId: `line:${i}`, productName: `Silver Item ${i + 1}` }));
+    expect(pageCount(await render({ ...props, invoice: { ...props.invoice, items } } as Props))).toBe(1);
+  });
+
+  it("prints a purchase record once, with no copy mark", async () => {
+    const pdf = await render({ ...asPurchase(props), copies: ALL_THREE } as Props);
+    expect(pageCount(pdf)).toBe(1);
+    expect(pageTexts(pdf)[0]).not.toMatch(/FOR (RECIPIENT|TRANSPORTER|SUPPLIER)/);
+  });
+});
+
+describe("TallyInvoicePDF's bank details", () => {
+  const bank = { bank_name: "HDFC BANK", bank_account_number: "50100123456789", bank_ifsc_code: "HDFC0001234", bank_branch_name: "UDAIPUR MAIN" };
+  const withBank = { ...props, business: { ...props.business, ...bank } } as Props;
+
+  it("prints the firm's bank on a sales bill", async () => {
+    const text = pageTexts(await render(withBank))[0];
+    expect(text).toContain("Company's Bank Details");
+    expect(text).toContain("HDFC BANK");
+    expect(text).toContain("50100123456789");
+    expect(text).toContain("UDAIPUR MAIN & HDFC0001234");
+  });
+
+  it("prints a long bank name whole, never split inside a word", async () => {
+    const long = { ...withBank, business: { ...withBank.business, bank_name: "KOTAK MAHINDRA BANK LIMITED" } } as Props;
+    expect(pageTexts(await render(long))[0]).toContain("KOTAK MAHINDRA BANK LIMITED");
+    const longer = { ...withBank, business: { ...withBank.business, bank_name: "THE UDAIPUR MAHILA SAMRIDHI URBAN CO-OPERATIVE BANK LIMITED" } } as Props;
+    const text = pageTexts(await render(longer))[0];
+    for (const word of ["UDAIPUR", "MAHILA", "SAMRIDHI", "CO-OPERATIVE", "LIMITED"]) expect(text).toContain(word);
+  });
+
+  it("prints no bank block for a firm without bank details", async () => {
+    expect(pageTexts(await render(props))[0]).not.toContain("Bank Details");
+  });
+
+  it("prints no bank block on a purchase record", async () => {
+    expect(pageTexts(await render(asPurchase(withBank)))[0]).not.toContain("Bank Details");
+  });
+});

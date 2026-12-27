@@ -1,0 +1,30 @@
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A month's last day: day 0 of the next month. */
+const lastDay = (year: number, month: number) => new Date(Date.UTC(year, month, 0)).getUTCDate();
+
+/** A real calendar date: a hand-edited address can hold a month 13 or a 31 September. NaN fails every test. */
+const isDate = (y: number, m: number, d: number) => y > 0 && m >= 1 && m <= 12 && d >= 1 && d <= lastDay(y, m);
+
+/**
+ * The period an invoice list shows when it is narrower than a financial year: the GST page's drill-down dates, or a
+ * month picked within the FY ("Sep 2026"). Null for a whole FY or every year, which callers name as they always have.
+ * Dates are read off the "YYYY-MM-DD" strings, never through a timezone.
+ */
+export function narrowPeriod(f: { fyFilter?: string; monthFilter?: string; startDate?: string; endDate?: string }): string | null {
+  if (f.startDate && f.endDate) {
+    const [sy, sm, sd] = f.startDate.split("-").map(Number);
+    const [ey, em, ed] = f.endDate.split("-").map(Number);
+    if (!isDate(sy, sm, sd) || !isDate(ey, em, ed)) return null;
+    if (sy === ey && sm === em && sd === 1 && ed === lastDay(ey, em)) return `${MONTHS[sm - 1]} ${sy}`;
+    if (sm === 4 && sd === 1 && em === 3 && ed === 31 && ey === sy + 1) return `FY ${sy}-${String(ey).slice(2)}`;
+    return `${sd} ${MONTHS[sm - 1]} ${sy} to ${ed} ${MONTHS[em - 1]} ${ey}`;
+  }
+  if (f.fyFilter && f.fyFilter !== "all" && f.monthFilter && f.monthFilter !== "all") {
+    const start = Number(f.fyFilter.slice(0, 4));
+    const month = Number(f.monthFilter);
+    if (!start || !(month >= 1 && month <= 12)) return null;
+    return `${MONTHS[month - 1]} ${month >= 4 ? start : start + 1}`;
+  }
+  return null;
+}
