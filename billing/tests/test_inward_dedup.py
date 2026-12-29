@@ -65,7 +65,8 @@ class InwardDuplicateRuleTest(BaseAPITestCase):
             "items": [{"productName": "Gold bar", "hsn": "710813", "qty": 1, "rate": 10000, "gstRate": 3}],
         }]}, format="json")
         self.assertEqual(r.data["skipped"], 1, r.data)
-        self.assertTrue(any("SJ/101" in e and "SJ-101" in e and "2026-05-05" in e for e in r.data["errors"]), r.data)
+        self.assertEqual(r.data["already_on_file"],
+                         ["Invoice SJ/101: skipped, already on file as SJ-101 of 05-05-2026 from SJ GOLD."])
 
     def test_ai_import_sees_the_inward_forms_bill(self):
         self.assertEqual(self._inward_form("SJ-101").status_code, 201)

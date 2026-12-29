@@ -123,7 +123,14 @@ export default function InwardBills() {
             {captures.map((c) => (
               <div key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border/50 bg-secondary/15 p-2.5">
                 <a href={c.image_url} target="_blank" rel="noreferrer" className="shrink-0" title="Open photo">
-                  <img src={c.image_url} alt="Captured bill" className="w-12 h-12 rounded-lg object-cover border border-border/50" />
+                  {/* A PDF capture as a PDF: as a picture it was a broken image (A-42). */}
+                  {/\.pdf($|\?)/i.test(c.image_url) ? (
+                    <span aria-label="A PDF" className="w-12 h-12 rounded-lg border border-border/50 bg-secondary/30 flex items-center justify-center">
+                      <FileText className="w-5 h-5 text-muted-foreground" />
+                    </span>
+                  ) : (
+                    <img src={c.image_url} alt="Captured bill" className="w-12 h-12 rounded-lg object-cover border border-border/50" />
+                  )}
                 </a>
                 <div className="flex-1 min-w-[9rem] text-[12px]">
                   <p className="font-medium truncate" title={c.supplier_hint || undefined}>{c.supplier_hint || "Unknown supplier"}</p>

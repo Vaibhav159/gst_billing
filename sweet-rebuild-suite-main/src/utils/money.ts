@@ -113,10 +113,12 @@ function typedDecimal(value: string | number): { units: bigint; decimals: number
 
 /**
  * A purchase line as the server books it (billing/api/inward_bills_service.compute_lines): its taxable value
- * quantity × rate as typed, to every decimal; CGST and SGST each half its tax, or IGST the whole, to the paisa, half
- * up; its amount the taxable value and tax to the paisa. In whole numbers, as the server's Decimals: ₹15 at 3% is
- * ₹0.225 a head, which floats make 0.22 (review of G8, I5), and a 4-decimal weight was rounded first, ₹4.63 off the
- * stored line (re-review, N1). Shared fixture: src/test/fixtures/purchase-lines.json.
+ * quantity × rate as typed, to every decimal; its tax that times the rate to the paisa, half up, once, and split as
+ * every door splits it (tax_rules.split_tax): CGST the half rounded up, SGST the rest, or IGST the whole; its amount the
+ * taxable value to the paisa and the tax. Each head rounded apart, ₹1,000.30 at 3% was 15.00 + 15.00 of a 30.01 tax, a
+ * paisa off AI import's (full review of PR 2, R1-S2). In whole numbers, as the server's Decimals: ₹15 at 3% is ₹0.225 a
+ * head, which floats make 0.22 (review of G8, I5), and a 4-decimal weight was rounded first, ₹4.63 off the stored line
+ * (re-review, N1). Shared fixture: src/test/fixtures/purchase-lines.json.
  */
 export function purchaseLine(
   qty: string | number, rate: string | number, gstRate: number, intra: boolean,
@@ -124,15 +126,38 @@ export function purchaseLine(
   const q = typedDecimal(qty), r = typedDecimal(rate);
   const decimals = q.decimals + r.decimals;
   const taxable = q.units * r.units; // at `decimals` places
-  const tax = taxable * BigInt(Math.round(gstRate * 10000)); // the rate in hundredths of a percent: 4 places more
-  const half = intra ? roundedDiv(tax, 2n * 10n ** BigInt(decimals + 2)) : 0n; // paise
-  const igst = intra ? 0n : roundedDiv(tax, 10n ** BigInt(decimals + 2));
+  // The rate in hundredths of a percent: 4 places more; the tax in paise.
+  const tax = roundedDiv(taxable * BigInt(Math.round(gstRate * 10000)), 10n ** BigInt(decimals + 2));
+  const cgst = intra ? roundedDiv(tax, 2n) : 0n;
+  const sgst = intra ? tax - cgst : 0n;
+  const igst = intra ? 0n : tax;
   const taxablePaise = decimals >= 2 ? roundedDiv(taxable, 10n ** BigInt(decimals - 2)) : taxable * 10n ** BigInt(2 - decimals);
   const rupees = (paise: bigint) => Number(paise) / 100;
   return {
-    taxable: rupees(taxablePaise), cgst: rupees(half), sgst: rupees(half), igst: rupees(igst),
-    amount: rupees(taxablePaise + 2n * half + igst),
+    taxable: rupees(taxablePaise), cgst: rupees(cgst), sgst: rupees(sgst), igst: rupees(igst),
+    amount: rupees(taxablePaise + tax),
   };
+}
+
+/**
+ * A line the bill reader read as the server books it (billing/services/line_items, source "ai"): its taxable value
+ * quantity × rate to the paisa, half up; its tax that taxable times the rate to the paisa, half up, split as split_tax
+ * splits it, CGST the half rounded up and SGST the rest; its amount the two. In whole numbers, as the server's Decimals:
+ * in floats 0.013 g at ₹6,235, ₹81.055 exactly, showed ₹81.05 where ₹81.06 is booked, 1 gold-like line in 60 a paisa
+ * off (full review of PR 2, R4-4: G8's I5 for the AI card).
+ */
+export function aiLine(
+  qty: string | number, rate: string | number, gstRate: number,
+): { taxable: number; tax: number; cgst: number; sgst: number; amount: number } {
+  const q = typedDecimal(qty), r = typedDecimal(rate);
+  const decimals = q.decimals + r.decimals;
+  const product = q.units * r.units; // at `decimals` places
+  const taxable = decimals >= 2 ? roundedDiv(product, 10n ** BigInt(decimals - 2)) : product * 10n ** BigInt(2 - decimals);
+  // The rate in hundredths of a percent, whole for every slab.
+  const tax = roundedDiv(taxable * BigInt(Math.round(gstRate * 10000)), 10000n);
+  const cgst = roundedDiv(tax, 2n);
+  const rupees = (paise: bigint) => Number(paise) / 100;
+  return { taxable: rupees(taxable), tax: rupees(tax), cgst: rupees(cgst), sgst: rupees(tax - cgst), amount: rupees(taxable + tax) };
 }
 
 /**

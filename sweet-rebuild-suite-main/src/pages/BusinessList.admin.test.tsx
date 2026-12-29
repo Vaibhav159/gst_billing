@@ -34,3 +34,11 @@ describe("the firm list's Add Business (D-16)", () => {
     expect(screen.getAllByRole("link", { name: /Add Business|Add your first business/ }).length).toBeGreaterThan(0);
   });
 });
+
+describe("the firm list's Import (A-09)", () => {
+  it("is gone: the page never worked, and the user chose to remove it (26 Oct)", () => {
+    perm.isAdmin = true;
+    open();
+    expect(screen.queryByRole("link", { name: /Import/ })).toBeNull();
+  });
+});

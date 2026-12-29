@@ -17,6 +17,7 @@ from .reconciliation import ReconciliationView
 from .search import QuickSearchView
 from .views import (
     AIInvoiceCreateView,
+    AIInvoiceOnFileView,
     AIInvoiceProcessingView,
     AuditLogViewSet,
     BulkInvoiceImportView,
@@ -62,6 +63,8 @@ urlpatterns = [
         name="ai-invoice-process",
     ),
     path("ai/invoice/create/", AIInvoiceCreateView.as_view(), name="ai-invoice-create"),
+    # Whether a read bill is on file, with no read and nothing written (walkthrough W-17).
+    path("ai/invoice/on-file/", AIInvoiceOnFileView.as_view(), name="ai-invoice-on-file"),
     path(
         "invoices/<int:invoice_id>/line-items/",
         LineItemViewSet.as_view({"get": "list", "post": "create"}),

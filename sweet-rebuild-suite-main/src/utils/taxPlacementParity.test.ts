@@ -21,8 +21,10 @@ describe("tax placement parity with billing/tax_rules.py (M16)", () => {
   });
 
   // Which table a sale files in, and where (review of G6): the CA Excel's columns say what classify_b2c files.
-  it.each(cases.gstr1_tables)("$case", ({ firm, party, place, total, table, pos }) => {
-    const filed = gstr1Of({ placeOfSupply: place, total }, { gst_number: party.gstin, state_name: party.state }, { gst_number: firm.gstin, state_name: firm.state });
+  it.each(cases.gstr1_tables)("$case", ({ firm, party, place, total, heads, table, pos }) => {
+    // The stored sale's tax, when the case gives it (WK-3).
+    const tax = heads ? { totalCGST: heads.cgst, totalSGST: heads.sgst, totalIGST: heads.igst } : {};
+    const filed = gstr1Of({ placeOfSupply: place, total, ...tax }, { gst_number: party.gstin, state_name: party.state }, { gst_number: firm.gstin, state_name: firm.state });
     expect([filed.table.toLowerCase(), filed.place]).toEqual([table, pos]);
   });
 });

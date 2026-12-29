@@ -23,3 +23,12 @@ describe("billedTo (B-27)", () => {
     expect(billedTo({}, undefined)).toBeUndefined();
   });
 });
+
+describe("a supplier's bill number as the server's one inward rule spells it (M28; full review of PR 2, R3-M3)", () => {
+  it("is one bill however it is typed, a separator between two digits kept", async () => {
+    const { inwardNumberKey } = await import("./billedTo");
+    expect(["SJ-101", "SJ/101", "sj 101", "S.J. 101"].map(inwardNumberKey)).toEqual(["SJ101", "SJ101", "SJ101", "SJ101"]);
+    expect(["12-3", "1-23", "12/3", "2026-27/108"].map(inwardNumberKey)).toEqual(["12-3", "1-23", "12-3", "2026-27-108"]);
+    expect(inwardNumberKey("--")).toBe("");
+  });
+});

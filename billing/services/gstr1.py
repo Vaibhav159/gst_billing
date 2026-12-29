@@ -16,9 +16,11 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework.response import Response
 
+from billing.constants import GST_CODE
 from billing.models import Business, FiledPeriod, Invoice, LineItem
 from billing.tax_rules import (
     HEADS,
+    booked_interstate,
     classify_b2c,
     clean_gstin,
     credit_chain,
@@ -26,10 +28,12 @@ from billing.tax_rules import (
     hsn_problem,
     line_taxable,
     line_taxable_expr,
+    listed_state_code,
     place_unsettled,
     rate_as_percent,
     recorded_place_of_supply,
     state_code,
+    state_name_code,
 )
 
 TWO_PLACES = Decimal("0.01")
@@ -44,6 +48,23 @@ def _heads_fix(inv):
 # A filed month's bill keeps the party it was filed with, and an edit to the
 # customer doesn't reach it (C-23): "correct it on the customer" fixed nothing.
 FILED_FIX = "This month is filed: amend it in a later month's GSTR-1, or unlock the month first."
+
+
+def _filed_local(inv, filed):
+    """What is said of a sale that records no place and is filed local (classify_b2c's downgraded) while its party's
+    State reads as another, or "" when the State doesn't read (C-41's words, said apart). It files as it was booked, by
+    its heads (the scoped re-check's RR-2, the walkthrough re-check's WK-3). Put right on the customer, an older name
+    ("ORISSA") would reach the bill and file it inter-state against its CGST + SGST; the bill's place says where the
+    goods went. Each case as it is: booked CGST + SGST, or heads that don't say."""
+    code = state_name_code(inv.party_state)
+    if not code:
+        return ""
+    reads = (f"is {GST_CODE[code].title()} ({code})" if listed_state_code(inv.party)
+             else f"reads as {GST_CODE[code].title()} ({code}) on new bills")
+    how = (", so it is filed as it was booked: as local" if booked_interstate(inv) is False
+           else " and its tax doesn't say where the goods went, so it is filed as local")
+    return (f"{inv.party_name}'s State \"{inv.party_state.strip()}\" {reads}, but this sale records no place of "
+            f"supply{how}. " + (FILED_FIX if filed else "If the goods were sent there, set its place of supply on the bill."))
 
 
 def _hsn_tab(customer):
@@ -611,13 +632,16 @@ def gstr_export(view, request):
     filed = set(FiledPeriod.objects.filter(business_id__in={inv.business_id for inv in outward_invoices})
                 .values_list("business_id", "year", "month"))
     for inv in outward_invoices:
-        table, inter, pos, _downgraded = classify_b2c(inv.business, inv)
+        table, inter, pos, downgraded = classify_b2c(inv.business, inv)
         if table == "b2b":
             continue  # Registered — belongs in B2B
+        in_filed = inv.invoice_date and (inv.business_id, inv.invoice_date.year, inv.invoice_date.month) in filed
         if gstin_problem(inv.party_gstin):
-            in_filed = inv.invoice_date and (inv.business_id, inv.invoice_date.year, inv.invoice_date.month) in filed
             warnings.append(f"{inv.invoice_number}: {inv.party_name}'s GSTIN {inv.party_gstin.strip()} "
                             f"isn't a GSTIN, so the sale is filed as B2C. {FILED_FIX if in_filed else 'Correct it on the customer.'}")
+        # Filed local as it was booked, as the portal file says it (WK-3): its heads no longer read as the wrong ones.
+        if downgraded and (said_local := _filed_local(inv, in_filed)):
+            warnings.append(f"{inv.invoice_number}: {said_local}")
 
         items = inv.lineitem_set.all()
 
@@ -798,8 +822,12 @@ def gstr1_portal_json(view, request):
         r = li.gst_tax_rate or Decimal(0)
         return float(rate_as_percent(r))
 
+    # The portal's unit codes; the app's other units, tola and ounce, are OTH.
+    # A set, a pair or a dozen filed as OTH (review of P2-G1, with A-15).
     UQC = {"gms": "GMS", "gm": "GMS", "g": "GMS", "kg": "KGS", "kgs": "KGS",
-           "pcs": "PCS", "pc": "PCS", "nos": "NOS", "carat": "CTM", "ct": "CTM"}
+           "pcs": "PCS", "pc": "PCS", "nos": "NOS", "carat": "CTM", "ct": "CTM",
+           "set": "SET", "pair": "PRS", "box": "BOX", "dozen": "DOZ", "mtr": "MTR",
+           "ltr": "LTR", "ml": "MLT", "unit": "UNT"}
 
     invoices = (
         Invoice.objects.filter(
@@ -921,7 +949,9 @@ def gstr1_portal_json(view, request):
             continue
 
         table, inter, pos, downgraded = classify_b2c(business, inv)
-        if downgraded:
+        if downgraded and (said_local := _filed_local(inv, filed)):
+            issue("check", label, said_local, inv, inv.customer, link="bill")
+        elif downgraded:
             issue("check", label, f"{inv.party_name}'s State \"{inv.party_state.strip()}\" isn't one the "
                   "app knows, so the sale is filed as local. "
                   + (FILED_FIX if filed else "Correct the State on the customer."),

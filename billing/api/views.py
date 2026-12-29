@@ -3,7 +3,7 @@ import csv
 import logging
 import re
 from calendar import monthrange
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -50,7 +50,7 @@ from billing.csv_cells import spreadsheet_safe
 from billing.models import AuditLog, Business, Customer, FiledPeriod, Invoice, LineItem, Product
 from billing.period_lock import assert_period_unlocked
 from billing.services import gstr1
-from billing.services.ai_import import create_from_ai
+from billing.services.ai_import import bill_on_file, create_from_ai, detect_firm, match_products
 from billing.services.bulk_import import run_bulk_import
 from billing.services.line_items import build_line_items
 from billing.tax_rules import (
@@ -61,16 +61,17 @@ from billing.tax_rules import (
     itc_refusal,
     place_from_heads,
     place_unsettled,
+    worked_out_place,
 )
 from billing.utils import (
     AIInvoiceProcessingError,
     AIInvoiceProcessor,
     CSVImportError,
     process_customer_csv,
-    process_invoice_csv,
     process_product_csv,
 )
 
+from .inward_bills_service import find_duplicate, fy_start, lock_firms
 from .mixins import AuditLogMixin, ProtectedDeleteMixin
 from .permissions import AdminOnlyPermission, RoleBasedPermission, get_user_role
 from .serializers import (
@@ -90,6 +91,38 @@ from .serializers import (
 # artifacts like 3.0000000000000004 in filing figures (audit A12).
 
 logger = logging.getLogger(__name__)
+
+
+# The bill form's key for one intent (walkthrough W-1): a UUID from the page, or anything of this shape.
+INTENT_KEY = re.compile(r"[A-Za-z0-9-]{8,64}")
+INTENT_KEY_PROBLEM = "intent_key: send the key the page made for this bill (letters, digits and dashes, 8 to 64)."
+
+
+def _bill_for_key(key):
+    """The bill booked under an intent key, or None. Past cacheops: a bill booked a moment ago is the answer."""
+    return Invoice.objects.nocache().select_related("customer", "business").filter(intent_key=key).first()
+
+
+def _bill_party(bill):
+    """A bill's party as on the bill: its record may have changed since (B-27)."""
+    return bill.party_name or bill.customer.name
+
+
+def _bill_words(bill):
+    """A bill as the shop names it: "bill 81 of 14-09-2026 for Patel Diamonds", the party as on the bill."""
+    return f"bill {bill.invoice_number} of {bill.invoice_date:%d-%m-%Y} for {_bill_party(bill)}"
+
+
+def _already_saved(bill):
+    """What a key sent again is told (contract §1.3), on every door that takes the key."""
+    return f"Already saved: this is {_bill_words(bill)}. Nothing was saved twice."
+
+
+def _existing(bill):
+    """The bill on file a purchase's duplicate refusal names, on both purchase doors (contract §2): a page can link to
+    it (W-2) and name it in full, its supplier and total too (the re-walk's RW-3)."""
+    return {"id": bill.pk, "invoice_number": bill.invoice_number, "invoice_date": str(bill.invoice_date),
+            "supplier": _bill_party(bill), "total_amount": f"{bill.total_amount:.2f}"}
 
 
 def _party(model, value, field):
@@ -1084,6 +1117,15 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         if invoice_number:
             queryset = queryset.filter(invoice_number=invoice_number)
 
+        # One intent's bill (W-1): has a device copy's save become a bill? In
+        # any year, with the other filters; a malformed key finds none, never
+        # a 400, so a lookup can't fail a page. So does an empty or blank one:
+        # read as no filter, it gave the whole list, whose rows carry no key,
+        # and a page could take another bill for its copy's (WK-4).
+        intent_key = self.request.query_params.get("intent_key")
+        if intent_key is not None:
+            queryset = queryset.filter(intent_key=intent_key) if INTENT_KEY.fullmatch(intent_key) else queryset.none()
+
         # Filter by business
         business_id = self.request.query_params.get("business_id")
         if business_id:
@@ -1229,7 +1271,19 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         update total_amount. Saves the previous "POST /invoices/ then POST
         /invoices/{id}/update_line_items/" pair (was 2 round-trips, ~1s; now
         one ~500ms call).
+
+        `intent_key`, the key the bill form made for this bill, ties every
+        send of one intent to one bill (walkthrough W-1, W-8): a key on file
+        answers 200 with its bill, whatever else the request carries.
         """
+        key = request.data.get("intent_key")
+        # "" is no key, as null and none are (contract §1.2, ruled 21 Nov): a page bug can never block a save.
+        if key == "":
+            key = None
+        if key is not None and not (isinstance(key, str) and INTENT_KEY.fullmatch(key)):
+            return Response({"error": INTENT_KEY_PROBLEM}, status=status.HTTP_400_BAD_REQUEST)
+        if key and (booked := _bill_for_key(key)):
+            return self._already_booked(booked)
         line_items_data = request.data.get("line_items") or []
 
         # Strip line_items from the payload that goes into InvoiceSerializer —
@@ -1246,8 +1300,32 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             if problem:
                 return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
 
+        bill = serializer.validated_data
         try:
             with transaction.atomic():
+                # One supplier bill, one purchase (walkthrough W-2): this door booked a purchase with no check, so a
+                # lost answer, two tabs or a restored copy booked it again, its credit again. The rule and the lock
+                # are every purchase door's, the firm locked first; override_warnings books it anyway, as on Add
+                # Inward Bill.
+                if bill.get("type_of_invoice") == INVOICE_TYPE_INWARD:
+                    lock_firms([bill["business"].pk])
+                    # The same intent sent at once waited on the lock while the first booked it: that bill, not a
+                    # duplicate.
+                    if key and (booked := _bill_for_key(key)):
+                        return self._already_booked(booked)
+                    on_file = find_duplicate(bill["business"], bill["invoice_number"], bill["customer"],
+                                             bill["invoice_date"])
+                    if on_file and str(request.data.get("override_warnings", "")).lower() not in ("true", "1"):
+                        return Response(
+                            {"error": "duplicate",
+                             "detail": f"An inward bill #{bill['invoice_number']} from {bill['customer'].name} "
+                                       f"already exists for {on_file.business.name}.",
+                             "existing": _existing(on_file)},
+                            status=status.HTTP_409_CONFLICT,
+                        )
+                if key:
+                    # In the INSERT: its unique rule decides two at once, and cacheops clears the reads it matches.
+                    bill["intent_key"] = key
                 self.perform_create(serializer)  # saves invoice + writes audit log
                 invoice = serializer.instance
 
@@ -1261,16 +1339,26 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                                                                  round_off=invoice.round_off)
 
         except IntegrityError:
+            # Two sends of one intent at once: the other booked it, and its key stopped this one (W-1).
+            if key and (booked := _bill_for_key(key)):
+                return self._already_booked(booked)
             # The DB-level guard (uniq_outward_number_per_business_fy) caught a
             # duplicate the read-then-write suggestion raced past. Same shape
             # as the pre-save duplicate check so the frontend shows its normal
-            # duplicate dialog instead of a generic failure.
+            # duplicate dialog instead of a generic failure. It names the bill
+            # on file: after a lost answer, that is the one just saved (W-8).
+            start = fy_start(bill.get("invoice_date"))
+            clash = start and Invoice.objects.nocache().select_related("customer").filter(
+                business=bill.get("business"), invoice_number=bill.get("invoice_number"),
+                type_of_invoice=INVOICE_TYPE_OUTWARD, invoice_date__range=(start, date(start.year + 1, 3, 31)),
+            ).first()
             return Response(
                 {
                     "error": "duplicate_invoice_number",
                     "detail": (
                         "An outward invoice with this number already exists for "
-                        "this business in the same financial year."
+                        "this business in the same financial year"
+                        + (f": {_bill_words(clash)}." if clash else ".")
                     ),
                 },
                 status=status.HTTP_409_CONFLICT,
@@ -1281,6 +1369,10 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         out = self.get_serializer(invoice)
         headers = self.get_success_headers(out.data)
         return Response(out.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def _already_booked(self, bill):
+        """The bill on file for a key sent again, as GET invoices/<id>/ gives it: nothing is booked twice."""
+        return Response({**self.get_serializer(bill).data, "already_booked": True, "detail": _already_saved(bill)})
 
     def perform_update(self, serializer):
         inst = serializer.instance
@@ -1445,8 +1537,9 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # Left to the buyer's State, an unrelated edit re-filed it IGST.
             if (place is None and (invoice.customer_id, invoice.business_id) == (stored_customer, stored_business)
                     and place_unsettled(invoice)):
-                invoice.place_of_supply = place_from_heads(invoice.business, invoice.party, *(
-                    sum((getattr(li, head) or 0 for li in kept.values()), Decimal("0")) for head in HEADS))
+                # The Centre's 99 is stored as none, the parties deciding (the place-99 ruling, full review of PR 2).
+                invoice.place_of_supply = worked_out_place(place_from_heads(invoice.business, invoice.party, *(
+                    sum((getattr(li, head) or 0 for li in kept.values()), Decimal("0")) for head in HEADS)))
             old_lis_qs._raw_delete(old_lis_qs.db)
 
             # After the in-memory patch above, so a changed customer, business or
@@ -1956,17 +2049,22 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         # records is one supplier; the number spelt one way; that FY. Two
         # suppliers may both number a bill "1".
         supplier = Customer.objects.filter(pk=customer_id).first() if type_of_invoice == "inward" and customer_id else None
+        # Under any firm of its GSTIN, named when it is another (WK-2).
+        firm = "this business"
         if supplier is not None:
             from billing.api.inward_bills_service import find_duplicate
             business = Business.objects.filter(pk=business_id).first()
-            exists = business is not None and find_duplicate(
-                business, invoice_number, supplier, target_date, exclude_id=exclude_id or None) is not None
+            on_file = business is not None and find_duplicate(
+                business, invoice_number, supplier, target_date, exclude_id=exclude_id or None)
+            exists = bool(on_file)
+            if on_file and on_file.business_id != business.pk:
+                firm = on_file.business.name
         else:
             exists = qs.exists()
         return Response({
             "exists": exists,
             "message": (
-                f"Invoice #{invoice_number} already exists for this business "
+                f"Invoice #{invoice_number} already exists for {firm} "
                 f"in FY {fy_start.year}-{str(fy_start.year + 1)[2:]}"
                 + (f" ({type_of_invoice})" if type_of_invoice in ("outward", "inward") else "")
                 if exists else ""
@@ -2644,7 +2742,8 @@ class ReportView(APIView):
 class CSVImportView(APIView):
     """
     API endpoint for importing data from CSV files.
-    Supports importing invoices, customers, and products.
+    Supports importing customers and products. Invoices come in through bulk
+    import, as an .xlsx's do (review of P2-G3a, R0).
     """
     permission_classes = [RoleBasedPermission]
 
@@ -2655,10 +2754,6 @@ class CSVImportView(APIView):
         return Response({"message": "CSV Import API ready"})
 
     def post(self, request):
-        # Log the request for debugging
-        logger.info(f"Received CSV import request: {request.data}")
-        logger.info(f"Files in request: {request.FILES}")
-
         # Check if file is provided
         if "file" not in request.FILES:
             return Response(
@@ -2669,49 +2764,55 @@ class CSVImportView(APIView):
         # Get the import type. The app's import screen sends it as `type`:
         # read only as `import_type`, every product or customer CSV uploaded
         # from the app was processed as invoices.
-        import_type = request.data.get("import_type") or request.data.get("type") or "invoice"
-        if import_type not in ["invoice", "customer", "product"]:
+        import_type = request.data.get("import_type") or request.data.get("type")
+        if import_type not in ["customer", "product"]:
             return Response(
                 {
-                    "error": "Invalid import type. Must be one of: invoice, customer, product"
+                    "error": "Invalid import type. Must be one of: customer, product"
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Check if business_id is provided for invoice and customer imports
+        # The firm, for customers, asked for in plain words (A-09).
         business_id = request.data.get("business_id")
-        if import_type in ["invoice", "customer"] and not business_id:
+        if import_type == "customer" and not business_id:
             return Response(
-                {"error": "Business ID is required for invoice"},
+                {"error": "Pick the firm these customers belong to."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Get the uploaded file
+        # Get the uploaded file. Its name, size and counts are all that's
+        # logged: the whole file went in, names and GSTINs (A-44).
         csv_file = request.FILES["file"]
-        logger.info(f"Received file: {csv_file.name}, size: {csv_file.size}")
+        logger.info("CSV import of %s: %s, %s bytes", import_type, csv_file.name, csv_file.size)
 
-        # Check file extension
-        if not csv_file.name.endswith(".csv"):
+        # CSV, or Excel as the import pages say it may be (A-09). An .xls
+        # can't be read here, and was refused in its codec's words (review of
+        # P2-G3a, M6).
+        if csv_file.name.lower().endswith(".xls"):
             return Response(
-                {"error": "File must be a CSV file"},
+                {"error": "Save it as .xlsx or CSV, then upload it."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not csv_file.name.lower().endswith((".csv", ".xlsx")):
+            return Response(
+                {"error": "The file must be a CSV or an Excel (.xlsx) file."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         # Process the CSV file
         try:
-            # Read the file content
             file_content = csv_file.read()
-            logger.info(f"File content length: {len(file_content)}")
 
             # Process the CSV file based on import type
-            if import_type == "invoice":
-                result = process_invoice_csv(file_content, int(business_id))
-            elif import_type == "customer":
+            if import_type == "customer":
                 result = process_customer_csv(file_content, int(business_id))
-            elif import_type == "product":
+            else:
                 result = process_product_csv(file_content)
 
-            logger.info(f"Import result for {import_type}: {result}")
+            # Counts only: the errors and notes name the parties (A-44; review of P2-G3a, M5).
+            logger.info("CSV import of %s: %s", import_type,
+                        {key: (len(value) if isinstance(value, list) else value) for key, value in result.items()})
 
             return Response(result, status=status.HTTP_201_CREATED)
         except CSVImportError as e:
@@ -2758,7 +2859,7 @@ class AIInvoiceProcessingView(APIView):
             # Validate request
             if "image" not in request.FILES:
                 return Response(
-                    {"error": "No image file provided"},
+                    {"error": "No image file provided", "retry": False},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
@@ -2772,19 +2873,16 @@ class AIInvoiceProcessingView(APIView):
             # `application/octet-stream` because the browser couldn't
             # sniff them — we let those through and rely on PIL to
             # validate during normalization.
+            # WebP decodes as the others; a PDF is read as one (A-33).
             allowed_types = [
                 "image/jpeg", "image/jpg", "image/png",
-                "image/heic", "image/heif",
+                "image/heic", "image/heif", "image/webp", "application/pdf",
                 "application/octet-stream",  # fallback for .heic from some browsers
             ]
             if image_file.content_type not in allowed_types:
                 return Response(
-                    {
-                        "error": (
-                            f"Unsupported image type '{image_file.content_type}'. "
-                            "Upload a JPEG, PNG, or HEIC."
-                        )
-                    },
+                    {"error": "This kind of file can't be read. Upload a photo (JPEG, PNG, HEIC, WebP) or a PDF.",
+                     "retry": False},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
@@ -2793,7 +2891,7 @@ class AIInvoiceProcessingView(APIView):
             if image_file.size > 20 * 1024 * 1024:
                 return Response(
                     {
-                        "error": "File too large. Maximum size is 20MB."
+                        "error": "File too large. Maximum size is 20MB.", "retry": False,
                     },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
@@ -2810,156 +2908,32 @@ class AIInvoiceProcessingView(APIView):
             extracted_data = processor.process_invoice_image(
                 image_file, business_id=business_id
             )
+            # The read is paid for: what follows only adds to it, and a failure
+            # there is logged, the read kept, where it was lost to a 500 (review
+            # of P2-G4, S-11).
+            found = {"matched_business": None, "detected_type": None, "inter_firm_buyer": None, "firm_match": {}}
+            already_on_file = None
+            try:
+                # Goods named, coded and measured as the product list has them (A-16).
+                match_products(extracted_data.get("line_items") or [])
 
-            # Auto-detect which Business this invoice belongs to AND the
-            # invoice direction. We check EVERY GSTIN the AI extracted
-            # (buyer, seller, AND the legacy customer_gst_number),
-            # because in practice the AI sometimes ignores the
-            # buyer/seller split and only fills the legacy customer
-            # field — particularly on Indian invoices where the "Bill
-            # To" block is the most visually prominent block.
-            #
-            # Routing:
-            #   - GSTIN matches on buyer or customer side → our business
-            #     bought from someone → INWARD. The "customer" (in the
-            #     app's data-model sense, i.e. the OTHER party) is the
-            #     seller.
-            #   - GSTIN matches on seller side → our business sold to
-            #     someone → OUTWARD. The "customer" is the buyer.
-            #
-            # If the AI confused itself and put our business's data into
-            # the customer_* fields, we'll detect this here and clear
-            # them — user fills in the actual supplier/buyer manually
-            # rather than seeing their own business listed as the
-            # customer (the previous behaviour, which the user flagged
-            # as wrong).
-            matched_business = None
-            detected_type = None
-            our_role: str | None = None  # "buyer" or "seller"
-            inter_firm_buyer = None      # set when BOTH parties are our firms
-
-            buyer_gstin = (extracted_data.get("buyer_gst_number") or "").strip().upper()
-            seller_gstin = (extracted_data.get("seller_gst_number") or "").strip().upper()
-            customer_gstin = (extracted_data.get("customer_gst_number") or "").strip().upper()
-
-            buyer_biz = (
-                Business.objects.filter(gst_number=buyer_gstin).first()
-                if buyer_gstin else None
-            )
-            seller_biz = (
-                Business.objects.filter(gst_number=seller_gstin).first()
-                if seller_gstin else None
-            )
-            # Legacy fallback: the AI sometimes only fills the customer_*
-            # fields (usually the buyer — the "Bill To" block is the most
-            # prominent on Indian invoices).
-            if buyer_biz is None and seller_biz is None and customer_gstin:
-                buyer_biz = Business.objects.filter(gst_number=customer_gstin).first()
-
-            if buyer_biz and seller_biz and buyer_biz.id != seller_biz.id:
-                # ── INTER-FIRM: both parties are our businesses. One
-                # physical bill = two ledger entries. Primary is the
-                # OUTWARD for the seller firm; the create endpoint also
-                # writes the INWARD mirror for the buyer firm (see
-                # AIInvoiceCreateView inter_firm handling). Detected
-                # this way, the sale AND the purchase/ITC side both
-                # land without the user importing the bill twice.
-                matched_business = {
-                    "id": seller_biz.id, "name": seller_biz.name,
-                    "gst_number": seller_biz.gst_number,
-                }
-                inter_firm_buyer = {
-                    "id": buyer_biz.id, "name": buyer_biz.name,
-                    "gst_number": buyer_biz.gst_number,
-                }
-                our_role = "seller"
-                detected_type = INVOICE_TYPE_OUTWARD
-                # The outward entry's customer is the buyer firm.
-                extracted_data["customer_name"] = buyer_biz.name
-                extracted_data["customer_gst_number"] = buyer_biz.gst_number
-            elif seller_biz:
-                matched_business = {
-                    "id": seller_biz.id, "name": seller_biz.name,
-                    "gst_number": seller_biz.gst_number,
-                }
-                our_role = "seller"
-                detected_type = INVOICE_TYPE_OUTWARD
-            elif buyer_biz:
-                matched_business = {
-                    "id": buyer_biz.id, "name": buyer_biz.name,
-                    "gst_number": buyer_biz.gst_number,
-                }
-                our_role = "buyer"
-                detected_type = INVOICE_TYPE_INWARD
-
-            if matched_business and not inter_firm_buyer:
-                # Promote the OTHER party into the legacy customer_*
-                # fields the review form binds against. Preference
-                # order: the explicit field for that side → the legacy
-                # customer field if it's not our own business name.
-                our_gstin = matched_business["gst_number"]
-                our_name_upper = matched_business["name"].upper()
-                if our_role == "buyer":
-                    other_name = extracted_data.get("seller_name") or ""
-                    other_gstin = seller_gstin
-                else:
-                    other_name = extracted_data.get("buyer_name") or ""
-                    other_gstin = buyer_gstin
-
-                # Fall back to the legacy customer_* fields ONLY if they
-                # don't refer to our own business (avoids the AI's
-                # mistake leaking through to the review form).
-                legacy_name = extracted_data.get("customer_name") or ""
-                if not other_name and legacy_name and legacy_name.upper() != our_name_upper:
-                    other_name = legacy_name
-                if not other_gstin and customer_gstin and customer_gstin != our_gstin:
-                    other_gstin = customer_gstin
-
-                extracted_data["customer_name"] = other_name
-                extracted_data["customer_gst_number"] = other_gstin
-
-                # ── Backfill from existing Customer if we can find one ──
-                # AI vision often misses small text like GSTINs (15
-                # alphanumeric chars in fine print). The Customer table
-                # is the source of truth — if a Customer matches the
-                # extracted name and/or GSTIN, copy the missing fields
-                # (GSTIN, address, PAN, mobile) from the DB record so
-                # the review form is fully populated.
-                # Match priority:
-                #   1. Exact GSTIN match (most reliable identifier)
-                #   2. Case-insensitive name match scoped to the
-                #      matched business (multi-state suppliers have
-                #      distinct rows; we want the one this business
-                #      actually transacts with)
-                existing = None
-                if other_gstin:
-                    existing = Customer.objects.filter(gst_number=other_gstin).first()
-                if existing is None and other_name:
-                    existing = (
-                        Customer.objects.filter(
-                            businesses__id=matched_business["id"],
-                            name__iexact=other_name,
-                        ).first()
-                    )
-                if existing:
-                    # Always trust DB for canonical name (handles AI
-                    # casing/whitespace differences). Backfill the rest
-                    # only when AI didn't extract them.
-                    extracted_data["customer_name"] = existing.name
-                    if not extracted_data.get("customer_gst_number") and existing.gst_number:
-                        extracted_data["customer_gst_number"] = existing.gst_number
-                    for db_field, ai_key in (
-                        ("address", "customer_address"),
-                        ("pan_number", "customer_pan_number"),
-                        ("mobile_number", "customer_mobile_number"),
-                    ):
-                        if not extracted_data.get(ai_key) and getattr(existing, db_field, ""):
-                            extracted_data[ai_key] = getattr(existing, db_field)
+                # Which of our firms the bill is for, and its direction, the other
+                # party promoted into the customer_* fields the review binds: by a
+                # firm's name too, its GSTIN often misread (A-04).
+                found = detect_firm(extracted_data)
+                firm, buyer = found["matched_business"], found["inter_firm_buyer"]
+                already_on_file = bill_on_file(firm and firm["id"], found["detected_type"], extracted_data,
+                                               buyer and buyer["id"])
+            except Exception:
+                logger.exception("AI invoice processing: matching a paid read failed; the read is kept")
+            matched_business, detected_type = found["matched_business"], found["detected_type"]
+            inter_firm_buyer = found["inter_firm_buyer"]
 
             # Strip internal-only fields before responding. _key_index
             # / _key_total are re-surfaced at the top level so the UI
             # can show "Gemini #2/3" during a bulk import.
             extracted_data.pop("_provider", None)
+            preview = extracted_data.pop("_preview", None)
             key_index = extracted_data.pop("_key_index", None)  # 1-indexed
             key_total = extracted_data.pop("_key_total", None)
 
@@ -2974,25 +2948,34 @@ class AIInvoiceProcessingView(APIView):
                     # this is the buyer firm that gets the inward mirror.
                     "inter_firm": inter_firm_buyer is not None,
                     "inter_firm_buyer_business": inter_firm_buyer,
+                    # How each side was known as ours: its GSTIN or its name (review of P2-G2, S5).
+                    "firm_match": found["firm_match"],
+                    # Our firms that share our side's GSTIN, the bill naming none of them, for the card to ask (RR-6).
+                    "shared_firms": found.get("shared_firms") or [],
                     # Which of the N rotated Gemini keys handled this
                     # request. Lets the UI show "Gemini #2/3" so the
                     # user can see when they're burning through the
                     # key pool.
                     "key_index": key_index,
                     "key_total": key_total,
+                    # Said once read, not after the review and Create (A-33).
+                    "already_on_file": already_on_file,
+                    # A HEIC's JPEG, for the card to show (A-31).
+                    "preview": preview,
                     "message": "Invoice data extracted successfully",
                 }
             )
 
         except AIInvoiceProcessingError as e:
             logger.error(f"AI invoice processing error: {e}")
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            # Whether reading it again can help, for the page to say (review of P2-G4, S-5).
+            return Response({"error": str(e), "retry": e.retry}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             logger.error(
                 f"Unexpected error during AI invoice processing: {e}", exc_info=True
             )
             return Response(
-                {"error": "An unexpected error occurred while processing the invoice"},
+                {"error": "An unexpected error occurred while processing the invoice", "retry": False},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
@@ -3015,6 +2998,26 @@ class AIInvoiceCreateView(APIView):
     @transaction.atomic
     def post(self, request):
         return create_from_ai(request)
+
+
+class AIInvoiceOnFileView(APIView):
+    """Whether a read bill is on file, as its read says it (bill_on_file), with no read and nothing written. A tab
+    closed mid-Create left its card held on the device, the bill booked, and the page opened again said "Being created
+    in another tab" (walkthrough W-17). The process answers this only with a paid read, and Create by booking; so this
+    one asks. The card's fields as the read's: `invoice_number`, `invoice_date`, `customer_name`,
+    `customer_gst_number`; and `business_id`, `type_of_invoice`, `inter_firm_buyer_business_id`."""
+
+    permission_classes = [RoleBasedPermission]
+
+    def get(self, request):
+        q = request.query_params
+        firm, kind = q.get("business_id", ""), q.get("type_of_invoice")
+        buyer = q.get("inter_firm_buyer_business_id", "")
+        if not (kind in (INVOICE_TYPE_OUTWARD, INVOICE_TYPE_INWARD) and firm.isdigit() and (buyer or "0").isdigit()):
+            return Response({"error": "Send the bill's firm and whether it is a sale or a purchase."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response({"already_on_file": bill_on_file(int(firm), kind, q, int(buyer) if buyer else None)})
+
 
 def _restore_logs(entity, entity_id):
     """The log an undo of a delete writes for the record it restores.
@@ -3199,6 +3202,19 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
                                     setattr(obj, field, value)
                                 obj.save(update_fields=[*kept, "updated_at"])
                     except IntegrityError:
+                        # Its save booked again under its key since the delete (a lost answer retried, W-1): one
+                        # intent is one bill, so it stays deleted, said so with the bill on file. It said "the delete
+                        # was undone before", which wasn't true (the walkthrough re-check's WK-7).
+                        again = model is Invoice and kwargs.get("intent_key") and _bill_for_key(kwargs["intent_key"])
+                        if again:
+                            return Response(
+                                {"error": "already_restored",
+                                 "detail": f"This bill can't come back: its save was booked again as bill "
+                                           f"{again.invoice_number}. Open that bill instead.",
+                                 "existing": {"id": again.pk, "invoice_number": again.invoice_number,
+                                              "invoice_date": str(again.invoice_date)}},
+                                status=status.HTTP_409_CONFLICT,
+                            )
                         # Undone once already (or the number was reused since):
                         # the unique outward-number guard fires. A 409, not a 500.
                         return Response(

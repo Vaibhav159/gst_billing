@@ -62,6 +62,7 @@ class Command(BaseCommand):
             "partial_credit_notes": 0,
             "errors": 0,
             "not_filed": 0,
+            "repaired_invoices": 0,
         }
 
         for path in paths:
@@ -80,6 +81,7 @@ class Command(BaseCommand):
             agg["partial_credit_notes"] += len(result.partial_credit_notes)
             agg["errors"] += len(result.errors)
             agg["not_filed"] += len(result.not_filed_warnings)
+            agg["repaired_invoices"] += result.repaired_invoices
 
             verb = "WOULD CREATE" if dry_run else "Created"
             self.stdout.write(f"│  {verb:14s} invoices:    {result.created_invoices}")
@@ -94,6 +96,16 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.NOTICE(
                     f"│  Skipped duplicates:        {result.skipped_duplicates} (already in DB)"
                 ))
+            if result.repaired_invoices:
+                # Bills of more than one GST rate an import before this release
+                # booked with their first rate only (review of PR 1): each is
+                # listed, as each changes a bill already stored.
+                self.stdout.write(self.style.SUCCESS(
+                    f"│  {'WOULD GIVE' if dry_run else 'Gave'} {result.repaired_invoices} bill(s) the GST rates an "
+                    "earlier import left out"
+                ))
+                for line in result.repaired_detail:
+                    self.stdout.write(f"│  {line}")
             if result.skipped_credit_noted:
                 self.stdout.write(self.style.NOTICE(
                     f"│  Skipped — fully credit-noted: {result.skipped_credit_noted} "
@@ -148,7 +160,8 @@ class Command(BaseCommand):
             f"{agg['skipped_duplicates']} dedup'd, "
             f"{agg['skipped_credit_noted']} CN-cancelled, "
             f"{agg['created_suppliers']} supplier{'s' if agg['created_suppliers'] != 1 else ''} "
-            f"{'would be ' if dry_run else ''}auto-created"
+            f"{'would be ' if dry_run else ''}auto-created, "
+            f"{agg['repaired_invoices']} bill(s) {'would be ' if dry_run else ''}given their missing rates"
         ))
         if agg["partial_credit_notes"]:
             self.stdout.write(self.style.WARNING(

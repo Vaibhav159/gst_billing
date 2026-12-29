@@ -8,6 +8,7 @@ row; this imports the row and reads the bill back through the API.
 """
 
 import json
+from decimal import Decimal
 from pathlib import Path
 
 from django.urls import reverse
@@ -44,6 +45,15 @@ class BackupRestoreTest(BaseAPITestCase):
         self.assertEqual({k: bill[k] for k in BILL}, {k: FX["invoice"][k] for k in BILL})
         self.assertEqual([{k: li[k] for k in LINE} for li in bill["line_items"]],
                          [{k: li[k] for k in LINE} for li in FX["invoice"]["line_items"]])
+
+    def test_a_0_percent_bill_comes_back_at_0(self):
+        # No tax is 0%'s: only a tax above 0 is at no 0% slab (re-review 3 of P2-G3a, S-b).
+        item = {**FX["row"]["items"][0], "gstRate": 0, "cgst": 0, "sgst": 0, "igst": 0, "amount": 100000.5}
+        self.assertEqual(self._restore({**FX["row"], "total": 100001, "items": [item]})["errors"], [])
+        inv = Invoice.objects.get(invoice_number="LJ-12")
+        li = inv.lineitem_set.get()
+        self.assertEqual((li.gst_tax_rate, li.cgst + li.sgst + li.igst, li.amount, inv.round_off, inv.total_amount),
+                         (Decimal("0"), Decimal("0"), Decimal("100000.5"), Decimal("0.5"), Decimal("100001")))
 
     def test_an_old_sales_place_comes_from_the_bills_own_party(self):
         # No place recorded, IGST, its copy in Kerala and its record moved to Maharashtra since: the place was read off

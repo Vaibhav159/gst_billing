@@ -59,6 +59,20 @@ describe("percentToRate — percent in, stored fraction out", () => {
     }
   });
 
+  it("never rounds a rate to 0% (review of P2-G1, M6)", () => {
+    // Rounded to 4 places, a damaged backup's 0.0003% was 0, the 0% slab, and its products were saved at 0% GST.
+    // Unrounded, the server refuses them.
+    expect(percentToRate(0.0003)).toBeCloseTo(0.000003, 12);
+    expect(percentToRate(0.0003)).not.toBe(0);
+    expect(percentToRate(0.00003, "fraction")).toBeCloseTo(0.00003, 12);
+  });
+
+  it("rounds float noise near a slab to it, as before (review of P2-G1, S-a)", () => {
+    // Unrounded, 0.029999999 and 0.1800000001 were refused by the server as off the slabs.
+    expect(percentToRate(2.9999999)).toBe(0.03);
+    expect(percentToRate(18.00000001)).toBe(0.18);
+  });
+
   it("falls back to the declared shape off-slab", () => {
     expect(percentToRate(7, "percent")).toBe(0.07);
     expect(percentToRate(0.07, "fraction")).toBe(0.07);

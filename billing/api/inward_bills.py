@@ -22,24 +22,38 @@ from rest_framework.views import APIView
 
 from billing.api.media import sign_media_path
 from billing.constants import INVOICE_TYPE_INWARD, normalize_payment_mode
+from billing.gstin import validate as gstin_valid
 from billing.models import AuditLog, Business, Customer, Invoice, InwardCapture, LineItem
 from billing.period_lock import assert_period_unlocked
-from billing.tax_rules import GST_SLABS, gstin_problem, has_gstin, is_interstate, itc_refusal, normalize_rate
-from billing.utils import AIInvoiceProcessor
+from billing.services.ai_import import _printed_total, bill_on_file, firm_key, match_products, our_firm, spaceless
+from billing.tax_rules import (
+    GST_SLABS,
+    gstin_problem,
+    has_gstin,
+    is_interstate,
+    itc_refusal,
+    no_quantity,
+    no_quantity_words,
+    normalize_rate,
+)
+from billing.utils import AIInvoiceProcessingError, AIInvoiceProcessor
 
-from .inward_bills_service import compute_lines, find_duplicate, gstin_conflict, gstin_matches
+from .inward_bills_service import compute_lines, find_duplicate, gstin_conflict, gstin_matches, lock_firms
 from .mixins import AuditLogMixin
 from .permissions import RoleBasedPermission
 from .serializers import InwardBillListSerializer, InwardBillSerializer
+from .views import INTENT_KEY, INTENT_KEY_PROBLEM, _already_saved, _bill_for_key, _existing
 
 logger = logging.getLogger(__name__)
 
 WORKSPACE_ID = 1
+# What the reader takes: a PDF is read as one too, it fell back to typing (A-33).
 _IMAGE_TYPES = {
-    "image/jpeg", "image/jpg", "image/png", "image/heic", "image/heif",
+    "image/jpeg", "image/jpg", "image/png", "image/heic", "image/heif", "image/webp",
     "application/octet-stream",  # some browsers send .heic as this
 }
 _ALLOWED_TYPES = _IMAGE_TYPES | {"application/pdf"}
+_NOT_READABLE = "This kind of file can't be read. Upload a photo (JPEG, PNG, HEIC, WebP) or a PDF."
 _MAX_SIZE = 20 * 1024 * 1024
 
 
@@ -104,11 +118,27 @@ class InwardBillListCreateView(APIView):
 
     @transaction.atomic
     def post(self, request):
-        business = Business.objects.filter(
-            id=request.data.get("business_id") or request.data.get("business")
-        ).first()
+        # One purchase being typed, one bill (the re-walk's RW-3; contract §7): a save whose answer was lost, saved
+        # again, met the duplicate's refusal, and its "Record anyway" booked the purchase and its credit twice. The
+        # page's key for it, as the bill form's (§1.2: "" is no key), and a key on file is its bill, whatever else this
+        # send carries: before the firm is resolved.
+        key = request.data.get("intent_key") or None
+        # This door's data holds its files too: a key sent as one was a 500 (the re-check's RWC-3).
+        if key is not None and not (isinstance(key, str) and INTENT_KEY.fullmatch(key)):
+            return Response({"error": INTENT_KEY_PROBLEM}, status=status.HTTP_400_BAD_REQUEST)
+        if key and (booked := _bill_for_key(key)):
+            return self._already_booked(booked)
+        # Its firm locked before its duplicate check, as every purchase door
+        # locks it: AI import's lock didn't stop this door, and one purchase
+        # saved here while AI import created it was booked twice, its credit
+        # twice (full review of PR 2, R1-I4).
+        firm_id = request.data.get("business_id") or request.data.get("business")
+        business = next(iter(lock_firms([firm_id])), None) if str(firm_id or "").isdigit() else None
         if business is None:
             return Response({"error": "Unknown business."}, status=status.HTTP_400_BAD_REQUEST)
+        # The same purchase sent at once waited on the lock while the first booked it: that bill, not a duplicate.
+        if key and (booked := _bill_for_key(key)):
+            return self._already_booked(booked)
 
         invoice_number = (request.data.get("invoice_number") or "").strip()
         invoice_date = (request.data.get("invoice_date") or "").strip()
@@ -132,7 +162,7 @@ class InwardBillListCreateView(APIView):
         # refused: "0.5" was stored as 50%, "0.125" (half of 0.25%) as 12.5%.
         # Checked before the supplier is resolved, so a refused bill creates
         # nothing.
-        rates, unrated = [], []
+        rates, unrated, figures = [], [], []
         for n, ln in enumerate(lines_in, start=1):
             try:
                 rate = normalize_rate(ln.get("gst_tax_rate"), "fraction")
@@ -141,10 +171,47 @@ class InwardBillListCreateView(APIView):
             if rate is None or not rate.is_finite() or rate * 100 not in GST_SLABS:
                 unrated.append(str(n))
             rates.append(rate)
+            # Typed text like "1,000" or "10.5g" was a 500, where the form's
+            # preview read 1 and 10.5 (review of G8): named, before anything
+            # is made.
+            line_figures = []
+            for field in ("quantity", "rate"):
+                raw = ln.get(field)
+                try:
+                    figure = Decimal(str(raw or "0"))
+                except (ArithmeticError, ValueError):
+                    figure = None
+                if figure is None or not figure.is_finite():
+                    return Response(
+                        {"error": f"Line {n}'s {field} '{raw}' isn't a number: type digits and a decimal point only."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                line_figures.append(figure)
+            figures.append(line_figures)
         if unrated:
             return Response(
                 {"error": f"Pick a GST rate from the slab list for line {', '.join(unrated)} "
                           "(0% if the bill charges no GST)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # A line of -1 was booked with negative tax, cutting the purchase's credit, and a 0 as a Rs 0 line: neither
+        # matched the supplier's GSTR-1 (walkthrough W-12). Nor did 0.0004, stored as 0.000 beside its money (WK-6).
+        # Before the supplier is resolved, so nothing is made.
+        if unweighed := [n for n, (qty, _) in enumerate(figures, start=1) if no_quantity(qty)]:
+            return Response({"error": no_quantity_words(unweighed)}, status=status.HTTP_400_BAD_REQUEST)
+        # A negative rate gave negative tax, as W-12's quantity did (its twin). A rate of 0 stays: a free item, no tax.
+        if below := [str(n) for n, (_, price) in enumerate(figures, start=1) if price < 0]:
+            return Response({"error": f"Line {', '.join(below)}: the rate can't be less than 0."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        # The bill's printed total, if sent, read as the lines' figures are: "5,73,800" was a 500 (review of P2-G1, S7).
+        raw_total = request.data.get("bill_total")
+        try:
+            bill_total = Decimal(str(raw_total)) if raw_total not in (None, "") else None
+        except (ArithmeticError, ValueError):
+            bill_total = Decimal("NaN")
+        if bill_total is not None and not bill_total.is_finite():
+            return Response(
+                {"error": f"The bill's total '{raw_total}' isn't a number: type digits and a decimal point only."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -156,40 +223,69 @@ class InwardBillListCreateView(APIView):
             # "NA", "URP" and the like: not a GSTIN to store on the supplier,
             # or to look one up by.
             supplier_gstin = ""
+        # A firm doesn't buy from itself, as AI import refuses it (A-13; review of
+        # P2-G2, M6).
+        if supplier_gstin and spaceless(supplier_gstin) == spaceless(business.gst_number):
+            return Response({"error": f"The supplier's GSTIN {supplier_gstin} is {business.name}'s own: a firm doesn't "
+                                      "buy from itself."}, status=status.HTTP_400_BAD_REQUEST)
         supplier_name = (request.data.get("supplier_name") or "").strip()
         if not supplier_name and not supplier_gstin:
             return Response(
                 {"error": "A supplier name or GSTIN is required."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # Nor named as the firm with no valid GSTIN: the mirror's record of the
+        # firm was found, and the firm booked as its own supplier (re-review of
+        # P2-G2, S-d).
+        if not gstin_valid(supplier_gstin)[0] and firm_key(supplier_name) == firm_key(business.name):
+            return Response({"error": f"The supplier is {business.name} itself: a firm doesn't buy from itself."},
+                            status=status.HTTP_400_BAD_REQUEST)
         # No GSTIN on the bill, no input tax on it (C1b). Before the supplier
         # is resolved, so a refused bill creates nothing.
         problem = itc_refusal(supplier_gstin, lines_in)
         if problem:
             return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            supplier, added = self._resolve_supplier(business, supplier_gstin, supplier_name, request.data)
+            # Under a savepoint: one key sent at once for two firms, each adding the supplier, and the second meets the
+            # first's name once the first is booked (the re-check's RWC-2). That is the key's bill, as at the create.
+            with transaction.atomic():
+                supplier, added = self._resolve_supplier(business, supplier_gstin, supplier_name, request.data)
         except SupplierGstinConflict as conflict:
             return Response({"error": "supplier_gstin_conflict", "detail": str(conflict)},
                             status=status.HTTP_400_BAD_REQUEST)
         except IntegrityError:
+            if key and (booked := _bill_for_key(key)):
+                answer = self._already_booked(booked)
+                transaction.set_rollback(True)
+                return answer
             return Response(
                 {"error": "supplier_name_conflict", "detail":
                  f"A different customer is already named '{supplier_name}'. Adjust the name."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # A record found under the firm's own GSTIN, whatever its name (S-d),
+        # unlinked again: resolving it made the firm its own supplier (N5).
+        if spaceless(supplier.gst_number) and spaceless(supplier.gst_number) == spaceless(business.gst_number):
+            transaction.set_rollback(True)
+            return Response({"error": f"The supplier is {business.name} itself: a firm doesn't buy from itself."},
+                            status=status.HTTP_400_BAD_REQUEST)
 
         # Dup check AFTER the supplier is known, so the key is
         # (business, supplier, number) — the same bill number from two
         # different suppliers is not a duplicate.
         override = str(request.data.get("override_warnings", "")).lower() in ("true", "1")
-        if find_duplicate(business, invoice_number, supplier, invoice_date) and not override:
+        on_file = find_duplicate(business, invoice_number, supplier, invoice_date)
+        if on_file and not override:
+            # The bill on file, so a page can link to it (walkthrough W-2) and name it in full (RW-3). Read first: after
+            # the rollback below, the block runs no query.
+            existing = _existing(on_file)
             # Refused: the supplier just added, or the GSTIN just written, goes too (review of G7, round 2).
             transaction.set_rollback(True)
             return Response(
                 {"error": "duplicate", "detail":
                  f"An inward bill #{invoice_number} from {supplier.name} already exists "
-                 f"for {business.name}."},
+                 f"for {on_file.business.name}.",
+                 "existing": existing},
                 status=status.HTTP_409_CONFLICT,
             )
 
@@ -205,24 +301,21 @@ class InwardBillListCreateView(APIView):
         )
         intra = not is_interstate(business, supplier_for_rule)
         service_lines = []
-        for ln, gst_rate in zip(lines_in, rates, strict=True):
-            qty = Decimal(str(ln.get("quantity") or "0"))
-            price = Decimal(str(ln.get("rate") or "0"))
+        for ln, gst_rate, (qty, price) in zip(lines_in, rates, figures, strict=True):
             # Quantity x rate, never a taxable as sent: a script sent 1 x Rs 10,000 with a taxable of
             # Rs 97,086.41 and stored Rs 2,912.60 of credit (C-34, review of G7). The form sends none.
             taxable = qty * price
             service_lines.append({
                 "product_name": (ln.get("product_name") or "").strip(),
                 "hsn_code": (ln.get("hsn_code") or "").strip(),
-                "unit": (ln.get("unit") or "pcs").strip() or "pcs",
+                # Cut to its column (R2-M1): a script's longer one was a 500 on Postgres.
+                "unit": ((ln.get("unit") or "pcs").strip() or "pcs")[:20],
                 "quantity": qty,
                 "price_rate": price,
                 "gst_tax_rate": gst_rate,
                 "taxable": taxable,
                 "rate": gst_rate,
             })
-        bill_total = request.data.get("bill_total")
-        bill_total = Decimal(str(bill_total)) if bill_total not in (None, "") else None
         # The supplier's rounding is all a total may add: a script stored a
         # Rs 10,300 bill at Rs 99,999, ITC and all (C-34).
         computed, lines_total = compute_lines(service_lines, intra=intra)
@@ -236,12 +329,24 @@ class InwardBillListCreateView(APIView):
         total = lines_total + round_off
 
         assert_period_unlocked(business.id, invoice_date, "create")
-        invoice = Invoice.objects.create(
-            workspace_id=WORKSPACE_ID, business=business, customer=supplier,
-            invoice_number=invoice_number, invoice_date=invoice_date,
-            type_of_invoice=INVOICE_TYPE_INWARD, total_amount=Decimal("0"), round_off=round_off,
-            payment_mode=normalize_payment_mode(request.data.get("payment_mode")),
-        )
+        try:
+            # The key in the INSERT, under a savepoint: two sends of one key at once, each for another firm, wait on no
+            # lock of the other's, so both pass its checks, and its unique rule stops the second.
+            with transaction.atomic():
+                invoice = Invoice.objects.create(
+                    workspace_id=WORKSPACE_ID, business=business, customer=supplier,
+                    invoice_number=invoice_number, invoice_date=invoice_date,
+                    type_of_invoice=INVOICE_TYPE_INWARD, total_amount=Decimal("0"), round_off=round_off,
+                    payment_mode=normalize_payment_mode(request.data.get("payment_mode")), intent_key=key,
+                )
+        except IntegrityError:
+            if not (key and (booked := _bill_for_key(key))):
+                raise
+            # That send's bill, never a 500 or a second one. Read before the rollback, which takes back the supplier
+            # this send added, or the GSTIN it wrote.
+            answer = self._already_booked(booked)
+            transaction.set_rollback(True)
+            return answer
         # bulk_create skips the per-line signal; the total is the lines and the
         # round-off, so store that instead of re-summing.
         LineItem.objects.bulk_create(
@@ -299,6 +404,11 @@ class InwardBillListCreateView(APIView):
             InwardBillSerializer(invoice, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
         )
+
+    def _already_booked(self, bill):
+        """The purchase on file for a key sent again, as GET inward-bills/<id>/ gives it: nothing is booked twice."""
+        return Response({**InwardBillSerializer(bill, context={"request": self.request}).data, "already_booked": True,
+                         "detail": _already_saved(bill)})
 
     def _resolve_supplier(self, business, gstin, name, data):
         """The supplier on file, or a new one: (supplier, whether it was added)."""
@@ -370,49 +480,57 @@ class InwardBillExtractView(APIView):
         if file is None and capture_id:
             cap = InwardCapture.objects.filter(id=capture_id).first()
             if cap is None or not cap.image:
-                return Response({"error": "Capture not found."}, status=status.HTTP_404_NOT_FOUND)
+                return Response({"error": "Capture not found.", "retry": False}, status=status.HTTP_404_NOT_FOUND)
             from django.core.files.uploadedfile import SimpleUploadedFile
             with cap.image.open("rb") as fh:
                 file = SimpleUploadedFile(
                     cap.image.name.rsplit("/", 1)[-1], fh.read(), content_type="image/jpeg")
+        # Each refusal says whether trying again can help: never, for these (review of P2-G4, S-5).
         if file is None:
-            return Response({"error": "No file provided."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "No file provided.", "retry": False}, status=status.HTTP_400_BAD_REQUEST)
         if file.content_type not in _ALLOWED_TYPES:
             return Response(
-                {"error": f"Unsupported file type '{file.content_type}'. Upload PDF, JPEG, PNG, or HEIC."},
+                {"error": _NOT_READABLE, "retry": False},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if file.size > _MAX_SIZE:
-            return Response({"error": "File too large. Maximum size is 20MB."},
+            return Response({"error": "File too large. Maximum size is 20MB.", "retry": False},
                             status=status.HTTP_400_BAD_REQUEST)
 
         business = Business.objects.filter(id=request.data.get("business_id")).first()
 
         blank = {
             "supplier": {"name": "", "gstin": "", "address": "", "pan": "", "mobile": ""},
-            "invoice_number": "", "invoice_date": "", "line_items": [],
+            "invoice_number": "", "invoice_date": "", "line_items": [], "total_amount": None,
             "tax_type": "cgst_sgst",
             "warnings": {"gstin_mismatch": False, "duplicate": False, "extraction_failed": True},
         }
-        # PDF / AI extraction only runs on images; PDFs fall back to manual entry
-        # (the file is still stored + viewable on create).
-        if file.content_type not in _IMAGE_TYPES:
-            return Response(blank)
-
         try:
             data = AIInvoiceProcessor().process_invoice_image(
                 file, business_id=(business.id if business else None)
             )
         except Exception as e:
+            # Why, in the reader's plain words: "try again in a minute" and "type
+            # it in" read the same, "Couldn't auto-read this file" (A-29).
             logger.warning("inward-bill extraction failed: %s", e)
-            return Response(blank)
+            reason = str(e) if isinstance(e, AIInvoiceProcessingError) else "The bill couldn't be read."
+            # Whether reading it again can help: "Read again" was offered after "isn't set up", "used up" and
+            # "couldn't be opened" (review of P2-G4, S-5).
+            return Response({**blank, "reason": reason, "retry": isinstance(e, AIInvoiceProcessingError) and e.retry})
 
-        buyer_gstin = (data.get("buyer_gst_number") or data.get("customer_gst_number") or "").strip().upper()
+        # The buyer as read: the customer fields are the other party, here the
+        # supplier (the prompt's rule 7): their GSTIN was flagged as not this
+        # firm's (re-review of P2-G2, S-f).
+        buyer_gstin = (data.get("buyer_gst_number") or "").strip().upper()
+        buyer_name = data.get("buyer_name") or ""
         seller_gstin = (data.get("seller_gst_number") or "").strip().upper()
         seller_name = data.get("seller_name") or ""
         # On an inward bill our firm is the buyer; the supplier is the seller.
-        # If the model only filled the "Bill To" customer_* block, fall back to it.
-        if not seller_gstin and not seller_name:
+        # If the model only filled the "Bill To" customer_* block, fall back to
+        # it, unless it holds the firm itself (review of P2-G2, M6).
+        if not seller_gstin and not seller_name and (
+                business is None or our_firm([business], spaceless(data.get("customer_gst_number")),
+                                             data.get("customer_name"))[0] is None):
             seller_gstin = (data.get("customer_gst_number") or "").strip().upper()
             seller_name = data.get("customer_name") or ""
 
@@ -422,6 +540,18 @@ class InwardBillExtractView(APIView):
             business, SimpleNamespace(gst_number=seller_gstin, state_name="")
         )
         invoice_number = data.get("invoice_number") or ""
+        # The read is paid for: a failure matching it is logged, the read kept (review of P2-G4, S-11).
+        try:
+            # As the product list has its goods, each unit the app's way (A-15, A-16).
+            lines = match_products(data.get("line_items") or [])
+            # The supplier's own bill of that number and year: it took any
+            # supplier's, of any year, walking every purchase (A-33).
+            duplicate = bool(business and bill_on_file(business.id, INVOICE_TYPE_INWARD, {
+                "invoice_number": invoice_number, "invoice_date": data.get("invoice_date"),
+                "customer_gst_number": seller_gstin, "customer_name": seller_name}))
+        except Exception:
+            logger.exception("inward-bill extract: matching a paid read failed; the read is kept")
+            lines, duplicate = data.get("line_items") or [], False
 
         return Response({
             "supplier": {
@@ -431,16 +561,24 @@ class InwardBillExtractView(APIView):
             },
             "invoice_number": invoice_number,
             "invoice_date": data.get("invoice_date") or "",
-            "line_items": data.get("line_items") or [],
+            "line_items": lines,
+            # The bill's total as printed, for the form's "Total as printed on the bill": as AI import keeps a
+            # purchase's (A-40), to the paisa, None when the reader gave none (board 5, I5). Nothing is stored here.
+            "total_amount": _printed_total(data.get("total_amount")),
+            # How the bill was paid, as the reader reads it and AI import books it: bank, cash, credit, mixed, or ""
+            # when it shows none. Left out, a "Cash" bill was saved "Not recorded" here (full review of PR 2, R2-I2).
+            "payment_mode": normalize_payment_mode(data.get("payment_mode")),
             "tax_type": "cgst_sgst" if intra else "igst",
             "warnings": {
                 # Only flag a mismatch when the AI actually read a buyer GSTIN
                 # that differs from the firm's — not when it simply failed to
                 # extract one (empty), which would false-positive on clean bills.
+                # Our firm as AI import finds it: its GSTIN spaces aside, else its
+                # name beside a misread GSTIN (review of P2-G2, M6).
                 "gstin_mismatch": bool(business) and bool(buyer_gstin)
-                and not gstin_matches(buyer_gstin, firm_gstin),
-                "duplicate": bool(business and invoice_number
-                                  and find_duplicate(business, invoice_number)),
+                and not gstin_matches(buyer_gstin, firm_gstin)
+                and our_firm([business], spaceless(buyer_gstin), buyer_name)[0] is None,
+                "duplicate": duplicate,
                 "extraction_failed": False,
             },
         })
@@ -482,7 +620,7 @@ class InwardCaptureListCreateView(APIView):
         # the app origin where the JWT lives.
         if image.content_type not in _ALLOWED_TYPES:
             return Response(
-                {"error": f"Unsupported file type '{image.content_type}'. Upload PDF, JPEG, PNG, or HEIC."},
+                {"error": _NOT_READABLE},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if image.size > _MAX_SIZE:

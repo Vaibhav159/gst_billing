@@ -711,7 +711,8 @@ class ReviewOfPartyCopyTest(PartyBase):
             "items": [{"productName": "Gold bar", "hsn": "710813", "qty": 1, "rate": 10000, "gstRate": 3}],
         }]}, format="json")
         self.assertEqual(r.data["skipped"], 1, r.data)
-        self.assertTrue(any(e.endswith("already on file as SG-1 of 2026-07-10 from SHREE GEMS.") for e in r.data["errors"]), r.data)
+        self.assertEqual(r.data["already_on_file"],
+                         ["Invoice SG/1: skipped, already on file as SG-1 of 10-07-2026 from SHREE GEMS."])
 
     def test_the_purchase_list_names_the_supplier_on_the_bill(self):
         supplier = Customer.objects.create(name="SHREE GEMS", gst_number="22EEEEE0000E1Z5", state_name="MAHARASHTRA")

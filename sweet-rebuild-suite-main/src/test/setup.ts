@@ -2,7 +2,7 @@ import "@testing-library/jest-dom";
 
 // Node 25 has a localStorage global of its own (Web Storage, working only
 // with --localstorage-file) that shadows jsdom's, so its methods are missing.
-// CI's Node 20 never takes this branch.
+// CI's Node 24 never takes this branch.
 if (typeof window !== "undefined" && typeof globalThis.localStorage?.setItem !== "function") {
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {

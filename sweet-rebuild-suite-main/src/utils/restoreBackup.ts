@@ -6,35 +6,51 @@
  * those keys; after the reload every page refetched from the API and the user
  * who had just lost data was told it was back.
  *
- * This creates missing businesses, products and customers by name, then sends
- * invoices through invoices/bulk-import/ (which auto-creates any remaining
- * customers and skips numbers that already exist), and reports what the server
- * actually did.
+ * This creates missing businesses (by GSTIN, else name), products and customers
+ * (by name), then sends invoices through invoices/bulk-import/ (which
+ * auto-creates any remaining customers and skips numbers that already exist),
+ * and reports what the server actually did.
  */
 import { mapDjangoInvoice } from "@/hooks/useDataStore";
 import type { AxiosInstance } from "axios";
 import { formatApiError } from "./apiError";
+import { clashWords, firmOfGstin, gstinKey, hasGstin, neitherOf, sameFirmName, sharedGstinWords } from "./gstin";
 import { percentToRate } from "./gstRate";
+import { hsnProblem } from "./taxRules";
+import { hsnWarning } from "./taxWarnings";
 
 export interface RestoreReport {
   businesses: number;
   products: number;
   customers: number;
-  invoices: { created: number; skipped: number; errors: string[] };
+  // Refusals (errors, 20 messages a request; errorCount all of them) apart from bills already on file: a restore over
+  // current data, the usual case, was reported as failed (review of P2-G3a, I1).
+  invoices: { created: number; skipped: number; errors: string[]; errorCount: number; alreadyOnFile: number;
+              // Bills booked with a caveat, no failure: a total far from its lines, booked at its lines; 20 a reply,
+              // and how many there were (full review of PR 2, R1-M4). Then the HSN codes GSTR-1 won't take of the
+              // products restored and the sales booked, every one (PR 1's hand-on to PR 2, C-19).
+              notes?: string[]; noteCount?: number };
   // Firms the server wouldn't add, or a prefix it wouldn't take, and why: a restore by someone who may not add a firm
-  // stopped at the first (D-16), and so did a firm whose prefix predates the prefix check (review of G8, I3).
+  // stopped at the first (D-16), and so did a firm whose prefix predates the prefix check (review of G8, I3). The
+  // products and customers it refused, likewise (review of P2-G1, I1; full review of PR 2, R3-I2).
   skipped: string[];
 }
 
 const lower = (v: unknown) => String(v ?? "").trim().toLowerCase();
 
-async function existingNames(api: AxiosInstance, path: string): Promise<Set<string>> {
-  const names = new Set<string>();
+/** A backup's firm the restore will add (firmsToAdd). */
+export interface FirmToAdd { name: string; gstin: string; bills: number }
+
+/** The rows on file at `path`, each name (lower-cased) to its id; each row to `each` too. */
+async function existingNames(api: AxiosInstance, path: string,
+                             each?: (row: { id?: unknown; name?: unknown; hsn_code?: unknown; gst_number?: unknown }) => void,
+): Promise<Map<string, unknown>> {
+  const names = new Map<string, unknown>();
   let url: string | null = `${path}?page_size=500`;
   while (url) {
     const res: { data: any } = await api.get(url);
     const rows = Array.isArray(res.data) ? res.data : res.data?.results || [];
-    for (const r of rows) names.add(lower(r.name));
+    for (const r of rows) { names.set(lower(r.name), r.id); each?.(r); }
     url = res.data?.next ? String(res.data.next).replace(/^.*\/api\//, "") : null;
   }
   return names;
@@ -47,7 +63,8 @@ async function existingNames(api: AxiosInstance, path: string): Promise<Set<stri
  * shape, every invoice of a current backup failed with "No customer name"
  * (review of H8). The party's GSTIN comes from the backup's customers.
  */
-export function backupInvoiceToImportRow(raw: any, bizById: Map<string, any>, custById: Map<string, any> = new Map()) {
+export function backupInvoiceToImportRow(raw: any, bizById: Map<string, any>, custById: Map<string, any> = new Map(),
+                                         firmNames: Map<string, string> = new Map()) {
   const inv = raw.invoice_number !== undefined || raw.line_items !== undefined ? mapDjangoInvoice(raw) : raw;
   const biz = bizById.get(String(inv.businessId)) || {};
   const cust = custById.get(String(inv.customerId)) || {};
@@ -62,7 +79,9 @@ export function backupInvoiceToImportRow(raw: any, bizById: Map<string, any>, cu
       partyName: raw.party_name || "", partyAddress: raw.party_address || "", partyGstin: raw.party_gstin || "",
       partyState: raw.party_state || "",
     } : {}),
-    firmName: inv.businessName || biz.name || "",
+    // The firm the restore's firm step found for it, by its name on file: after a rename, two firms of its GSTIN are
+    // told apart by it (the audit rerun's O-1).
+    firmName: firmNames.get(String(inv.businessId)) || inv.businessName || biz.name || "",
     firmGSTIN: biz.gst_number || "",
     type: inv.type || "OUTWARD",
     // A sale's place of supply (B-05); bulk import otherwise reads it off the heads.
@@ -84,22 +103,69 @@ export function backupInvoiceToImportRow(raw: any, bizById: Map<string, any>, cu
   };
 }
 
+/**
+ * The backup's firms a restore will add, each with its GSTIN and its bills, as its firm step decides: no firm on file
+ * of its GSTIN, none it clashes with or shares it with, and none of its name. For the question before it (the scoped
+ * re-check's RR-7): a firm renamed and given a new GSTIN (a proprietorship become a Pvt Ltd) matches by neither key,
+ * and the restore adds the old firm and books its whole book again under it.
+ */
+export function firmsToAdd(data: { businesses?: Array<{ id?: unknown; name?: string | null; gst_number?: string | null }>;
+                                   invoices?: Array<{ business?: unknown; businessId?: unknown }> },
+                           firmsOnFile: { name?: string | null; gst_number?: string | null }[]): FirmToAdd[] {
+  const names = new Set(firmsOnFile.map((f) => lower(f.name)));
+  const adding: FirmToAdd[] = [];
+  for (const b of data.businesses || []) {
+    const { firm, sharing, clash } = firmOfGstin(firmsOnFile, b?.gst_number, b?.name);
+    if (firm || sharing.length || clash || !b?.name || names.has(lower(b.name))) continue;
+    names.add(lower(b.name));
+    const bills = (data.invoices || []).filter((inv) => String(inv?.business ?? inv?.businessId) === String(b.id)).length;
+    adding.push({ name: String(b.name), gstin: hasGstin(gstinKey(b.gst_number)) ? gstinKey(b.gst_number) : "", bills });
+  }
+  return adding;
+}
+
 export async function restoreBackup(
   data: { businesses?: any[]; customers?: any[]; products?: any[]; invoices?: any[] },
   api: AxiosInstance,
   onProgress?: (label: string) => void,
 ): Promise<RestoreReport> {
-  const report: RestoreReport = { businesses: 0, products: 0, customers: 0, invoices: { created: 0, skipped: 0, errors: [] }, skipped: [] };
+  const report: RestoreReport = { businesses: 0, products: 0, customers: 0, invoices: { created: 0, skipped: 0, errors: [], errorCount: 0, alreadyOnFile: 0, notes: [], noteCount: 0 }, skipped: [] };
 
   onProgress?.("businesses");
-  const haveBiz = await existingNames(api, "businesses/");
+  const firmsOnFile: { id?: unknown; name?: string; gst_number?: string }[] = [];
+  const haveBiz = await existingNames(api, "businesses/", (b) => firmsOnFile.push(b as (typeof firmsOnFile)[number]));
+  // Each backup firm's id to the firm on file it is, or the one just restored, by id and name.
+  const firmOf = new Map<string, { id: unknown; name: string }>();
+  const firmNotes: string[] = [];
   for (const b of data.businesses || []) {
+    // By its GSTIN first, then its name (the audit rerun's O-1): by name alone, a firm renamed since the backup was
+    // posted again under its old name with its GSTIN, and its whole book booked again under that second firm. A firm
+    // of the GSTIN is that firm, its name on file kept; of two, the one the backup names, else neither. Only the firms
+    // on file before the restore: a backup's own two firms of one GSTIN come back as two.
+    const { firm: same, sharing, clash } = firmOfGstin(firmsOnFile, b?.gst_number, b?.name);
+    if (same) {
+      firmOf.set(String(b.id), { id: same.id, name: String(same.name) });
+      if (b.name && !sameFirmName(same.name, b.name)) firmNotes.push(`The backup's ${b.name} is your firm ${same.name} (same GSTIN).`);
+      continue;
+    }
+    if (clash) {
+      // Its GSTIN one firm's, its name another's (RR-4): its bills go as the backup names them, for the server to refuse.
+      report.skipped.push(`${b.name}: ${clashWords(b.gst_number, clash)}, so neither was taken for it.`);
+      continue;
+    }
+    if (sharing.length) {
+      const none = neitherOf(sharing);
+      report.skipped.push(`${b.name}: ${sharedGstinWords(b.gst_number, sharing)}, and ${none} is the backup's name, so `
+        + `${none === "neither" ? none : "none"} was taken for it.`);
+      continue;
+    }
+    if (b?.name && haveBiz.has(lower(b.name))) firmOf.set(String(b.id), { id: haveBiz.get(lower(b.name)), name: b.name });
     if (!b?.name || haveBiz.has(lower(b.name))) continue;
     // A prefix saved before the prefix check (D-15), such as "SGJ/", is one the server refuses with its firm.
     const prefix = String(b.invoice_prefix || "");
     const prefixTaken = /^[A-Za-z0-9-]*$/.test(prefix);
     try {
-      await api.post("businesses/", {
+      const made = await api.post("businesses/", {
         name: b.name, gst_number: b.gst_number || "", address: b.address || "", state_name: b.state_name || "",
         pan_number: b.pan_number || "", mobile_number: b.mobile_number || "", email: b.email || "",
         bank_name: b.bank_name || "", bank_account_number: b.bank_account_number || "",
@@ -111,6 +177,8 @@ export async function restoreBackup(
           opening_credit_sgst: b.opening_credit_sgst ?? "0", opening_credit_igst: b.opening_credit_igst ?? "0",
         } : {}),
       });
+      haveBiz.set(lower(b.name), made?.data?.id);
+      firmOf.set(String(b.id), { id: made?.data?.id, name: b.name });
     } catch (e: any) {
       // A firm the server refuses is left out, the rest still restored, and the report says which firm and why: only
       // an admin adds one (D-16), and a backup's details may predate a check.
@@ -126,39 +194,122 @@ export async function restoreBackup(
   }
 
   onProgress?.("products");
-  const haveProd = await existingNames(api, "products/");
+  // An HSN code GSTR-1 won't take, or none on a sale's line, is restored as today and said (C-19): a product's as the
+  // product file says it, a sale's line's as the bill form does, by the code bulk import books, the line's own, else
+  // its product's on file. ponytail: the product by its name, case aside, the first listed; bulk import tries the exact
+  // name first, so two products named apart only by case may differ.
+  const hsnNotes: string[] = [];
+  const productHsn = new Map<string, string>();
+  const knowHsn = (name: unknown, hsn: unknown) => {
+    if (!productHsn.has(lower(name))) productHsn.set(lower(name), String(hsn ?? "").trim());
+  };
+  const haveProd = await existingNames(api, "products/", (p) => knowHsn(p.name, p.hsn_code));
   for (const pr of data.products || []) {
     if (!pr?.name || haveProd.has(lower(pr.name))) continue;
-    await api.post("products/", {
-      name: pr.name, hsn_code: pr.hsn || pr.hsn_code || "",
-      gst_tax_rate: pr.gst_tax_rate != null ? pr.gst_tax_rate : percentToRate(pr.gstRate ?? 0, "percent"),
-      description: pr.description || "",
-      // The unit a new line starts in (D-05); a backup without one leaves the server's default.
-      ...(pr.default_unit || pr.defaultUnit ? { default_unit: pr.default_unit || pr.defaultUnit } : {}),
-    });
+    // As text: a backup's JSON number, which the server saves as text, stopped the restore here (HSN review, HSN-3).
+    const hsn = String(pr.hsn || pr.hsn_code || "");
+    try {
+      await api.post("products/", {
+        // The rate as stored: the server reads an old 0.25 or 1 as its slab, as the app does, and refuses a rate off
+        // the list (A-28).
+        name: pr.name, hsn_code: hsn,
+        gst_tax_rate: pr.gst_tax_rate != null ? pr.gst_tax_rate : percentToRate(pr.gstRate ?? 0, "percent"),
+        description: pr.description || "",
+        // The unit a new line starts in (D-05); a backup without one leaves the server's default.
+        ...(pr.default_unit || pr.defaultUnit ? { default_unit: pr.default_unit || pr.defaultUnit } : {}),
+      });
+    } catch (e) {
+      // A product the server refuses is left out and said, the rest still restored, as a firm is: thrown, no customer
+      // or bill came back (review of P2-G1, I1).
+      if ((e as { response?: { status?: number } })?.response?.status !== 400) throw e;
+      report.skipped.push(`${pr.name}: ${formatApiError(e)}`);
+      continue;
+    }
     report.products++;
+    knowHsn(pr.name, hsn);
+    if (hsnProblem(hsn)) hsnNotes.push(`Product '${pr.name}': ${hsnProblem(hsn)}. Saved as given; check it.`);
   }
 
   onProgress?.("customers");
   const haveCust = await existingNames(api, "customers/");
+  // Each backup firm's id to the firm on file it is, or the one just restored: posted without its firms, a customer
+  // not yet billed came back in no firm's list (full review of PR 2, R3-M6).
+  const firmsOf = (c: { businesses?: unknown }) => (Array.isArray(c.businesses) ? c.businesses : [])
+    .map((id: unknown) => firmOf.get(String((id as { id?: unknown } | null)?.id ?? id))?.id)
+    .filter((id) => id !== undefined && id !== null);
   for (const c of data.customers || []) {
     if (!c?.name || haveCust.has(lower(c.name))) continue;
-    await api.post("customers/", {
-      name: c.name, gst_number: c.gst_number || "", state_name: c.state_name || "", address: c.address || "",
-      mobile_number: c.mobile_number || "", pan_number: c.pan_number || "", email: c.email || "",
-    });
+    const firms = firmsOf(c);
+    try {
+      await api.post("customers/", {
+        name: c.name, gst_number: c.gst_number || "", state_name: c.state_name || "", address: c.address || "",
+        mobile_number: c.mobile_number || "", pan_number: c.pan_number || "", email: c.email || "",
+        ...(firms.length ? { businesses: firms } : {}),
+      });
+    } catch (e) {
+      // A customer the server refuses (a State, email or GSTIN saved before today's checks) is left out and said, the
+      // rest still restored, as a firm and a product are: thrown, no later customer and not one bill came back, and a
+      // backup couldn't be restored after a loss (full review of PR 2, R3-I2). Its bills still come: bulk import makes
+      // their party.
+      if ((e as { response?: { status?: number } })?.response?.status !== 400) throw e;
+      report.skipped.push(`${c.name}: ${formatApiError(e)}`);
+      continue;
+    }
     report.customers++;
   }
 
   onProgress?.("invoices");
   const bizById = new Map((data.businesses || []).map((b: any) => [String(b.id), b]));
   const custById = new Map((data.customers || []).map((c: any) => [String(c.id), c]));
-  const rows = (data.invoices || []).map((inv: any) => backupInvoiceToImportRow(inv, bizById, custById));
+  const firmNames = new Map([...firmOf].map(([id, firm]) => [id, firm.name]));
+  const rows = (data.invoices || []).map((inv: any) => backupInvoiceToImportRow(inv, bizById, custById, firmNames));
   for (let i = 0; i < rows.length; i += 100) {
-    const res = await api.post("invoices/bulk-import/", { invoices: rows.slice(i, i + 100) });
+    const chunk = rows.slice(i, i + 100);
+    const res = await api.post("invoices/bulk-import/", { invoices: chunk });
     report.invoices.created += Number(res.data?.created) || 0;
     report.invoices.skipped += Number(res.data?.skipped) || 0;
     report.invoices.errors.push(...(res.data?.errors || []));
+    report.invoices.errorCount += Number(res.data?.error_count ?? res.data?.errors?.length) || 0;
+    report.invoices.alreadyOnFile += Number(res.data?.already_on_file_count) || 0;
+    report.invoices.notes!.push(...(res.data?.notes || []));
+    report.invoices.noteCount! += Number(res.data?.note_count ?? res.data?.notes?.length) || 0;
+    // The sales booked, by their row (a server from before created_bills names none).
+    for (const { row } of res.data?.created_bills ?? []) {
+      const bill = chunk[row];
+      if (String(bill?.type || "").toUpperCase() !== "OUTWARD") continue;
+      const warning = hsnWarning(bill.items.map((it: { productName: unknown; hsn: unknown }) => ({
+        name: String(it.productName ?? ""),
+        hsn: String(it.hsn || "").trim() || productHsn.get(lower(it.productName)) || "" })));
+      const day = String(bill.invoice_date || "").split("-").reverse().join("-");
+      if (warning) hsnNotes.push(`Invoice ${bill.invoiceNumber} of ${day}: ${warning.text}`);
+    }
   }
+  // A firm found under another name first, as no failure (O-1).
+  report.invoices.notes!.unshift(...firmNotes);
+  report.invoices.notes!.push(...hsnNotes);
+  report.invoices.noteCount! += firmNotes.length + hsnNotes.length;
   return report;
+}
+
+/**
+ * What a restore did, as the Backup page says it: what failed is the firms, products and customers refused and the
+ * bills refused, every one. Bills, not the server's messages, one a refused line: the bills skipped and not on file
+ * (full review of PR 2, R3-M7).
+ */
+export function restoreSummary(report: RestoreReport) {
+  const bills = Math.max(report.invoices.skipped - report.invoices.alreadyOnFile, 0) || report.invoices.errorCount;
+  const failed = report.skipped.length + bills;
+  const first = [...report.skipped, ...report.invoices.errors].slice(0, 3);
+  // Notes apart, after the failures, and no failure: the bill was booked (R1-M4).
+  const notes = report.invoices.notes ?? [];
+  const noteCount = Math.max(report.invoices.noteCount ?? 0, notes.length);
+  const more = noteCount > 3 ? ` …and ${noteCount - 3} more.` : "";
+  return {
+    failed,
+    title: failed ? "Restore finished with errors" : "Restore Complete",
+    description: `Created ${report.businesses} businesses, ${report.products} products, ${report.customers} customers · `
+      + `${report.invoices.created} invoices imported, ${report.invoices.alreadyOnFile} already on file`
+      + (failed ? ` · ${failed} failed: ${first.join(" | ")}` : "")
+      + (notes.length ? ` · Notes: ${notes.slice(0, 3).join(" | ")}${more}` : ""),
+  };
 }
