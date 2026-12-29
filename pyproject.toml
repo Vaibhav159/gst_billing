@@ -41,7 +41,12 @@ dependencies = [
     "django-cacheops>=7.2",
     "python-dotenv>=1.1.0",
     "pip-system-certs>=4.0",
-    "google-genai>=1.33.0",
+    # <3: from 3.x its calls go through httpx2 and raise httpx2's errors, so the
+    # AI reader (billing/utils.py), which knows a time-out or a dropped
+    # connection by httpx's classes, would no longer see them. 2.x uses httpx.
+    "google-genai>=1.33.0,<3",
+    # Imported by billing/utils.py itself; it used to arrive with google-genai.
+    "httpx>=0.28.1,<1",
     # Error tracking — initialized only when SENTRY_DSN is set (production).
     # Until this, prod exceptions were invisible unless someone tailed the
     # container logs.
