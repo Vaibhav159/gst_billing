@@ -128,7 +128,9 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # 24, not 20: Node 20 is past its end of life, and its TextDecoder reads
+          # Windows-1252 (Excel's plain CSV) wrongly, as no browser does.
+          node-version: "24"
       - name: Install backend deps
         run: |
           pip install uv

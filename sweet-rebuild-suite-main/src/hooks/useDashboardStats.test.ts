@@ -22,7 +22,7 @@ async function statsQuery(filters: InvoiceFilters) {
 
 describe("useDashboardStats asks for what the invoice list shows", () => {
   // The hook asks only when signed in. A stub rather than localStorage itself: Node 25's own empty localStorage global
-  // (no --localstorage-file) shadows jsdom's, while CI runs Node 20.
+  // (no --localstorage-file) shadows jsdom's, while CI runs Node 24.
   beforeEach(() => {
     get.mockClear();
     vi.stubGlobal("localStorage", { getItem: (k: string) => (k === "gst_access_token" ? "test" : null), setItem: () => {}, removeItem: () => {} });
