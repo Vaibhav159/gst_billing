@@ -50,7 +50,9 @@ dependencies = [
     # Error tracking — initialized only when SENTRY_DSN is set (production).
     # Until this, prod exceptions were invisible unless someone tailed the
     # container logs.
-    "sentry-sdk[django]>=2.0",
+    # <3: 3.x has no sentry_sdk.scrubber, which production_settings.py uses to
+    # keep passwords and tokens out of error reports.
+    "sentry-sdk[django]>=2.0,<3",
     "gunicorn>=23",
     "django-redis>=5.4",
 ]
