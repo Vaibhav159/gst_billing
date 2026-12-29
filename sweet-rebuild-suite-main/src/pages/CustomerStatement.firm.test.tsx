@@ -60,6 +60,11 @@ function renderWithYears(start: string) {
   );
 }
 const firmLine = async () => [...((await screen.findByText("Statement · MEHTA BULLION CO")).parentElement as HTMLElement).children][1].textContent;
+// The bills show a moment before the page picks its firm, so both are waited for.
+const opened = async (firm: string, count: number) => {
+  expect(await screen.findByDisplayValue(firm)).toBeInTheDocument();
+  expect(await screen.findByText(`Transactions (${count})`)).toBeInTheDocument();
+};
 const pick = (from: string, to: string) => fireEvent.change(screen.getByDisplayValue(from), { target: { value: to } });
 // KIRAN GOLD HOUSE's sale this year (FY 2025-26), AARAV JEWELLERS' last year (review S-4).
 const twoYears = () => [bill("1", "1", "2025-06-10"), bill("2", "2", "2024-06-10")];
@@ -71,7 +76,7 @@ describe("C-29 on a phone (review M-1)", () => {
     mobile.on = true;
     data.bills = [bill("1", "1", "2025-06-10")];
     renderStatement();
-    await screen.findByText("Transactions (1)");
+    await opened("KIRAN GOLD HOUSE", 1);
     expect(await lines()).toEqual(["Statement · MEHTA BULLION CO", "From KIRAN GOLD HOUSE · GSTIN 08AAGPL3375F1ZO", "1 Apr 2025 to 31 Mar 2026"]);
     expect(await header()).toHaveClass("hidden", "print:block");
   });
@@ -99,8 +104,7 @@ describe("the statement's default firm (C-29, P2-1, review M-1)", () => {
   it("opens on the firm for one firm's sales and purchases alike", async () => {
     data.bills = [bill("1", "1", "2025-06-10"), bill("2", "1", "2025-07-10", "INWARD")];
     renderStatement();
-    await screen.findByText("Transactions (2)");
-    expect(screen.getByDisplayValue("KIRAN GOLD HOUSE")).toBeInTheDocument();
+    await opened("KIRAN GOLD HOUSE", 2);
   });
 
   // Review S-4: the default read every year's bills, so this year's statement, every bill on it KIRAN's, opened on All
@@ -108,8 +112,7 @@ describe("the statement's default firm (C-29, P2-1, review M-1)", () => {
   it("opens this year's statement on the firm of this year's bills, whatever another year holds", async () => {
     data.bills = twoYears();
     renderStatement("2025-26");
-    await screen.findByText("Transactions (1)");
-    expect(screen.getByDisplayValue("KIRAN GOLD HOUSE")).toBeInTheDocument();
+    await opened("KIRAN GOLD HOUSE", 1);
     expect((await lines())[1]).toBe("From KIRAN GOLD HOUSE · GSTIN 08AAGPL3375F1ZO");
   });
 
@@ -147,7 +150,7 @@ describe("the statement's default firm (C-29, P2-1, review M-1)", () => {
   it("gives the PDF the firm without a GSTIN as a name only", async () => {
     data.bills = [bill("1", "2", "2025-06-10")];
     renderStatement();
-    await screen.findByText("Transactions (1)");
+    await opened("AARAV JEWELLERS", 1);
     fireEvent.click(screen.getByRole("button", { name: /PDF/ }));
     expect(firms).toEqual([{ name: "AARAV JEWELLERS", gstin: undefined }]);
   });
@@ -178,8 +181,7 @@ describe("the opening firm and the year at the top (C-29, review S-4, round 3)",
   it("opens on the firm when its only bill of the year is on 31 March", async () => {
     data.bills = [bill("1", "1", "2026-03-31"), bill("2", "2", "2025-03-31")];
     renderWithYears("2025-26");
-    await screen.findByText("Transactions (1)");
-    expect(screen.getByDisplayValue("KIRAN GOLD HOUSE")).toBeInTheDocument();
+    await opened("KIRAN GOLD HOUSE", 1);
   });
 
   it("keeps the firm when the dates are edited by hand, and the header and the PDF say the firm whose bills show", async () => {

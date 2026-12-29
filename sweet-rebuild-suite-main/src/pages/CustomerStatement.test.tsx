@@ -124,7 +124,8 @@ describe("CustomerStatement's firm (C-29)", () => {
   it("opens on the one firm whose bills the customer has", async () => {
     renderStatement();
     await screen.findByText("Transactions (2)");
-    expect(screen.getByDisplayValue("KIRAN GOLD HOUSE")).toBeInTheDocument();
+    // The bills show a moment before the page picks its firm.
+    expect(await screen.findByDisplayValue("KIRAN GOLD HOUSE")).toBeInTheDocument();
   });
 
   it("opens on all firms for a customer with bills from two", async () => {
@@ -137,6 +138,7 @@ describe("CustomerStatement's firm (C-29)", () => {
   it("prints a header with the customer, the firm and its GSTIN, and the period, and only in print", async () => {
     renderStatement("2025-26");
     await screen.findByText("Transactions (2)");
+    await screen.findByDisplayValue("KIRAN GOLD HOUSE");
     const header = await printedHeader();
     expect(header).toHaveClass("hidden", "print:block");
     expect([...header.children].map((line) => line.textContent)).toEqual([
