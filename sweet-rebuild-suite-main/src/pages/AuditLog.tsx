@@ -3,8 +3,8 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { Link } from "react-router-dom";
 import {
   History, Search, FileText, Users, Package, Building2,
-  Settings, Plus, Pencil, Trash2, Printer, Download, Copy, Clock,
-  Loader2, ChevronDown, Undo2, Upload, GitMerge, BookOpen, Camera,
+  Plus, Pencil, Trash2, Printer, Download, Clock,
+  Loader2, ChevronDown, Undo2, Upload, GitMerge, BookOpen, Camera, Lock, LockOpen, UserCog,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -17,8 +17,9 @@ import { todayLocal } from "@/utils/localDate";
 import { usePermission } from "@/hooks/usePermission";
 import { downloadCSV, toCSV } from "@/utils/csv";
 
-type AuditAction = "created" | "updated" | "deleted" | "printed" | "exported" | "duplicated" | "imported" | "merged";
-type AuditEntity = "invoice" | "customer" | "product" | "business" | "settings" | "itc_ledger" | "inward_capture";
+// No "duplicated": nothing writes one (review of D-30).
+type AuditAction = "created" | "updated" | "deleted" | "printed" | "exported" | "imported" | "merged" | "locked" | "unlocked";
+type AuditEntity = "invoice" | "customer" | "product" | "business" | "itc_ledger" | "inward_capture" | "period" | "user";
 
 const actionConfig: Record<AuditAction, { label: string; icon: typeof Plus; color: string; bg: string }> = {
   created: { label: "Created", icon: Plus, color: "text-success", bg: "bg-success/12" },
@@ -26,9 +27,11 @@ const actionConfig: Record<AuditAction, { label: string; icon: typeof Plus; colo
   deleted: { label: "Deleted", icon: Trash2, color: "text-destructive", bg: "bg-destructive/12" },
   printed: { label: "Printed", icon: Printer, color: "text-chart-4", bg: "bg-chart-4/12" },
   exported: { label: "Exported", icon: Download, color: "text-chart-1", bg: "bg-chart-1/12" },
-  duplicated: { label: "Duplicated", icon: Copy, color: "text-primary", bg: "bg-primary/12" },
   imported: { label: "Imported", icon: Upload, color: "text-chart-2", bg: "bg-chart-2/12" },
   merged: { label: "Merged", icon: GitMerge, color: "text-amber-500", bg: "bg-amber-500/12" },
+  // A month marked filed on the GST page, and unlocked again (D-30): they showed as "Updated · Invoice".
+  locked: { label: "Locked", icon: Lock, color: "text-success", bg: "bg-success/12" },
+  unlocked: { label: "Unlocked", icon: LockOpen, color: "text-warning", bg: "bg-warning/12" },
 };
 
 const entityConfig: Record<AuditEntity, { icon: typeof FileText; label: string }> = {
@@ -36,10 +39,14 @@ const entityConfig: Record<AuditEntity, { icon: typeof FileText; label: string }
   customer: { icon: Users, label: "Customer" },
   product: { icon: Package, label: "Product" },
   business: { icon: Building2, label: "Business" },
-  settings: { icon: Settings, label: "Settings" },
   // Written by Inward Bills and the ITC ledger since C-25 (review of G7): they showed as "Invoice".
   itc_ledger: { icon: BookOpen, label: "ITC Ledger" },
   inward_capture: { icon: Camera, label: "Phone capture" },
+  // The server writes no "settings" entry; the Type filter offered one and no filed month (D-30).
+  period: { icon: Lock, label: "Filed month" },
+  // A password set, a role or a status changed on the users page (D-03): they'd show as "Invoice", and the Type filter
+  // couldn't pick them.
+  user: { icon: UserCog, label: "User" },
 };
 
 function getEntityLink(entity: AuditEntity, entityId: string): string | null {
@@ -79,7 +86,10 @@ function prettyValue(field: string, val: string | null): string {
 
 export default function AuditLog() {
   // Undo is admin-only server-side now (audit C1); don't show a button that 403s.
-  const { canDelete } = usePermission();
+  // A viewer makes no bill, so its empty log offers none (D-14).
+  // The users page's changes are an admin's, as the page is: the server gives no one else a "user" entry (review "wave",
+  // W1), so no one else is offered the type.
+  const { canDelete, canCreate, canManageUsers } = usePermission();
   const isMobile = useIsMobile();
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 400);
@@ -174,7 +184,8 @@ export default function AuditLog() {
           </select>
           <select value={entityFilter} onChange={(e) => setEntityFilter(e.target.value)} className="premium-select text-[12px]">
             <option value="all">All Types</option>
-            {Object.entries(entityConfig).map(([key, cfg]) => <option key={key} value={key}>{cfg.label}</option>)}
+            {Object.entries(entityConfig).filter(([key]) => key !== "user" || canManageUsers)
+              .map(([key, cfg]) => <option key={key} value={key}>{cfg.label}</option>)}
           </select>
           {(search || actionFilter !== "all" || entityFilter !== "all") && (
             <button
@@ -313,7 +324,7 @@ export default function AuditLog() {
                 </p>
                 {(search || actionFilter !== "all" || entityFilter !== "all") ? (
                   <button onClick={() => { setSearch(""); setActionFilter("all"); setEntityFilter("all"); }} className="mt-3 text-[12px] text-primary hover:underline font-medium">Clear all filters</button>
-                ) : (
+                ) : canCreate && (
                   <Link to="/billing/invoice/add" className="mt-3 inline-flex items-center gap-1.5 text-[12px] text-primary hover:underline font-medium">
                     Create your first invoice →
                   </Link>

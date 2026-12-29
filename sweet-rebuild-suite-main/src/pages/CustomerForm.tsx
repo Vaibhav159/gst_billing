@@ -1,7 +1,10 @@
 import { useState, useRef, useEffect } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
-import { indianStates, formatCurrency } from "@/utils/mockData";
-import { useCustomers, useCustomer, useBusinesses, useInvoices } from "@/hooks/useDataStore";
+import { formatCurrency } from "@/utils/mockData";
+import { stateChoices, stateOfGstin } from "@/utils/stateOptions";
+import { gstStateName } from "@/utils/taxRules";
+import { useCustomers, useCustomer, useBusinesses } from "@/hooks/useDataStore";
+import { usePermission } from "@/hooks/usePermission";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
 import { useUnsavedChanges } from "@/hooks/useUnsavedChanges";
@@ -22,6 +25,8 @@ import MergeReview from "@/components/MergeReview";
 import ReachBillsDialog, { type ReachAsk } from "@/components/ReachBillsDialog";
 import { mergeAsks } from "@/utils/mergeParties";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
+import { findByName, isNameTaken, nameTakenText } from "@/utils/nameClash";
+import { isEmail } from "@/utils/email";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
@@ -35,7 +40,8 @@ export default function CustomerForm() {
   const { toast } = useToast();
   const { items: customers, create: createCustomer, update: updateCustomer } = useCustomers();
   const { items: businesses } = useBusinesses();
-  const { items: invoices } = useInvoices();
+  // Only an admin may merge: the server refuses anyone else (D-26).
+  const { isAdmin } = usePermission();
   const isEdit = !!id;
   const { item: existing, isLoading } = useCustomer(isEdit ? id : undefined);
 
@@ -53,7 +59,8 @@ export default function CustomerForm() {
   useEffect(() => {
     if (isEdit && existing) {
       const apiState = existing.state_name || "";
-      const matchedState = indianStates.find(s => s.toLowerCase() === apiState.toLowerCase()) || apiState;
+      // As the State box holds it, the server's spelling (D-29); one the GST list doesn't know shows as it is.
+      const matchedState = gstStateName(apiState) || apiState;
       setForm({
         name: existing.name || "",
         gst_number: existing.gst_number || "",
@@ -108,6 +115,12 @@ export default function CustomerForm() {
     setDirty(true);
   };
 
+  // One firm ticked or unticked by its card (D-12): the cards had no checkbox, and only Select All changed anything.
+  const toggleBiz = (bid: string) => {
+    setForm((p) => ({ ...p, businesses: p.businesses.includes(bid) ? p.businesses.filter((b) => b !== bid) : [...p.businesses, bid] }));
+    setDirty(true);
+  };
+
   // Name suggestions for duplicate prevention
   const nameSuggestions = !isEdit && form.name.length >= 2
     ? customers.filter((c) =>
@@ -118,21 +131,6 @@ export default function CustomerForm() {
     : [];
 
   const duplicate = !isEdit && form.gst_number.length > 5 && customers.find((c) => c.gst_number === form.gst_number);
-
-  // Complete 36-state GST code → state name map (previously only 7 states
-  // were mapped, so users in West Bengal / Bihar / Odisha etc. got no
-  // autofill from GSTIN). Mirrored from BusinessForm so the two forms
-  // stay in sync — if a new union territory gets a code, update both.
-  const gstStateMap: Record<string, string> = {
-    "01": "Jammu & Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
-    "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan",
-    "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh",
-    "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura",
-    "17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand",
-    "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
-    "27": "Maharashtra", "29": "Karnataka", "32": "Kerala", "33": "Tamil Nadu",
-    "36": "Telangana", "37": "Andhra Pradesh",
-  };
 
   const gstinState = useGstinLookup(form.gst_number);
   useEffect(() => {
@@ -153,10 +151,8 @@ export default function CustomerForm() {
   const handleGSTChange = (val: string) => {
     const upper = val.toUpperCase();
     handleChange("gst_number", upper);
-    if (upper.length >= 2 && !form.state_name) {
-      const prefix = upper.substring(0, 2);
-      if (gstStateMap[prefix]) setForm((p) => ({ ...p, state_name: gstStateMap[prefix] }));
-    }
+    const state = !form.state_name && stateOfGstin(upper)?.value;
+    if (state) setForm((p) => ({ ...p, state_name: state }));
   };
 
   const validate = () => {
@@ -164,7 +160,8 @@ export default function CustomerForm() {
     if (!form.name.trim()) errs.name = "Name is required";
     const mobile = mobileProblem(form.mobile_number, existing?.mobile_number || "");
     if (mobile) errs.mobile_number = mobile;
-    if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
+    // What Django takes, and no more, as on the firm form (review S6): "a@b.c" passed and came back refused.
+    if (form.email && !isEmail(form.email.trim())) errs.email = "Enter valid email";
     // The old regex here demanded a digit in position 15 and rejected REAL
     // GSTINs (the firm's own ends in "...1ZO"). Checksum validation instead.
     if (form.gst_number) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
@@ -186,8 +183,8 @@ export default function CustomerForm() {
   // While the server asks whether the edit reaches the bills not yet filed that carry the old details.
   const [reachAsk, setReachAsk] = useState<ReachAsk | null>(null);
   const save = async (answer: { reach_bills?: boolean } = {}) => {
-    // Uppercase state_name for backend compatibility
-    const payload = { ...form, state_name: form.state_name ? form.state_name.toUpperCase() : "" };
+    // The State box holds the server's spelling (D-29): upper-cased, "Jammu & Kashmir" was refused.
+    const payload = form;
     try {
       if (isEdit) {
         await updateCustomer(id!, { ...payload, ...answer });
@@ -203,6 +200,16 @@ export default function CustomerForm() {
       if (err?.response?.data?.needs_choice) {
         const { bills, changes, fills } = err.response.data;
         setReachAsk({ bills: Number(bills) || 0, changes: changes || {}, fills: fills || {} });
+        return;
+      }
+      // A name already on file (B-17), said as Quick Add says it: the server's words were "name: customer with this
+      // Customer Name already exists".
+      if (isNameTaken(err)) {
+        // The very name before one of it in another case, as Quick Add asks (round-3 review of B-17).
+        const onFile = findByName(customers.filter((c) => String(c.id) !== String(id)), form.name);
+        const said = nameTakenText(onFile ?? { name: form.name.trim() }, form, false);
+        setErrors((p) => ({ ...p, name: said }));
+        toast({ title: `Save Failed ${errorTag(err)}`, description: said, variant: "destructive", duration: 12000 });
         return;
       }
       toast({ title: `Save Failed ${errorTag(err)}`, description: formatApiError(err, "Could not save customer."), variant: "destructive", duration: 12000 });
@@ -291,7 +298,7 @@ export default function CustomerForm() {
               <AlertTriangle className="w-3.5 h-3.5" /> Unsaved changes
             </motion.span>
           )}
-          {isEdit && (
+          {isEdit && isAdmin && (
             <button type="button" onClick={() => setShowMergeModal(true)}
               className="premium-btn-outline text-[13px] h-9 border-chart-4/30 text-chart-4">
               <GitMerge className="w-4 h-4" /> Merge Customer
@@ -385,7 +392,7 @@ export default function CustomerForm() {
 
                 {/* Email */}
                 <FormField label="Email Address" icon={Mail} error={errors.email}>
-                  <input type="email" value={form.email} onChange={(e) => handleChange("email", e.target.value)}
+                  <input type="email" maxLength={255} value={form.email} onChange={(e) => handleChange("email", e.target.value)}
                     placeholder="email@example.com" className={cn("premium-input", errors.email && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
@@ -393,11 +400,8 @@ export default function CustomerForm() {
                 <FormField label="State" icon={MapPin}>
                   <select value={form.state_name} onChange={(e) => handleChange("state_name", e.target.value)} className="premium-select w-full">
                     <option value="">Select State</option>
-                    {indianStates.map((s) => <option key={s} value={s}>{s}</option>)}
-                    {/* Include the API value if it doesn't match any option */}
-                    {form.state_name && !indianStates.includes(form.state_name) && (
-                      <option value={form.state_name}>{form.state_name}</option>
-                    )}
+                    {/* With the State held, if the list hasn't it, as a choice of its own (review of D-29). */}
+                    {stateChoices(form.state_name).map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
                   </select>
                 </FormField>
 
@@ -423,7 +427,7 @@ export default function CustomerForm() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <FormField label="GST Number" icon={Hash} error={errors.gst_number}
-                  hint={form.gst_number.length >= 2 && gstStateMap[form.gst_number.substring(0, 2)] ? `State: ${gstStateMap[form.gst_number.substring(0, 2)]}` : undefined}>
+                  hint={stateOfGstin(form.gst_number) && `State: ${stateOfGstin(form.gst_number)!.label}`}>
                   <input type="text" value={form.gst_number} onChange={(e) => handleGSTChange(e.target.value)}
                     placeholder="e.g. 27AABCK5461H1ZO" maxLength={15}
                     className={cn("premium-input font-mono uppercase tracking-wider", errors.gst_number && "border-destructive/50 focus:ring-destructive/30")} />
@@ -446,7 +450,7 @@ export default function CustomerForm() {
                     <Building2 className="w-4 h-4 text-chart-4" />
                   </div>
                   <div>
-                    <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Associated Businesses</h2>
+                    <h2 id="customer-firms-title" className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Associated Businesses</h2>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
                       {form.businesses.length} of {businesses.length} selected
                     </p>
@@ -464,16 +468,19 @@ export default function CustomerForm() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* The firms' checkboxes named as a group, for a screen reader (review S7). */}
+              <div role="group" aria-labelledby="customer-firms-title" className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {businesses.map((biz) => {
                   const checked = form.businesses.includes(String(biz.id));
                   return (
                     <label key={biz.id} className={cn(
                       "flex items-center gap-4 p-4 rounded-xl cursor-pointer transition-all duration-200",
+                      "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary/60",
                       checked
                         ? "border-2 border-primary/40 bg-primary/5 shadow-[0_0_16px_-4px_hsl(var(--primary)/0.15)]"
                         : "border border-border/50 hover:bg-secondary/20 hover:border-border"
                     )}>
+                      <input type="checkbox" className="sr-only" checked={checked} onChange={() => toggleBiz(String(biz.id))} />
                       <div className={cn(
                         "w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all shrink-0",
                         checked ? "bg-primary border-primary" : "border-border"
@@ -499,23 +506,17 @@ export default function CustomerForm() {
           </motion.div>
 
           {/* ── Sidebar ── */}
-          <motion.div variants={fadeUp} className="lg:col-span-4 space-y-5">
+          {/* The whole column sticks, not its first card: the Tips card under it slid under the stuck card. It ends as far
+              above the window's bottom as it starts below the top bar, and scrolls inside on a short laptop. */}
+          <motion.div variants={fadeUp} className="lg:col-span-4 space-y-5 lg:sticky lg:top-24 lg:self-start lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto">
             {/* Actions */}
-            <div className="elevated-card rounded-2xl p-6 space-y-3 lg:sticky lg:top-24">
+            <div className="elevated-card rounded-2xl p-6 space-y-3">
               <button type="submit" className="premium-btn-primary w-full h-11 text-[14px] font-semibold">
                 <Save className="w-4 h-4" /> {isEdit ? "Update Customer" : "Create Customer"}
               </button>
               <button type="button" onClick={() => navigate("/billing/customer/list")} className="premium-btn-ghost w-full h-11 text-[14px]">
                 <X className="w-4 h-4" /> Cancel
               </button>
-
-              {/* Merge button in sidebar for new too */}
-              {!isEdit && (
-                <button type="button" onClick={() => setShowMergeModal(true)}
-                  className="premium-btn-outline w-full h-10 text-[13px] border-chart-4/30 text-chart-4 mt-1">
-                  <GitMerge className="w-4 h-4" /> Merge Existing Customers
-                </button>
-              )}
 
               {/* Completion meter */}
               <div className="pt-4 border-t border-border/30 space-y-3">
@@ -556,7 +557,10 @@ export default function CustomerForm() {
               <ul className="space-y-2 text-[11px] text-muted-foreground">
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />GST number auto-detects the state from the first 2 digits.</li>
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Typing a name shows existing matches to prevent duplicates.</li>
-                <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Use "Merge Customers" to combine duplicate records.</li>
+                {/* Where Merge is offered: an admin editing a customer (review S5). */}
+                {isEdit && isAdmin && (
+                  <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />Use "Merge Customers" to combine duplicate records.</li>
+                )}
                 <li className="flex items-start gap-2"><span className="w-1 h-1 rounded-full bg-chart-3 mt-1.5 shrink-0" />"Select All" quickly associates all.</li>
               </ul>
             </div>
@@ -588,10 +592,7 @@ export default function CustomerForm() {
                   <div>
                     <h2 className="text-lg font-display font-bold text-foreground">Merge Customers</h2>
                     <p className="text-[12px] text-muted-foreground mt-0.5">
-                      {isEdit
-                        ? `Select a customer to merge "${existing?.name}" into`
-                        : "Select two to merge into one"
-                      }
+                      Select a customer to merge "{existing?.name}" into
                     </p>
                   </div>
                 </div>
@@ -607,8 +608,10 @@ export default function CustomerForm() {
               <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
                 {mergeFilteredCustomers.map((c) => {
                   const selected = mergeTarget === c.id;
-                  const invCount = invoices.filter((inv) => String(inv.customerId) === String(c.id)).length;
-                  const revenue = invoices.filter((inv) => String(inv.customerId) === String(c.id) && inv.type === "OUTWARD").reduce((s, i) => s + i.total, 0);
+                  // Each customer's own figures from the server, as the list shows them (D-26): these counted the shop's
+                  // latest 50 bills.
+                  const invCount = c.invoice_count || 0;
+                  const revenue = Number(c.total_revenue) || 0;
                   return (
                     <button key={c.id} type="button"
                       onClick={() => { setMergeAsked(false); setMergeTarget(selected ? null : c.id); }}

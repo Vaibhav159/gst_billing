@@ -1,11 +1,17 @@
 """The token endpoints must rate-limit — they are the only unauthenticated
 POST surface, and production ran without any throttle until 19 Aug 2026."""
 
+from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.test import override_settings
-from django.urls import reverse
-from rest_framework.test import APIClient
+from django.test import TestCase, override_settings
+from django.urls import resolve, reverse
+from rest_framework.request import Request
+from rest_framework.test import APIClient, APIRequestFactory
+from rest_framework.throttling import AnonRateThrottle
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
+from rest_framework_simplejwt.tokens import RefreshToken
 
+from billing.api.auth import DynamicScopedRateThrottle, ThrottledTokenRefreshView
 from billing.tests.test_base import BaseAPITestCase, production_throttling
 
 TIGHT = {
@@ -111,3 +117,25 @@ class LoginThrottleBehindProxiesTest(BaseAPITestCase):
                 same_account = self._login_as("testuser", xff)
                 other_account = self._login_as("someone-else", xff)
                 self.assertEqual((same_account, other_account), (429, 401))
+
+
+class SignOutThrottleTest(TestCase):
+    """Review "wave", W7: Sign out (token/blacklist/) kept DRF's default throttles, so the anonymous rate (100 a day per
+    address in production) covered it: past it, the 429 was ignored by the browser, and the refresh token went on
+    renewing for 30 days. It is throttled as renewal is."""
+
+    def test_sign_out_is_throttled_as_renewal_is_not_by_the_anonymous_rate(self):
+        view = resolve(reverse("token_blacklist")).func.view_class
+        self.assertEqual(view.throttle_scope, ThrottledTokenRefreshView.throttle_scope)
+        asha = User.objects.create_user(username="asha", password="Ledger-Lamp-42")
+        with production_throttling():
+            self.assertEqual([type(t) for t in view().get_throttles()], [DynamicScopedRateThrottle])
+            # An address that spent its anonymous allowance for the day still signs out.
+            spent = Request(APIRequestFactory().post("/"))
+            for _ in range(100):
+                self.assertTrue(AnonRateThrottle().allow_request(spent, None))
+            self.assertFalse(AnonRateThrottle().allow_request(spent, None))
+            pair = RefreshToken.for_user(asha)
+            r = APIClient().post(reverse("token_blacklist"), {"refresh": str(pair)}, format="json")
+            self.assertEqual(r.status_code, 200, getattr(r, "data", None))
+        self.assertTrue(BlacklistedToken.objects.filter(token__jti=pair["jti"]).exists())

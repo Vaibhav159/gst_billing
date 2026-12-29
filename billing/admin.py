@@ -1,9 +1,13 @@
 from django.contrib import admin
+from django.contrib.auth.admin import UserAdmin
+from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
+from django.db import router, transaction
 from django.utils.safestring import mark_safe
 from rest_framework.exceptions import APIException
 from simple_history.admin import SimpleHistoryAdmin
 
+from billing.api.password_sessions import end_sessions
 from billing.period_lock import assert_period_unlocked
 
 
@@ -42,6 +46,26 @@ class PeriodLockAdminMixin:
         super().save_formset(request, form, formset, change)
 
 from billing.models import Business, Customer, Invoice, LineItem
+
+# Saving a new password blacklists the person's refresh tokens (billing.api.password_sessions). Django's password form
+# saved in autocommit, so a sweep that failed left the new password set and the sessions going (R4, M1).
+admin.site.unregister(User)
+
+
+@admin.register(User)
+class AllOrNothingUserAdmin(UserAdmin):
+    def user_change_password(self, request, id, form_url=""):  # noqa: A002 - Django's name, passed by keyword
+        # Django's own view, its sensitive_post_parameters included, in one transaction with the sweep.
+        with transaction.atomic(using=router.db_for_write(self.model)):
+            return super().user_change_password(request, id, form_url)
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        # The Active box, either way, ends every session the person has, as Deactivate and Activate on the users page do
+        # (R4, S6): unticked and ticked again, it brought back the stolen phone the account was turned off for (review
+        # "wave", W4). In the change view's transaction, with the save.
+        if change and "is_active" in form.changed_data:
+            end_sessions(obj)
 
 
 @admin.register(Business)

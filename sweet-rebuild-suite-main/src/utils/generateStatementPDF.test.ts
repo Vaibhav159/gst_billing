@@ -23,6 +23,7 @@ const opts = {
     { invoiceNumber: "S-1", date: "11 Jun 2025", businessName: "KIRAN GOLD HOUSE", type: "INWARD", amount: 2560.14, balance: 100000 },
   ],
   totals: { outward: 102560.14, inward: 2560.14, net: 100000 },
+  firm: null,
 };
 
 describe("generateStatementPDF", () => {
@@ -43,5 +44,47 @@ describe("generateStatementPDF", () => {
     // Right-aligned figures end at least 25 mm apart, so neither runs into the other.
     const [amount, total] = row.slice(-2);
     expect(total.x - amount.x).toBeGreaterThanOrEqual(25);
+  });
+});
+
+// C-29: the statement named the customer and no one else; a firm's statement went out without saying whose it was.
+describe("generateStatementPDF's issuer (C-29)", () => {
+  const y = (text: string) => drawn.find((d) => d.text === text)!.y;
+  // Centred under the title, above the customer; the period stands at the right.
+  const underTheTitle = () => drawn
+    .filter((d) => d.align === "center" && d.y > y("CUSTOMER STATEMENT") && d.y < y("MEHTA BULLION CO")).map((d) => d.text);
+
+  it("says under the title which firm it is from, and its GSTIN", () => {
+    drawn.length = 0;
+    generateStatementPDF({ ...opts, firm: { name: "KIRAN GOLD HOUSE", gstin: "08AAGPL3375F1ZO" } });
+    expect(underTheTitle()).toEqual(["From: KIRAN GOLD HOUSE · GSTIN 08AAGPL3375F1ZO"]);
+  });
+
+  it("leaves out a GSTIN the firm hasn't got", () => {
+    drawn.length = 0;
+    generateStatementPDF({ ...opts, firm: { name: "KIRAN GOLD HOUSE" } });
+    expect(underTheTitle()).toEqual(["From: KIRAN GOLD HOUSE"]);
+  });
+
+  it("says All firms for a statement of every firm's bills", () => {
+    drawn.length = 0;
+    generateStatementPDF({ ...opts, firm: null });
+    expect(underTheTitle()).toEqual(["All firms"]);
+  });
+
+});
+
+describe("generateStatementPDF's text (W-4)", () => {
+  // The breaker walkthrough's W-4: the PDFs' Times fonts have no emoji, so 💍 printed as "=•". Left out, as on the bill's
+  // PDF (src/utils/pdfText.ts); the rest of each name kept.
+  it("leaves emoji out of the customer's, the address's and a firm's names", () => {
+    drawn.length = 0;
+    generateStatementPDF({ ...opts, customerName: "WALK-A 💍 Ring Buyer 😀", customerAddress: "12 Bapu Bazaar 🏠, Udaipur",
+      invoices: [{ ...opts.invoices[0], businessName: "KIRAN 💎 GOLD" }], firm: { name: "KIRAN GOLD HOUSE ✨" } });
+    const texts = drawn.map((d) => d.text).join("\n");
+    expect(texts).not.toMatch(/\p{Extended_Pictographic}/u);
+    expect(texts).toContain("WALK-A Ring Buyer");
+    expect(texts).toContain("12 Bapu Bazaar, Udaipur");
+    expect(texts).toContain("KIRAN GOLD");
   });
 });

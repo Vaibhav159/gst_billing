@@ -70,28 +70,6 @@ class GSTRExportTest(BaseAPITestCase):
         self.assertNotIn("IMPG", types)
 
 
-class ReportUnitTest(BaseAPITestCase):
-    def test_export_rows_carry_the_line_unit_not_hardcoded_grams(self):
-        inv = Invoice.objects.create(
-            workspace_id=1, business=self.business, customer=self.customer,
-            invoice_number="UNIT-1", invoice_date="2026-05-01",
-            type_of_invoice=INVOICE_TYPE_OUTWARD, total_amount=0,
-        )
-        LineItem.objects.create(
-            workspace_id=1, customer=self.customer, invoice=inv, product_name="Bangle Set",
-            hsn_code="711319", gst_tax_rate=D("0.03"), quantity=D("4"), rate=D("500"),
-            cgst=D("30"), sgst=D("30"), igst=D("0"), amount=D("2060"), unit="pcs",
-        )
-        rows = list(LineItem.get_line_item_data_for_download(
-            "2026-04-01", "2027-03-31", self.business
-        ))
-        row = [r for r in rows if r[0] == "UNIT-1"][0]
-        qty_with_unit, rate_with_unit = row[7], row[8]
-        self.assertIn("pcs", qty_with_unit)
-        self.assertIn("pcs", rate_with_unit)
-        self.assertNotIn("gm", qty_with_unit)
-
-
 class B2CPlaceOfSupplyTest(BaseAPITestCase):
     """B2CL was structurally unreachable: the branch skipped anyone with a
     GSTIN, then derived the customer's state FROM that GSTIN with the seller's

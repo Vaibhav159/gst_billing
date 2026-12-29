@@ -1,4 +1,5 @@
 import jsPDF from "jspdf";
+import { withoutEmojiDeep } from "@/utils/pdfText";
 
 interface StatementInvoice {
   invoiceNumber: string;
@@ -16,6 +17,8 @@ interface StatementOptions {
   dateRange: { from: string; to: string };
   invoices: StatementInvoice[];
   totals: { outward: number; inward: number; net: number };
+  /** The firm it is from, or null for a statement of every firm's bills (C-29). */
+  firm: { name: string; gstin?: string } | null;
 }
 
 function fmt(n: number): string {
@@ -26,6 +29,8 @@ function fmt(n: number): string {
 const signed = (n: number) => `${n < 0 ? "-" : ""}${fmt(n)}`;
 
 export function generateStatementPDF(opts: StatementOptions): Blob {
+  // The PDF's fonts have no emoji: each is left out, as on the bill's PDF (W-4), and the rest of each name kept.
+  opts = withoutEmojiDeep(opts);
   const pdf = new jsPDF("p", "mm", "a4");
   const w = 210;
   let y = 15;
@@ -34,7 +39,14 @@ export function generateStatementPDF(opts: StatementOptions): Blob {
   pdf.setFontSize(16);
   pdf.setFont("helvetica", "bold");
   pdf.text("CUSTOMER STATEMENT", w / 2, y, { align: "center" });
-  y += 10;
+  y += 6;
+
+  // Whose statement it is, under the title (C-29): it named the customer and no firm.
+  pdf.setFontSize(9);
+  pdf.setFont("helvetica", "normal");
+  const from = opts.firm ? `From: ${opts.firm.name}${opts.firm.gstin ? ` · GSTIN ${opts.firm.gstin}` : ""}` : "All firms";
+  pdf.text(from, w / 2, y, { align: "center" });
+  y += 8;
 
   // Customer info
   pdf.setFontSize(11);

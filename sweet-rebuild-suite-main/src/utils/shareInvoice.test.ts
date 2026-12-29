@@ -22,4 +22,13 @@ describe("invoiceShareText", () => {
     expect(text).not.toMatch(/https?:\/\//);
     expect(text).toContain("Invoice 108");
   });
+
+  // It read "Amount: ₹1,50,652 / Date: 2026-05-14" for a bill of ₹1,50,652.32 (B-16).
+  it("writes the amount to the paisa and the date as dd-mm-yyyy", () => {
+    const bill = { invoiceNumber: "12", customerName: "Vikram Singh", total: 150652.32, invoice_date: "2026-05-14" };
+    const text = invoiceShareText(bill as Parameters<typeof invoiceShareText>[0]);
+    expect(text).toContain("₹1,50,652.32");
+    expect(text).toContain("14-05-2026");
+    expect(text).not.toContain("2026-05-14");
+  });
 });

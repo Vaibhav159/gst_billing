@@ -1,6 +1,8 @@
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useParams, Link, useNavigate, useOutletContext } from "react-router-dom";
 import { formatCurrency, formatCompactCurrency, formatDate } from "@/utils/mockData";
-import { useBusiness, useBusinesses, useCustomers, useInvoices } from "@/hooks/useDataStore";
+import { useBusiness, useInvoices, buildInvoiceParams } from "@/hooks/useDataStore";
+import { useLatest } from "@/hooks/useLatest";
+import api from "@/utils/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import {
   ArrowLeft, Pencil, Trash2, Building2,
@@ -22,13 +24,38 @@ export default function BusinessDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
-  // Admins only: the API refuses DELETE for editors and viewers.
-  const { canDelete } = usePermission();
+  // Admins only: the API refuses DELETE for editors and viewers. A viewer edits nothing (D-14); an editor edits a firm, its admin fields locked (D-16).
+  const { canDelete, canEdit } = usePermission();
   const isMobile = useIsMobile();
+  const { selectedFY } = useOutletContext<{ selectedFY: string }>();
+  // Its own record counts its customers, and Delete asks the server itself: every firm, and up to 1,000 customers with
+  // their figures, were loaded for those two alone (review of D-11, S4).
   const { item: biz, isLoading } = useBusiness(id);
-  const { remove: removeBusiness } = useBusinesses();
-  const { items: customers } = useCustomers();
-  const { items: invoices } = useInvoices({ businessId: id });
+  // The year picked at the top, by the server's totals for it and its bill count (D-11): the tiles added up the latest
+  // 50 bills of every year. The chart takes the same year's months.
+  const year = { businessId: id, fyFilter: selectedFY };
+  const { items: invoices, totalCount, isLoading: billsLoading, error: billsError } = useInvoices(year);
+  const yearQuery = buildInvoiceParams(year).toString();
+  const { data: totals } = useLatest(
+    () => api.get(`invoices/totals/?${yearQuery}`).then((res) => ({
+      outward: Number(res.data.outward_total) || 0, inward: Number(res.data.inward_total) || 0 })),
+    [yearQuery],
+  );
+  const { data: months } = useLatest(
+    () => api.get<{ year: number; month: number; outward_total: string | null; inward_total: string | null }[]>(`invoices/monthly_totals/?${yearQuery}`)
+      .then((res) => res.data),
+    [yearQuery],
+  );
+  // The year's six best buyers from this firm, by its sales to them, as the server ranks them (D-11): the card added
+  // up the loaded bills (the latest 50) and listed only the customers linked to the firm.
+  const yearBounds = buildInvoiceParams(year);
+  const topQuery = new URLSearchParams({ business: id || "", start_date: yearBounds.get("start_date") || "",
+    end_date: yearBounds.get("end_date") || "", limit: "6" }).toString();
+  const { data: buyers, loading: buyersLoading, failed: buyersFailed } = useLatest(
+    () => api.get<{ id: number; name: string; total_amount: number | string; invoice_count: number }[]>(`customers/top/?${topQuery}`)
+      .then((res) => (Array.isArray(res.data) ? res.data : [])),
+    [topQuery],
+  );
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
@@ -55,33 +82,36 @@ export default function BusinessDetail() {
   );
 
   const bizInvoices = invoices.filter((inv) => String(inv.businessId) === String(id));
-  const bizCustomers = customers.filter((c) => (c.businesses || []).some(bid => String(bid) === String(id)));
-  const totalOutward = bizInvoices.filter((i) => i.type === "OUTWARD").reduce((s, i) => s + i.total, 0);
-  const totalInward = bizInvoices.filter((i) => i.type === "INWARD").reduce((s, i) => s + i.total, 0);
-  const netAmount = totalOutward - totalInward;
+  // "—" until the figures come (or if they don't).
+  const shows = (v: number | undefined, f: (n: number) => string) => (v === undefined ? "—" : f(v));
+  const period = `FY ${selectedFY}`;
+  const totalOutward = totals?.outward;
+  const totalInward = totals?.inward;
+  const netAmount = totals ? totals.outward - totals.inward : undefined;
+  // Not 0 while the bills load or when they don't: as if the firm had none that year (review S4).
+  const invoiceCount = billsLoading || billsError ? undefined : totalCount;
   const initials = biz.name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
   const copyToClipboard = (text: string, label: string) => {
     navigator.clipboard.writeText(text); setCopiedField(label); setTimeout(() => setCopiedField(null), 1500);
   };
 
-  // Build monthly data based on FY (Apr-Mar) instead of hardcoded 2024
-  const fyStartYear = biz ? parseInt((biz as any).financialYear?.split("-")[0] || new Date().getFullYear().toString()) : new Date().getFullYear();
+  // Build monthly data for the FY picked at the top (Apr-Mar). It read a financialYear the firm doesn't have, and
+  // charted the calendar year's FY: from January to March, the next one.
+  const today = new Date();
+  const fyStartYear = parseInt(selectedFY, 10) || (today.getMonth() + 1 >= 4 ? today.getFullYear() : today.getFullYear() - 1);
   const monthlyData = Array.from({ length: 12 }, (_, i) => {
     const calMonth = i < 9 ? i + 3 : i - 9; // Apr=3, May=4, ..., Mar=2
     const calYear = i < 9 ? fyStartYear : fyStartYear + 1;
     const month = new Date(calYear, calMonth, 1);
     const monthStr = month.toLocaleDateString("en-IN", { month: "short" });
-    const outward = bizInvoices.filter((inv) => { const d = new Date(inv.invoice_date || ""); return d.getMonth() === calMonth && d.getFullYear() === calYear && inv.type === "OUTWARD"; }).reduce((s, inv) => s + inv.total, 0);
-    const inward = bizInvoices.filter((inv) => { const d = new Date(inv.invoice_date || ""); return d.getMonth() === calMonth && d.getFullYear() === calYear && inv.type === "INWARD"; }).reduce((s, inv) => s + inv.total, 0);
-    return { month: monthStr, outward, inward };
+    const totalsOf = (months || []).find((m) => m.year === calYear && m.month === calMonth + 1);
+    return { month: monthStr, outward: Number(totalsOf?.outward_total) || 0, inward: Number(totalsOf?.inward_total) || 0 };
   });
 
-  const topCustomers = bizCustomers.map((c) => ({
-    ...c,
-    revenue: bizInvoices.filter((inv) => String(inv.customerId) === String(c.id) && inv.type === "OUTWARD").reduce((s, i) => s + i.total, 0),
-    invCount: bizInvoices.filter((inv) => String(inv.customerId) === String(c.id)).length,
-  })).sort((a, b) => b.revenue - a.revenue).slice(0, 6);
+  const topCustomers = (buyers || []).map((c) => ({
+    id: String(c.id), name: c.name || "—", revenue: Number(c.total_amount) || 0, invCount: Number(c.invoice_count) || 0,
+  }));
 
   return (
     <div className={cn("space-y-6 max-w-[1440px] mx-auto", isMobile ? "p-4 pb-24" : "p-6 lg:p-10 space-y-7")}>
@@ -104,7 +134,7 @@ export default function BusinessDetail() {
         {!isMobile && (
           <div className="flex items-center gap-2.5">
             <button onClick={() => navigate(-1)} className="premium-btn-ghost text-[13px] h-9"><ArrowLeft className="w-4 h-4" /> Back</button>
-            <Link to={`/billing/business/edit/${id}`} className="premium-btn-outline text-[13px] h-9 border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>
+            {canEdit && <Link to={`/billing/business/edit/${id}`} className="premium-btn-outline text-[13px] h-9 border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>}
             {canDelete && <button onClick={() => setDeleteOpen(true)} className="premium-btn-outline text-[13px] h-9 border-destructive/30 text-destructive"><Trash2 className="w-4 h-4" /> Delete</button>}
           </div>
         )}
@@ -113,15 +143,16 @@ export default function BusinessDetail() {
       {/* Stats */}
       <div className={cn("grid gap-3", isMobile ? "grid-cols-2" : "grid-cols-2 lg:grid-cols-5")}>
         {[
-          { label: "Outward", value: formatCompactCurrency(totalOutward), full: formatCurrency(totalOutward), color: "text-success" },
-          { label: "Inward", value: formatCompactCurrency(totalInward), full: formatCurrency(totalInward), color: "text-warning" },
-          { label: "Net", value: formatCompactCurrency(netAmount), full: formatCurrency(netAmount), color: netAmount >= 0 ? "text-success" : "text-destructive" },
-          { label: "Invoices", value: bizInvoices.length.toLocaleString("en-IN"), full: `${bizInvoices.length} invoices`, color: "text-chart-1" },
-          { label: "Customers", value: bizCustomers.length.toLocaleString("en-IN"), full: `${bizCustomers.length} unique customers`, color: "text-chart-4" },
+          { label: "Outward", value: shows(totalOutward, formatCompactCurrency), full: `${shows(totalOutward, formatCurrency)} in ${period}`, period, color: "text-success" },
+          { label: "Inward", value: shows(totalInward, formatCompactCurrency), full: `${shows(totalInward, formatCurrency)} in ${period}`, period, color: "text-warning" },
+          { label: "Net", value: shows(netAmount, formatCompactCurrency), full: `${shows(netAmount, formatCurrency)} in ${period}`, period, color: (netAmount ?? 0) >= 0 ? "text-success" : "text-destructive" },
+          { label: "Invoices", value: shows(invoiceCount, (n) => n.toLocaleString("en-IN")), full: `${shows(invoiceCount, String)} invoices in ${period}`, period, color: "text-chart-1" },
+          { label: "Customers", value: shows(biz.customer_count, (n) => n.toLocaleString("en-IN")), full: `${shows(biz.customer_count, String)} unique customers`, color: "text-chart-4" },
         ].map((s) => (
           <div key={s.label} className="elevated-card rounded-2xl p-4" title={s.full}>
             <p className="text-[10px] text-muted-foreground font-semibold uppercase tracking-wider">{s.label}</p>
             <p className={cn("font-display font-bold tabular-nums mt-1", s.color, isMobile ? "text-base" : "text-xl")}>{s.value}</p>
+            {s.period && <p className="text-[10px] text-muted-foreground mt-0.5">{s.period}</p>}
           </div>
         ))}
       </div>
@@ -181,22 +212,32 @@ export default function BusinessDetail() {
 
           {/* Top Customers */}
           <div className="elevated-card rounded-2xl p-5 space-y-3">
-            <h2 className="text-xs font-display font-semibold text-muted-foreground uppercase tracking-wider">Top Customers ({bizCustomers.length})</h2>
-            <div className={cn("grid gap-3", isMobile ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2")}>
-              {topCustomers.map((c) => (
-                <Link key={c.id} to={`/billing/customer/${c.id}`} className="flex items-center gap-3 p-3 rounded-xl border border-border/40 hover:bg-secondary/20 group">
-                  <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center text-primary text-[11px] font-bold shrink-0">{c.name.split(" ").map((w) => w[0]).join("").slice(0, 2)}</div>
-                  <div className="flex-1 min-w-0"><p className="text-[12px] font-semibold text-foreground truncate" title={c.name}>{c.name}</p><p className="text-[10px] text-muted-foreground">{c.invCount} inv</p></div>
-                  <p className="text-[11px] font-bold text-success tabular-nums">{formatCurrency(c.revenue)}</p>
-                </Link>
-              ))}
-            </div>
+            {/* No count: it was the customers linked to the firm, and the buyers listed needn't be (review M5). */}
+            <h2 className="text-xs font-display font-semibold text-muted-foreground uppercase tracking-wider">Top Customers</h2>
+            {/* Not the heading over nothing while they load, nor in a year without sales (round-2 review S-5). */}
+            {topCustomers.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                {buyersLoading
+                  ? <><Loader2 className="w-4 h-4 animate-spin inline mr-2" />Loading…</>
+                  : buyersFailed ? "Couldn't load the top customers." : `No sales in ${period}`}
+              </p>
+            ) : (
+              <div className={cn("grid gap-3", isMobile ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2")}>
+                {topCustomers.map((c) => (
+                  <Link key={c.id} to={`/billing/customer/${c.id}`} className="flex items-center gap-3 p-3 rounded-xl border border-border/40 hover:bg-secondary/20 group">
+                    <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center text-primary text-[11px] font-bold shrink-0">{c.name.split(" ").map((w) => w[0]).join("").slice(0, 2)}</div>
+                    <div className="flex-1 min-w-0"><p className="text-[12px] font-semibold text-foreground truncate" title={c.name}>{c.name}</p><p className="text-[10px] text-muted-foreground">{c.invCount} inv</p></div>
+                    <p className="text-[11px] font-bold text-success tabular-nums">{formatCurrency(c.revenue)}</p>
+                  </Link>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Recent Invoices */}
           <div className="elevated-card rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-border/30">
-              <h2 className="text-xs font-display font-semibold text-muted-foreground uppercase tracking-wider">Recent Invoices ({bizInvoices.length})</h2>
+              <h2 className="text-xs font-display font-semibold text-muted-foreground uppercase tracking-wider">Recent Invoices ({shows(invoiceCount, String)})</h2>
             </div>
             {isMobile ? (
               <div className="divide-y divide-border/30">
@@ -234,17 +275,18 @@ export default function BusinessDetail() {
         </div>
       </div>
 
-      {isMobile && (
+      {/* Edit and Delete, neither of them a viewer's: no empty bar for one (D-14). */}
+      {isMobile && (canEdit || canDelete) && (
         <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
           <div className="flex items-center gap-2">
-            <Link to={`/billing/business/edit/${id}`} className="premium-btn-outline flex-1 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>
+            {canEdit && <Link to={`/billing/business/edit/${id}`} className="premium-btn-outline flex-1 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>}
             {canDelete && <button onClick={() => setDeleteOpen(true)} className="premium-btn-outline flex-1 text-[12px] h-10 border-destructive/30 text-destructive"><Trash2 className="w-3.5 h-3.5" /> Delete</button>}
           </div>
         </div>
       )}
 
       <DeleteConfirmDialog open={deleteOpen} onOpenChange={setDeleteOpen} itemName={biz.name} itemType="Business"
-        onConfirm={async () => { if (await deleteWithFeedback(() => removeBusiness(id!), toast, { label: "Business", name: biz.name })) navigate("/billing/business/list"); }} />
+        onConfirm={async () => { if (await deleteWithFeedback(() => api.delete(`businesses/${id}/`), toast, { label: "Business", name: biz.name })) navigate("/billing/business/list"); }} />
     </div>
   );
 }

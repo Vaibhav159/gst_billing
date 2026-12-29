@@ -391,6 +391,37 @@ def hsn_problem(code):
     return ""
 
 
+# Goods worth more than this, tax included, move with an e-way bill (CGST Rule 138).
+EWAY_THRESHOLD = Decimal("50000")
+
+
+def eway_exempt(hsn):
+    """Whether a line of this HSN or SAC is left out of an e-way bill's value:
+    Chapter 71, the precious metals, stones and jewellery (Rule 138(14)),
+    except 7117, imitation jewellery (decided in PR 1); and a service (SAC
+    99xx: making charges 998892, hallmarking 998346), since an e-way bill
+    covers goods alone (review of B-31, M3)."""
+    code = (hsn or "").strip()
+    return code.startswith("99") or (code.startswith("71") and not code.startswith("7117"))
+
+
+def eway_required(type_of_invoice, lines):
+    """Whether a bill may need an e-way bill (B-31): a sale whose goods outside
+    Chapter 71 come to more than Rs 50,000, tax included; services don't
+    count (eway_exempt). Every bill over
+    Rs 50,000 was said to need one, gold and purchases too. A line is worth
+    its taxable as stored and its tax. Mirrored by ewayRequired in
+    src/utils/taxRules.ts; src/test/fixtures/eway-required.json holds the
+    cases for both."""
+    from billing.constants import INVOICE_TYPE_OUTWARD
+
+    if type_of_invoice != INVOICE_TYPE_OUTWARD:
+        return False
+    worth = sum((line_taxable(line) + (line.cgst or 0) + (line.sgst or 0) + (line.igst or 0)
+                 for line in lines if not eway_exempt(line.hsn_code)), Decimal("0"))
+    return worth > EWAY_THRESHOLD
+
+
 def supply_direction_known(invoice):
     """Whether anything says where an invoice's supply goes.
 

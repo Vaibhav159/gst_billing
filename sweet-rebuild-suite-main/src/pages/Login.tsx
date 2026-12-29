@@ -1,13 +1,35 @@
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Eye, EyeOff, Loader2, ArrowRight } from "lucide-react";
 import { motion } from "framer-motion";
 import { cn } from "@/utils/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { stagger, fadeUp, scaleIn } from "@/utils/animations";
+import { KEPT_ON_SIGNOUT } from "@/utils/userStorage";
+
+/** What the sign-in page says when the bill form kept its bill as the person was signed out (DR2-10). */
+const KEPT_WORDS = "You were signed out. The bill being typed here is kept on this device, or saved: sign in again, and Add "
+  + "bill says which.";
+/** And when the device was full, so its copy is in this tab's own storage, which closing the tab loses (CF-11 a). */
+const KEPT_IN_TAB_WORDS = "You were signed out. The bill being typed here is kept in this tab only: sign in again here, and Add "
+  + "bill says which.";
+
+/**
+ * The words for the bill form's mark that it kept its bill at a sign-out (DR2-10), or "" with no mark: "tab" when the copy
+ * landed only in this tab's storage, any other mark the device's. Storage blocked: no mark.
+ */
+function keptOnSignout(): string {
+  try {
+    const mark = sessionStorage.getItem(KEPT_ON_SIGNOUT);
+    return mark === null ? "" : mark === "tab" ? KEPT_IN_TAB_WORDS : KEPT_WORDS;
+  } catch {
+    return "";
+  }
+}
 
 export default function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { login, user } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -15,9 +37,35 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [focused, setFocused] = useState<string | null>(null);
+  // The bill form's mark that it kept the bill being typed as the person was signed out, here or in another tab
+  // (CHECK-2's fixes, DESIGN.md §9b DR2-10): read once, whatever the address, then cleared, so it is said the once. Cleared
+  // when someone is signed in already too: they are sent on, and it isn't theirs to hear later.
+  const [kept] = useState(keptOnSignout);
+  useEffect(() => {
+    try {
+      sessionStorage.removeItem(KEPT_ON_SIGNOUT);
+    } catch {
+      // Storage blocked: there was no mark to clear.
+    }
+  }, []);
 
-  // If already logged in, redirect
-  if (user) { navigate("/", { replace: true }); return null; }
+  // The page that sent you here, with its filters (ProtectedRoute's state), else home (D-33). A session that ended
+  // sends its page as ?next=, only ever one of this app's (W-10).
+  const from = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
+  const query = new URLSearchParams(location.search);
+  const next = query.get("next") ?? "";
+  const back = /^\/(?![/\\])/.test(next) && !next.startsWith("/login") ? next : "/";
+  const target = from?.pathname ? from.pathname + (from.search ?? "") : back;
+  // Work there that wasn't saved (W-10): a new bill's copy on this device is offered back on its page; other changes
+  // aren't kept.
+  // The bill form's own word that its bill was kept, or saved, says more than the address can (DR2-10).
+  const unsaved = kept || (query.get("unsaved") !== "1" ? ""
+    : back === "/billing/invoice/add" ? "You were signed out, so the bill wasn't saved. Sign in, and it's still here."
+    : "You were signed out, so your changes weren't saved. Sign in and make them again.");
+
+  // Already signed in (opened /login, or Back to it): go on, in its place. navigate() while rendering did nothing, and
+  // left a blank page (D-18).
+  if (user) return <Navigate to={target} replace />;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -29,7 +77,8 @@ export default function LoginPage() {
     setLoading(false);
     
     if (!result.success) { setError(result.error || "Something went wrong"); return; }
-    navigate("/");
+    // In place of /login, so Back doesn't return to it (D-18).
+    navigate(target, { replace: true });
   };
 
   return (
@@ -68,15 +117,20 @@ export default function LoginPage() {
           <p className="text-[13px] text-muted-foreground mb-6">
             Sign in to your account to continue
           </p>
+          {unsaved && (
+            <p role="status" className="text-[13px] text-warning bg-warning/10 border border-warning/30 rounded-xl px-4 py-3 mb-4">
+              {unsaved}
+            </p>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {/* Username */}
             <div className="space-y-2">
-              <label className={cn("text-[12px] font-medium transition-colors", focused === "user" ? "text-primary" : "text-muted-foreground")}>
+              <label htmlFor="login-username" className={cn("text-[12px] font-medium transition-colors", focused === "user" ? "text-primary" : "text-muted-foreground")}>
                 Username
               </label>
               <div className={cn("relative rounded-xl border transition-all", focused === "user" ? "border-primary/50 ring-2 ring-ring/20" : "border-border")}>
-                <input type="text" value={username} onChange={(e) => setUsername(e.target.value)}
+                <input id="login-username" type="text" value={username} onChange={(e) => setUsername(e.target.value)}
                   onFocus={() => setFocused("user")} onBlur={() => setFocused(null)}
                   placeholder="Enter your username"
                   autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="username"
@@ -86,16 +140,16 @@ export default function LoginPage() {
 
             {/* Password */}
             <div className="space-y-2">
-              <label className={cn("text-[12px] font-medium transition-colors", focused === "pass" ? "text-primary" : "text-muted-foreground")}>
+              <label htmlFor="login-password" className={cn("text-[12px] font-medium transition-colors", focused === "pass" ? "text-primary" : "text-muted-foreground")}>
                 Password
               </label>
               <div className={cn("relative rounded-xl border transition-all", focused === "pass" ? "border-primary/50 ring-2 ring-ring/20" : "border-border")}>
-                <input type={showPw ? "text" : "password"} value={password}
+                <input id="login-password" type={showPw ? "text" : "password"} value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   onFocus={() => setFocused("pass")} onBlur={() => setFocused(null)}
                   placeholder="Enter your password"
                   className="w-full h-11 px-4 pr-11 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none" />
-                <button type="button" onClick={() => setShowPw(!showPw)}
+                <button type="button" onClick={() => setShowPw(!showPw)} aria-label={showPw ? "Hide password" : "Show password"}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors">
                   {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -132,9 +186,8 @@ export default function LoginPage() {
           </div>
 
           <div className="flex items-center justify-center gap-6">
-            {["256-bit SSL", "2FA Ready", "GDPR"].map((badge) => (
-              <span key={badge} className="text-[10px] text-muted-foreground font-medium tracking-wider uppercase">{badge}</span>
-            ))}
+            {/* No "2FA Ready" or "GDPR" (D-33): there is no two-step sign-in. */}
+            <span className="text-[10px] text-muted-foreground font-medium tracking-wider uppercase">256-bit SSL</span>
           </div>
         </motion.div>
 

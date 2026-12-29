@@ -33,7 +33,8 @@
     --secondary-foreground: 45 10% 75%;
 
     --muted: 240 6% 9%;
-    --muted-foreground: 240 5% 45%;
+    /* 56% on the four dark themes: 4.5:1 or better on the page, cards and panels (D-34). */
+    --muted-foreground: 240 5% 56%;
 
     --accent: 42 92% 56%;
     --accent-foreground: 240 10% 4%;
@@ -175,7 +176,7 @@
     --secondary-foreground: 210 30% 75%;
 
     --muted: 222 30% 10%;
-    --muted-foreground: 215 15% 48%;
+    --muted-foreground: 215 15% 56%;
 
     --accent: 199 89% 48%;
     --accent-foreground: 222 47% 4%;
@@ -243,7 +244,7 @@
     --secondary-foreground: 30 10% 72%;
 
     --muted: 0 4% 10%;
-    --muted-foreground: 0 3% 46%;
+    --muted-foreground: 0 3% 56%;
 
     --accent: 12 76% 58%;
     --accent-foreground: 0 5% 4%;
@@ -311,7 +312,7 @@
     --secondary-foreground: 145 20% 70%;
 
     --muted: 155 20% 10%;
-    --muted-foreground: 155 10% 45%;
+    --muted-foreground: 155 10% 56%;
 
     --accent: 145 60% 50%;
     --accent-foreground: 155 30% 5%;
@@ -378,8 +379,32 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  /* Nothing wider than the screen slides the page sideways. `clip` cuts it
+     off as `hidden` did, but makes no scroll container, so the top bar, the
+     phone header and the forms' side column can stick while the page
+     scrolls. Browsers without `clip` keep `hidden`, and nothing sticks. */
   html, body {
     overflow-x: hidden;
+    overflow-x: clip;
+  }
+
+  /* A pop-up that locks the page (a dialog, a phone sheet, a menu, a select,
+     the Ctrl+K search) sets `overflow: hidden` on body. That made body a
+     scroll container, and the stuck bars jumped away until it closed. Lock
+     the window instead, and leave body as it was. */
+  html:has(> body[data-scroll-locked]) {
+    overflow: hidden;
+  }
+  html body[data-scroll-locked] {
+    overflow-x: clip !important;
+    overflow-y: visible !important;
+  }
+
+  /* What the window scrolls into view (a box tabbed to, the skip link's
+     target) stops below the stuck top bar, not under it: the bar is 65 px on
+     a laptop, the phone header 57 px below the notch's inset. */
+  html {
+    scroll-padding-top: calc(4.5rem + env(safe-area-inset-top, 0px));
   }
 
   h1, h2, h3, h4, h5, h6 {
@@ -391,6 +416,43 @@
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: hsl(var(--border)); border-radius: 99px; }
   ::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground)); }
+}
+
+/* Text boxes and selects: a default each box's own classes can change.
+   Tailwind writes components before its utilities, so a box's pl-10, h-9 or
+   text-[12px] wins. In @layer utilities these came after them and won (D-07):
+   search icons covered the first letters and size classes did nothing. */
+@layer components {
+  .premium-input {
+    @apply w-full h-10 px-4 rounded-xl border border-border bg-input/50 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary/50 transition-all;
+  }
+
+  /* Hide number input spinners */
+  .premium-input[type="number"]::-webkit-inner-spin-button,
+  .premium-input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  .premium-input[type="number"] {
+    -moz-appearance: textfield;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .premium-select {
+    /* No backdrop-blur here: the background below is opaque (blur would be
+       invisible), and backdrop-filter layers make WKWebView skip text
+       repaints — selected labels froze on iOS. */
+    @apply h-10 px-4 rounded-xl border border-border bg-input/50 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary/50 transition-all;
+  }
+
+  /* Pearl's boxes, for contrast: its page colour and a darker border. The theme sits in :where(), which adds no
+     specificity, so in Pearl too a box's own classes win (review of D-07). A focused box takes the :focus border
+     above, which outranks this one. */
+  :where([data-theme="pearl"]) .premium-input,
+  :where([data-theme="pearl"]) .premium-select {
+    background: hsl(var(--background));
+    border-color: hsl(250 12% 82%);
+  }
 }
 
 /* Premium Glass Utilities */
@@ -456,28 +518,6 @@
   .stat-card:hover {
     transform: translateY(-2px);
     box-shadow: var(--elevated-shadow), 0 8px 32px -8px hsl(var(--primary) / 0.15);
-  }
-
-  .premium-input {
-    @apply w-full h-10 px-4 rounded-xl border border-border bg-input/50 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary/50 transition-all;
-  }
-
-  /* Hide number input spinners */
-  .premium-input[type="number"]::-webkit-inner-spin-button,
-  .premium-input[type="number"]::-webkit-outer-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-  }
-  .premium-input[type="number"] {
-    -moz-appearance: textfield;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .premium-select {
-    /* No backdrop-blur here: the background below is opaque (blur would be
-       invisible), and backdrop-filter layers make WKWebView skip text
-       repaints — selected labels froze on iOS. */
-    @apply h-10 px-4 rounded-xl border border-border bg-input/50 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary/50 transition-all;
   }
 
   .premium-btn-primary {
@@ -575,18 +615,18 @@
   .glass-nav {
     box-shadow: 0 2px 16px -2px rgba(0,0,0,0.1);
   }
-  .premium-input, .premium-select {
-    background: hsl(var(--background));
-    border-color: hsl(250 12% 82%);
-  }
-  .premium-input:focus, .premium-select:focus {
-    border-color: hsl(var(--primary) / 0.5);
-  }
 }
 
 /* Safe area for mobile bottom nav */
 .safe-area-bottom {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* A save bar stuck to the bottom of a phone's screen sits just above the
+   tab bar: its 64 px of tabs, its two 1 px borders and the home-indicator
+   inset it pads (.safe-area-bottom). */
+.above-tab-bar {
+  bottom: calc(66px + env(safe-area-inset-bottom, 0px));
 }
 
 /* Safe area for the sticky top navbar (notch / Dynamic Island) */
@@ -606,7 +646,10 @@
   body { background: white !important; color: black !important; }
   /* Paper is white whatever the screen theme: the dark palette put near-white
      text on the page (audit B10). Chrome that survives the .no-print sweep —
-     nav, drawers, floating buttons — goes too. */
-  html.dark, html.dark * { color: #000 !important; background-color: #fff !important; border-color: #bbb !important; }
+     nav, drawers, floating buttons — goes too. The dark themes are named by
+     data-theme (ThemeContext); an html.dark selector matched nothing (review
+     of D-34). What is paper already (data-paper: the phone's invoice
+     facsimile) keeps its own black ink. */
+  html[data-theme]:not([data-theme="pearl"]), html[data-theme]:not([data-theme="pearl"]) *:not([data-paper], [data-paper] *) { color: #000 !important; background-color: #fff !important; border-color: #bbb !important; }
   nav, aside, header.sticky, .safe-area-top, [data-mobile-nav], .fixed { display: none !important; }
 }

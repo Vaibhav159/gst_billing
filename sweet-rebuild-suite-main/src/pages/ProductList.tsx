@@ -23,8 +23,9 @@ import { stagger, fadeUp } from "@/utils/animations";
 
 export default function ProductList() {
   const { toast } = useToast();
-  // Admins only: the API refuses DELETE for editors and viewers.
-  const { canDelete } = usePermission();
+  // Admins only: the API refuses DELETE for editors and viewers. A viewer's writes are refused: no Add, Import or Edit
+  // for one (D-14).
+  const { canDelete, canCreate, canEdit, canImport } = usePermission();
   const isMobile = useIsMobile();
   const { selectedFY } = useOutletContext<{ selectedFY: string }>();
   const { items: products, remove: removeProduct, totalCount: productTotalCount, hasMore, loadMore, isLoadingMore, error: loadError, refetch: retryLoad } = useProducts(selectedFY);
@@ -191,9 +192,11 @@ export default function ProductList() {
         </div>
 
         {/* FAB */}
-        <Link to="/billing/product/new" className="mobile-fab">
-          <Plus className="w-6 h-6" />
-        </Link>
+        {canCreate && (
+          <Link to="/billing/product/new" className="mobile-fab">
+            <Plus className="w-6 h-6" />
+          </Link>
+        )}
 
         <MobileFilterSheet
           open={filterOpen}
@@ -235,9 +238,9 @@ export default function ProductList() {
           </div>
         </div>
         <div className="flex items-center gap-2.5">
-          <Link to="/billing/product/import" className="premium-btn-ghost text-[13px] gap-1.5"><Upload className="w-4 h-4" /> Import</Link>
+          {canImport && <Link to="/billing/product/import" className="premium-btn-ghost text-[13px] gap-1.5"><Upload className="w-4 h-4" /> Import</Link>}
           <button onClick={handleExport} className="premium-btn-ghost text-[13px] gap-1.5"><Download className="w-4 h-4" /> Export</button>
-          <Link to="/billing/product/new" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> Add Product</Link>
+          {canCreate && <Link to="/billing/product/new" className="premium-btn-primary text-[13px]"><Plus className="w-4 h-4" /> Add Product</Link>}
         </div>
       </motion.div>
 
@@ -384,9 +387,11 @@ export default function ProductList() {
                         <Link to={`/billing/product/${p.id}`} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-secondary/50 text-muted-foreground hover:text-foreground transition-colors" title="View">
                           <Eye className="w-4 h-4" />
                         </Link>
-                        <Link to={`/billing/product/edit/${p.id}`} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Edit">
-                          <Pencil className="w-4 h-4" />
-                        </Link>
+                        {canEdit && (
+                          <Link to={`/billing/product/edit/${p.id}`} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-secondary/50 text-muted-foreground hover:text-primary transition-colors" title="Edit">
+                            <Pencil className="w-4 h-4" />
+                          </Link>
+                        )}
                         {canDelete && (<button onClick={() => setDeleteTarget({ id: p.id, name: p.name })} className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors" title="Delete">
                           <Trash2 className="w-4 h-4" />
                         </button>)}
@@ -403,7 +408,7 @@ export default function ProductList() {
                       {loadError ? <DataError message={loadError} onRetry={retryLoad} /> : <p className="text-sm font-medium text-foreground/70">No products found</p>}
                       {(search || gstFilter !== "all") ? (
                         <button onClick={() => { setSearch(""); setGstFilter("all"); }} className="text-[12px] text-primary hover:underline font-medium">Clear filters</button>
-                      ) : (
+                      ) : canCreate && (
                         <Link to="/billing/product/new" className="inline-flex items-center gap-1.5 text-[12px] text-primary hover:underline font-medium">
                           <Plus className="w-3 h-3" /> Add your first product
                         </Link>
@@ -470,7 +475,7 @@ export default function ProductList() {
               {loadError ? <DataError message={loadError} onRetry={retryLoad} /> : <p className="text-sm font-medium text-foreground/70">No products found</p>}
               {(search || gstFilter !== "all") ? (
                 <button onClick={() => { setSearch(""); setGstFilter("all"); }} className="text-[12px] text-primary hover:underline font-medium">Clear filters</button>
-              ) : (
+              ) : canCreate && (
                 <Link to="/billing/product/new" className="inline-flex items-center gap-1.5 text-[12px] text-primary hover:underline font-medium">
                   <Plus className="w-3 h-3" /> Add your first product
                 </Link>

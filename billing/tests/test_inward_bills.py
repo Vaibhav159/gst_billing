@@ -668,3 +668,180 @@ class InwardBillOwnFirmTest(BaseAPITestCase):
         self.assertFalse(resp.data["warnings"]["gstin_mismatch"])
         self.assertEqual(resp.data["supplier"]["gstin"], "27AABCR1718E1ZP")
 
+
+
+class InwardBillTotalsTest(BaseAPITestCase):
+    """The register's totals line (C-38): the filtered bills' count, taxable as the returns compute it, the heads
+    and the bills' totals, over every page, not the 15 shown. It showed a count only."""
+
+    def setUp(self):
+        super().setUp()
+        from billing.models import Business
+
+        self.other = Business.objects.create(name="Other Firm", address="Jaipur", gst_number="08BBBBB0000B1Z5",
+                                             mobile_number="9876543219")
+        self.numbers = iter(range(1, 200))
+
+    def bill(self, date="2026-09-10", firm=None, lines=(("100", "1000", "1030"),), total=None, supplier=None):
+        """lines: (qty, rate, amount); each at 3%, CGST and SGST halves of the amount's tax."""
+        supplier = supplier or self.customer
+        inv = Invoice.objects.create(
+            workspace_id=1, business=firm or self.business, customer=supplier, invoice_number=f"T-{next(self.numbers)}",
+            invoice_date=date, type_of_invoice=INVOICE_TYPE_INWARD, total_amount=0,
+        )
+        for qty, rate, amount in lines:
+            tax = (D(amount) - D(amount) / D("1.03")).quantize(D("0.01")) if D(amount) else D("0")
+            LineItem.objects.create(
+                workspace_id=1, customer=supplier, invoice=inv, product_name="Gold", hsn_code="7108",
+                gst_tax_rate="0.03", quantity=qty, rate=rate, cgst=tax / 2, sgst=tax / 2, igst="0", amount=amount,
+                unit="gms",
+            )
+        Invoice.objects.filter(pk=inv.pk).update(total_amount=D(total) if total else sum(D(a) for *_, a in lines))
+        return inv
+
+    def totals(self, **params):
+        resp = self.client.get(reverse("inward-bill-list"), params)
+        self.assertEqual(resp.status_code, 200, resp.data)
+        return resp.data
+
+    def test_every_filtered_bill_not_the_page_shown(self):
+        for _ in range(16):
+            self.bill()
+        data = self.totals()
+        self.assertEqual(len(data["results"]), 15)
+        self.assertEqual(data["totals"]["count"], 16)
+        self.assertEqual(data["totals"]["total"], "16480.00")
+        self.assertEqual(data["totals"]["cgst"], "240.00")
+        self.assertEqual(data["totals"]["sgst"], "240.00")
+        self.assertEqual(data["totals"]["igst"], "0.00")
+        self.assertEqual(data["totals"]["taxable"], "16000.00")
+
+    def test_the_filters_the_list_takes(self):
+        self.bill(date="2026-09-01")
+        self.bill(date="2026-09-30", total="2060.50", lines=(("2", "1000", "2060.50"),))
+        self.bill(date="2026-08-31")
+        self.bill(date="2026-09-15", firm=self.other)
+        named = Customer.objects.create(workspace_id=1, name="SHAH BULLION", gst_number="08CCCCC0000C1Z5")
+        self.bill(date="2026-09-20", supplier=named)
+        sept = {"date_from": "2026-09-01", "date_to": "2026-09-30"}
+        self.assertEqual(self.totals(**sept)["totals"]["count"], 4)
+        mine = self.totals(business=self.business.id, **sept)["totals"]
+        self.assertEqual((mine["count"], mine["total"]), (3, "4120.50"))
+        self.assertEqual(self.totals(q="SHAH", **sept)["totals"]["count"], 1)
+
+    def test_taxable_as_the_returns_compute_it(self):
+        from django.db.models import Sum
+
+        from billing.tax_rules import line_taxable_expr
+
+        # A line kept with no amount is quantity x rate; a GSTR-2A lot is its rate.
+        self.bill(lines=(("10", "100", "1030"), ("5", "200", "0"), ("1", "5000", "5150")))
+        lot = self.bill(lines=(("1", "7000", "7210"),))
+        LineItem.objects.filter(invoice=lot).update(unit="lot")
+        expected = LineItem.objects.filter(invoice__type_of_invoice=INVOICE_TYPE_INWARD).aggregate(
+            t=Sum(line_taxable_expr()))["t"]
+        totals = self.totals()["totals"]
+        self.assertEqual(D(totals["taxable"]), expected.quantize(D("0.01")))
+        # 1000 + 5 x 200 + 5000, and the lot's 7000.
+        self.assertEqual(totals["taxable"], "14000.00")
+
+    def test_purchases_only(self):
+        self.bill()
+        sale = Invoice.objects.create(
+            workspace_id=1, business=self.business, customer=self.customer, invoice_number="S-1",
+            invoice_date="2026-09-10", type_of_invoice=INVOICE_TYPE_OUTWARD, total_amount=0,
+        )
+        Invoice.objects.filter(pk=sale.pk).update(total_amount=D("99999"))
+        self.assertEqual(self.totals()["totals"]["total"], "1030.00")
+
+    def test_none_on_file(self):
+        self.assertEqual(self.totals()["totals"],
+                         {"count": 0, "taxable": "0.00", "cgst": "0.00", "sgst": "0.00", "igst": "0.00", "total": "0.00"})
+
+    def test_one_aggregate_query(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        for _ in range(3):
+            self.bill(lines=(("1", "1000", "1030"), ("1", "500", "515")))
+        with CaptureQueriesContext(connection) as queries:
+            totals = self.totals()["totals"]
+        sums = [q["sql"] for q in queries if "SUM(" in q["sql"].upper()]
+        self.assertEqual(len(sums), 1, sums)
+        # Each bill once, however many lines it has (round-2 review M-3): bills summed over a join with their lines
+        # counted a two-line bill, and its total, twice (6 bills, 9270.00).
+        self.assertEqual((totals["count"], totals["total"]), (3, "4635.00"))
+        self.assertEqual((totals["taxable"], totals["cgst"], totals["sgst"]), ("4500.00", "67.50", "67.50"))
+
+
+class InwardBillTotalsAgainstRowsTest(BaseAPITestCase):
+    """C-38, adopted from the round-2 review's RegisterTotalsProbe (M-3): the totals are the register's rows summed,
+    each bill counted once, over every page and filter: bills of many lines, IGST, a lot, a line kept with no amount
+    and a round-off."""
+
+    def setUp(self):
+        super().setUp()
+        from billing.models import Business
+
+        self.supplier = Customer.objects.create(name="SURAT BULLION", gst_number="24AAAAA1111A1Z5")
+        self.other = Business.objects.create(name="Other Firm", address="Jaipur", gst_number="08BBBBB0000B1Z5",
+                                             mobile_number="9876543219")
+        self.n = 0
+
+    def make(self, kind, lines, date="2026-09-10", firm=None, party=None, round_off="0"):
+        """lines: (product, qty, rate, amount, cgst, sgst, igst, unit)."""
+        self.n += 1
+        inv = Invoice.objects.create(
+            workspace_id=1, business=firm or self.business, customer=party or self.customer,
+            invoice_number=f"RV-{self.n}", invoice_date=date, type_of_invoice=kind, total_amount=0,
+        )
+        for name, qty, rate, amount, cgst, sgst, igst, unit in lines:
+            LineItem.objects.create(
+                workspace_id=1, customer=inv.customer, invoice=inv, product_name=name, hsn_code="7113",
+                gst_tax_rate=D("0.03"), quantity=D(qty), rate=D(rate), amount=D(amount), cgst=D(cgst), sgst=D(sgst),
+                igst=D(igst), unit=unit,
+            )
+        total = sum((D(line[3]) for line in lines), D("0")) + D(round_off)
+        Invoice.objects.filter(pk=inv.pk).update(total_amount=total, round_off=D(round_off))
+
+    def seed(self):
+        g = ("Gold", "10", "100", "1030", "15", "15", "0", "gms")
+        self.make(INVOICE_TYPE_INWARD, [g, g, g])  # three lines
+        self.make(INVOICE_TYPE_INWARD, [("Silver", "2.345", "75.55", "182.49", "0", "0", "5.31", "gms"),
+                                        ("Stone", "5", "200", "0", "0", "0", "0", "ct"),
+                                        ("Lot", "1", "7000", "7210.48", "105", "105", "0", "lot")],
+                  party=self.supplier, round_off="-0.48")
+        self.make(INVOICE_TYPE_INWARD, [g, g], date="2026-10-01", firm=self.other)
+        self.make(INVOICE_TYPE_OUTWARD, [g, g])  # a sale: not the register's
+
+    def rows(self, **params):
+        data = self.client.get(reverse("inward-bill-list"), {"page_size": 500, **params}).data
+        return data["results"], data["totals"]
+
+    def test_totals_are_the_rows_summed_and_count_each_bill_once(self):
+        self.seed()
+        for params in ({}, {"business": self.business.id}, {"date_from": "2026-10-01"}, {"q": "SURAT"}):
+            rows, totals = self.rows(**params)
+            self.assertEqual(totals["count"], len(rows), params)
+            for key, field in (("taxable", "taxable"), ("cgst", "cgst"), ("sgst", "sgst"), ("igst", "igst"),
+                               ("total", "total_amount")):
+                summed = sum((D(r[field]) for r in rows), D("0")).quantize(D("0.01"))
+                self.assertEqual(D(totals[key]), summed, (params, key))
+
+    def test_the_gst_pages_purchase_taxable_agrees(self):
+        """Twin: the GST page's purchase slabs for the same firm and dates sum to the register's taxable and heads."""
+        self.seed()
+        _, totals = self.rows(business=self.business.id, date_from="2026-09-01", date_to="2026-09-30")
+        slabs = self.client.get(reverse("invoice-gst-summary"), {
+            "business_id": self.business.id, "start_date": "2026-09-01", "end_date": "2026-09-30",
+        }).data["rate_slabs"]["inward"]
+        for key in ("taxable", "cgst", "sgst", "igst"):
+            self.assertAlmostEqual(sum(s[key] for s in slabs), float(totals[key]), places=2, msg=key)
+
+    def test_the_page_of_one_still_totals_every_bill(self):
+        self.seed()
+        data = self.client.get(reverse("inward-bill-list"), {"page_size": 1, "page": 2}).data
+        self.assertEqual(len(data["results"]), 1)
+        self.assertEqual(data["totals"]["count"], 3)
+        # 3 x 1030 + (182.49 + 0 + 7210.48 - 0.48) + 2 x 1030
+        self.assertEqual(data["totals"]["total"], "12542.49")

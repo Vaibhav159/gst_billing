@@ -8,8 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider, useAuth } from "./AuthContext";
 import { usePermission } from "@/hooks/usePermission";
 
-const { post, get } = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }));
-vi.mock("@/utils/api", () => ({ default: { post, get } }));
+const { post, get, endSession } = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn(), endSession: vi.fn() }));
+vi.mock("@/utils/api", () => ({ default: { post, get }, endSession }));
 
 // A token the app reads but never checks: the server does.
 const token = (claims: Record<string, unknown>) => `x.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.y`;
@@ -34,7 +34,7 @@ beforeEach(() => {
   Object.defineProperty(window, "location", { value: { href: "/", pathname: "/" }, writable: true, configurable: true });
   get.mockResolvedValue({ data: { id: 7, username: "asha", role: "viewer", is_owner: false } });
 });
-afterEach(() => { localStorage.clear(); post.mockReset(); get.mockReset(); vi.unstubAllGlobals(); });
+afterEach(() => { localStorage.clear(); post.mockReset(); get.mockReset(); endSession.mockReset(); vi.unstubAllGlobals(); });
 
 describe("the role (D-32)", () => {
   it("is the server's now, not the one the token was made with", async () => {
@@ -122,6 +122,19 @@ describe("what one person leaves for the next (D-17)", () => {
     fireEvent.click(screen.getByText("login"));
     await waitFor(() => expect(localStorage.getItem("gst_access_token")).not.toBeNull());
     expect(deleteDatabase).not.toHaveBeenCalled();
+  });
+});
+
+describe("signing out (R4, S2)", () => {
+  it("ends the session on the server too, and clears this browser without waiting for the answer", () => {
+    localStorage.setItem("gst_access_token", token({ user_id: 7, username: "asha", role: "admin" }));
+    localStorage.setItem("gst_refresh_token", "r-7");
+    endSession.mockReturnValue(new Promise(() => {})); // an answer that never comes
+    render(<AuthProvider><Probe /></AuthProvider>);
+    fireEvent.click(screen.getByText("logout"));
+    expect(endSession).toHaveBeenCalledWith("r-7");
+    expect([localStorage.getItem("gst_access_token"), localStorage.getItem("gst_refresh_token")]).toEqual([null, null]);
+    expect(window.location.href).toBe("/login");
   });
 });
 

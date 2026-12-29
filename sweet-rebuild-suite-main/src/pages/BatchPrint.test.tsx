@@ -21,7 +21,12 @@ vi.mock("@react-pdf/renderer", async (importOriginal) => ({
     return children({ blob: new Blob([`%PDF bill ${document.props.invoice.invoiceNumber}`], { type: "application/pdf" }) });
   },
 }));
-const { join, zipping, printedTo, kept } = vi.hoisted(() => ({
+const { join, zipping, printedTo, kept, qrTexts, titles, bills } = vi.hoisted(() => ({
+  // What each bill's QR code holds.
+  qrTexts: [] as string[],
+  // The joined print's title, and what a test changes on a bill (its firm, date or type) by its id.
+  titles: [] as string[],
+  bills: {} as Record<string, Record<string, unknown>>,
   // The buyer each bill's PDF was made out to, and the copy the API gives with each bill.
   printedTo: [] as Record<string, unknown>[],
   kept: { party: null as null | Record<string, string> },
@@ -31,15 +36,15 @@ const { join, zipping, printedTo, kept } = vi.hoisted(() => ({
 vi.mock("pdf-lib", () => ({
   PDFDocument: {
     create: async () => ({
-      copyPages: async () => [], addPage: () => {},
+      copyPages: async () => [], addPage: () => {}, setTitle: (title: string) => { titles.push(title); },
       save: async () => { if (join.fails) throw new Error("join failed"); return new Uint8Array([37, 80, 68, 70]); },
     }),
     load: async () => ({ getPageIndices: () => [] }),
   },
 }));
 // The ZIP is the real one, unless a test makes it slow or fail.
-vi.mock("@/utils/pdfFileName", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@/utils/pdfFileName")>();
+vi.mock("@/utils/zipPdfs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/utils/zipPdfs")>();
   return {
     ...real,
     zipPdfs: async (files: Parameters<typeof real.zipPdfs>[0]) => {
@@ -49,12 +54,14 @@ vi.mock("@/utils/pdfFileName", async (importOriginal) => {
     },
   };
 });
-vi.mock("qrcode", () => ({ default: { toDataURL: () => Promise.resolve("data:image/png;base64,AAAA") } }));
+vi.mock("qrcode", () => ({
+  default: { toDataURL: (text: string) => { qrTexts.push(text); return Promise.resolve("data:image/png;base64,AAAA"); } },
+}));
 
 // The data hooks hold what they fetched in state, so the stand-ins hand back the same objects on every render.
 const { data } = vi.hoisted(() => ({
   data: {
-    businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }], isLoading: false },
+    businesses: { items: [{ id: "1", name: "KIRAN GOLD HOUSE", gst_number: "08AAGPL3375F1ZO" }, { id: "2", name: "AARAV JEWELLERS", gst_number: "" }], isLoading: false },
     customers: { items: [{ id: "5", name: "LOCAL BUYER" }], isLoading: false },
   },
 }));
@@ -72,7 +79,7 @@ vi.mock("@/utils/api", () => ({
       return Promise.resolve({
         data: {
           id: Number(id), invoice_number: String(Number(id) + 27), invoice_date: "2026-09-14", business: 1, customer: 5,
-          type_of_invoice: "outward", total_amount: "18900.00", line_items: [], ...(kept.party ?? {}),
+          type_of_invoice: "outward", total_amount: "18900.00", line_items: [], ...(kept.party ?? {}), ...(bills[id ?? ""] ?? {}),
         },
       });
     },
@@ -90,7 +97,10 @@ beforeEach(() => {
   saves = 0;
   join.fails = false;
   printedTo.length = 0;
+  qrTexts.length = 0;
   kept.party = null;
+  titles.length = 0;
+  for (const id of Object.keys(bills)) delete bills[id];
   zipping.wait = null;
   zipping.fails = false;
   sessionStorage.setItem("batch_print_ids", JSON.stringify(["1", "2"]));
@@ -125,7 +135,7 @@ describe("BatchPrint's Download", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
     await waitFor(() => expect(saved).not.toBeNull());
 
-    expect(saved!.name).toBe("invoices_batch_2.zip");
+    expect(saved!.name).toBe("KIRAN-GOLD-HOUSE_14-Sep-2026_invoice-PDFs-sales.zip");
     const zip = await JSZip.loadAsync(await read(saved!.blob!));
     expect(Object.keys(zip.files).sort()).toEqual(["KIRAN-GOLD-HOUSE_2026-27_28.pdf", "KIRAN-GOLD-HOUSE_2026-27_29.pdf"]);
     expect(await zip.file("KIRAN-GOLD-HOUSE_2026-27_29.pdf")!.async("string")).toBe("%PDF bill 29");
@@ -136,7 +146,7 @@ describe("BatchPrint's Download", () => {
     // The joined PDF is offered for Print All, and Download is ready again once its ZIP is saved.
     expect(await screen.findByRole("button", { name: /Print All/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Download/ }));
-    await waitFor(() => expect(saved?.name).toBe("invoices_batch_2.zip"));
+    await waitFor(() => expect(saved?.name).toBe("KIRAN-GOLD-HOUSE_14-Sep-2026_invoice-PDFs-sales.zip"));
     await waitFor(() => expect(screen.getByRole("button", { name: /Download/ })).toBeEnabled());
   });
 
@@ -144,7 +154,7 @@ describe("BatchPrint's Download", () => {
     join.fails = true;
     render(<MemoryRouter><BatchPrint /></MemoryRouter>);
     fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
-    await waitFor(() => expect(saved?.name).toBe("invoices_batch_2.zip"));
+    await waitFor(() => expect(saved?.name).toBe("KIRAN-GOLD-HOUSE_14-Sep-2026_invoice-PDFs-sales.zip"));
     expect(screen.queryByRole("button", { name: /Print All/ })).toBeNull();
     expect(screen.getByText(/Download still gives each bill as its own PDF/)).toBeInTheDocument();
   });
@@ -197,5 +207,33 @@ describe("BatchPrint's buyer when the record isn't loaded (B-27)", () => {
     } finally {
       data.customers.items = loaded;
     }
+  });
+});
+
+describe("BatchPrint's QR codes (B-40)", () => {
+  it("hold what the print page's do: number|GSTIN|date|total", async () => {
+    render(<MemoryRouter><BatchPrint /></MemoryRouter>);
+    await screen.findByRole("button", { name: /Download/ });
+    expect([...qrTexts].sort()).toEqual(["28|08AAGPL3375F1ZO|2026-09-14|18900", "29|08AAGPL3375F1ZO|2026-09-14|18900"]);
+  });
+});
+
+// Review S-2: the ZIP was "invoices_batch_2.zip" and the joined print opened with no title; they're named as the app's
+// other downloads (C-17, P1-b): the firm when the bills are one firm's, the days from the first bill to the last, the kind.
+describe("BatchPrint's file names (P1-b, review S-2)", () => {
+  it("titles the joined print as its ZIP is named", async () => {
+    render(<MemoryRouter><BatchPrint /></MemoryRouter>);
+    expect(await screen.findByRole("button", { name: /Print All/ })).toBeInTheDocument();
+    // Distinct titles: the test before's join, of the same two bills, may finish once this one has begun.
+    expect([...new Set(titles)]).toEqual(["KIRAN-GOLD-HOUSE_14-Sep-2026_invoices-sales.pdf"]);
+  });
+
+  it("names a batch of two firms' bills, a sale and a purchase, by all firms and the days they span", async () => {
+    // The second bill is the earlier, as the list's newest-first selection hands them over (review S-2): the name still
+    // runs from the first day to the last.
+    bills["2"] = { business: 2, invoice_date: "2026-09-08", type_of_invoice: "inward" };
+    render(<MemoryRouter><BatchPrint /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
+    await waitFor(() => expect(saved?.name).toBe("ALL-FIRMS_08-Sep-2026_to_14-Sep-2026_invoice-PDFs.zip"));
   });
 });

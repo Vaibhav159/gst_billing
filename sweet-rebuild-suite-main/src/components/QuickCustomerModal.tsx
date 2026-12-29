@@ -1,42 +1,87 @@
-import { useEffect, useState } from "react";
+import { Children, cloneElement, isValidElement, useEffect, useId, useRef, useState } from "react";
 import { useGstinLookup } from "@/hooks/useGstinLookup";
 import { validateGstin } from "@/utils/gstin";
 import GstinStatus from "@/components/GstinStatus";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { UserPlus, Phone, Mail, MapPin, Hash, CreditCard, Save } from "lucide-react";
-import { indianStates } from "@/utils/mockData";
+import { stateChoices, stateOfGstin } from "@/utils/stateOptions";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/utils/utils";
-import { useCustomers, useBusinesses } from "@/hooks/useDataStore";
+import { useCustomers, type Customer } from "@/hooks/useDataStore";
+import api from "@/utils/api";
+import { findByName, isNameTaken, nameTakenText, sameName } from "@/utils/nameClash";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
+import { isEmail } from "@/utils/email";
 
 interface QuickCustomerModalProps {
   open: boolean;
   onClose: () => void;
+  // The firms the new customer is linked to: the invoice form's, already loaded (B-24). The pop-up loaded them again.
+  businessIds: string[];
   // address and pan: the invoice form's tax warnings read them (a blank one is a real blank, not "not loaded").
+  // The customer to put on the bill: the one just added, or the one already on file that "Use them" picks (B-17).
   onCreated: (customer: { id: string; name: string; gst: string; state: string; mobile: string; address: string; pan: string }) => void;
 }
 
-export default function QuickCustomerModal({ open, onClose, onCreated }: QuickCustomerModalProps) {
+export default function QuickCustomerModal({ open, onClose, businessIds, onCreated }: QuickCustomerModalProps) {
   const { toast } = useToast();
-  const { create: createCustomer } = useCustomers();
-  const { items: businesses } = useBusinesses();
+  // Only to create: the list is never shown, and loaded 1,000 customers with the form (B-24); onCreated hands the
+  // form the new one.
+  const { create: createCustomer } = useCustomers(undefined, undefined, false);
   const [form, setForm] = useState({
     name: "", gst: "", pan: "", mobile: "", email: "", state: "", address: "",
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  const gstStateMap: Record<string, string> = {
-    "27": "Maharashtra", "24": "Gujarat", "29": "Karnataka",
-    "07": "Delhi", "08": "Rajasthan", "36": "Telangana", "33": "Tamil Nadu",
-    "09": "Uttar Pradesh", "19": "West Bengal", "32": "Kerala",
+  // A name already on file (B-17): names are unique, and a second "Ramesh Kumar" was refused with a raw 400. The
+  // server is asked once for a name, as its box is left or on Create; the strip offers that customer, or a name with
+  // the town added.
+  const [clash, setClash] = useState<Customer | null>(null);
+  // The answer for the name asked last, kept as it comes: leaving the box by clicking Create asks once, not twice.
+  const lookedUp = useRef<{ name: string; found: Promise<Customer | null> } | null>(null);
+  const nameNow = useRef("");
+  const findClash = (name: string, again = false): Promise<Customer | null> => {
+    const wanted = name.trim().replace(/\s+/g, " ");
+    if (!wanted) return Promise.resolve(null);
+    if (!again && lookedUp.current && sameName(lookedUp.current.name, wanted)) return lookedUp.current.found;
+    const found = api.get("customers/", { params: { search: wanted, page_size: 50 } })
+      .then((res) => {
+        const rows: Customer[] = res.data?.results ?? (Array.isArray(res.data) ? res.data : []);
+        // The very name typed before one of it in another case: an import's "RAMESH KUMAR" beside "Ramesh Kumar"
+        // (review of B-17).
+        return findByName(rows, wanted) ?? null;
+      })
+      .catch(() => null); // The server's own refusal still stands behind it.
+    lookedUp.current = { name: wanted, found };
+    return found;
+  };
+  const checkName = async (name: string) => {
+    const found = await findClash(name);
+    if (sameName(nameNow.current, name)) setClash(found);
   };
 
   const handleChange = (field: string, val: string) => {
     const processed = (field === "gst" || field === "pan") ? val.toUpperCase() : val;
     setForm((p) => ({ ...p, [field]: processed }));
     if (errors[field]) setErrors((p) => ({ ...p, [field]: "" }));
+    if (field === "name") { nameNow.current = processed; setClash(null); }
+  };
+
+  const reset = () => {
+    setForm({ name: "", gst: "", pan: "", mobile: "", email: "", state: "", address: "" });
+    setErrors({});
+    setClash(null);
+    nameNow.current = "";
+    // The pop-up serves bill after bill: a name it has just added is on file for the next (review of B-17).
+    lookedUp.current = null;
+  };
+  const pickOnFile = (c: Customer) => {
+    onCreated({
+      id: String(c.id), name: c.name, gst: c.gst_number || "", state: c.state_name || "", mobile: c.mobile_number || "",
+      address: c.address || "", pan: c.pan_number || "",
+    });
+    reset();
   };
 
   const gstinState = useGstinLookup(form.gst);
@@ -50,16 +95,20 @@ export default function QuickCustomerModal({ open, onClose, onCreated }: QuickCu
       state: p.state || d.state_name || "",
       address: p.address || d.address || "",
     }));
+    // A name it fills in is looked up as a typed one is, which raised no strip (review of B-17).
+    const filled = !form.name.trim() && (d.trade_name || d.legal_name);
+    if (filled) {
+      nameNow.current = filled;
+      void checkName(filled);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gstinState]);
 
   const handleGSTChange = (val: string) => {
     const upper = val.toUpperCase();
     handleChange("gst", upper);
-    if (upper.length >= 2 && !form.state) {
-      const prefix = upper.substring(0, 2);
-      if (gstStateMap[prefix]) setForm((p) => ({ ...p, state: gstStateMap[prefix] }));
-    }
+    const state = !form.state && stateOfGstin(upper)?.value;
+    if (state) setForm((p) => ({ ...p, state }));
   };
 
   const validate = () => {
@@ -68,6 +117,9 @@ export default function QuickCustomerModal({ open, onClose, onCreated }: QuickCu
     const mobile = mobileProblem(form.mobile);
     if (mobile) errs.mobile = mobile;
     if (form.gst) { const v = validateGstin(form.gst); if (!v.ok) errs.gst = v.reason; }
+    // What Django takes, and no more, as on the customer and firm forms (D-28): "a@b.c" went to the server and came
+    // back refused.
+    if (form.email && !isEmail(form.email.trim())) errs.email = "Enter valid email";
     return errs;
   };
 
@@ -81,6 +133,12 @@ export default function QuickCustomerModal({ open, onClose, onCreated }: QuickCu
       return;
     }
     setSubmitting(true);
+    const onFile = await findClash(form.name);
+    if (onFile) {
+      setClash(onFile);
+      setSubmitting(false);
+      return;
+    }
     try {
       // Send with correct API field names
       const payload = {
@@ -89,9 +147,10 @@ export default function QuickCustomerModal({ open, onClose, onCreated }: QuickCu
         pan_number: form.pan,
         mobile_number: form.mobile,
         email: form.email,
-        state_name: form.state ? form.state.toUpperCase() : "",
+        // The box holds the server's spelling (D-29): upper-cased, "Jammu & Kashmir" was refused.
+        state_name: form.state,
         address: form.address,
-        businesses: businesses.map((b) => b.id),
+        businesses: businessIds,
       };
       const created = await createCustomer(payload);
       toast({ title: "Customer Created", description: form.name });
@@ -104,10 +163,15 @@ export default function QuickCustomerModal({ open, onClose, onCreated }: QuickCu
         address: created.address ?? form.address,
         pan: created.pan_number ?? form.pan,
       });
-      setForm({ name: "", gst: "", pan: "", mobile: "", email: "", state: "", address: "" });
-      setErrors({});
+      reset();
     } catch (err: any) {
-      toast({ title: `Creation Failed ${errorTag(err)}`, description: formatApiError(err, "Could not create customer."), variant: "destructive", duration: 12000 });
+      // Added meanwhile, or missed by the look-up: the strip if that customer can be found now, else the same words.
+      const onFileNow = isNameTaken(err) ? await findClash(form.name, true) : null;
+      if (onFileNow) setClash(onFileNow);
+      else toast({
+        title: `Creation Failed ${errorTag(err)}`, variant: "destructive", duration: 12000,
+        description: isNameTaken(err) ? nameTakenText({ name: form.name.trim() }, form, false) : formatApiError(err, "Could not create customer."),
+      });
     }
     setSubmitting(false);
   };
@@ -132,13 +196,21 @@ export default function QuickCustomerModal({ open, onClose, onCreated }: QuickCu
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label="Name" icon={UserPlus} required error={errors.name}>
-                  <input type="text" value={form.name} onChange={(e) => handleChange("name", e.target.value)}
-                    placeholder="Customer name" className={cn("premium-input", errors.name && "border-destructive/50")} />
+                  <input type="text" value={form.name} onChange={(e) => handleChange("name", e.target.value)} onBlur={() => void checkName(form.name)}
+                    placeholder="Customer name" className={cn("premium-input", errors.name && "border-destructive/50", clash && "border-amber-500")} />
                 </Field>
                 <Field label="Mobile" icon={Phone} error={errors.mobile}>
                   <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile} onChange={(e) => handleChange("mobile", phoneDigits(e.target.value))}
                     placeholder="10-digit (optional)" className={cn("premium-input tabular-nums", errors.mobile && "border-destructive/50")} />
                 </Field>
+                {clash && (
+                  <div role="status" className="sm:col-span-2 flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-[12px] text-foreground">
+                    <span className="flex-1">{nameTakenText(clash, form, true)}</span>
+                    <button type="button" onClick={() => pickOnFile(clash)} className="premium-btn-primary !h-[34px] !px-3 !rounded-[10px] !text-[12px] whitespace-nowrap shrink-0">
+                      Use them
+                    </button>
+                  </div>
+                )}
                 <Field label="GST Number" icon={Hash} error={errors.gst}>
                   <input type="text" value={form.gst} onChange={(e) => handleGSTChange(e.target.value)}
                     placeholder="e.g. 27AABCK5461H1ZO" maxLength={15}
@@ -148,17 +220,24 @@ export default function QuickCustomerModal({ open, onClose, onCreated }: QuickCu
                 <Field label="State" icon={MapPin}>
                   <select value={form.state} onChange={(e) => handleChange("state", e.target.value)} className="premium-select w-full">
                     <option value="">Select State</option>
-                    {indianStates.map((s) => <option key={s} value={s}>{s}</option>)}
+                    {stateChoices(form.state).map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
                   </select>
                 </Field>
-                <Field label="Email" icon={Mail}>
-                  <input type="email" value={form.email} onChange={(e) => handleChange("email", e.target.value)}
-                    placeholder="email@example.com" className="premium-input" />
+                <Field label="Email" icon={Mail} error={errors.email}>
+                  <input type="email" maxLength={255} value={form.email} onChange={(e) => handleChange("email", e.target.value)}
+                    placeholder="email@example.com" className={cn("premium-input", errors.email && "border-destructive/50")} />
                 </Field>
                 <Field label="PAN" icon={CreditCard}>
                   <input type="text" value={form.pan} onChange={(e) => handleChange("pan", e.target.value.toUpperCase())}
                     placeholder="AABCK5461H" maxLength={10} className="premium-input font-mono uppercase" />
                 </Field>
+                {/* Sent with the customer all along, and printed on the bill, but never shown (B-17). */}
+                <div className="sm:col-span-2">
+                  <Field label="Address" icon={MapPin}>
+                    <textarea value={form.address} onChange={(e) => handleChange("address", e.target.value)} rows={2}
+                      placeholder="House, street, town (printed on the bill)" className="premium-input h-auto py-2.5 resize-none" />
+                  </Field>
+                </div>
               </div>
 
               <div className="flex gap-3 pt-2">
@@ -176,13 +255,21 @@ export default function QuickCustomerModal({ open, onClose, onCreated }: QuickCu
 function Field({ label, icon: Icon, required, error, children }: {
   label: string; icon: any; required?: boolean; error?: string; children: React.ReactNode;
 }) {
+  // The label names its field, as in the firm form (review of B-38): none was tied, and the State box had no name.
+  const id = useId();
+  let tied = false;
+  const field = Children.map(children, (child) => {
+    if (tied || !isValidElement(child) || !["input", "select", "textarea"].includes(child.type as string)) return child;
+    tied = true;
+    return cloneElement(child as React.ReactElement<Record<string, unknown>>, { id });
+  });
   return (
     <div className="space-y-1.5">
-      <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider flex items-center gap-1.5">
+      <label htmlFor={id} className="text-[11px] font-semibold text-foreground uppercase tracking-wider flex items-center gap-1.5">
         <Icon className="w-3 h-3 text-muted-foreground" /> {label}
         {required && <span className="text-destructive">*</span>}
       </label>
-      {children}
+      {field}
       {error && <p className="text-[10px] text-destructive">{error}</p>}
     </div>
   );

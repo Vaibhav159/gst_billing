@@ -22,7 +22,7 @@ import EasyDashboard from "@/components/mobile/easy/EasyDashboard";
 import AnimatedCounter from "@/components/AnimatedCounter";
 import OnboardingWizard, { shouldShowOnboarding } from "@/components/OnboardingWizard";
 import DataQualityBanner from "@/components/DataQualityBanner";
-import { todayLocal, toLocalDateString } from "@/utils/localDate";
+import { fyBounds, fyMonthBounds, todayLocal, toLocalDateString } from "@/utils/localDate";
 import { usePermission } from "@/hooks/usePermission";
 
 const MONTHS = ["Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec","Jan","Feb","Mar"];
@@ -74,7 +74,7 @@ function getMiniTrend(
 }
 
 export default function Dashboard() {
-  const { isAdmin, canCreate } = usePermission();
+  const { isAdmin, canCreate, canEdit } = usePermission();
   const { selectedFY } = useOutletContext<OutletCtx>();
   const [chartMode, setChartMode] = useState<"amount" | "count">("amount");
   const [selectedBusiness, setSelectedBusiness] = useState("all");
@@ -112,19 +112,34 @@ export default function Dashboard() {
   const outwardCount = useMemo(() => monthlyData.reduce((s, d) => s + d.outwardCount, 0), [monthlyData]);
   const inwardCount = useMemo(() => monthlyData.reduce((s, d) => s + d.inwardCount, 0), [monthlyData]);
 
-  // Trend calculation: compare last 2 months with data
+  // The last two whole months of the year picked (B-32): it compared the last two months with any bills, so a part
+  // month met a whole one ("↓60%"). None until two whole months have passed; Net none when either month's net is zero
+  // or below ("↓2946%" divided by a loss).
   const trendPercent = useMemo(() => {
-    const nonZero = monthlyData.filter(d => d.outward > 0 || d.inward > 0);
-    if (nonZero.length < 2) return { outward: 0, inward: 0, net: 0 };
-    const last = nonZero[nonZero.length - 1];
-    const prev = nonZero[nonZero.length - 2];
-    const calcTrend = (cur: number, prv: number) => prv === 0 ? 0 : Math.round(((cur - prv) / prv) * 100);
+    const fyStart = parseInt(selectedFY.split("-")[0]);
+    const now = new Date();
+    // The months before this one are whole; a past year's twelve all are.
+    const whole = Math.min(12, Math.max(0, (now.getFullYear() - fyStart) * 12 + now.getMonth() - 3));
+    if (whole < 2) return { outward: 0, inward: 0, net: 0, label: "" };
+    const last = monthlyData[whole - 1];
+    const prev = monthlyData[whole - 2];
+    const calcTrend = (cur: number, prv: number) => prv > 0 ? Math.round(((cur - prv) / prv) * 100) : 0;
+    const lastNet = last.outward - last.inward;
+    const prevNet = prev.outward - prev.inward;
     return {
       outward: calcTrend(last.outward, prev.outward),
       inward: calcTrend(last.inward, prev.inward),
-      net: calcTrend(last.outward - last.inward, prev.outward - prev.inward),
+      net: lastNet > 0 && prevNet > 0 ? calcTrend(lastNet, prevNet) : 0,
+      label: `${last.month} vs ${prev.month}`,
     };
-  }, [monthlyData]);
+  }, [selectedFY, monthlyData]);
+
+  // The bills behind a bar or a slice, for the firm picked (B-32): they opened the whole list.
+  const listOf = (start: string, end: string, extra: Record<string, string> = {}) => {
+    const params = new URLSearchParams({ start_date: start, end_date: end, ...extra });
+    if (selectedBusiness !== "all") params.set("business_id", selectedBusiness);
+    return `/billing/invoice/list?${params}`;
+  };
 
   // At-a-glance window: use the current calendar month when it has meaningful
   // activity, otherwise fall back to the trailing 30 days so an early-month
@@ -174,12 +189,15 @@ export default function Dashboard() {
   const maxCustomerTotal = customerTotals[0]?.total || 1;
 
   const productTotals = (statsData?.top_products || []).map((p, i) => ({
-    id: `p-${i}`,
+    key: `p-${i}`,
+    // The product on file by that name, as the server finds it; none, no link (B-32: rows opened "/product/p-0").
+    id: p.id != null ? String(p.id) : null,
     name: p.name,
     totalAmt: Number(p.total),
     totalQty: Number(p.qty),
     hsn: p.hsn || "",
-    unit: (p as any).unit || "",
+    // Grams and pieces added up are "units", as on Reports (review of C-36, M-2).
+    unit: Number(p.unit_variants) > 1 ? "" : (p as any).unit || "",
     hsnVariants: Number((p as any).hsn_variants || 1),
   })).slice(0, 5);
 
@@ -205,20 +223,19 @@ export default function Dashboard() {
   ];
 
 
-  // The percentage is month-over-month (latest month with activity vs the one
-  // before). It used to render bare, so a red "↓90%" sat next to a healthy
-  // positive number with nothing saying what it was measured against.
-  const TrendBadge = ({ value }: { value: number }) => (
+  // The percentage is the last whole month against the one before, named ("Oct vs Sep", B-32). It used to render
+  // bare, so a red "↓90%" sat next to a healthy positive number with nothing saying what it was measured against.
+  const TrendBadge = ({ value, label }: { value: number; label: string }) => (
     value !== 0 ? (
       <span
-        title={`${value > 0 ? "Up" : "Down"} ${Math.abs(value)}% versus the previous month`}
+        title={`${value > 0 ? "Up" : "Down"} ${Math.abs(value)}%: ${label}`}
         className={cn(
           "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold",
           value > 0 ? "bg-success/12 text-success" : "bg-destructive/12 text-destructive"
         )}
       >
         {value > 0 ? "↑" : "↓"}{Math.abs(value)}%
-        <span className="font-medium opacity-70">vs last mo.</span>
+        <span className="font-medium opacity-70">{label}</span>
       </span>
     ) : null
   );
@@ -434,7 +451,7 @@ export default function Dashboard() {
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">{card.label}</p>
-                    <TrendBadge value={card.trend} />
+                    <TrendBadge value={card.trend} label={trendPercent.label} />
                   </div>
                   <p className={cn("text-2xl lg:text-[28px] font-display font-bold tracking-tight", card.color)}>
                     <AnimatedCounter value={card.value} />
@@ -532,11 +549,10 @@ export default function Dashboard() {
           <ResponsiveContainer width="100%" height={260}>
             <BarChart data={monthlyData} barSize={16} barGap={3}
               onClick={(data) => {
-                if (data?.activeLabel) {
-                  const monthMap: Record<string, string> = { Apr: "4", May: "5", Jun: "6", Jul: "7", Aug: "8", Sep: "9", Oct: "10", Nov: "11", Dec: "12", Jan: "1", Feb: "2", Mar: "3" };
-                  const monthNum = monthMap[data.activeLabel];
-                  if (monthNum) navigate(`/billing/invoice/list`);
-                }
+                const i = MONTHS.indexOf(String(data?.activeLabel ?? ""));
+                if (i < 0) return;
+                const { start, end } = fyMonthBounds(parseInt(selectedFY.split("-")[0]), i < 9 ? i + 4 : i - 8);
+                navigate(listOf(start, end));
               }}
               style={{ cursor: "pointer" }}>
               <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} opacity={0.4} />
@@ -561,8 +577,10 @@ export default function Dashboard() {
             <ResponsiveContainer width="100%" height={180}>
               <PieChart>
                 <Pie data={pieData} cx="50%" cy="50%" innerRadius={55} outerRadius={82} paddingAngle={4} dataKey="value" strokeWidth={0}
-                  onClick={(_) => {
-                    navigate(`/billing/invoice/list`);
+                  onClick={(_, index: number) => {
+                    // The year's sales or purchases, as the slice shows them.
+                    const { start, end } = fyBounds(parseInt(selectedFY.split("-")[0]));
+                    navigate(listOf(start, end, { type: index === 0 ? "outward" : "inward" }));
                   }}
                   className="cursor-pointer">
                   {pieData.map((_, i) => <Cell key={i} fill={PIE_COLORS[i]} className="cursor-pointer hover:opacity-80 transition-opacity" />)}
@@ -709,20 +727,28 @@ export default function Dashboard() {
             </Link>
           </div>
           <div className="space-y-3">
-            {productTotals.map((p, i) => (
-              <Link key={p.id} to={`/billing/product/${p.id}`} className="flex items-center gap-3 group p-2 -mx-2 rounded-xl hover:bg-secondary/20 transition-colors">
-                <span className="w-7 h-7 rounded-lg bg-success/10 border border-success/20 flex items-center justify-center text-success text-[11px] font-bold shrink-0">{i + 1}</span>
-                <div className="flex-1 min-w-0">
-                  <p className="text-[13px] font-medium text-foreground group-hover:text-primary transition-colors truncate" title={p.name}>{p.name}</p>
-                  {p.hsn && <p className="text-[11px] text-muted-foreground">HSN: {p.hsn}{p.hsnVariants > 1 ? ` +${p.hsnVariants - 1} more` : ""}</p>}
-                  {!p.hsn && <p className="text-[11px] text-muted-foreground/50 italic">No HSN</p>}
-                </div>
-                <div className="text-right shrink-0">
-                  <p className="text-[13px] font-bold text-foreground tabular-nums">{formatCurrency(p.totalAmt)}</p>
-                  <p className="text-[10px] text-muted-foreground">{p.totalQty} {p.unit || "units"}</p>
-                </div>
-              </Link>
-            ))}
+            {productTotals.map((p, i) => {
+              const row = (
+                <>
+                  <span className="w-7 h-7 rounded-lg bg-success/10 border border-success/20 flex items-center justify-center text-success text-[11px] font-bold shrink-0">{i + 1}</span>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[13px] font-medium text-foreground group-hover:text-primary transition-colors truncate" title={p.name}>{p.name}</p>
+                    {p.hsn && <p className="text-[11px] text-muted-foreground">HSN: {p.hsn}{p.hsnVariants > 1 ? ` +${p.hsnVariants - 1} more` : ""}</p>}
+                    {!p.hsn && <p className="text-[11px] text-muted-foreground/50 italic">No HSN</p>}
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="text-[13px] font-bold text-foreground tabular-nums">{formatCurrency(p.totalAmt)}</p>
+                    <p className="text-[10px] text-muted-foreground">{p.totalQty} {p.unit || "units"}</p>
+                  </div>
+                </>
+              );
+              // A row opens its product when one of that name is on file; else it isn't a link (B-32).
+              return p.id ? (
+                <Link key={p.key} to={`/billing/product/${p.id}`} className="flex items-center gap-3 group p-2 -mx-2 rounded-xl hover:bg-secondary/20 transition-colors">{row}</Link>
+              ) : (
+                <div key={p.key} className="flex items-center gap-3 p-2 -mx-2 rounded-xl">{row}</div>
+              );
+            })}
           </div>
         </motion.div>
 
@@ -797,9 +823,12 @@ export default function Dashboard() {
                     <Link to={`/billing/invoice/${inv.id}`} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-secondary/40 transition-colors text-muted-foreground hover:text-foreground">
                       <Eye className="w-3.5 h-3.5" />
                     </Link>
-                    <Link to={`/billing/invoice/edit/${inv.id}`} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-secondary/40 transition-colors text-muted-foreground hover:text-foreground">
-                      <Pencil className="w-3.5 h-3.5" />
-                    </Link>
+                    {/* A viewer edits no bill (D-14). */}
+                    {canEdit && (
+                      <Link to={`/billing/invoice/edit/${inv.id}`} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-secondary/40 transition-colors text-muted-foreground hover:text-foreground">
+                        <Pencil className="w-3.5 h-3.5" />
+                      </Link>
+                    )}
                     <Link to={`/billing/invoice/${inv.id}/print`} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-secondary/40 transition-colors text-muted-foreground hover:text-foreground">
                       <Printer className="w-3.5 h-3.5" />
                     </Link>

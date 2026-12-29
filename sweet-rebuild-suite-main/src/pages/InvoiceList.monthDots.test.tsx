@@ -28,18 +28,19 @@ vi.mock("@/hooks/useDataStore", () => ({
 vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ role: "admin", isAdmin: true, canDelete: false }) }));
 
 const hasDot = (month: string) => !!screen.getByRole("button", { name: month }).querySelector("span.rounded-full");
+const renderList = () => render(
+  <MemoryRouter initialEntries={["/billing/invoice/list"]}>
+    <Routes>
+      <Route element={<Outlet context={{ selectedFY: "2026-27" }} />}>
+        <Route path="/billing/invoice/list" element={<InvoiceList />} />
+      </Route>
+    </Routes>
+  </MemoryRouter>,
+);
 
 describe("InvoiceList's month pills", () => {
   it("keep the period's dots when a month is picked", () => {
-    render(
-      <MemoryRouter initialEntries={["/billing/invoice/list"]}>
-        <Routes>
-          <Route element={<Outlet context={{ selectedFY: "2026-27" }} />}>
-            <Route path="/billing/invoice/list" element={<InvoiceList />} />
-          </Route>
-        </Routes>
-      </MemoryRouter>,
-    );
+    renderList();
     expect(["Jun", "Aug", "Sep", "Oct"].every(hasDot)).toBe(true);
     expect(hasDot("Jul")).toBe(false);
 
@@ -47,5 +48,13 @@ describe("InvoiceList's month pills", () => {
     expect(["Jun", "Aug", "Oct"].map(hasDot)).toEqual([true, true, true]);
     expect(hasDot("Sep")).toBe(false); // the picked month hides its own dot, as before
     expect(hasDot("Jul")).toBe(false);
+  });
+
+  // Greyed under All FY (B-15), a pill can't show its month: a dot on it promised bills it couldn't show.
+  it("have no dots while greyed under All FY", () => {
+    renderList();
+    fireEvent.change(screen.getByDisplayValue("FY 2026-27"), { target: { value: "all" } });
+    expect(screen.getByRole("button", { name: "Sep" })).toBeDisabled();
+    expect(["Jun", "Aug", "Sep", "Oct"].map(hasDot)).toEqual([false, false, false, false]);
   });
 });

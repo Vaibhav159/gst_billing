@@ -3,8 +3,12 @@
  */
 import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import CommandPalette from "./CommandPalette";
+
+const { who } = vi.hoisted(() => ({ who: { role: "admin" } }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { role: who.role } }) }));
+afterEach(() => { who.role = "admin"; });
 
 vi.mock("@/hooks/useDataStore", () => ({
   useInvoices: () => ({ items: [] }),
@@ -33,5 +37,28 @@ describe("the command palette and an open pop-up (re-review of D-20)", () => {
     act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })); });
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByText("Dashboard")).toBeNull();
+  });
+});
+
+// The top bar and both phone drawers offer User Management to an admin alone (D-14); the palette, the top bar's Search
+// and Ctrl+K, still listed it, and an editor or a viewer who picked it got "Access Denied" (review R-1). Its "New …"
+// pages and the N key stay as they are, as ruled.
+describe("the command palette's User Management (D-14)", () => {
+  const pagesFor = async (role: string) => {
+    who.role = role;
+    globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+    Element.prototype.scrollIntoView ??= () => {};
+    render(<MemoryRouter><CommandPalette /></MemoryRouter>);
+    act(() => { window.dispatchEvent(new Event("open-command-palette")); });
+    await screen.findByText("Dashboard");
+    return screen.queryByText("User Management");
+  };
+
+  it("isn't offered to a viewer", async () => expect(await pagesFor("viewer")).toBeNull());
+  it("isn't offered to an editor", async () => expect(await pagesFor("editor")).toBeNull());
+  it("is offered to an admin; the rest of the pages are everyone's", async () => {
+    expect(await pagesFor("admin")).toBeInTheDocument();
+    expect(screen.getByText("Audit Log")).toBeInTheDocument();
+    expect(screen.getByText("New Invoice")).toBeInTheDocument();
   });
 });

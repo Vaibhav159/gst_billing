@@ -18,7 +18,8 @@ vi.mock("@/components/TallyInvoicePDF", () => ({ default: () => null }));
 vi.mock("qrcode", () => ({ default: { toDataURL: async () => "data:image/png;base64," } }));
 
 import { generateBulkPDFZip } from "./generateBulkPDF";
-import { fyOf, invoicePdfName, uniqueNames, zipPdfs, zipResultToast, exportFileName } from "./pdfFileName";
+import { fyOf, invoicePdfName, uniqueNames, zipResultToast, exportFileName, exportKind } from "./pdfFileName";
+import { zipPdfs } from "./zipPdfs";
 
 const firms = [
   { id: "12", name: "AARAV JEWELLERS (SANDBOX)", invoice_prefix: "" },
@@ -125,8 +126,26 @@ describe("exportFileName (C-17)", () => {
     expect(exportFileName("KIRAN", "2028-02-01", "2028-02-29", "report", "csv")).toBe("KIRAN_Feb-2028_report.csv");
   });
 
+  it("names a single day once (review S-2)", () => {
+    expect(exportFileName("KIRAN GOLD HOUSE", "2026-09-14", "2026-09-14", "invoice-PDFs", "zip")).toBe("KIRAN-GOLD-HOUSE_14-Sep-2026_invoice-PDFs.zip");
+  });
+
   it("says ALL-FIRMS for all, and keeps a firm's / out of the name", () => {
     expect(exportFileName(null, "2026-09-01", "2026-09-30", "GST-summary", "csv")).toBe("ALL-FIRMS_Sep-2026_GST-summary.csv");
     expect(exportFileName("M/S AARAV JEWELLERS", "2026-09-01", "2026-09-30", "GST-summary", "csv")).toBe("M-S-AARAV-JEWELLERS_Sep-2026_GST-summary.csv");
+  });
+});
+
+describe("exportFileName for a list of every year, and what a download holds (P1-b)", () => {
+  it("calls every year All-years", () => {
+    expect(exportFileName(null, undefined, undefined, "invoices", "csv")).toBe("ALL-FIRMS_All-years_invoices.csv");
+    expect(exportFileName("KIRAN GOLD HOUSE", "", "", "GST-invoices", "xlsx")).toBe("KIRAN-GOLD-HOUSE_All-years_GST-invoices.xlsx");
+  });
+
+  it("says when a download holds only sales or only purchases", () => {
+    expect(exportKind("invoice-PDFs", "OUTWARD")).toBe("invoice-PDFs-sales");
+    expect(exportKind("invoice-PDFs", "INWARD")).toBe("invoice-PDFs-purchases");
+    expect(exportKind("invoice-PDFs", "all")).toBe("invoice-PDFs");
+    expect(exportKind("invoice-PDFs")).toBe("invoice-PDFs");
   });
 });

@@ -44,9 +44,10 @@ export interface DjangoInvoice {
   total_igst_tax?: string;
   eway_bill_number?: string;
   transporter_name?: string;
+  transporter_gstin?: string;
   vehicle_number?: string;
   transport_mode?: string;
-  distance_km?: number;
+  distance_km?: number | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -119,6 +120,28 @@ export interface DjangoProduct {
   total_revenue?: number | string;
   qty_sold?: number | string;
   usage_count?: number | string;
+}
+
+/** One bill naming the product, with the product's quantity and amount on it. */
+export interface ProductSalesBill {
+  id: number; invoice_number: string; invoice_date: string; customer_id: number; customer_name: string;
+  type_of_invoice: string; qty: number; amount: number;
+}
+
+/** GET products/:id/sales/ (D-11): a product's figures, sales by month, top buyers, latest bills and latest sales, in
+ * the dates asked for. The figures as the product list counts them: sales' revenue and quantity, and every line naming
+ * it. */
+export interface ProductSalesResponse {
+  total_revenue: number;
+  qty_sold: number;
+  usage_count: number;
+  tax: number;
+  monthly: { year: number; month: number; qty: number; amount: number; tax: number }[];
+  top_customers: { id: number; name: string; qty: number; revenue: number }[];
+  /** The eight latest bills, purchases too. */
+  recent_invoices: ProductSalesBill[];
+  /** The eight latest sales, which a phone lists (round-2 review M-2). */
+  recent_sales: ProductSalesBill[];
 }
 
 // ── Dashboard Stats ──

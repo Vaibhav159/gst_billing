@@ -71,7 +71,7 @@ const sentToKerala = () => fireEvent.click(screen.getByRole("radio", { name: "Se
 describe("editing a saved bill's buyer", () => {
   it("switches to IGST for goods sent to a buyer in another State, and saves what the review shows", async () => {
     await renderEdit();
-    fireEvent.click(screen.getByRole("button", { name: "LOCAL BUYER" }));
+    fireEvent.click(screen.getByRole("button", { name: "Customer: LOCAL BUYER" }));
     fireEvent.click(screen.getByText("KERALA BUYER"));
     sentToKerala();
     const sheet = await openReview();
@@ -85,7 +85,7 @@ describe("editing a saved bill's buyer", () => {
 
   it("starts a walk-in from another State at the counter, CGST + SGST", async () => {
     await renderEdit();
-    fireEvent.click(screen.getByRole("button", { name: "LOCAL BUYER" }));
+    fireEvent.click(screen.getByRole("button", { name: "Customer: LOCAL BUYER" }));
     fireEvent.click(screen.getByText("KERALA BUYER"));
     expect(heads(await openReview())).toEqual(["CGST", "SGST"]);
   });
@@ -95,7 +95,7 @@ describe("editing a saved bill's buyer", () => {
     fireEvent.click(screen.getByRole("button", { name: /^New$/ }));
     fireEvent.change(await screen.findByPlaceholderText("Customer name"), { target: { value: "NEW KERALA BUYER" } });
     fireEvent.click(screen.getByRole("button", { name: /Create Customer/ }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "NEW KERALA BUYER" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Customer: NEW KERALA BUYER" })).toBeInTheDocument());
     sentToKerala();
     expect(heads(await openReview())).toEqual(["IGST"]);
   });
@@ -103,7 +103,7 @@ describe("editing a saved bill's buyer", () => {
   it("switches back to CGST + SGST for a buyer in the firm's State", async () => {
     Object.assign(stored, { customer: 6, customer_name: "KERALA BUYER", is_igst_applicable: true });
     await renderEdit();
-    fireEvent.click(screen.getByRole("button", { name: "KERALA BUYER" }));
+    fireEvent.click(screen.getByRole("button", { name: "Customer: KERALA BUYER" }));
     fireEvent.click(screen.getByText("LOCAL BUYER"));
     expect(heads(await openReview())).toEqual(["CGST", "SGST"]);
   });
@@ -166,7 +166,7 @@ describe("a saved bill's party as on the bill (B-27)", () => {
       party_name: "LOCAL BUYER", party_address: "", party_gstin: "", party_state: "RAJASTHAN",
     });
     await renderEdit();
-    fireEvent.click(screen.getByRole("button", { name: "LOCAL BUYER" }));
+    fireEvent.click(screen.getByRole("button", { name: "Customer: LOCAL BUYER" }));
     fireEvent.click(screen.getByText("KERALA BUYER"));
     expect(heads(await openReview())).toEqual(["IGST"]);
   });

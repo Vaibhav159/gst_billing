@@ -21,6 +21,7 @@ import { inwardNumberKey, partyKey } from "@/utils/billedTo";
 import { fyBounds } from "@/utils/localDate";
 import { fyOf } from "@/utils/pdfFileName";
 import { hasGstin, validateGstin } from "@/utils/gstin";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 interface LocationState {
   parsedInvoices: ImportReadyInvoice[];
@@ -231,6 +232,7 @@ const SUGGEST_THRESHOLD = 0.78;
 export default function ImportReview() {
   const location = useLocation();
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
   const state = location.state as LocationState | null;
 
   const { items: businesses } = useBusinesses();
@@ -736,7 +738,7 @@ export default function ImportReview() {
                     </td>
                     <td className="px-3 py-2 max-w-[200px]" title={inv.customerName}>
                       {editingIdx === idx ? (
-                        <input type="text" value={editForm.party} onChange={e => setEditForm(p => ({ ...p, party: e.target.value }))} className="w-full px-1.5 py-1 rounded bg-input border border-border text-[11px]" />
+                        <input type="text" value={editForm.party} onChange={e => setEditForm(p => ({ ...p, party: e.target.value }))} className="w-full min-w-[10rem] px-1.5 py-1 rounded bg-input border border-border text-[11px]" />
                       ) : (
                         <div className="flex flex-col gap-0.5">
                           <span className="inline-flex items-center gap-1 min-w-0"><span className="truncate">{inv.customerName}</span>{v.customerMatch && <Check className="w-3 h-3 text-success shrink-0" aria-label="Matched to an existing customer" />}</span>
@@ -764,7 +766,7 @@ export default function ImportReview() {
                     </td>
                     <td className={cn("px-3 py-2 font-mono text-[10px] whitespace-nowrap", v.status === "bad_gstin" && "text-destructive font-medium")}>
                       {editingIdx === idx
-                        ? <input type="text" value={editForm.gst} onChange={e => setEditForm(p => ({ ...p, gst: e.target.value }))} className="w-full px-1.5 py-1 rounded bg-input border border-border text-[10px] font-mono" />
+                        ? <input type="text" value={editForm.gst} onChange={e => setEditForm(p => ({ ...p, gst: e.target.value }))} className="w-full min-w-[8rem] px-1.5 py-1 rounded bg-input border border-border text-[10px] font-mono" />
                         // The GSTIN the bill will carry: the row's, else its party's on file, muted, as the server copies it
                         // onto the bill (B-27; full review of PR 2, R3-I1).
                         : hasGstin(inv.customerGST) || !hasGstin(v.customerMatch?.gst_number) ? inv.customerGST || "-"
@@ -780,9 +782,9 @@ export default function ImportReview() {
                         <div className="flex flex-col gap-1">
                           {editForm.lines.map((l, li) => (
                             <div key={li} className="flex items-center gap-1" title={inv.items[li]?.productName}>
-                              <input type="number" aria-label={`Line ${li + 1} quantity`} value={l.qty} onChange={e => setEditLine(li, { qty: e.target.value })} className="w-[55px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
+                              <input type="number" aria-label={`Line ${li + 1} quantity`} value={l.qty} onChange={e => setEditLine(li, { qty: e.target.value })} className="w-[80px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
                               <span className="text-[9px] text-muted-foreground">@</span>
-                              <input type="number" aria-label={`Line ${li + 1} rate`} value={l.rate} onChange={e => setEditLine(li, { rate: e.target.value })} className="w-[65px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
+                              <input type="number" aria-label={`Line ${li + 1} rate`} value={l.rate} onChange={e => setEditLine(li, { rate: e.target.value })} className="w-[92px] px-1 py-0.5 rounded bg-input border border-border text-[11px]" step="0.01" />
                             </div>
                           ))}
                         </div>
@@ -849,12 +851,13 @@ export default function ImportReview() {
         </div>
       </div>
 
-      {/* Sticky Import Bar */}
-      <div className="sticky bottom-0 z-20 elevated-card rounded-2xl p-4 flex items-center gap-4 border-t border-border/30">
+      {/* Sticky Import Bar: above the tab bar on a phone, where the count takes the first line and the two buttons
+          the second (in one line the import button ran 10-50 px past a 320-360 px screen) */}
+      <div className={cn("sticky z-20 elevated-card rounded-2xl p-4 flex items-center gap-4 border-t border-border/30", isMobile ? "above-tab-bar flex-wrap gap-x-3 gap-y-2" : "bottom-0")}>
         <Link to="/billing/invoice/import" className="premium-btn-ghost text-[13px] h-10">
           <ArrowLeft className="w-4 h-4" /> Cancel
         </Link>
-        <div className="flex-1 text-center">
+        <div className={cn("flex-1 text-center", isMobile && "basis-full order-first")}>
           <span className="text-[12px] text-muted-foreground">
             <span className="font-semibold text-foreground">{selectedInvoices.size}</span> of {validationResults.length} invoices selected
             {" "}({"\u20b9"}{fmt(selectedResults.reduce((s, v) => s + v.invoice.total, 0))})
@@ -865,6 +868,7 @@ export default function ImportReview() {
           disabled={importing || checkingDuplicates || selectedInvoices.size === 0}
           className={cn(
             "h-10 px-6 rounded-xl text-[13px] font-semibold flex items-center gap-2 transition-all",
+            isMobile && "flex-1 justify-center px-3",
             selectedInvoices.size > 0 && !importing && !checkingDuplicates
               ? "bg-primary text-primary-foreground hover:brightness-110 glow-sm"
               : "bg-secondary/40 text-muted-foreground cursor-not-allowed"

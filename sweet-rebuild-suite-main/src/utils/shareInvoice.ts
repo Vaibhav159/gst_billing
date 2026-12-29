@@ -1,4 +1,5 @@
-import { type Invoice, formatCurrency } from "./mockData";
+import type { Invoice } from "./mockData";
+import { formatMoney } from "./money";
 
 /** wa.me wants country code + number, digits only. Indian mobiles are 10 digits. */
 export function whatsappNumber(phone?: string | null): string {
@@ -11,33 +12,13 @@ export function whatsappNumber(phone?: string | null): string {
 }
 
 /**
- * The message a customer receives. Deliberately carries no link: the print
- * route is behind login, so a recipient who tapped the old link hit a login
- * wall. The document travels as an attached PDF (see the print pages).
+ * The words that go with the PDF the print page's WhatsApp sends, the one way a bill goes on WhatsApp (B-16): the bill
+ * page's WhatsApp and the phone list's Share sent these words alone, with no PDF. The amount to the paisa and the date
+ * as dd-mm-yyyy, as the bill prints them. Deliberately carries no link: the print route is behind login, so a recipient
+ * who tapped the old link hit a login wall.
  */
 export function invoiceShareText(invoice: Invoice): string {
-  return `Invoice ${invoice.invoiceNumber}\nCustomer: ${invoice.customerName}\nAmount: ${formatCurrency(invoice.total)}\nDate: ${invoice.invoice_date}`;
-}
-
-export async function shareInvoice(invoice: Invoice) {
-  const text = invoiceShareText(invoice);
-
-  if (navigator.share) {
-    try {
-      await navigator.share({ title: `Invoice ${invoice.invoiceNumber}`, text });
-      return true;
-    } catch (e) {
-      if ((e as Error).name === "AbortError") return false;
-    }
-  }
-
-  // Fallback: open WhatsApp
-  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank");
-  return true;
-}
-
-export function shareViaWhatsApp(invoice: Invoice, phone?: string) {
-  const to = whatsappNumber(phone);
-  const base = to ? `https://wa.me/${to}` : "https://wa.me/";
-  window.open(`${base}?text=${encodeURIComponent(invoiceShareText(invoice))}`, "_blank");
+  const [, y, m, d] = /^(\d{4})-(\d{2})-(\d{2})/.exec(invoice.invoice_date || "") || [];
+  const date = y ? ` of ${d}-${m}-${y}` : "";
+  return `Invoice ${invoice.invoiceNumber}${date} - ${formatMoney(invoice.total)} — Please find the PDF attached.`;
 }

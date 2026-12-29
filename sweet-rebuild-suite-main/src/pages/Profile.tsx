@@ -2,8 +2,8 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import {
-  User, Mail, Phone, Bell, Save, Check,
-  Settings, History, Building2, Globe, Clock
+  User, Mail, Bell, Save, Check,
+  Settings, History, Building2, KeyRound, Loader2,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { cn } from "@/utils/utils";
@@ -11,10 +11,10 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
-import api from "@/utils/api";
+import api, { keepTokens } from "@/utils/api";
+import { formatApiError } from "@/utils/apiError";
 import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
 
-const PROFILE_KEY = USER_KEYS.profile;
 const NOTIFICATIONS_KEY = USER_KEYS.notificationPrefs;
 
 const ROLE_LABELS: Record<string, string> = {
@@ -23,13 +23,65 @@ const ROLE_LABELS: Record<string, string> = {
   viewer: "Viewer",
 };
 
+// What the account keeps (D-35): Phone and Company lived only in this browser and went at each logout, Timezone and
+// Language had one choice each, and nothing read any of the four.
 interface ProfileForm {
   name: string;
   email: string;
-  phone: string;
-  company: string;
-  timezone: string;
-  language: string;
+}
+
+/**
+ * Your own password: the current one, then the new one twice (D-24). Nobody could change theirs before, short of an
+ * admin setting it. The server checks the current one and runs Django's password checks, then signs the person out
+ * everywhere else; this device goes on with the fresh pair the answer carries.
+ */
+function ChangePassword({ username }: { username: string }) {
+  const { toast } = useToast();
+  const [form, setForm] = useState({ current: "", next: "", again: "" });
+  const [problem, setProblem] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (form.next !== form.again) { setProblem("The new passwords don't match."); return; }
+    setProblem("");
+    setSaving(true);
+    try {
+      const { data } = await api.patch("profile/", { current_password: form.current, new_password: form.next });
+      if (data?.access && data?.refresh) keepTokens(data.access, data.refresh);
+      setForm({ current: "", next: "", again: "" });
+      toast({ title: "Password changed", description: "You stay signed in here, and are signed out on your other devices." });
+    } catch (err) {
+      setProblem(formatApiError(err, "Could not change the password."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const fields = [
+    { id: "password-current", key: "current", label: "Current password", autoComplete: "current-password" },
+    { id: "password-new", key: "next", label: "New password", autoComplete: "new-password" },
+    { id: "password-again", key: "again", label: "New password again", autoComplete: "new-password" },
+  ] as const;
+
+  return (
+    <form onSubmit={submit} className="space-y-3 max-w-md">
+      {/* Whose password it is, for the browser's password manager (review of D-24). */}
+      <input type="text" autoComplete="username" value={username} readOnly hidden />
+      {fields.map((f) => (
+        <div key={f.id} className="space-y-1.5">
+          <label htmlFor={f.id} className="text-[11px] font-semibold text-foreground uppercase tracking-wider">{f.label}</label>
+          <input id={f.id} type="password" autoComplete={f.autoComplete} value={form[f.key]}
+            onChange={(e) => setForm((p) => ({ ...p, [f.key]: e.target.value }))} className="premium-input" />
+        </div>
+      ))}
+      {problem && <p role="alert" className="text-[12px] text-destructive">{problem}</p>}
+      <button type="submit" disabled={!form.current || !form.next || !form.again || saving}
+        className="premium-btn-outline text-[13px] disabled:opacity-40 disabled:cursor-not-allowed">
+        {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />} Change password
+      </button>
+    </form>
+  );
 }
 
 export default function Profile() {
@@ -37,20 +89,7 @@ export default function Profile() {
   const { user } = useAuth();
   const { toast } = useToast();
 
-  const [profile, setProfile] = useState<ProfileForm>(() => {
-    const saved = localStorage.getItem(PROFILE_KEY);
-    if (saved) {
-      try { return { ...JSON.parse(saved) }; } catch { /* ignore */ }
-    }
-    return {
-      name: "",
-      email: "",
-      phone: "",
-      company: "",
-      timezone: "Asia/Kolkata",
-      language: "English",
-    };
-  });
+  const [profile, setProfile] = useState<ProfileForm>({ name: "", email: "" });
 
   const [notifications] = useState(() => {
     const saved = localStorage.getItem(NOTIFICATIONS_KEY);
@@ -75,7 +114,7 @@ export default function Profile() {
 
   useEffect(() => {
     // Fetch profile from backend — non-blocking; on failure fall back to
-    // whatever's already in state (which came from localStorage / auth ctx).
+    // the name the sign-in gave.
     api.get("profile/").then(res => {
       const d = res.data;
       setProfile(prev => ({
@@ -109,7 +148,6 @@ export default function Profile() {
         last_name: nameParts.slice(1).join(" ") || "",
         email: profile.email || "",
       });
-      writeUserKey(PROFILE_KEY, JSON.stringify(profile), owner);
       writeUserKey(NOTIFICATIONS_KEY, JSON.stringify(notifications), owner);
       setDirty(false);
       toast({ title: "Profile Saved", description: "Your profile has been updated." });
@@ -221,47 +259,21 @@ export default function Profile() {
                 className="premium-input pl-10" placeholder="Enter email" />
             </div>
           </div>
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Phone</label>
-            <div className="relative">
-              <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <input type="tel" value={profile.phone} onChange={(e) => setP("phone", e.target.value)}
-                className="premium-input pl-10" placeholder="Enter phone" />
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Company</label>
-            <div className="relative">
-              <Building2 className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <input type="text" value={profile.company} onChange={(e) => setP("company", e.target.value)}
-                className="premium-input pl-10" placeholder="Enter company" />
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Timezone</label>
-            <div className="relative">
-              <Clock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <select value={profile.timezone} onChange={(e) => setP("timezone", e.target.value)}
-                className="premium-select w-full pl-10">
-                <option value="Asia/Kolkata">Asia/Kolkata (IST)</option>
-              </select>
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-semibold text-foreground uppercase tracking-wider">Language</label>
-            <div className="relative">
-              <Globe className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <select value={profile.language} onChange={(e) => setP("language", e.target.value)}
-                className="premium-select w-full pl-10">
-                <option value="English">English</option>
-              </select>
-            </div>
-          </div>
         </div>
       </motion.div>
 
-      {/* Notifications */}
+      {/* Change password (D-24): its own button, apart from the profile's Save. */}
       <motion.div custom={1} variants={fadeUp} initial="hidden" animate="visible"
+        className="elevated-card rounded-2xl p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <KeyRound className="w-4 h-4 text-primary" />
+          <h2 className="text-[13px] font-display font-semibold text-foreground">Change password</h2>
+        </div>
+        <ChangePassword username={user?.username ?? ""} />
+      </motion.div>
+
+      {/* Notifications */}
+      <motion.div custom={2} variants={fadeUp} initial="hidden" animate="visible"
         className="elevated-card rounded-2xl p-5 space-y-4">
         <div className="flex items-center gap-2 flex-wrap">
           <Bell className="w-4 h-4 text-primary" />
@@ -289,10 +301,11 @@ export default function Profile() {
       </motion.div>
 
       {/* Sticky save bar — disabled when nothing's pending. Label flips so
-          the bar is informative even at rest, mirroring Settings.tsx. */}
+          the bar is informative even at rest, mirroring Settings.tsx, and on
+          a phone it sticks above the tab bar too. */}
       <div className={cn(
-        "sticky bottom-0 z-30 py-3 bg-card/95 backdrop-blur-md border-t border-border/50",
-        isMobile ? "-mx-4 px-4" : "-mx-6 lg:-mx-8 px-6 lg:px-8"
+        "sticky z-30 py-3 bg-card/95 backdrop-blur-md border-t border-border/50",
+        isMobile ? "above-tab-bar -mx-4 px-4" : "bottom-0 -mx-6 lg:-mx-8 px-6 lg:px-8"
       )}>
         <div className={cn("flex items-center gap-3 max-w-4xl mx-auto", isMobile ? "justify-between" : "justify-end")}>
           {!dirty && (

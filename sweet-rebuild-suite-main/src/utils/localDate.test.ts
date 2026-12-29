@@ -102,26 +102,19 @@ describe("toLocalDateString", () => {
   });
 });
 
-describe("invoiceDateWarning — calendar dates, not instants (M20)", () => {
-  // The form parsed the date as UTC midnight and compared it with an FY end
-  // at local midnight: in IST 31 March came out "outside the FY", and today
-  // before 05:30 "in the future".
-  it("accepts 31 March, the FY's last day", () => {
-    expect(invoiceDateWarning("2027-03-31", "2026-27", "2027-04-10")).toBe("");
-  });
-
-  it("accepts 1 April, the FY's first day", () => {
-    expect(invoiceDateWarning("2026-04-01", "2026-27", "2026-10-07")).toBe("");
-  });
-
-  it("warns for a day outside the FY", () => {
-    expect(invoiceDateWarning("2026-03-31", "2026-27", "2026-10-07")).toBe("Date is outside FY 2026-27");
-    expect(invoiceDateWarning("2027-04-01", "2026-27", "2027-04-10")).toBe("Date is outside FY 2026-27");
+describe("invoiceDateWarning — calendar dates, not instants (M20, B-30)", () => {
+  // The form parsed the date as UTC midnight: in IST today before 05:30 came
+  // out "in the future". It also checked the date against an FY the API never
+  // sends, so today's: a paper bill of an earlier year was "outside FY" (B-30).
+  it("says nothing of a date in an earlier FY: paper bills are typed in later", () => {
+    expect(invoiceDateWarning("2026-03-31", "2026-10-07")).toBe("");
+    expect(invoiceDateWarning("2025-09-21", "2026-10-07")).toBe("");
+    expect(invoiceDateWarning("2027-03-28", "2027-04-05")).toBe("");
   });
 
   it("says today is today, and tomorrow is in the future", () => {
-    expect(invoiceDateWarning("2026-10-07", "2026-27", "2026-10-07")).toBe("");
-    expect(invoiceDateWarning("2026-10-08", "2026-27", "2026-10-07")).toBe("Date is in the future");
+    expect(invoiceDateWarning("2026-10-07", "2026-10-07")).toBe("");
+    expect(invoiceDateWarning("2026-10-08", "2026-10-07")).toBe("Date is in the future");
   });
 });
 

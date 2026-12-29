@@ -2,12 +2,12 @@ import contextlib
 import csv
 import logging
 import re
-from calendar import monthrange
 from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 
 from django.conf import settings
+from django.contrib.auth.hashers import check_password
 from django.db import IntegrityError, transaction
 from django.db.models import (
     CharField,
@@ -22,13 +22,13 @@ from django.db.models import (
     Sum,
     Value,
 )
-from django.db.models.functions import Cast, Coalesce, Concat, ExtractMonth, ExtractYear, Trim
+from django.db.models.functions import Cast, Coalesce, Concat, ExtractMonth, ExtractYear, Length, Trim
 from django.http import HttpResponse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from num2words import num2words
-from openpyxl import Workbook
 from rest_framework import filters, permissions, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
@@ -40,7 +40,6 @@ from simple_history.utils import bulk_update_with_history
 
 from billing.cache import invalidate
 from billing.constants import (
-    DOWNLOAD_SHEET_FIELD_NAMES,
     GST_CODE,
     INVOICE_TYPE_INWARD,
     INVOICE_TYPE_OUTWARD,
@@ -58,6 +57,7 @@ from billing.tax_rules import (
     HEADS,
     bill_total,
     clean_gstin,
+    eway_required,
     itc_refusal,
     place_from_heads,
     place_unsettled,
@@ -71,13 +71,16 @@ from billing.utils import (
     process_product_csv,
 )
 
+from .auth import fresh_tokens
 from .inward_bills_service import find_duplicate, fy_start, lock_firms
 from .mixins import AuditLogMixin, ProtectedDeleteMixin
+from .password_sessions import end_sessions
 from .permissions import AdminOnlyPermission, RoleBasedPermission, get_user_role
 from .serializers import (
     AuditLogSerializer,
     BusinessSerializer,
     CustomerSerializer,
+    EwayBillSerializer,
     FiledPeriodSerializer,
     InvoiceListSerializer,
     InvoiceSerializer,
@@ -215,6 +218,14 @@ class BusinessViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
     # Removed caching to ensure fresh data
     def list(self, request, *args, **kwargs):
         response = super().list(request, *args, **kwargs)
+        # Each customer once, however many of the listed firms they buy from, over every firm listed, not this page
+        # (D-27): the firms page added up each firm's own count under "unique customers". One query, and only when
+        # asked (round-2 review S-7): about 25 screens list the firms, and only the firms page shows the count.
+        if request.query_params.get("unique_customers") == "1":
+            firms = self.filter_queryset(self.get_queryset()).order_by().values("pk")
+            response.data["unique_customers"] = (
+                Customer.objects.filter(businesses__in=firms).values("pk").distinct().count()
+            )
 
         # Get business IDs from current page
         business_ids = [item["id"] for item in response.data.get("results", [])]
@@ -720,6 +731,52 @@ class CustomerViewSet(ProtectedDeleteMixin, AuditLogMixin, viewsets.ModelViewSet
 
 
 
+def _products_named(names):
+    """The product on file for each of these line names, as {name: id or None}: by name in any case, as the product
+    list matches its lines, an exact-case match first (B-32, D-11). One query, however many names."""
+    from django.db.models.functions import Lower
+
+    exact, any_case = {}, {}
+    if names:
+        for pid, name in (Product.objects.annotate(name_lower=Lower("name"))
+                          .filter(name_lower__in={name.lower() for name in names})
+                          .order_by("id").values_list("id", "name")):
+            exact[name] = pid
+            any_case.setdefault(name.lower(), pid)
+    return {name: exact.get(name) or any_case.get(name.lower()) for name in names}
+
+
+def _date_bound(field, value):
+    """A YYYY-MM-DD bound from the address, or a 400 naming it (review S1): a mistyped one was a 500."""
+    from django.utils.dateparse import parse_date
+
+    if not value:
+        return None
+    try:
+        parsed = parse_date(value)
+    except ValueError:  # the shape of a date, not a date: "2026-13-01"
+        parsed = None
+    if parsed is None:
+        raise ValidationError({field: ["Use YYYY-MM-DD."]})
+    return parsed
+
+
+def _product_lines(names, start_date=None, end_date=None):
+    """The lines that name one of these products, in any case, on bills dated in the range: how a product's figures
+    are counted, the list's and its own page's alike (D-11). A line names its product by text only."""
+    from django.db.models.functions import Lower
+
+    start_date, end_date = _date_bound("start_date", start_date), _date_bound("end_date", end_date)
+    lines = LineItem.objects.annotate(product_name_lower=Lower("product_name")).filter(
+        product_name_lower__in=[name.lower() for name in names]
+    )
+    if start_date:
+        lines = lines.filter(invoice__invoice_date__gte=start_date)
+    if end_date:
+        lines = lines.filter(invoice__invoice_date__lte=end_date)
+    return lines
+
+
 @method_decorator(csrf_exempt, name="dispatch")
 class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
     audit_entity = "product"
@@ -744,21 +801,8 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
             return response
 
         # Bulk fetch metrics from LineItem grouping by product_name
-        # Use case-insensitive matching via Lower() to handle case mismatches
-        from django.db.models.functions import Lower
-
-        product_names_lower = [name.lower() for name in product_names]
-        line_items = LineItem.objects.annotate(
-            product_name_lower=Lower("product_name")
-        ).filter(product_name_lower__in=product_names_lower)
-
-        # Apply date filters via the associated invoice
-        start_date = request.query_params.get("start_date")
-        end_date = request.query_params.get("end_date")
-        if start_date:
-            line_items = line_items.filter(invoice__invoice_date__gte=start_date)
-        if end_date:
-            line_items = line_items.filter(invoice__invoice_date__lte=end_date)
+        line_items = _product_lines(product_names, request.query_params.get("start_date"),
+                                    request.query_params.get("end_date"))
 
         stats = line_items.values("product_name_lower", "invoice__type_of_invoice").annotate(
             total_rev=Sum("amount"),
@@ -825,10 +869,13 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
         """Get top products by sales volume or amount"""
         from django.db.models import Count, Sum
 
-        # Get query parameters
-        start_date = request.query_params.get("start_date")
-        end_date = request.query_params.get("end_date")
+        # Get query parameters; a mistyped date is refused by name, as the product list refuses one (round-2 review
+        # S-8): it was a 500.
+        start_date = _date_bound("start_date", request.query_params.get("start_date"))
+        end_date = _date_bound("end_date", request.query_params.get("end_date"))
         business_id = request.query_params.get("business")
+        # One customer's, for the customer page's Top Products (D-11).
+        customer_id = request.query_params.get("customer")
         limit = int(request.query_params.get("limit", 5))
         sort_by = request.query_params.get(
             "sort_by", "amount"
@@ -844,14 +891,19 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
             query = query.filter(invoice__invoice_date__lte=end_date)
         if business_id:
             query = query.filter(invoice__business_id=business_id)
+        if customer_id:
+            query = query.filter(invoice__customer_id=customer_id)
 
         # Group by product name ALONE. Grouping by (name, hsn, rate) split one
         # product across several rows whenever historical line items carried a
         # different HSN or rate — the same "Silver Payal" appearing twice in a
         # Top Products list reads as a bug. hsn_variants tells the UI when the
         # underlying data disagrees so it can say so instead of hiding it.
+        # In any case, as a product's own page counts its lines (D-11): "SILVER PAYAL" was a row of its own.
         from django.db.models import Max
-        top_products = query.values("product_name").annotate(
+        from django.db.models.functions import Lower
+        top_products = query.annotate(name_lower=Lower("product_name")).values("name_lower").annotate(
+            name_pick=Max("product_name"),
             total_amount=Sum("amount"),
             total_quantity=Sum("quantity"),
             invoice_count=Count("invoice", distinct=True),
@@ -867,16 +919,16 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
         else:  # Default to 'amount'
             top_products = top_products.order_by("-total_amount")[:limit]
 
-        # Format the response
+        # Format the response; each row's product on file, all in one query (D-11): it asked once a row, and only
+        # for the exact name.
+        top_products = list(top_products)
+        on_file = _products_named([p["name_pick"] for p in top_products])
         result = []
         for product in top_products:
-            # Try to find the corresponding Product model instance
-            product_obj = Product.objects.filter(name=product["product_name"]).first()
-
             result.append(
                 {
-                    "id": product_obj.id if product_obj else None,
-                    "name": product["product_name"],
+                    "id": on_file[product["name_pick"]],
+                    "name": product["name_pick"],
                     "hsn_code": product["hsn_pick"],
                     "gst_tax_rate": product["rate_pick"],
                     "total_amount": product["total_amount"],
@@ -939,6 +991,63 @@ class ProductViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 ],
             }
         )
+
+    @action(detail=True, methods=["get"], permission_classes=[RoleBasedPermission])
+    def sales(self, request, pk=None):
+        """The product's page (D-11): its figures as the list counts them, its sales by month with their tax, its top
+        six buyers, its eight latest bills (purchases too) and its eight latest sales, each with this product's quantity
+        and amount on it. Its lines are found as the list's figures are (_product_lines), in the dates asked for. One
+        query for each."""
+        product = self.get_object()
+        lines = _product_lines([product.name], request.query_params.get("start_date"),
+                               request.query_params.get("end_date"))
+        sold = lines.filter(invoice__type_of_invoice=INVOICE_TYPE_OUTWARD)
+        monthly = list(
+            sold.annotate(year=ExtractYear("invoice__invoice_date"), month=ExtractMonth("invoice__invoice_date"))
+            .values("year", "month")
+            .annotate(qty=Sum("quantity"), amount=Sum("amount"), tax=Sum(F("cgst") + F("sgst") + F("igst")))
+            .order_by("year", "month")
+        )
+        buyers = (
+            sold.values("invoice__customer_id", "invoice__customer__name")
+            .annotate(qty=Sum("quantity"), revenue=Sum("amount"))
+            .order_by("-revenue", "invoice__customer__name")[:6]
+        )
+
+        def latest(of):
+            """The eight latest bills among these lines, newest first, each with this product's quantity and amount."""
+            bills = (
+                of.values("invoice_id", "invoice__invoice_number", "invoice__invoice_date", "invoice__customer_id",
+                          "invoice__customer__name", "invoice__type_of_invoice")
+                .annotate(qty=Sum("quantity"), amount=Sum("amount"))
+                .order_by("-invoice__invoice_date", "-invoice_id")[:8]
+            )
+            return [
+                {"id": b["invoice_id"], "invoice_number": b["invoice__invoice_number"],
+                 "invoice_date": b["invoice__invoice_date"], "customer_id": b["invoice__customer_id"],
+                 "customer_name": b["invoice__customer__name"], "type_of_invoice": b["invoice__type_of_invoice"],
+                 "qty": b["qty"], "amount": b["amount"]}
+                for b in bills
+            ]
+
+        return Response({
+            # The page's tiles, as the product list counts them (review S2): sales' revenue and quantity, and every
+            # line naming it, purchases too. The page asked the list for them as well.
+            "total_revenue": sum((m["amount"] for m in monthly), Decimal("0")),
+            "qty_sold": sum((m["qty"] for m in monthly), Decimal("0")),
+            "usage_count": lines.count(),
+            "tax": sum((m["tax"] for m in monthly), Decimal("0")),
+            "monthly": monthly,
+            "top_customers": [
+                {"id": b["invoice__customer_id"], "name": b["invoice__customer__name"], "qty": b["qty"],
+                 "revenue": b["revenue"]}
+                for b in buyers
+            ],
+            "recent_invoices": latest(lines),
+            # Its sales apart, for a phone, which lists sales only (round-2 review M-2): filtered from the latest bills
+            # of both kinds, eight restocks left "No invoices yet" under the product's own sales. One query more.
+            "recent_sales": latest(sold),
+        })
 
 
 def _bad_hsn_lines():
@@ -1055,6 +1164,60 @@ def _keeps_padded_twin(invoice, number, stored_place):
     ).exclude(pk=invoice.pk).exists()
 
 
+def _changed_since(invoice, sent):
+    """The 409's body when the bill was changed since the form opened it at version `sent`, else None (W-5).
+
+    The version is the bill's updated_at as the API serves it, which each change of the bill moves: its save(), and
+    the line API's rebill. Who changed it is the change's own audit entry, which each writer logs just after its save:
+    the earliest at or after updated_at. A change none records gives the time alone: the bill's last entry since the
+    version named someone beside another change's time, e.g. an edit's user at a GSTR-2A repair's (review R2-3). A
+    request with no version goes on as before: the other callers, and a tab opened before this, send none.
+    """
+    if sent in (None, ""):
+        return None
+    try:
+        opened = parse_datetime(str(sent))
+    except ValueError:
+        opened = None
+    if opened is not None and opened == invoice.updated_at:
+        return None
+    entry = (AuditLog.objects.filter(entity="invoice", entity_id=invoice.pk, timestamp__gte=invoice.updated_at)
+             .select_related("user").order_by("timestamp").first())
+    who = entry.user.get_full_name() or entry.user.username if entry and entry.user else ""
+    at = timezone.localtime(invoice.updated_at)
+    when = f"{at.hour % 12 or 12}:{at:%M} {'am' if at.hour < 12 else 'pm'}, {at.day} {at:%b}"
+    return {
+        "error": "bill_changed",
+        "detail": f"This bill was changed since you opened it ({f'by {who} ' if who else ''}at {when}). "
+                  "Reload it to see the change; your edits are still on this form.",
+    }
+
+
+class InvoiceOrdering(filters.OrderingFilter):
+    """The list's sort, on every bill rather than the page loaded (B-14).
+
+    Each order ends on the id, as the default does: a sale's total is whole
+    rupees since the round-off (B-42), so bills tie on Amount, and a tie has no
+    fixed place under LIMIT/OFFSET: a page repeated one bill and skipped
+    another. A bill number sorts by its length first, so 2 comes before 10 and
+    KGH/2026-27/9 before KGH/2026-27/10.
+    """
+
+    def filter_queryset(self, request, queryset, view):
+        ordering = self.get_ordering(request, queryset, view)
+        if not ordering:
+            return queryset
+        terms = []
+        for term in ordering:
+            if term.lstrip("-") == "invoice_number":
+                length = Length("invoice_number")
+                terms.append(length.desc() if term.startswith("-") else length.asc())
+            terms.append(term)
+        if not any(term.lstrip("-") == "id" for term in ordering):
+            terms.append("-id" if ordering[0].startswith("-") else "id")
+        return queryset.order_by(*terms)
+
+
 @method_decorator(csrf_exempt, name="dispatch")
 class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
     audit_entity = "invoice"
@@ -1078,7 +1241,7 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             return InvoiceListSerializer
         return InvoiceSerializer
 
-    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+    filter_backends = [filters.SearchFilter, InvoiceOrdering]
     search_fields = [
         "invoice_number",
         "customer__name",
@@ -1121,10 +1284,13 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         # any year, with the other filters; a malformed key finds none, never
         # a 400, so a lookup can't fail a page. So does an empty or blank one:
         # read as no filter, it gave the whole list, whose rows carry no key,
-        # and a page could take another bill for its copy's (WK-4).
+        # and a page could take another bill for its copy's (WK-4). Past
+        # cacheops, as the create's own check is: a lookup that raced the
+        # create kept "not on file" for the cache's 30 minutes (PR 3's review).
         intent_key = self.request.query_params.get("intent_key")
         if intent_key is not None:
-            queryset = queryset.filter(intent_key=intent_key) if INTENT_KEY.fullmatch(intent_key) else queryset.none()
+            queryset = (queryset.nocache().filter(intent_key=intent_key) if INTENT_KEY.fullmatch(intent_key)
+                        else queryset.none())
 
         # Filter by business
         business_id = self.request.query_params.get("business_id")
@@ -1495,6 +1661,12 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
             # Two concurrent replaces persisted BOTH line sets under one total;
             # the row lock serialises them.
             invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
+            # Saved since the form opened it, in another tab or on another device: the second save took the bill
+            # whole, and the first change was lost while both said "Updated" (W-5). Under the lock, so two at once
+            # can't both pass; nothing is written yet.
+            changed = _changed_since(invoice, request.data.get("version"))
+            if changed:
+                return Response(changed, status=status.HTTP_409_CONFLICT)
             stored_place = _number_place(invoice)
             stored_customer, stored_business = invoice.customer_id, invoice.business_id
             # 1. Patch invoice-level fields if provided (in-memory only)
@@ -1688,17 +1860,16 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 "vehicle_type": invoice.vehicle_type,
                 "transport_mode": invoice.transport_mode,
                 "distance_km": invoice.distance_km,
-                "requires_eway": float(invoice.total_amount) > 50000,
+                # A sale's goods outside Chapter 71 over Rs 50,000 (B-31), as the bill page's prompt.
+                "requires_eway": eway_required(invoice.type_of_invoice, invoice.lineitem_set.all()),
             })
 
-        # POST — save e-way bill details
+        # POST — save e-way bill details, each checked as its column holds it: a 400 names the field (P1-a). Not
+        # refused on a bill that needs none: one can be made by choice.
         assert_period_unlocked(invoice.business_id, invoice.invoice_date, "edit")
-        fields = ["eway_bill_number", "transporter_name", "transporter_gstin",
-                   "vehicle_number", "vehicle_type", "transport_mode", "distance_km"]
-        for field in fields:
-            if field in request.data:
-                setattr(invoice, field, request.data[field])
-        invoice.save()
+        serializer = EwayBillSerializer(invoice, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
 
         with contextlib.suppress(Exception):
             AuditLog.objects.create(
@@ -1939,13 +2110,18 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
         # different HSN, so the same product appeared twice in the widget. `unit`
         # comes off the line items; the widget used to print "units" for
         # everything, grams included.
+        # In any case, as products/top and the product's own page count its lines (round-2 review M-4): "Silver Payal"
+        # and "SILVER PAYAL" were two rows opening one product. A row shows one of its lines' spellings.
         from django.db.models import Max as _Max
+        from django.db.models.functions import Lower as _Lower
         top_products = (
             LineItem.objects.filter(
                 invoice__in=queryset, invoice__type_of_invoice="outward"
             )
-            .values("product_name")
+            .annotate(name_lower=_Lower("product_name"))
+            .values("name_lower")
             .annotate(
+                name_pick=_Max("product_name"),
                 total_rev=Sum("amount"),
                 total_qty=Sum("quantity"),
                 # aliases must not shadow the field names, or Count() below
@@ -1953,16 +2129,25 @@ class InvoiceViewSet(AuditLogMixin, viewsets.ModelViewSet):
                 hsn_pick=_Max("hsn_code"),
                 unit_pick=_Max("unit"),
                 hsn_variants=Count("hsn_code", distinct=True),
+                # A name sold in grams and in pieces adds them up: the row then says "units", not one of them
+                # (review of C-36, M-2).
+                unit_variants=Count("unit", distinct=True),
             )
             .order_by("-total_rev")[:5]
         )
+        # Each row's product on file, so the row opens it (B-32): the dashboard linked rows to made-up ids ("Product
+        # not found"). One query; none on file, no id.
+        top_products = list(top_products)
+        on_file = _products_named([p["name_pick"] for p in top_products])
         results["top_products"] = [
             {
-                "name": p["product_name"],
+                "id": on_file[p["name_pick"]],
+                "name": p["name_pick"],
                 "total": float(p["total_rev"] or 0),
                 "qty": float(p["total_qty"] or 0),
                 "hsn": p["hsn_pick"] or "",
                 "unit": p["unit_pick"] or "",
+                "unit_variants": p["unit_variants"],
                 "hsn_variants": p["hsn_variants"],
             }
             for p in top_products
@@ -2366,379 +2551,6 @@ class LineItemViewSet(viewsets.ModelViewSet):
         return Response(LineItemSerializer(line_item).data)
 
 
-@method_decorator(csrf_exempt, name="dispatch")
-class ReportView(APIView):
-    """
-    API endpoint for generating reports.
-    Provides functionality to generate Excel reports of invoice data
-    filtered by date range and invoice type.
-    """
-    permission_classes = [RoleBasedPermission]
-
-    def get(self, request, *args, **kwargs):
-        # Just return a simple response for API health check
-        return Response({"message": "Report API ready"})
-
-    @staticmethod
-    def get_date_range_string(start_date, end_date):
-        """Format date range into a readable string for display in reports."""
-        start_date_obj = datetime.strptime(start_date, "%Y-%m-%d")
-        end_date_obj = datetime.strptime(end_date, "%Y-%m-%d")
-
-        start_date_str = datetime.strftime(start_date_obj, "%B %Y")
-        end_date_str = datetime.strftime(end_date_obj, "%B %Y")
-
-        # If same month and year, just return one date
-        if start_date_str == end_date_str:
-            return start_date_str
-        # If same year, don't repeat the year
-        elif start_date_obj.year == end_date_obj.year:
-            return f"{start_date_str} to {datetime.strftime(end_date_obj, '%B')}-{end_date_obj.year}"
-        # Different years
-        else:
-            return f"{start_date_str} to {end_date_str}"
-
-    @staticmethod
-    def add_invoice_data_to_sheet(
-        business, business_name, date_range, line_items, sheet, supply_type
-    ):
-        """Add invoice data to an Excel sheet and calculate totals."""
-
-        # Helper function to create rows with proper spacing
-        def create_row_with_spacing(data):
-            # The firm's name is anyone's to type: text, never a formula (B-43, review of G7, round 3).
-            return ([""]) * 5 + [spreadsheet_safe(data)]
-
-        # Return zeros if no data
-        if not line_items:
-            return (
-                Decimal("0"),
-                Decimal("0"),
-                Decimal("0"),
-                Decimal("0"),
-                Decimal("0"),
-            )
-
-        # Initialize totals
-        total_taxable_value = total_cgst = total_sgst = total_igst = (
-            total_invoice_value
-        ) = Decimal("0")
-
-        # Add header information
-        sheet.append(create_row_with_spacing(business_name))
-        sheet.append(create_row_with_spacing(supply_type))
-        sheet.append(create_row_with_spacing(f"Month: {date_range}"))
-        sheet.append(create_row_with_spacing(f"GSTIN: {business.gst_number}"))
-        sheet.append([])
-        sheet.append(DOWNLOAD_SHEET_FIELD_NAMES)
-
-        # Add data rows and calculate totals
-        for idx, item in enumerate(line_items, start=1):
-            # Exclude the metadata fields (invoice_type and invoice_id_for_filter)
-            # Text a spreadsheet would run as a formula goes in as text (B-43, review of G7, round 2).
-            sheet.append([idx] + [spreadsheet_safe(cell) for cell in item[:14]])
-
-            # Extract values for totals calculation
-            taxable_value = item[9]  # amount_before_tax
-            cgst = item[10]  # cgst
-            sgst = item[11]  # sgst
-            igst = item[12]  # igst
-            invoice_value = item[13]  # amount
-
-            # Update running totals
-            total_taxable_value += taxable_value
-            total_cgst += cgst
-            total_sgst += sgst
-            total_igst += igst
-            total_invoice_value += invoice_value
-
-        # Add grand total row
-        sheet.append(
-            [""] * 5
-            + [
-                "Grand Total",
-                "",
-                "",
-                "",
-                "",
-                total_taxable_value,
-                total_cgst,
-                total_sgst,
-                total_igst,
-                total_invoice_value,
-            ]
-        )
-
-        return (
-            total_taxable_value,
-            total_cgst,
-            total_sgst,
-            total_igst,
-            total_invoice_value,
-        )
-
-    @classmethod
-    def get_monthly_date_ranges(cls, start_date, end_date):
-        """Split a date range into monthly chunks for more detailed reporting."""
-        start_date_obj = datetime.strptime(start_date, "%Y-%m-%d")
-        end_date_obj = datetime.strptime(end_date, "%Y-%m-%d")
-
-        monthly_ranges = []
-        current_date = start_date_obj
-
-        while current_date <= end_date_obj:
-            year = current_date.year
-            month = current_date.month
-
-            # Get the last day of the current month
-            _, last_day = monthrange(year, month)
-            month_end = datetime(year, month, last_day)
-
-            # Ensure we don't go beyond the end date
-            if month_end > end_date_obj:
-                month_end = end_date_obj
-
-            # Add the date range for this month
-            month_start_str = current_date.strftime("%Y-%m-%d")
-            month_end_str = month_end.strftime("%Y-%m-%d")
-            monthly_ranges.append((month_start_str, month_end_str))
-
-            # Move to the first day of the next month
-            current_date = (
-                datetime(year + 1, 1, 1)
-                if month == 12
-                else datetime(year, month + 1, 1)
-            )
-
-        return monthly_ranges
-
-    @classmethod
-    def process_invoice_data(
-        cls,
-        line_items,
-        invoice_type,
-        business,
-        business_name,
-        date_range_string,
-        sheet,
-        overall_totals,
-    ):
-        """Process invoice data for a specific type (inward or outward)."""
-        # Filter items by invoice type
-        if invoice_type == INVOICE_TYPE_OUTWARD:
-            filtered_items = [
-                item for item in line_items if item[14] == INVOICE_TYPE_OUTWARD
-            ]
-            supply_type = "Outward Supply"
-            totals_key = "outward"
-        else:  # INVOICE_TYPE_INWARD
-            filtered_items = [
-                item for item in line_items if item[14] == INVOICE_TYPE_INWARD
-            ]
-            supply_type = "Inward Supply"
-            totals_key = "inward"
-
-        # Skip if no data for this type
-        if not filtered_items:
-            return
-
-        # Add data to sheet and get totals
-        totals = cls.add_invoice_data_to_sheet(
-            business,
-            business_name,
-            date_range_string,
-            filtered_items,
-            sheet,
-            supply_type,
-        )
-
-        # Update overall totals
-        overall_totals[f"{totals_key}_taxable"] += totals[0]
-        overall_totals[f"{totals_key}_cgst"] += totals[1]
-        overall_totals[f"{totals_key}_sgst"] += totals[2]
-        overall_totals[f"{totals_key}_igst"] += totals[3]
-        overall_totals[f"{totals_key}_total"] += totals[4]
-
-    @classmethod
-    def add_aggregated_totals(cls, sheet, totals, date_range_str, invoice_type):
-        """Add aggregated totals to the report sheet."""
-        # Add outward totals if applicable
-        if totals["outward_taxable"] and invoice_type in [INVOICE_TYPE_OUTWARD, "both"]:
-            sheet.append([])  # Add spacing
-            sheet.append(
-                [""] * 5
-                + [
-                    f"Aggregated Outward Supply ({date_range_str})",
-                    "",
-                    "",
-                    "",
-                    "",
-                    totals["outward_taxable"],
-                    totals["outward_cgst"],
-                    totals["outward_sgst"],
-                    totals["outward_igst"],
-                    totals["outward_total"],
-                ]
-            )
-
-        # Add inward totals if applicable
-        if totals["inward_taxable"] and invoice_type in [INVOICE_TYPE_INWARD, "both"]:
-            sheet.append(
-                [""] * 5
-                + [
-                    f"Aggregated Inward Supply ({date_range_str})",
-                    "",
-                    "",
-                    "",
-                    "",
-                    totals["inward_taxable"],
-                    totals["inward_cgst"],
-                    totals["inward_sgst"],
-                    totals["inward_igst"],
-                    totals["inward_total"],
-                ]
-            )
-
-        # NET row (Outward − Inward). This used to ADD sales to purchases —
-        # a figure that means nothing and that the CA review flagged (D7).
-        # Outward − inward is the real position: sales margin on value, and
-        # output tax − ITC on the tax columns (the GSTR-3B shape).
-        if invoice_type == "both" and (
-            totals["outward_taxable"] or totals["inward_taxable"]
-        ):
-            sheet.append([])
-            sheet.append(
-                [""] * 5
-                + [
-                    f"NET (OUTWARD − INWARD) ({date_range_str})",
-                    "",
-                    "",
-                    "",
-                    "",
-                    totals["outward_taxable"] - totals["inward_taxable"],
-                    totals["outward_cgst"] - totals["inward_cgst"],
-                    totals["outward_sgst"] - totals["inward_sgst"],
-                    totals["outward_igst"] - totals["inward_igst"],
-                    totals["outward_total"] - totals["inward_total"],
-                ]
-            )
-
-        sheet.append([])  # Add spacing
-
-    @classmethod
-    def generate_report_for_business(
-        cls, workbook, business, start_date, end_date, invoice_type
-    ):
-        """Generate a report sheet for a specific business."""
-        # Create a sheet for this business
-        business_name = business.name
-        # Excel limits sheet names to 31 chars, none of : \ / ? * [ ]: a firm named with one was a 500 (review of G7).
-        # 28 leaves openpyxl room to number a second firm whose name begins the same.
-        sheet_name = re.sub(r"[\[\]:*?/\\]", "-", business_name)[:28].strip("' ") or "Firm"
-        sheet = workbook.create_sheet(title=sheet_name)
-
-        # Initialize summary totals
-        overall_totals = {
-            "outward_taxable": Decimal("0"),
-            "outward_cgst": Decimal("0"),
-            "outward_sgst": Decimal("0"),
-            "outward_igst": Decimal("0"),
-            "outward_total": Decimal("0"),
-            "inward_taxable": Decimal("0"),
-            "inward_cgst": Decimal("0"),
-            "inward_sgst": Decimal("0"),
-            "inward_igst": Decimal("0"),
-            "inward_total": Decimal("0"),
-        }
-
-        # Get monthly date ranges
-        monthly_ranges = cls.get_monthly_date_ranges(start_date, end_date)
-
-        # Process each month separately
-        for month_start_date, month_end_date in monthly_ranges:
-            date_range_string = cls.get_date_range_string(
-                month_start_date, month_end_date
-            )
-
-            # Get all line item data for the month in a single query
-            line_items = LineItem.get_line_item_data_for_download(
-                start_date=month_start_date, end_date=month_end_date, business=business
-            )
-
-            # Process outward invoices if requested
-            if invoice_type in [INVOICE_TYPE_OUTWARD, "both"]:
-                cls.process_invoice_data(
-                    line_items,
-                    INVOICE_TYPE_OUTWARD,
-                    business,
-                    business_name,
-                    date_range_string,
-                    sheet,
-                    overall_totals,
-                )
-
-            # Process inward invoices if requested
-            if invoice_type in [INVOICE_TYPE_INWARD, "both"]:
-                cls.process_invoice_data(
-                    line_items,
-                    INVOICE_TYPE_INWARD,
-                    business,
-                    business_name,
-                    date_range_string,
-                    sheet,
-                    overall_totals,
-                )
-
-        # Add aggregated sections at the end
-        date_range_str = cls.get_date_range_string(start_date, end_date)
-        cls.add_aggregated_totals(sheet, overall_totals, date_range_str, invoice_type)
-
-    @classmethod
-    def generate_csv_response(cls, start_date, end_date, invoice_type):
-        """Generate an Excel file and return as an HTTP response."""
-        # Create workbook and remove default sheet
-        workbook = Workbook()
-        workbook.remove(workbook.active)
-
-        # Generate a sheet for each business
-        for business in Business.objects.all():
-            cls.generate_report_for_business(
-                workbook, business, start_date, end_date, invoice_type
-            )
-
-        # Prepare HTTP response with Excel file
-        response = HttpResponse(
-            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        )
-
-        # Set filename with date range
-        date_range = cls.get_date_range_string(start_date, end_date)
-        filename = f"invoices_{date_range}.xlsx"
-        response["Content-Disposition"] = (
-            f"attachment; filename=\"{filename}\"; filename*=UTF-8''{filename}"
-        )
-
-        workbook.save(response)
-        return response
-
-    def post(self, request, *args, **kwargs):
-        """Handle POST request to generate a report."""
-        # Get parameters from request
-        start_date = request.data.get("start_date")
-        end_date = request.data.get("end_date")
-        invoice_type = request.data.get("invoice_type", "both")
-
-        # Validate required parameters
-        if not start_date or not end_date:
-            return Response(
-                {"error": "Start date and end date are required"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        # Generate and return the Excel file
-        return self.generate_csv_response(start_date, end_date, invoice_type)
-
-
 class CSVImportView(APIView):
     """
     API endpoint for importing data from CSV files.
@@ -3041,6 +2853,10 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         queryset = super().get_queryset().annotate(
             restored_before=Exists(_restore_logs(OuterRef("entity"), OuterRef("entity_id")))
         )
+        # The users page's changes are an admin's to read, as users/ is (review "wave", W1): every role reads this log,
+        # and the Dashboard's Recent Activity, so a viewer read who was made an admin or given a new password, by whom.
+        if not AdminOnlyPermission().has_permission(self.request, self):
+            queryset = queryset.exclude(entity="user")
 
         action_filter = self.request.query_params.get("action")
         if action_filter and action_filter != "all":
@@ -3444,13 +3260,31 @@ class ProfileView(APIView):
         problem = next(filter(None, (_name_problem(request.data.get(f), user.username) for f in ("first_name", "last_name"))), "")
         if problem:
             return Response({"error": problem}, status=400)
-        if "first_name" in request.data:
-            user.first_name = request.data["first_name"]
-        if "last_name" in request.data:
-            user.last_name = request.data["last_name"]
-        if "email" in request.data:
-            user.email = request.data["email"]
-        user.save()
+        # Your own password, with the current one (D-24): only an admin could set it before. A session left open on the
+        # shop counter isn't enough to take the account. Checked before anything is saved.
+        new_password = str(request.data.get("new_password") or "") if "new_password" in request.data else None
+        if new_password is not None:
+            # hashers.check_password, not user.check_password: that one rehashes and saves a hash Django wants redone,
+            # which changed the mark and signed this device out even when the new password was refused (review).
+            if not check_password(str(request.data.get("current_password") or ""), user.password):
+                return Response({"error": "Your current password isn't right."}, status=400)
+            if problem := _password_problem(new_password, user):
+                return Response({"error": problem}, status=400)
+        # Only what this request changes (review of D-24): a full save wrote every column as loaded when the request
+        # was signed in, so a name saved across a password change on another device wrote the old password back, and
+        # could undo a deactivation made meanwhile.
+        changed = [field for field in ("first_name", "last_name", "email") if field in request.data]
+        for field in changed:
+            setattr(user, field, request.data[field])
+        if new_password is not None:
+            user.set_password(new_password)
+            changed.append("password")
+        # Saving a new password ends every session the person has (password_sessions); this device goes on with the
+        # fresh pair the answer carries. All or nothing (review of D-24): a failure making the pair left the password
+        # changed and every session ended, this one's too, while the page said it couldn't change it.
+        with transaction.atomic():
+            user.save(update_fields=changed)
+            tokens = fresh_tokens(user) if new_password is not None else {}
         return Response({
             "id": user.id,
             "username": user.username,
@@ -3458,6 +3292,7 @@ class ProfileView(APIView):
             "first_name": user.first_name,
             "last_name": user.last_name,
             "full_name": user.get_full_name() or user.username,
+            **tokens,
         })
 
 
@@ -3495,8 +3330,9 @@ class UserManagementView(APIView):
                 "full_name": u.get_full_name() or u.username,
                 "role": get_user_role(u),
                 "is_active": u.is_active,
-                # The owner's account is the owner's to change (D-03).
+                # The owner's account is the owner's to change (D-03), and so is a Django admin login (R4, S4).
                 "is_owner": u.is_superuser,
+                "is_staff": u.is_staff,
                 "date_joined": u.date_joined.isoformat(),
                 "last_login": u.last_login.isoformat() if u.last_login else None,
             }
@@ -3530,12 +3366,17 @@ class UserManagementView(APIView):
         if problem:
             return Response({"error": problem}, status=400)
 
-        user = User.objects.create_user(
-            username=username, password=password, email=email,
-            first_name=first_name, last_name=last_name,
-        )
-        group = Group.objects.get(name=role)
-        user.groups.add(group)
+        # Written down with it, as the changes below are: who made whom, and as what, never the password (review "wave",
+        # W3). A staff admin made an admin, worked under it and turned it off, and nothing said who made it.
+        with transaction.atomic():
+            user = User.objects.create_user(
+                username=username, password=password, email=email,
+                first_name=first_name, last_name=last_name,
+            )
+            group = Group.objects.get(name=role)
+            user.groups.add(group)
+            AuditLog.objects.create(action="created", entity="user", entity_id=user.pk, entity_name=user.username,
+                                    user=request.user, details=f"Created the account as {role}")
 
         return Response({
             "id": user.id,
@@ -3557,11 +3398,13 @@ class UserManagementView(APIView):
             return Response({"error": "User not found"}, status=404)
 
         # A staff admin reset the owner's password and locked the owner out of
-        # the app, Django admin and the SQL explorer (D-03).
-        if user.is_superuser and not request.user.is_superuser:
-            return Response({"error": "Only the owner can change the owner's account."}, status=403)
+        # the app, Django admin and the SQL explorer (D-03). A Django admin login (is_staff) too: a staff admin could
+        # set its password and sign in to the Django admin as that person (R4, S4).
+        if (user.is_superuser or user.is_staff) and not request.user.is_superuser:
+            whose = "the owner's account" if user.is_superuser else "a Django admin login"
+            return Response({"error": f"Only the owner can change {whose}."}, status=403)
         # Deactivating yourself, or demoting yourself as the last admin, left
-        # the shop with no one to manage it (D-03). Your password stays yours.
+        # the shop with no one to manage it (D-03).
         new_role = request.data.get("role")
         # Read as it will be saved: bool("False") is True, so the guard took a string for no change (review of G7).
         active = None
@@ -3575,26 +3418,57 @@ class UserManagementView(APIView):
             or (active is not None and active != user.is_active)
         ):
             return Response({"error": "Another admin has to change your own role or status."}, status=400)
+        # Nor your own password: here it needs no current password, so anyone at an admin's or the owner's open session
+        # could set it and lock them out. Profile asks for the current one (review of D-24; PR 1 allowed it before
+        # Profile could change a password).
+        if user.pk == request.user.pk and request.data.get("password"):
+            return Response({"error": "Change your own password on Profile."}, status=400)
+        # An owner is an admin whatever their groups (get_user_role): setting one to viewer left him an admin, while the
+        # log said he was made a viewer (review "wave", W2). Their password and status are the owner's to change.
+        if user.is_superuser and new_role and new_role != get_user_role(user):
+            return Response({"error": "An owner's role can't be changed here."}, status=400)
 
         # Before any change, so a refused password leaves the role and status as they were.
         problem = request.data.get("password") and _password_problem(request.data["password"], user)
         if problem:
             return Response({"error": problem}, status=400)
 
-        # Update role
-        if new_role and new_role in ("admin", "editor", "viewer"):
-            user.groups.clear()
-            user.groups.add(Group.objects.get(name=new_role))
+        # Written down with the change, one entry each: who did what to whom, never the password (R4, S5).
+        done, old_role, was_active = [], get_user_role(user), user.is_active
+        # All or nothing (review of D-24): a failure ending the person's sessions left their new password set.
+        with transaction.atomic():
+            # Update role
+            if new_role and new_role in ("admin", "editor", "viewer"):
+                user.groups.clear()
+                user.groups.add(Group.objects.get(name=new_role))
+                if new_role != old_role:
+                    done.append((f"Changed the role from {old_role} to {new_role}",
+                                 {"role": {"old": old_role, "new": new_role}}))
 
-        # Update active status
-        if active is not None:
-            user.is_active = active
-            user.save(update_fields=["is_active"])
+            # Update active status
+            if active is not None:
+                user.is_active = active
+                user.save(update_fields=["is_active"])
+                if active != was_active:
+                    done.append(("Activated" if active else "Deactivated", None))
+                # Deactivate ends every session the person has, so Activate brings none back (R4, S6). Activate ends
+                # them too, for an account turned off before this, whose sessions nothing ended; an account sent as on
+                # while it is on keeps its sessions.
+                if not (active and was_active):
+                    end_sessions(user)
 
-        # Update password
-        if request.data.get("password"):
-            user.set_password(request.data["password"])
-            user.save()
+            # Update password: it ends every session the person has (D-24, password_sessions); the admin's own is
+            # untouched.
+            if request.data.get("password"):
+                user.set_password(request.data["password"])
+                user.save(update_fields=["password"])
+                done.append(("Set a new password", None))
+
+            AuditLog.objects.bulk_create([
+                AuditLog(action="updated", entity="user", entity_id=user.pk, entity_name=user.username,
+                         user=request.user, details=details, changes=changes)
+                for details, changes in done
+            ])
 
         return Response({
             "id": user.id,

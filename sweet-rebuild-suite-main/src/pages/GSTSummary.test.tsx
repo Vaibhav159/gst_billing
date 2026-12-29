@@ -15,7 +15,8 @@ import { formatMoney } from "@/utils/money";
 
 const { get, update, firms, perm, filed, toast } = vi.hoisted(() => ({
   toast: vi.fn(),
-  perm: { admin: true },
+  // admin: deletes (an admin's alone); create: makes records, as an editor and an admin do.
+  perm: { admin: true, create: true },
   filed: { periods: [] as { id: number; year: number; month: number }[], pages: null as null | unknown[] },
   get: vi.fn(),
   update: vi.fn().mockResolvedValue({}),
@@ -40,9 +41,14 @@ vi.mock("@/hooks/useDataStore", () => ({
   },
 }));
 vi.mock("@/utils/api", () => ({ default: { get, post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin }) }));
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ canDelete: perm.admin, canCreate: perm.create }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }), toast }));
-const { reconFiles } = vi.hoisted(() => ({ reconFiles: [] as string[] }));
+const { reconFiles, partLoads } = vi.hoisted(() => ({ reconFiles: [] as string[], partLoads: { fail: false } }));
+// A part of the app the page loads when it's needed: a test may make it one that can't load (review I-1).
+vi.mock("@/utils/loadPart", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/utils/loadPart")>();
+  return { ...real, loadPart: <T,>(load: () => Promise<T>) => (partLoads.fail ? Promise.reject(new real.PartLoadError()) : real.loadPart(load)) };
+});
 vi.mock("@/utils/generateReconExcel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/utils/generateReconExcel")>()),
   downloadReconExcel: (_data: unknown, _split: boolean, name: string) => { reconFiles.push(name); },
@@ -117,6 +123,7 @@ afterEach(() => {
   PORTAL.meta.issues = [];
   localStorage.clear();
   perm.admin = true;
+  perm.create = true;
   filed.periods = [];
   filed.pages = null;
   get.mockReset();
@@ -213,6 +220,18 @@ describe("the credit on the GST portal when the firm started (C-06)", () => {
     expect(screen.getByRole("heading", { name: "ITC reversed, not yet reclaimed (ECRRS)" })).toBeInTheDocument();
     expect(screen.getByText(/Never counted as credit you can use/)).toBeInTheDocument();
   });
+
+  // Three in a row left a phone 49 px of text for 1234567.89 (D-08); jsdom has no layout, so this checks the classes.
+  it("puts the three boxes one under another on a phone, and both rows of them three in a row from sm up (D-08)", async () => {
+    answer(summary(zero, zero, zero));
+    const form = await openLedger();
+    const ecrrs = await screen.findByRole("region", { name: "ECRRS opening balance" });
+    for (const box of [within(form).getByLabelText("CGST"), within(ecrrs).getByLabelText("CGST")]) {
+      const row = box.closest(".grid") as HTMLElement;
+      expect(row).toHaveClass("grid-cols-1", "sm:grid-cols-3");
+      expect(row).not.toHaveClass("grid-cols-3");
+    }
+  });
 });
 
 describe("the monthly tax trend (C-13)", () => {
@@ -280,7 +299,8 @@ describe("the summary CSV's cash/bank split (C-22)", () => {
     });
     // The gross is the taxable, the tax and the round-off: without it, nothing cross-footed (review of G8, M3).
     expect(csv).toContain("Mode,Invoices,Gross,Taxable,CGST,SGST,IGST,Round off,Share %");
-    expect(csv).toContain("bank,1,10300.00,10000.39,0.00,0.00,300.01,-0.40,100.0000");
+    // The mode as the CA Excel, the PDF and the bill list name it (B-29, review S-1): it wrote the stored "bank".
+    expect(csv).toContain("Bank,1,10300.00,10000.39,0.00,0.00,300.01,-0.40,100.0000");
     expect(csv).toContain("'=1+2,1.000,100.00");
     // Through the guarded writer, marked UTF-8 (B-43, review of G7).
     const bytes = new Uint8Array(await new Promise<ArrayBuffer>((resolve) => {
@@ -682,7 +702,7 @@ describe("the GSTR-1 tab (C-03, C-04, C-18)", () => {
     expect(screen.getByRole("button", { name: /Raw data \(not for upload\)/ })).not.toHaveClass("premium-btn-primary");
     expect(screen.queryByRole("button", { name: /^Download JSON$/ })).toBeNull();
     expect(screen.queryByText("Pick one firm and one month for the portal file.")).toBeNull();
-    for (const tab of ["GSTR-3B (Tax)", "GSTR-2B (Inward)"]) {
+    for (const tab of ["GSTR-3B (Tax)", "Purchases (Inward)"]) {
       fireEvent.click(screen.getByRole("button", { name: tab }));
       expect(await screen.findByRole("button", { name: /Raw data \(not for upload\)/ }), tab).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /Download JSON/ }), tab).toBeNull();
@@ -1081,6 +1101,40 @@ describe("last year's credit, from 1 Oct to 30 Nov (asked for on 26 Oct, mockup 
   });
 });
 
+// A viewer clicking it got "Lock failed — You do not have permission" (C-32): marking a month filed is a POST, an
+// editor's and an admin's; unlocking it a DELETE, an admin's.
+describe("the month's filed & lock by role (C-32)", () => {
+  const openSeptember = async () => {
+    answer(summary(zero, zero, zero));
+    renderPage();
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    return screen.findByRole("button", { name: /CA bundle/ });
+  };
+
+  it("isn't offered to a viewer; the CA bundle stays", async () => {
+    perm.admin = false;
+    perm.create = false;
+    expect(await openSeptember()).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /as filed & lock/ })).toBeNull();
+  });
+
+  it("is offered to an editor", async () => {
+    perm.admin = false;
+    await openSeptember();
+    expect(screen.getByRole("button", { name: "Mark September 2026 as filed & lock" })).toBeInTheDocument();
+  });
+
+  it("leaves a viewer the filed month's badge, with no Unlock", async () => {
+    perm.admin = false;
+    perm.create = false;
+    filed.periods = [{ id: 1, year: 2026, month: 9 }];
+    await openSeptember();
+    expect(await screen.findByText(/filed & locked/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Unlock…" })).toBeNull();
+  });
+});
+
 describe("the custom range and the year at the top (C-07)", () => {
   it("starts again on the year picked", async () => {
     answer(summary(zero, zero, zero));
@@ -1154,5 +1208,188 @@ describe("the reconciliation Excel's name (C-17)", () => {
     pickFirm();
     fireEvent.click(await screen.findByRole("button", { name: /Export Excel/ }));
     await waitFor(() => expect(reconFiles).toEqual(["AARAV-JEWELLERS_FY2026-27_reconciliation.xlsx"]));
+  });
+});
+
+// C-37: the tab listed the purchase register as "GSTR-2B — Inward Supply Matching", though the app reads no 2B file.
+describe("the GST page's purchases tab (C-37)", () => {
+  it("is the purchase register, says to check it against GSTR-2B on the portal, and still opens at ?tab=gstr2b", async () => {
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=gstr2b");
+    expect(screen.getByRole("button", { name: "Purchases (Inward)" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Purchase register" })).toBeInTheDocument();
+    expect(screen.getByText("Check these against GSTR-2B on the portal: the app doesn't read a 2B file.")).toBeInTheDocument();
+    expect(screen.queryByText(/GSTR-2B \(Inward\)|Inward Supply Matching|for matching/)).toBeNull();
+  });
+
+  it("names its raw data the purchase register's, not a GSTR-2B file", async () => {
+    const names: string[] = [];
+    URL.createObjectURL = vi.fn(() => "blob:file") as never;
+    URL.revokeObjectURL = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?tab=gstr2b");
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Raw data \(not for upload\)/ }));
+    await waitFor(() => expect(names).toEqual(["AARAV-JEWELLERS_Sep-2026_purchase-register-raw-data.json"]));
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: "Purchase register JSON exported" }));
+  });
+});
+
+// Review I-1, S-6: the reconciliation Excel's generator loads when it's asked for; one that couldn't load gave no word.
+describe("the reconciliation Excel when its part can't load (review I-1, S-6)", () => {
+  it("says to reload the page, and saves nothing", async () => {
+    reconFiles.length = 0;
+    partLoads.fail = true;
+    try {
+      answer(summary(zero, zero, zero));
+      renderPage("/billing/gst-summary?tab=recon");
+      pickFirm();
+      fireEvent.click(await screen.findByRole("button", { name: /Export Excel/ }));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({
+        title: "Couldn't make the Excel", variant: "destructive",
+        description: "Couldn't load part of the app (no connection, or it was just updated). Reload the page, then try again.",
+      })));
+      expect(reconFiles).toEqual([]);
+    } finally {
+      partLoads.fail = false;
+    }
+  });
+});
+
+describe("the GST page opened on a month (B-33)", () => {
+  // The Easy home's GST tile opens the month being filed; the page always started on the whole year.
+  it("starts on the month the address names, and asks for its dates", async () => {
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?month=October");
+    expect(screen.getByText("October · FY 2026-27")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Oct" })).toHaveClass("bg-primary");
+    await waitFor(() => expect(get.mock.calls.some(([url]) => String(url).startsWith("invoices/gst_summary")
+      && String(url).includes("start_date=2026-10-01") && String(url).includes("end_date=2026-10-31"))).toBe(true));
+  });
+
+  it("starts on the whole year for a month it doesn't know", () => {
+    answer(summary(zero, zero, zero));
+    renderPage("/billing/gst-summary?month=Octember");
+    expect(screen.getByText("Full Year · FY 2026-27")).toBeInTheDocument();
+  });
+});
+
+// NEW 3's shape on this page (the scoped review's R2): the trend's stats and the filing tabs' export showed whichever
+// answer landed last, so a firm and then a month picked quickly could leave the year's 3B figures under October's pill.
+// Only the latest question's answer and loading count, as useGSTSummary and NEW 3's useDashboardStats have it.
+describe("late answers on the filing tabs and the trend (R2, NEW 3's shape)", () => {
+  type Held = { resolve: (value: unknown) => void; reject: (reason: unknown) => void };
+  const threeB = (camt: number) => ({ data: { ...EXPORT, gstr3b: { sup_details: { osup_det: { camt, samt: camt, iamt: 0 } }, itc_elg: {}, tax_pmt: null } } });
+  const shown = (camt: number) => screen.queryAllByText(formatMoney(camt)).length > 0;
+  /** The 3B tab, with its exports for the firm's year and for `months` held until told, the rest answered. */
+  const holding = (months: Record<string, number | null>) => {
+    answer(summary(zero, zero, zero));
+    const answered = get.getMockImplementation()!;
+    const held: Record<string, Held> = {};
+    get.mockImplementation((url: string) => {
+      const asked = String(url);
+      if (asked.startsWith("invoices/gstr_export") && asked.includes("business_id=1")) {
+        const from = /start_date=(\d{4}-\d\d)-01/.exec(asked)?.[1] ?? "";
+        const span = asked.includes("end_date=2027-03-31") ? "year" : from;
+        const camt = months[span];
+        if (camt === undefined) return answered(url);
+        if (camt !== null) return Promise.resolve(threeB(camt));
+        return new Promise((resolve, reject) => { held[span] = { resolve, reject }; });
+      }
+      return answered(url);
+    });
+    renderPage("/billing/gst-summary?tab=gstr3b");
+    return held;
+  };
+
+  it("keeps the firm's year, landing after October, off October's pill", async () => {
+    const held = holding({ year: null, "2026-10": 1111.11 });
+    pickFirm();
+    await waitFor(() => expect(held.year).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await waitFor(() => expect(shown(1111.11)).toBe(true));
+    held.year.resolve(threeB(9999.99));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shown(9999.99)).toBe(false);
+    expect(shown(1111.11)).toBe(true);
+    // The tab's cache knows October's figures as October's: back from the summary, nothing is asked again.
+    const asks = get.mock.calls.filter(([url]) => String(url).startsWith("invoices/gstr_export")).length;
+    fireEvent.click(screen.getByRole("button", { name: /^Summary/ }));
+    fireEvent.click(screen.getByRole("button", { name: /GSTR-3B/ }));
+    expect(shown(1111.11)).toBe(true);
+    expect(get.mock.calls.filter(([url]) => String(url).startsWith("invoices/gstr_export")).length).toBe(asks);
+  });
+
+  it("keeps the firm's year, landing first, from ending October's wait", async () => {
+    const held = holding({ year: null, "2026-10": null });
+    pickFirm();
+    await waitFor(() => expect(held.year).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await waitFor(() => expect(held["2026-10"]).toBeDefined());
+    held.year.resolve(threeB(9999.99));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shown(9999.99)).toBe(false);
+    expect(screen.getByText("Loading GSTR-3B…")).toBeInTheDocument();
+    held["2026-10"].resolve(threeB(1111.11));
+    await waitFor(() => expect(shown(1111.11)).toBe(true));
+  });
+
+  it("keeps a month left before its answer off the month gone back to", async () => {
+    const held = holding({ "2026-09": 5555.55, "2026-10": null });
+    pickFirm();
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    await waitFor(() => expect(shown(5555.55)).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Oct" }));
+    await waitFor(() => expect(held["2026-10"]).toBeDefined());
+    // Back to September, whose figures the tab has: shown at once, not left loading.
+    fireEvent.click(screen.getByRole("button", { name: "Sep" }));
+    await waitFor(() => expect(shown(5555.55)).toBe(true));
+    held["2026-10"].resolve(threeB(1111.11));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shown(1111.11)).toBe(false);
+    expect(shown(5555.55)).toBe(true);
+  });
+
+  /** The trend's stats, all firms' held until told, the firm's as `firm` (held when null). */
+  const statsHolding = (firm: number | null) => {
+    answer(summary(zero, zero, zero));
+    const answered = get.getMockImplementation()!;
+    const held: Record<string, Held> = {};
+    const stats = (tax: number) => ({ data: { ...STATS, monthly: [{ ...STATS.monthly[0], outward_tax: tax }] } });
+    get.mockImplementation((url: string) => {
+      const asked = String(url);
+      if (!asked.startsWith("invoices/stats")) return answered(url);
+      const who = asked.includes("business_id=1") ? "firm" : "all";
+      if (who === "firm" && firm !== null) return Promise.resolve(stats(firm));
+      return new Promise((resolve, reject) => { held[who] = { resolve, reject }; });
+    });
+    renderPage();
+    const trend = () => screen.getByRole("heading", { name: "Monthly tax trend" }).closest(".elevated-card") as HTMLElement;
+    return { held, stats, trend };
+  };
+
+  it("keeps all firms' trend, landing after the firm's, off the firm picked", async () => {
+    const { held, stats, trend } = statsHolding(250000);
+    await waitFor(() => expect(held.all).toBeDefined());
+    pickFirm();
+    await waitFor(() => expect(within(trend()).getByText(formatCompactCurrency(250000))).toBeInTheDocument());
+    held.all.resolve(stats(900000));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(trend()).queryByText(formatCompactCurrency(900000))).toBeNull();
+    expect(within(trend()).getByText(formatCompactCurrency(250000))).toBeInTheDocument();
+  });
+
+  it("keeps all firms' trend, landing first, off the firm picked while the firm's is coming", async () => {
+    const { held, stats, trend } = statsHolding(null);
+    await waitFor(() => expect(held.all).toBeDefined());
+    pickFirm();
+    await waitFor(() => expect(held.firm).toBeDefined());
+    held.all.resolve(stats(900000));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(trend()).queryByText(formatCompactCurrency(900000))).toBeNull();
+    held.firm.resolve(stats(250000));
+    await waitFor(() => expect(within(trend()).getByText(formatCompactCurrency(250000))).toBeInTheDocument());
   });
 });

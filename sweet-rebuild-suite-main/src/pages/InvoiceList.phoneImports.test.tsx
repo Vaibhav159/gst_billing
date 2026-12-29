@@ -20,7 +20,8 @@ vi.mock("@/hooks/useDataStore", () => ({
   useDashboardStats: () => ({ data: null, isLoading: false, error: null }),
   fetchAllInvoices: () => Promise.resolve([]),
 }));
-vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ role: "admin", isAdmin: true, canDelete: false }) }));
+// An admin, who imports (D-14 offers the imports to those the server lets import).
+vi.mock("@/hooks/usePermission", () => ({ usePermission: () => ({ role: "admin", isAdmin: true, canDelete: false, canImport: true, canCreate: true }) }));
 
 function list(onPhone: boolean) {
   phone.on = onPhone;

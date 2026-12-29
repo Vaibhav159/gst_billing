@@ -1,5 +1,5 @@
 import api from "@/utils/api";
-import { signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
+import { settingsUnsentHere, signedInHere, USER_KEYS, writeUserKey } from "@/utils/userStorage";
 
 /**
  * Per-user preferences, persisted server-side (/api/preferences/) so the
@@ -37,7 +37,9 @@ export function fetchPreferences(): Promise<Record<string, any>> {
       .get("preferences/")
       .then((res) => {
         cache = res.data?.data || {};
-        writeMirror(cache!, owner);
+        // Not over a save that didn't reach the server: the mirror keeps it until a save gets through (review "wave",
+        // W6), and Settings opens with it unsaved.
+        if (!settingsUnsentHere()) writeMirror(cache!, owner);
         return cache!;
       })
       .catch(() => {

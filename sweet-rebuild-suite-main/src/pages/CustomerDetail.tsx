@@ -9,7 +9,7 @@ import {
 import { motion } from "framer-motion";
 import { ResponsiveContainer, AreaChart, Area } from "recharts";
 import { formatCurrency, formatCompactCurrency, formatDate } from "@/utils/mockData";
-import { useCustomer, useCustomers, useBusinesses, useInvoices } from "@/hooks/useDataStore";
+import { useCustomer, useBusinesses, useInvoices } from "@/hooks/useDataStore";
 import { useLatest } from "@/hooks/useLatest";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { cn } from "@/utils/utils";
@@ -20,7 +20,8 @@ import DeleteConfirmDialog from "@/components/DeleteConfirmDialog";
 import { useState } from "react";
 import api from "@/utils/api";
 import { customerInvoicesForPdf } from "@/utils/pdfInvoices";
-import { zipResultToast } from "@/utils/pdfFileName";
+import { exportFileName, zipResultToast } from "@/utils/pdfFileName";
+import { loadPart, PartLoadError } from "@/utils/loadPart";
 import { useIsMobile } from "@/hooks/use-mobile";
 
 
@@ -28,15 +29,15 @@ export default function CustomerDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
-  // Admins only: the API refuses DELETE for editors and viewers.
-  const { canDelete } = usePermission();
+  // Admins only: the API refuses DELETE for editors and viewers. A viewer edits nothing and makes no bill (D-14).
+  const { canDelete, canEdit, canCreate } = usePermission();
   const isMobile = useIsMobile();
   const [showDelete, setShowDelete] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [dlProgress, setDlProgress] = useState({ current: 0, total: 0 });
+  // Delete asks the server itself: up to 1,000 customers with their figures were loaded for it alone (review of D-11, S4).
   const { item: customer, isLoading } = useCustomer(id);
-  const { remove: removeCustomer } = useCustomers();
   const { items: businesses } = useBusinesses();
   const { items: invoices, totalCount } = useInvoices({ customerId: id });
   // The cards count every invoice, not the first page of the list (H18), and
@@ -45,6 +46,14 @@ export default function CustomerDetail() {
     () => api.get(`invoices/totals/?customer_id=${id}`).then((res) => ({
       outward_total: Number(res.data.outward_total) || 0, inward_total: Number(res.data.inward_total) || 0 })),
     [id],
+  );
+  // What the customer bought most, every year as the page's totals are, as the server adds it up (D-11): the card
+  // added up line items of list rows, which carry none, so it never showed, and its rows linked to a line's own id.
+  const productsQuery = new URLSearchParams({ customer: id || "", limit: "5" }).toString();
+  const { data: bought } = useLatest(
+    () => api.get<{ id: number | null; name: string; total_amount: number | string }[]>(`products/top/?${productsQuery}`)
+      .then((res) => (Array.isArray(res.data) ? res.data : [])),
+    [productsQuery],
   );
 
   // Consistent loading + not-found treatment, mirrors InvoiceDetail.
@@ -90,12 +99,13 @@ export default function CustomerDetail() {
     if (custInvoices.length === 0) return;
     setDownloading(true);
     try {
+      // The PDF and ZIP part loads now, before any work; one that can't load says to reload (review I-1).
+      const { generateBulkPDFZip } = await loadPart(() => import("@/utils/generateBulkPDF"));
       // Every invoice, with its lines: page 1 of the list had at most 50 and
       // no line items, so each PDF printed an empty item table (H18).
       const all = await customerInvoicesForPdf(String(id));
       setDlProgress({ current: 0, total: all.length });
       toast({ title: "Generating PDFs", description: `Creating ${all.length} invoice PDFs...` });
-      const { generateBulkPDFZip } = await import("@/utils/generateBulkPDF");
       const { blob: zipBlob, written, failed } = await generateBulkPDFZip(
         all,
         businesses,
@@ -105,7 +115,8 @@ export default function CustomerDetail() {
       const url = window.URL.createObjectURL(zipBlob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${customer.name.replace(/[^a-zA-Z0-9]/g, "_")}_invoices.zip`;
+      // The customer, every year, and what it holds, as the app's other downloads (P1-b, review S-2).
+      a.download = exportFileName(customer.name, undefined, undefined, "invoice-PDFs", "zip");
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(url);
@@ -113,7 +124,7 @@ export default function CustomerDetail() {
       toast(zipResultToast(written, all.length, failed));
     } catch (err) {
       logger.error("Bulk PDF failed", err);
-      toast({ title: "Download Failed", description: "Could not generate PDFs.", variant: "destructive" });
+      toast({ title: "Download Failed", description: err instanceof PartLoadError ? err.message : "Could not generate PDFs.", variant: "destructive" });
     }
     setDownloading(false);
   };
@@ -125,15 +136,9 @@ export default function CustomerDetail() {
     toast({ title: "Copied", description: `${label} copied` });
   };
 
-  const productMap: Record<string, { name: string; qty: number; amount: number }> = {};
-  custInvoices.forEach((inv) => {
-    inv.items.forEach((item) => {
-      if (!productMap[item.productId]) productMap[item.productId] = { name: item.productName, qty: 0, amount: 0 };
-      productMap[item.productId].qty += item.qty;
-      productMap[item.productId].amount += item.amount;
-    });
-  });
-  const topProducts = Object.entries(productMap).sort((a, b) => b[1].amount - a[1].amount).slice(0, 5);
+  const topProducts = (bought || []).map((p, i) => ({
+    key: `${i}-${p.name}`, id: p.id != null ? String(p.id) : null, name: p.name, amount: Number(p.total_amount) || 0,
+  }));
 
   return (
     <div className={cn("space-y-6 max-w-[1440px] mx-auto", isMobile ? "p-4 pb-24" : "p-6 lg:p-10 space-y-7")}>
@@ -164,7 +169,7 @@ export default function CustomerDetail() {
             <button onClick={handleDownloadAll} disabled={downloading || custInvoices.length === 0} className="premium-btn-ghost text-[13px] h-9">
               {downloading ? <><Loader2 className="w-4 h-4 animate-spin" /> {dlProgress.current}/{dlProgress.total}</> : <><Download className="w-4 h-4" /> Download All PDFs</>}
             </button>
-            <Link to={`/billing/customer/edit/${id}`} className="premium-btn-outline text-[13px] h-9 border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>
+            {canEdit && <Link to={`/billing/customer/edit/${id}`} className="premium-btn-outline text-[13px] h-9 border-primary/30 text-primary"><Pencil className="w-4 h-4" /> Edit</Link>}
             {canDelete && <button onClick={() => setShowDelete(true)} className="premium-btn-outline text-[13px] h-9 border-destructive/30 text-destructive"><Trash2 className="w-4 h-4" /> Delete</button>}
           </div>
         )}
@@ -227,13 +232,21 @@ export default function CustomerDetail() {
           {topProducts.length > 0 && (
             <div className="elevated-card rounded-2xl p-5 space-y-3">
               <h2 className="text-xs font-display font-semibold text-foreground uppercase tracking-wider">Top Products</h2>
-              {topProducts.map(([pid, data], i) => (
-                <Link key={pid} to={`/billing/product/${pid}`} className="flex items-center gap-3 group">
-                  <span className="w-5 h-5 rounded bg-success/10 flex items-center justify-center text-success text-[10px] font-bold">{i + 1}</span>
-                  <div className="flex-1 min-w-0"><p className="text-[12px] font-medium text-foreground truncate">{data.name}</p></div>
-                  <span className="text-[12px] font-bold text-foreground tabular-nums">{formatCurrency(data.amount)}</span>
-                </Link>
-              ))}
+              {topProducts.map((p, i) => {
+                const row = (
+                  <>
+                    <span className="w-5 h-5 rounded bg-success/10 flex items-center justify-center text-success text-[10px] font-bold">{i + 1}</span>
+                    <div className="flex-1 min-w-0"><p className="text-[12px] font-medium text-foreground truncate">{p.name}</p></div>
+                    <span className="text-[12px] font-bold text-foreground tabular-nums">{formatCurrency(p.amount)}</span>
+                  </>
+                );
+                // Its product's page when one of that name is on file; else no link.
+                return p.id ? (
+                  <Link key={p.key} to={`/billing/product/${p.id}`} className="flex items-center gap-3 group">{row}</Link>
+                ) : (
+                  <div key={p.key} className="flex items-center gap-3">{row}</div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -260,7 +273,7 @@ export default function CustomerDetail() {
           <div className="elevated-card rounded-2xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-border/40">
               <h2 className="text-xs font-display font-semibold text-foreground uppercase tracking-wider">Invoices ({custInvoices.length})</h2>
-              {!isMobile && <Link to="/billing/invoice/add" className="premium-btn-primary text-[12px] h-8 px-3 gap-1"><Plus className="w-3.5 h-3.5" /> New</Link>}
+              {!isMobile && canCreate && <Link to="/billing/invoice/add" className="premium-btn-primary text-[12px] h-8 px-3 gap-1"><Plus className="w-3.5 h-3.5" /> New</Link>}
             </div>
             {isMobile ? (
               <div className="divide-y divide-border/30">
@@ -304,19 +317,23 @@ export default function CustomerDetail() {
       {/* Mobile Bottom Actions */}
       {isMobile && (
         <div className="fixed bottom-16 left-0 right-0 z-40 bg-card/95 backdrop-blur-md border-t border-border/50 px-4 py-3 safe-area-bottom">
-          <div className="flex items-center gap-2">
-            <Link to={`/billing/customer/edit/${id}`} className="premium-btn-outline flex-1 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5" /> Edit</Link>
-            <button onClick={handleDownloadAll} disabled={downloading || custInvoices.length === 0} className="premium-btn-outline flex-1 text-[12px] h-10 border-chart-3/30 text-chart-3">
-              {downloading ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> {dlProgress.current}/{dlProgress.total}</> : <><Download className="w-3.5 h-3.5" /> PDFs</>}
+          {/* The invoice bar's recipe (D-37; review 2, Minor 4): every button 12 px a side (!px-3: the premium
+              buttons' px-4 and px-5 beat a plain px-3, so Delete was 48 px), 4 px gaps below 360 px, 6 from 360. It
+              fits at 360-390 px. Below 360 the three named buttons drop their icons, so it fits at 320 too: Delete
+              ran 8 px past the screen, where the page now cuts it off. */}
+          <div className="flex items-center gap-1 min-[360px]:gap-1.5">
+            {canEdit && <Link to={`/billing/customer/edit/${id}`} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-primary/30 text-primary"><Pencil className="w-3.5 h-3.5 max-[359px]:hidden" /> Edit</Link>}
+            <button onClick={handleDownloadAll} disabled={downloading || custInvoices.length === 0} className="premium-btn-outline flex-1 !px-3 text-[12px] h-10 border-chart-3/30 text-chart-3">
+              {downloading ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> {dlProgress.current}/{dlProgress.total}</> : <><Download className="w-3.5 h-3.5 max-[359px]:hidden" /> PDFs</>}
             </button>
-            <Link to={`/billing/customer/${id}/statement`} className="premium-btn-primary flex-1 text-[12px] h-10"><FileText className="w-3.5 h-3.5" /> Statement</Link>
-            {canDelete && <button onClick={() => setShowDelete(true)} className="premium-btn-outline h-10 px-3 text-[12px] border-destructive/30 text-destructive" aria-label="Delete customer"><Trash2 className="w-3.5 h-3.5" /></button>}
+            <Link to={`/billing/customer/${id}/statement`} className="premium-btn-primary flex-1 !px-3 text-[12px] h-10"><FileText className="w-3.5 h-3.5 max-[359px]:hidden" /> Statement</Link>
+            {canDelete && <button onClick={() => setShowDelete(true)} className="premium-btn-outline h-10 !px-3 text-[12px] border-destructive/30 text-destructive" aria-label="Delete customer"><Trash2 className="w-3.5 h-3.5" /></button>}
           </div>
         </div>
       )}
 
       <DeleteConfirmDialog open={showDelete} onOpenChange={setShowDelete} itemName={customer.name} itemType="Customer"
-        onConfirm={async () => { if (await deleteWithFeedback(() => removeCustomer(id!), toast, { label: "Customer", name: customer.name })) navigate("/billing/customer/list"); }} />
+        onConfirm={async () => { if (await deleteWithFeedback(() => api.delete(`customers/${id}/`), toast, { label: "Customer", name: customer.name })) navigate("/billing/customer/list"); }} />
     </div>
   );
 }

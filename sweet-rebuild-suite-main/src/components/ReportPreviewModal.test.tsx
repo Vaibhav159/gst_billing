@@ -35,4 +35,16 @@ describe("ReportPreviewModal (C-15)", () => {
     const row = screen.getByText("S-2").closest("tr") as HTMLElement;
     expect([...row.querySelectorAll("td")].map((td) => td.textContent).slice(-2)).toEqual(["-0.20", "515.00"]);
   });
+
+  // P1-e: a purchase's TCS or cess sits in its round-off, past a rupee; the CA Excel's note says so, and so does this.
+  it("says on hover that a round-off past a rupee is other charges, not a rounding", () => {
+    const tcs = { ...bill("INWARD", 1000, 15), id: "P-1", invoiceNumber: "P-1", total: 1671.68, roundedOff: 641.68 };
+    const rounded = { ...bill("OUTWARD", 500.2, 7.5), id: "S-2", invoiceNumber: "S-2", total: 515, roundedOff: -0.2 };
+    render(<ReportPreviewModal isOpen onClose={() => {}} onDownload={() => {}} filename="report.xlsx" businesses={[]} customers={[]}
+      invoices={[tcs, rounded] as never} />);
+    const roundOff = (bill: string) => [...(screen.getByText(bill).closest("tr") as HTMLElement).querySelectorAll("td")].at(-2) as HTMLElement;
+    expect(roundOff("P-1")).toHaveTextContent("641.68");
+    expect(roundOff("P-1")).toHaveAttribute("title", "Other charges on the supplier's bill (TCS, cess or another rate), not a rounding.");
+    expect(roundOff("S-2")).not.toHaveAttribute("title");
+  });
 });

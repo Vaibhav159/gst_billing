@@ -1,6 +1,7 @@
 import { Children, cloneElement, isValidElement, useEffect, useId, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { indianStates } from "@/utils/mockData";
+import { stateChoices, stateOfGstin } from "@/utils/stateOptions";
+import { gstStateName } from "@/utils/taxRules";
 import { useBusinesses, useBusiness } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import UnsavedChangesDialog from "@/components/UnsavedChangesDialog";
@@ -18,23 +19,13 @@ import { cn } from "@/utils/utils";
 import { formatApiError, errorTag } from "@/utils/apiError";
 import { usePermission } from "@/hooks/usePermission";
 import { mobileProblem, phoneDigits } from "@/utils/phone";
+import { isEmail } from "@/utils/email";
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
   visible: { opacity: 1, y: 0, transition: { duration: 0.4, ease: "easeOut" as const } },
 };
 const stagger = { hidden: {}, visible: { transition: { staggerChildren: 0.06 } } };
-
-const gstStateMap: Record<string, string> = {
-  "01": "Jammu & Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
-  "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan",
-  "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh",
-  "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura",
-  "17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand",
-  "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
-  "27": "Maharashtra", "29": "Karnataka", "32": "Kerala", "33": "Tamil Nadu",
-  "36": "Telangana", "37": "Andhra Pradesh",
-};
 
 // The firm's details only an admin changes (D-16; decided 25 and 26 Oct), as the server lists them in
 // BusinessViewSet.ADMIN_FIELDS. The signature goes only as an upload, which an editor isn't offered.
@@ -71,7 +62,8 @@ export default function BusinessForm() {
   useEffect(() => {
     if (isEdit && existing) {
       const apiState = existing.state_name || "";
-      const matchedState = indianStates.find(s => s.toLowerCase() === apiState.toLowerCase()) || apiState;
+      // As the State box holds it, the server's spelling (D-29); one the GST list doesn't know shows as it is.
+      const matchedState = gstStateName(apiState) || apiState;
       setForm({
         name: existing.name || "",
         gst_number: existing.gst_number || "",
@@ -132,21 +124,29 @@ export default function BusinessForm() {
   const handleGSTChange = (val: string) => {
     const upper = val.toUpperCase();
     handleChange("gst_number", upper);
-    if (upper.length >= 2 && !form.state_name) {
-      const prefix = upper.substring(0, 2);
-      if (gstStateMap[prefix]) setForm((p) => ({ ...p, state_name: gstStateMap[prefix] }));
-    }
+    const state = !form.state_name && stateOfGstin(upper)?.value;
+    if (state) setForm((p) => ({ ...p, state_name: state }));
   };
 
   const validate = () => {
     const errs: Record<string, string> = {};
+    // A name on file already, in any case, refused here rather than as the server's message (review S6).
+    const named = form.name.trim().toLowerCase();
+    const onFile = !locked && named
+      ? firms.find((b) => String(b.id) !== String(id ?? "") && (b.name || "").trim().toLowerCase() === named) : undefined;
     if (!form.name.trim()) errs.name = "Business name is required";
-    const mobile = mobileProblem(form.mobile_number, existing?.mobile_number || "");
+    else if (onFile) errs.name = `A firm named ${onFile.name} is on file.`;
+    // The server needs a mobile, an address and a GSTIN, and said so in its own words (D-28). An editor isn't asked for
+    // the address or GSTIN: only an admin may change them, and an editor's save leaves them out.
+    const mobile = form.mobile_number.trim() ? mobileProblem(form.mobile_number, existing?.mobile_number || "") : "Mobile number is required";
     if (mobile) errs.mobile_number = mobile;
+    if (!locked && !form.address.trim()) errs.address = "Address is required";
     // Not what this person can't change (review of G7): a GSTIN, IFSC, PAN or e-mail stored before these checks is an
     // admin's to fix.
-    if (form.email && !locked && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errs.email = "Enter valid email";
-    if (form.gst_number && !locked) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
+    // What Django takes, and no more (review S6): "a@b.c" passed here and came back refused.
+    if (form.email && !locked && !isEmail(form.email.trim())) errs.email = "Enter valid email";
+    if (!locked && !form.gst_number.trim()) errs.gst_number = "GST number is required";
+    else if (form.gst_number && !locked) { const v = validateGstin(form.gst_number); if (!v.ok) errs.gst_number = v.reason; }
     if (form.pan_number && !locked && !/^[A-Z]{5}\d{4}[A-Z]$/.test(form.pan_number)) errs.pan_number = "Invalid PAN format (e.g. AAKPL4741M)";
     if (form.bank_ifsc_code && !locked && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(form.bank_ifsc_code)) errs.bank_ifsc_code = "Enter valid IFSC code";
     return errs;
@@ -160,7 +160,8 @@ export default function BusinessForm() {
       toast({ title: "Validation Error", description: "Please fix the highlighted fields.", variant: "destructive" });
       return;
     }
-    const payload: any = { ...form, state_name: form.state_name ? form.state_name.toUpperCase() : "" };
+    // The State box holds the server's spelling (D-29): upper-cased, "Jammu & Kashmir" was refused.
+    const payload: any = { ...form };
     // An editor's save leaves out what's the admin's: sent back, a detail an admin changed meanwhile was refused, for a
     // field the editor never touched (review of G9). Before the lock it quietly undid the admin's change.
     if (locked) ADMIN_FIELDS.forEach((field) => delete payload[field]);
@@ -204,9 +205,7 @@ export default function BusinessForm() {
   const filledCount = completionFields.filter((f) => (form as any)[f]?.trim()).length;
   const completionPct = Math.round((filledCount / completionFields.length) * 100);
 
-  const gstHint = form.gst_number.length >= 2 && gstStateMap[form.gst_number.substring(0, 2)]
-    ? `State: ${gstStateMap[form.gst_number.substring(0, 2)]}`
-    : undefined;
+  const gstHint = stateOfGstin(form.gst_number) && `State: ${stateOfGstin(form.gst_number)!.label}`;
 
   return (
     <div className="p-6 lg:p-10 space-y-7 max-w-[1440px] mx-auto">
@@ -252,18 +251,18 @@ export default function BusinessForm() {
                 <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Basic Information</h2>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <FormField label="Business Name" icon={Building2} required error={errors.name} locked={locked}>
+                <FormField label="Business Name" icon={Building2} required={!locked} error={errors.name} locked={locked}>
                   <input type="text" value={form.name} onChange={(e) => handleChange("name", e.target.value)} readOnly={locked}
                     placeholder="e.g. Sharma Gold Pvt Ltd" className={cn("premium-input read-only:opacity-70", errors.name && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
-                <FormField label="Mobile Number" icon={Phone} error={errors.mobile_number}>
+                <FormField label="Mobile Number" icon={Phone} required error={errors.mobile_number}>
                   <input type="tel" inputMode="numeric" autoComplete="tel-national" value={form.mobile_number} onChange={(e) => handleChange("mobile_number", phoneDigits(e.target.value))}
                     placeholder="10-digit number" className={cn("premium-input tabular-nums", errors.mobile_number && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
                 <FormField label="Email Address" icon={Mail} error={errors.email} locked={locked}>
-                  <input type="email" value={form.email} onChange={(e) => handleChange("email", e.target.value)} readOnly={locked}
+                  <input type="email" maxLength={255} value={form.email} onChange={(e) => handleChange("email", e.target.value)} readOnly={locked}
                     placeholder="info@business.com" className={cn("premium-input read-only:opacity-70", errors.email && "border-destructive/50 focus:ring-destructive/30")} />
                 </FormField>
 
@@ -275,18 +274,16 @@ export default function BusinessForm() {
                 <FormField label="State" icon={MapPin}>
                   <select value={form.state_name} onChange={(e) => handleChange("state_name", e.target.value)} className="premium-select w-full">
                     <option value="">Select State</option>
-                    {indianStates.map((s) => <option key={s} value={s}>{s}</option>)}
-                    {form.state_name && !indianStates.includes(form.state_name) && (
-                      <option value={form.state_name}>{form.state_name}</option>
-                    )}
+                    {/* With the State held, if the list hasn't it, as a choice of its own (review of D-29). */}
+                    {stateChoices(form.state_name).map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
                   </select>
                 </FormField>
 
                 <div className="md:col-span-2">
-                  <FormField label="Address" icon={MapPin} locked={locked}>
+                  <FormField label="Address" icon={MapPin} required={!locked} error={errors.address} locked={locked}>
                     <textarea value={form.address} onChange={(e) => handleChange("address", e.target.value)} readOnly={locked}
-                      placeholder="Full address with pin code..." rows={3}
-                      className="premium-input h-auto py-3 resize-none read-only:opacity-70" />
+                      placeholder="Full address with pin code..." rows={3} maxLength={255}
+                      className={cn("premium-input h-auto py-3 resize-none read-only:opacity-70", errors.address && "border-destructive/50 focus:ring-destructive/30")} />
                   </FormField>
                 </div>
               </div>
@@ -301,7 +298,7 @@ export default function BusinessForm() {
                 <h2 className="text-sm font-display font-semibold text-foreground uppercase tracking-wider">Tax Information</h2>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <FormField label="GST Number" icon={Hash} error={errors.gst_number} hint={gstHint} locked={locked}>
+                <FormField label="GST Number" icon={Hash} required={!locked} error={errors.gst_number} hint={gstHint} locked={locked}>
                   <input type="text" value={form.gst_number} onChange={(e) => handleGSTChange(e.target.value)} readOnly={locked}
                     placeholder="e.g. 27AABCS1429B1Z1" maxLength={15}
                     className={cn("premium-input font-mono uppercase tracking-wider read-only:opacity-70", errors.gst_number && "border-destructive/50 focus:ring-destructive/30")} />
@@ -416,8 +413,10 @@ export default function BusinessForm() {
           </motion.div>
 
           {/* ── Sidebar ── */}
-          <motion.div variants={fadeUp} className="lg:col-span-4 space-y-5">
-            <div className="elevated-card rounded-2xl p-6 space-y-3 lg:sticky lg:top-24">
+          {/* The whole column sticks, not its first card: the Tips card under it slid under the stuck card. It ends as far
+              above the window's bottom as it starts below the top bar, and scrolls inside on a short laptop. */}
+          <motion.div variants={fadeUp} className="lg:col-span-4 space-y-5 lg:sticky lg:top-24 lg:self-start lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto">
+            <div className="elevated-card rounded-2xl p-6 space-y-3">
               <button type="submit" className="premium-btn-primary w-full h-11 text-[14px] font-semibold">
                 <Save className="w-4 h-4" /> {isEdit ? "Update Business" : "Create Business"}
               </button>
@@ -493,7 +492,8 @@ function FormField({ label, icon: Icon, required, error, hint, locked, children 
   const field = Children.map(children, (child) => {
     if (tied || !isValidElement(child) || !["input", "select", "textarea"].includes(child.type as string)) return child;
     tied = true;
-    return cloneElement(child as React.ReactElement<Record<string, unknown>>, { id, "aria-describedby": notes });
+    // A field marked required says so to a screen reader too (D-28).
+    return cloneElement(child as React.ReactElement<Record<string, unknown>>, { id, "aria-describedby": notes, "aria-required": required || undefined });
   });
   return (
     <div className="space-y-2">

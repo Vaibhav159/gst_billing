@@ -2,15 +2,17 @@ import { logger } from "@/utils/logger";
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 import { format } from "date-fns";
-import { formatCompactCurrency, formatChartK, formatDate } from "@/utils/mockData";
+import { formatCompactCurrency, formatChartK, formatDate, paymentModeLabel } from "@/utils/mockData";
 import { fetchAllPages, useBusinesses } from "@/hooks/useDataStore";
 import { exportFileName } from "@/utils/pdfFileName";
+import { loadPart } from "@/utils/loadPart";
 import { fyMonthBounds } from "@/utils/localDate";
 import { STATE_CODES } from "@/utils/taxRules";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
 import { formatApiError } from "@/utils/apiError";
 import { formatMoney } from "@/utils/money";
+import { totalSecond } from "@/utils/tableOrder";
 import api from "@/utils/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { Download, FileJson, BarChart3, Loader2, AlertTriangle, AlertCircle, Save, Clock, CheckCircle2, XCircle, Pencil, Lock } from "lucide-react";
@@ -27,6 +29,31 @@ import { downloadCSV, toCSV } from "@/utils/csv";
 interface OutletCtx { selectedFY: string }
 const MONTHS = ["April","May","June","July","August","September","October","November","December","January","February","March"];
 const SHORT = ["Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec","Jan","Feb","Mar"];
+// A month pill's 44 px to tap, drawn as before (D-25): an invisible ::after 6 px above and below (the pills touch side
+// by side). On a tablet the strip doesn't clip, so its first pill rounds its own left corners: its 12 px less its 1 px
+// border, as the clip drew them. The strip spans the page, past March, so March stays square (review, m3).
+const PILL_TAP_AREA = "relative after:absolute after:inset-x-0 after:-inset-y-[6px]";
+const PILL_TAP = `${PILL_TAP_AREA} first:rounded-l-[11px]`;
+// A phone's strip scrolls sideways, and a scroller clips what reaches outside it (audit rerun, D-25; board 2, approved
+// 21 Nov). So the scroller reaches 6 px past the strip above and below, taking no room (-6 px margins; the wrapper's
+// flow-root keeps them off its neighbours), its pills where they were (7 px: the 6 and the strip's 1 px border), its
+// sides where the border's inner edges were. PHONE_STRIP_FRAME draws the strip's border on top, where it was, and
+// masks its rounded corners with the page's colour, as the strip's clip did (4 px covers the corners' reach).
+const PHONE_STRIP = "overflow-hidden overflow-x-auto -ml-[3px] w-[calc(100%-2px)] px-1 -my-[6px] py-[7px]";
+const PHONE_STRIP_FRAME = "pointer-events-none absolute inset-y-0 -left-1 right-1 rounded-xl border border-border shadow-[0_0_0_4px_hsl(var(--background))]";
+// The GSTR-3B tab's tables on a phone (audit rerun, NEW 8; board 3, approved 21 Nov): each row a grid, its name on a
+// line of its own (the first cell spans the three columns), its CGST, SGST and IGST under it, under one head (the
+// name's head hidden), so IGST is on screen with no slide. A column grows for a figure wider than its third
+// (min-content) rather than run into the next. The cells lose the table's padding: the summary's rows are 12 px apart
+// top and bottom, the name 6 px over its figures; Table 4's are boxed, 12 px a side and 10 apart, a sub-row's name 12 px
+// further in, and its 4(A), 4(B) and 4(D) bands reach the box's sides. Below 360 px (a 320 px phone) three bold
+// five-figure sums need 238 px where Table 4 left 204: there the tab is padded 16 px a side (20), Table 4's rows 8 (12)
+// and its columns 4 px apart (8). Tablets and desktops keep the tables.
+const STACK_3B = "block [&_thead]:block [&_tbody]:block [&_tr]:grid [&_tr]:grid-cols-[repeat(3,minmax(min-content,1fr))] [&_tr]:gap-x-2 [&_tr>:first-child]:col-span-3 [&_th:first-child]:hidden [&_th]:px-0 [&_th]:py-2.5 [&_td]:px-0 [&_td+td]:pt-0";
+const STACK_3B_SUMMARY = `${STACK_3B} [&_td:first-child]:pt-3 [&_td:first-child]:pb-1.5 [&_td+td]:pb-3`;
+const STACK_3B_TABLE4 = `${STACK_3B} [&_tr]:px-3 [&_td.pl-6]:pl-3 [&_td:first-child]:pt-2.5 [&_td:first-child]:pb-1 [&_td+td]:pb-2.5 [&_tr>td[colspan]]:-mx-3 [&_tr>td[colspan]]:px-3 [&_tr>td[colspan]]:py-[7px] max-[359px]:[&_tr]:!px-2 max-[359px]:[&_tr]:!gap-x-1 max-[359px]:[&_tr>td[colspan]]:!-mx-2`;
+const STACK_3B_TAB = "max-[359px]:!px-4";
+
 
 type TabKey = "summary" | "gstr1" | "gstr3b" | "gstr2b" | "recon" | "itc-ledger" | "aging";
 
@@ -185,13 +212,18 @@ function usePortalCheck(enabled: boolean, bizFilter: string, year: number, month
   return { check, failed, take };
 }
 
-/** Fetch dashboard stats for the monthly tax-trend chart */
+/**
+ * Fetch dashboard stats for the monthly tax-trend chart. Only the latest ask's answer counts, as useGSTSummary's: all
+ * firms' trend, landing after a firm's, showed under that firm (the scoped review's R2, NEW 3's shape).
+ */
 function useGSTStats(selectedFY: string, bizFilter: string) {
   const [data, setData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const turn = useRef(0);
 
   const fetchStats = useCallback(async () => {
     if (!localStorage.getItem("gst_access_token")) return;
+    const mine = ++turn.current;
     setIsLoading(true);
     try {
       const [startYearStr] = selectedFY.split("-");
@@ -201,11 +233,11 @@ function useGSTStats(selectedFY: string, bizFilter: string) {
       params.set("end_date", `${startYear + 1}-03-31`);
       if (bizFilter !== "all") params.set("business_id", bizFilter);
       const res = await api.get<any>(`invoices/stats/?${params.toString()}`);
-      setData(res.data);
+      if (turn.current === mine) setData(res.data);
     } catch (e) {
-      logger.error("Failed to fetch stats", e);
+      if (turn.current === mine) logger.error("Failed to fetch stats", e);
     } finally {
-      setIsLoading(false);
+      if (turn.current === mine) setIsLoading(false);
     }
   }, [selectedFY, bizFilter]);
 
@@ -217,6 +249,9 @@ function useGSTStats(selectedFY: string, bizFilter: string) {
  * Lazy-fetch the gstr_export endpoint. Only triggers when `enabled` flips to
  * true — saves a ~1.6s round-trip on initial load when the user is just
  * looking at the Summary tab. Cached per (bizFilter, startDate, endDate).
+ * Only the latest ask's answer counts, and the cache holds the key of the one
+ * shown: a firm then a month picked quickly left the year's 3B figures under
+ * October's pill, for good (the scoped review's R2, NEW 3's shape).
  */
 function useGSTRExport(enabled: boolean, bizFilter: string, startDate: string, endDate: string, version = 0) {
   const [data, setData] = useState<any>(null);
@@ -224,20 +259,27 @@ function useGSTRExport(enabled: boolean, bizFilter: string, startDate: string, e
   // `version` asks again: the starting credit changes 6.1's tax (review of C-06).
   const cacheKey = `${bizFilter}|${startDate}|${endDate}|${version}`;
   const lastKey = useRef<string>("");
+  const turn = useRef(0);
 
   useEffect(() => {
     if (!enabled) return;
-    if (lastKey.current === cacheKey && data) return;
+    if (lastKey.current === cacheKey && data) {
+      // Back on the figures shown: an ask for another period still out is no longer the latest.
+      turn.current += 1;
+      setIsLoading(false);
+      return;
+    }
     if (!localStorage.getItem("gst_access_token")) return;
+    const mine = ++turn.current;
     setIsLoading(true);
     const params = new URLSearchParams();
     params.set("start_date", startDate);
     params.set("end_date", endDate);
     if (bizFilter !== "all") params.set("business_id", bizFilter);
     api.get<any>(`invoices/gstr_export/?${params.toString()}`)
-      .then((res) => { setData(res.data); lastKey.current = cacheKey; })
-      .catch((e) => logger.error("Failed to fetch GSTR export", e))
-      .finally(() => setIsLoading(false));
+      .then((res) => { if (turn.current === mine) { setData(res.data); lastKey.current = cacheKey; } })
+      .catch((e) => { if (turn.current === mine) logger.error("Failed to fetch GSTR export", e); })
+      .finally(() => { if (turn.current === mine) setIsLoading(false); });
   }, [enabled, cacheKey]);
 
   return { data, isLoading };
@@ -247,8 +289,9 @@ export default function GSTSummary() {
   const { selectedFY } = useOutletContext<OutletCtx>();
   const isMobile = useIsMobile();
   const { toast } = useToast();
-  // Unlocking is a DELETE on the filed period, which the API allows admins only.
-  const { canDelete } = usePermission();
+  // Unlocking is a DELETE on the filed period, which the API allows admins only. Marking a month filed is a POST, an
+  // editor's and an admin's: a viewer's was refused (C-32).
+  const { canDelete, canCreate } = usePermission();
   const { items: businesses, update: updateBusiness } = useBusinesses();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -261,7 +304,12 @@ export default function GSTSummary() {
     setCustomStart(new Date(fy, 3, 1));
     setCustomEnd(new Date(fy + 1, 2, 31));
   }, [selectedFY]);
-  const [selectedMonth, setSelectedMonth] = useState("All");
+  // A month named in the address ("?month=October"), as the Easy home's GST tile opens the month being filed (B-33):
+  // the page always started on the whole year.
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const named = searchParams.get("month") || "";
+    return MONTHS.includes(named) ? named : "All";
+  });
   const [bizFilter, setBizFilter] = useState("all");
 
   // Tab is URL-driven so /billing/gstr-export?tab=gstr1 (etc.) deep-links work.
@@ -431,7 +479,8 @@ export default function GSTSummary() {
         // Gross is the taxable, the tax and the round-off (B-42): without it, nothing cross-footed (review of G8, M3).
         rows.push(["Mode", "Invoices", "Gross", "Taxable", "CGST", "SGST", "IGST", "Round off", "Share %"]);
         rd.payment_split.forEach((m) => {
-          rows.push([m.mode, String(m.invoice_count), m.gross, m.taxable, m.cgst, m.sgst, m.igst, m.round_off ?? "0.00", m.share_pct]);
+          // The mode as the CA Excel, the PDF and the bill list name it (B-29, review S-1); "(not set)" as sent.
+          rows.push([paymentModeLabel(m.mode) || m.mode, String(m.invoice_count), m.gross, m.taxable, m.cgst, m.sgst, m.igst, m.round_off ?? "0.00", m.share_pct]);
         });
       } catch { /* split unavailable — export the plain report */ }
     }
@@ -446,9 +495,11 @@ export default function GSTSummary() {
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = url; a.download = exportFileName(firmName, startDate, endDate, `${section.toUpperCase()}-raw-data`, "json"); a.click();
+    // The purchases tab's is the purchase register, not a GSTR-2B file (C-37).
+    const [part, words] = section === "gstr2b" ? ["purchase-register", "Purchase register"] : [section.toUpperCase(), section.toUpperCase()];
+    a.href = url; a.download = exportFileName(firmName, startDate, endDate, `${part}-raw-data`, "json"); a.click();
     URL.revokeObjectURL(url);
-    toast({ title: "Downloaded", description: `${section.toUpperCase()} JSON exported` });
+    toast({ title: "Downloaded", description: `${words} JSON exported` });
   };
 
   // Portal JSON files one (business, month) — exactly what the GSTN offline
@@ -593,7 +644,8 @@ export default function GSTSummary() {
     { key: "summary", label: "Summary" },
     { key: "gstr1", label: "GSTR-1 (Outward)" },
     { key: "gstr3b", label: "GSTR-3B (Tax)" },
-    { key: "gstr2b", label: "GSTR-2B (Inward)" },
+    // The purchase register: the app reads no 2B file to match it against (C-37). The key stays, for ?tab=gstr2b links.
+    { key: "gstr2b", label: "Purchases (Inward)" },
     { key: "recon", label: "Reconciliation" },
     { key: "itc-ledger", label: "ITC Ledger" },
     { key: "aging", label: "ITC Aging" },
@@ -824,13 +876,14 @@ export default function GSTSummary() {
           /* relative wrapper + right-edge fade: at 375px most month pills sit
              off-screen in this scroll strip with nothing signalling "more
              this way". Fade only on mobile, where the strip actually scrolls. */
-          <div className="relative">
-            <div className={cn("flex rounded-xl overflow-hidden border border-border", isMobile ? "overflow-x-auto max-w-full -mx-1 px-1" : "flex-shrink-0")}>
-              <button onClick={() => setSelectedMonth("All")} className={cn("px-3 py-2 text-[11px] font-medium transition-all whitespace-nowrap", selectedMonth === "All" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary/40")}>All</button>
+          <div className={cn("relative", isMobile && "flow-root")}>
+            <div className={cn("flex", isMobile ? PHONE_STRIP : "rounded-xl border border-border flex-shrink-0")}>
+              <button onClick={() => setSelectedMonth("All")} className={cn("px-3 py-2 text-[11px] font-medium transition-all whitespace-nowrap", isMobile ? PILL_TAP_AREA : PILL_TAP, selectedMonth === "All" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary/40")}>All</button>
               {MONTHS.map((m) => (
-                <button key={m} onClick={() => setSelectedMonth(m)} className={cn("px-2 py-2 text-[11px] font-medium transition-all whitespace-nowrap", selectedMonth === m ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary/40")}>{m.slice(0, 3)}</button>
+                <button key={m} onClick={() => setSelectedMonth(m)} className={cn("px-2 py-2 text-[11px] font-medium transition-all whitespace-nowrap", isMobile ? PILL_TAP_AREA : PILL_TAP, selectedMonth === m ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary/40")}>{m.slice(0, 3)}</button>
               ))}
             </div>
+            {isMobile && <div aria-hidden className={PHONE_STRIP_FRAME} />}
             {isMobile && <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-background to-transparent" />}
           </div>
         )}
@@ -847,7 +900,7 @@ export default function GSTSummary() {
               </span>
               {canDelete && <button onClick={handleUnlockMonth} disabled={lockBusy} className="premium-btn-ghost h-8 text-[12px] disabled:opacity-50">Unlock…</button>}
             </>
-          ) : (
+          ) : canCreate && (
             <button onClick={handleLockMonth} disabled={lockBusy} className="premium-btn-ghost h-8 text-[12px] disabled:opacity-50" title="After the CA files this month, lock it so no edit can silently diverge from the filed return">
               <Lock className="w-3.5 h-3.5" /> Mark {selectedMonth} {lockY} as filed &amp; lock
             </button>
@@ -1036,26 +1089,28 @@ export default function GSTSummary() {
               <h3 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">Rate-wise Breakdown (Outward)</h3>
               <div className="overflow-x-auto rounded-lg border border-border/40">
                 <table className="table-premium text-[12px]">
-                  <thead><tr>{["Rate", "Taxable", "CGST", "SGST", "IGST", "Total Tax", "Inv. Total", "Invoices"].map((h) => <th key={h}>{h}</th>)}</tr></thead>
+                  <thead><tr>{totalSecond(isMobile, "Total Tax", ["Rate", "Taxable", "CGST", "SGST", "IGST", "Total Tax", "Inv. Total", "Invoices"].map((h) => <th key={h}>{h}</th>))}</tr></thead>
                   <tbody>
                     {gstr1Rows.map((r: any, i: number) => (
                       <motion.tr key={r.rate} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.4 + i * 0.05 }}>
-                        <td><span className="premium-badge bg-primary/12 text-primary">{r.rate}%</span></td>
-                        <td className="font-medium text-foreground tabular-nums">{formatMoney(r.taxable)}</td>
-                        <td className="tabular-nums">{formatMoney(r.cgst)}</td>
-                        <td className="tabular-nums">{formatMoney(r.sgst)}</td>
-                        <td className="tabular-nums">{formatMoney(r.igst)}</td>
-                        <td className="font-semibold text-foreground tabular-nums">{formatMoney(r.tax_total)}</td>
-                        <td className="tabular-nums text-muted-foreground">{formatMoney(r.gross_total)}</td>
-                        <td>
-                          <RouterLink
-                            to={`/billing/invoice/list?gst_rate=${r.rate}&start_date=${startDate}&end_date=${endDate}${bizFilter !== "all" ? `&business_id=${bizFilter}` : ""}&type=outward`}
-                            className="text-primary hover:underline tabular-nums"
-                            title="See every invoice behind this slab"
-                          >
-                            {r.invoice_count} ↗
-                          </RouterLink>
-                        </td>
+                        {totalSecond(isMobile, "Total Tax", [
+                          <td key="Rate"><span className="premium-badge bg-primary/12 text-primary">{r.rate}%</span></td>,
+                          <td key="Taxable" className="font-medium text-foreground tabular-nums">{formatMoney(r.taxable)}</td>,
+                          <td key="CGST" className="tabular-nums">{formatMoney(r.cgst)}</td>,
+                          <td key="SGST" className="tabular-nums">{formatMoney(r.sgst)}</td>,
+                          <td key="IGST" className="tabular-nums">{formatMoney(r.igst)}</td>,
+                          <td key="Total Tax" className="font-semibold text-foreground tabular-nums">{formatMoney(r.tax_total)}</td>,
+                          <td key="Inv. Total" className="tabular-nums text-muted-foreground">{formatMoney(r.gross_total)}</td>,
+                          <td key="Invoices">
+                            <RouterLink
+                              to={`/billing/invoice/list?gst_rate=${r.rate}&start_date=${startDate}&end_date=${endDate}${bizFilter !== "all" ? `&business_id=${bizFilter}` : ""}&type=outward`}
+                              className="text-primary hover:underline tabular-nums"
+                              title="See every invoice behind this slab"
+                            >
+                              {r.invoice_count} ↗
+                            </RouterLink>
+                          </td>,
+                        ])}
                       </motion.tr>
                     ))}
                     {gstr1Rows.length === 0 && <tr><td colSpan={8} className="text-center py-12 text-muted-foreground">{summaryLoading ? <span className="flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</span> : "No data for selected period"}</td></tr>}
@@ -1073,67 +1128,81 @@ export default function GSTSummary() {
               <h3 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">GSTR-3B Summary</h3>
               <div className="overflow-x-auto rounded-lg border border-border/40">
                 <table className="table-premium text-[12px]">
-                  <thead><tr><th></th><th className="text-right">CGST</th><th className="text-right">SGST</th><th className="text-right">IGST</th><th className="text-right">Total</th></tr></thead>
+                  <thead><tr>{totalSecond(isMobile, "total", [<th key="label"></th>, <th key="cgst" className="text-right">CGST</th>, <th key="sgst" className="text-right">SGST</th>, <th key="igst" className="text-right">IGST</th>, <th key="total" className="text-right">Total</th>])}</tr></thead>
                   <tbody>
                     <tr>
-                      <td className="font-medium">Output Tax (Sales)</td>
-                      <td className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.cgst)}</td>
-                      <td className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.sgst)}</td>
-                      <td className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.igst)}</td>
-                      <td className="text-right font-semibold tabular-nums">{formatMoney(gstr3b.output_tax.total)}</td>
+                      {totalSecond(isMobile, "total", [
+                        <td key="label" className="font-medium">Output Tax (Sales)</td>,
+                        <td key="cgst" className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.cgst)}</td>,
+                        <td key="sgst" className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.sgst)}</td>,
+                        <td key="igst" className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.igst)}</td>,
+                        <td key="total" className="text-right font-semibold tabular-nums">{formatMoney(gstr3b.output_tax.total)}</td>,
+                      ])}
                     </tr>
                     <tr>
-                      <td className="font-medium text-success">Period ITC</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.cgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.sgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.igst)}</td>
-                      <td className="text-right font-semibold text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.total)}</td>
+                      {totalSecond(isMobile, "total", [
+                        <td key="label" className="font-medium text-success">Period ITC</td>,
+                        <td key="cgst" className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.cgst)}</td>,
+                        <td key="sgst" className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.sgst)}</td>,
+                        <td key="igst" className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.igst)}</td>,
+                        <td key="total" className="text-right font-semibold text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.total)}</td>,
+                      ])}
                     </tr>
                     <tr>
-                      <td className="font-medium text-success">+ Credit brought forward</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(broughtHeads.cgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(broughtHeads.sgst)}</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(broughtHeads.igst)}</td>
-                      <td className="text-right font-semibold text-success tabular-nums">{formatMoney(broughtHeads.total)}</td>
+                      {totalSecond(isMobile, "total", [
+                        <td key="label" className="font-medium text-success">+ Credit brought forward</td>,
+                        <td key="cgst" className="text-right text-success tabular-nums">{formatMoney(broughtHeads.cgst)}</td>,
+                        <td key="sgst" className="text-right text-success tabular-nums">{formatMoney(broughtHeads.sgst)}</td>,
+                        <td key="igst" className="text-right text-success tabular-nums">{formatMoney(broughtHeads.igst)}</td>,
+                        <td key="total" className="text-right font-semibold text-success tabular-nums">{formatMoney(broughtHeads.total)}</td>,
+                      ])}
                     </tr>
                     {applied && (
                       <tr>
-                        <td className="font-medium text-success">
-                          <span className="block">± Portal balance, start of {format(new Date(`${applied.month}T00:00:00`), "MMMM yyyy")}</span>
-                          <span className="block text-[10px] font-normal text-muted-foreground">in place of {formatMoney(applied.replaced.total)}</span>
-                        </td>
-                        {/* Less credit than the app counted is a loss: not shown in green. */}
-                        {(["cgst", "sgst", "igst", "total"] as const).map((h) => (
-                          <td key={h} className={cn("text-right tabular-nums", h === "total" && "font-semibold",
-                            portalChange(h) < 0 ? "text-destructive" : "text-success")}>{formatMoney(portalChange(h))}</td>
-                        ))}
+                        {totalSecond(isMobile, "total", [
+                          <td key="label" className="font-medium text-success">
+                            <span className="block">± Portal balance, start of {format(new Date(`${applied.month}T00:00:00`), "MMMM yyyy")}</span>
+                            <span className="block text-[10px] font-normal text-muted-foreground">in place of {formatMoney(applied.replaced.total)}</span>
+                          </td>,
+                          // Less credit than the app counted is a loss: not shown in green.
+                          ...(["cgst", "sgst", "igst", "total"] as const).map((h) => (
+                            <td key={h} className={cn("text-right tabular-nums", h === "total" && "font-semibold",
+                              portalChange(h) < 0 ? "text-destructive" : "text-success")}>{formatMoney(portalChange(h))}</td>
+                          )),
+                        ])}
                       </tr>
                     )}
                     <tr className="border-t border-border/40 bg-foreground/[0.02]">
-                      <td className="font-medium text-success">= Effective ITC</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.cgst + broughtHeads.cgst + portalChange("cgst"))}</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.sgst + broughtHeads.sgst + portalChange("sgst"))}</td>
-                      <td className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.igst + broughtHeads.igst + portalChange("igst"))}</td>
-                      <td className="text-right font-semibold text-success tabular-nums">{formatMoney(effective.effective_itc)}</td>
+                      {totalSecond(isMobile, "total", [
+                        <td key="label" className="font-medium text-success">= Effective ITC</td>,
+                        <td key="cgst" className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.cgst + broughtHeads.cgst + portalChange("cgst"))}</td>,
+                        <td key="sgst" className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.sgst + broughtHeads.sgst + portalChange("sgst"))}</td>,
+                        <td key="igst" className="text-right text-success tabular-nums">{formatMoney(gstr3b.input_tax_credit.igst + broughtHeads.igst + portalChange("igst"))}</td>,
+                        <td key="total" className="text-right font-semibold text-success tabular-nums">{formatMoney(effective.effective_itc)}</td>,
+                      ])}
                     </tr>
                     <tr className="border-t-2 border-border">
-                      <td className="font-bold">Net Tax Payable</td>
-                      {(["cgst", "sgst", "igst"] as const).map((h) => (
-                        <td key={h} className={cn("text-right font-bold tabular-nums", cash && cash[h] > 0 ? "text-destructive" : "text-success")}>
-                          {cash ? formatMoney(cash[h]) : "—"}
-                        </td>
-                      ))}
-                      <td className={cn("text-right font-bold text-lg tabular-nums", netTax !== null && netTax > 0 ? "text-destructive" : "text-success")}>
-                        {netTax === null ? "—" : formatMoney(netTax)}
-                      </td>
+                      {totalSecond(isMobile, "total", [
+                        <td key="label" className="font-bold">Net Tax Payable</td>,
+                        ...(["cgst", "sgst", "igst"] as const).map((h) => (
+                          <td key={h} className={cn("text-right font-bold tabular-nums", cash && cash[h] > 0 ? "text-destructive" : "text-success")}>
+                            {cash ? formatMoney(cash[h]) : "—"}
+                          </td>
+                        )),
+                        <td key="total" className={cn("text-right font-bold text-lg tabular-nums", netTax !== null && netTax > 0 ? "text-destructive" : "text-success")}>
+                          {netTax === null ? "—" : formatMoney(netTax)}
+                        </td>,
+                      ])}
                     </tr>
                     {carriedOn > 0 && effective.effective_carry_forward && (
                       <tr>
-                        <td className="font-medium text-success">ITC carried on</td>
-                        {(["cgst", "sgst", "igst"] as const).map((h) => (
-                          <td key={h} className="text-right text-success tabular-nums">{formatMoney(effective.effective_carry_forward[h])}</td>
-                        ))}
-                        <td className="text-right font-semibold text-success tabular-nums">{formatMoney(carriedOn)}</td>
+                        {totalSecond(isMobile, "total", [
+                          <td key="label" className="font-medium text-success">ITC carried on</td>,
+                          ...(["cgst", "sgst", "igst"] as const).map((h) => (
+                            <td key={h} className="text-right text-success tabular-nums">{formatMoney(effective.effective_carry_forward[h])}</td>
+                          )),
+                          <td key="total" className="text-right font-semibold text-success tabular-nums">{formatMoney(carriedOn)}</td>,
+                        ])}
                       </tr>
                     )}
                   </tbody>
@@ -1155,18 +1224,20 @@ export default function GSTSummary() {
               <h3 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">HSN Summary</h3>
               <div className="overflow-x-auto rounded-lg border border-border/40">
                 <table className="table-premium text-[12px]">
-                  <thead><tr><th>HSN Code</th><th className="text-right">Qty</th><th className="text-right">Taxable</th><th className="text-right">CGST</th><th className="text-right">SGST</th><th className="text-right">IGST</th><th className="text-right">Total Value</th><th className="text-right">Items</th></tr></thead>
+                  <thead><tr>{totalSecond(isMobile, "Total Value", [<th key="HSN Code">HSN Code</th>, ...["Qty", "Taxable", "CGST", "SGST", "IGST", "Total Value", "Items"].map((t) => <th key={t} className="text-right">{t}</th>)])}</tr></thead>
                   <tbody>
                     {hsnRows.map((h: any, i: number) => (
                       <motion.tr key={h.hsn_code} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}>
-                        <td><span className="premium-badge bg-chart-2/12 text-chart-2 font-mono">{h.hsn_code || "N/A"}</span></td>
-                        <td className="text-right tabular-nums">{Number(h.qty || 0).toFixed(3)}</td>
-                        <td className="text-right font-medium tabular-nums">{formatMoney(h.taxable)}</td>
-                        <td className="text-right tabular-nums">{formatMoney(h.cgst)}</td>
-                        <td className="text-right tabular-nums">{formatMoney(h.sgst)}</td>
-                        <td className="text-right tabular-nums">{formatMoney(h.igst)}</td>
-                        <td className="text-right font-semibold tabular-nums">{formatMoney(h.total)}</td>
-                        <td className="text-right text-muted-foreground">{h.count}</td>
+                        {totalSecond(isMobile, "Total Value", [
+                          <td key="HSN Code"><span className="premium-badge bg-chart-2/12 text-chart-2 font-mono">{h.hsn_code || "N/A"}</span></td>,
+                          <td key="Qty" className="text-right tabular-nums">{Number(h.qty || 0).toFixed(3)}</td>,
+                          <td key="Taxable" className="text-right font-medium tabular-nums">{formatMoney(h.taxable)}</td>,
+                          <td key="CGST" className="text-right tabular-nums">{formatMoney(h.cgst)}</td>,
+                          <td key="SGST" className="text-right tabular-nums">{formatMoney(h.sgst)}</td>,
+                          <td key="IGST" className="text-right tabular-nums">{formatMoney(h.igst)}</td>,
+                          <td key="Total Value" className="text-right font-semibold tabular-nums">{formatMoney(h.total)}</td>,
+                          <td key="Items" className="text-right text-muted-foreground">{h.count}</td>,
+                        ])}
                       </motion.tr>
                     ))}
                     {hsnRows.length === 0 && <tr><td colSpan={8} className="text-center py-12 text-muted-foreground">{summaryLoading ? <span className="flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</span> : "No data"}</td></tr>}
@@ -1241,14 +1312,18 @@ export default function GSTSummary() {
                 <div className="space-y-2">
                   <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">B2B — Registered Dealers ({pluralize(exGstr1.b2b?.length || 0, "party", "parties")})</h4>
                   {(exGstr1.b2b || []).length > 0 ? (
-                    <div className="overflow-x-auto"><table className="table-premium text-[12px] min-w-[480px]">
-                      <thead><tr><th>GSTIN</th><th className="text-right">Invoices</th><th className="text-right">Total Value</th></tr></thead>
+                    // No minimum width on a phone: spread over 480 px, the right-aligned total sat past the edge; and on a
+                    // phone 12 px a side in its cells and the GSTIN at 12 px, or at 320 px it still did (review, m5).
+                    <div className="overflow-x-auto"><table className="table-premium text-[12px] sm:min-w-[480px] max-sm:[&_th]:!px-3 max-sm:[&_td]:!px-3">
+                      <thead><tr>{totalSecond(isMobile, "Total Value", [<th key="GSTIN">GSTIN</th>, <th key="Invoices" className="text-right">Invoices</th>, <th key="Total Value" className="text-right">Total Value</th>])}</tr></thead>
                       <tbody>
                         {exGstr1.b2b.map((party: any) => (
                           <tr key={party.ctin}>
-                            <td className="font-mono">{party.ctin}</td>
-                            <td className="text-right">{party.inv.length}</td>
-                            <td className="text-right font-semibold">{formatMoney(party.inv.reduce((s: number, i: { val: number }) => s + i.val, 0))}</td>
+                            {totalSecond(isMobile, "Total Value", [
+                              <td key="GSTIN" className="font-mono max-sm:text-[12px]">{party.ctin}</td>,
+                              <td key="Invoices" className="text-right">{party.inv.length}</td>,
+                              <td key="Total Value" className="text-right font-semibold">{formatMoney(party.inv.reduce((s: number, i: { val: number }) => s + i.val, 0))}</td>,
+                            ])}
                           </tr>
                         ))}
                       </tbody>
@@ -1261,8 +1336,11 @@ export default function GSTSummary() {
                     <div className="flex items-center gap-2.5">
                       <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">B2CL — unregistered, other State, over ₹1 lakh ({pluralize(exGstr1.b2cl.length, "invoice")})</h4>
                     </div>
-                    <div className="overflow-x-auto"><table className="table-premium text-[12px] min-w-[640px] whitespace-nowrap">
-                      <thead><tr><th>Invoice</th><th>Date</th><th>Place of supply</th><th className="text-right">Rate</th><th className="text-right">Taxable</th><th className="text-right">IGST</th><th className="text-right">Invoice value</th></tr></thead>
+                    {/* On a phone B2B's cells, and the bill number free to wrap (after "/" and "-"): a prefixed number
+                        (KGH/2026-27/32) and 20 px a side put the value up to 54 px past a 320 px phone's edge (review 2,
+                        Minor 1). No minimum width: the columns are wider than 640 px anyway. */}
+                    <div className="overflow-x-auto"><table className="table-premium text-[12px] whitespace-nowrap max-sm:[&_th]:!px-3 max-sm:[&_td]:!px-3">
+                      <thead><tr>{totalSecond(isMobile, "Invoice value", [<th key="Invoice">Invoice</th>, <th key="Date">Date</th>, <th key="Place of supply">Place of supply</th>, ...["Rate", "Taxable", "IGST", "Invoice value"].map((t) => <th key={t} className="text-right">{t}</th>)])}</tr></thead>
                       <tbody>
                         {exGstr1.b2cl.flatMap((entry: { pos: string; inv: PortalInvoice[] }) => entry.inv.map((inv) => {
                           const [dd, mm, yyyy] = String(inv.idt).split("-");
@@ -1270,16 +1348,18 @@ export default function GSTSummary() {
                           const items = inv.itms;
                           return (
                             <tr key={`${entry.pos}-${inv.inum}`}>
-                              {/* By id: by number, a purchase numbered the same opened a picker (review of C-03). */}
-                              <td>{inv.id
-                                ? <RouterLink to={`/billing/invoice/${inv.id}`} className="text-primary hover:underline">{inv.inum}</RouterLink>
-                                : inv.inum}</td>
-                              <td>{formatDate(day)}</td>
-                              <td>{entry.pos} · {STATE_CODES[entry.pos] || ""}</td>
-                              <td className="text-right">{[...new Set(items.map((i) => i.itm_det.rt))].map((rt) => `${rt}%`).join(", ")}</td>
-                              <td className="text-right">{formatMoney(items.reduce((t, i) => t + i.itm_det.txval, 0))}</td>
-                              <td className="text-right">{formatMoney(items.reduce((t, i) => t + i.itm_det.iamt, 0))}</td>
-                              <td className="text-right">{formatMoney(inv.val)}</td>
+                              {totalSecond(isMobile, "Invoice value", [
+                                // By id: by number, a purchase numbered the same opened a picker (review of C-03).
+                                <td key="Invoice" className="max-sm:whitespace-normal">{inv.id
+                                  ? <RouterLink to={`/billing/invoice/${inv.id}`} className="text-primary hover:underline">{inv.inum}</RouterLink>
+                                  : inv.inum}</td>,
+                                <td key="Date">{formatDate(day)}</td>,
+                                <td key="Place of supply">{entry.pos} · {STATE_CODES[entry.pos] || ""}</td>,
+                                <td key="Rate" className="text-right">{[...new Set(items.map((i) => i.itm_det.rt))].map((rt) => `${rt}%`).join(", ")}</td>,
+                                <td key="Taxable" className="text-right">{formatMoney(items.reduce((t, i) => t + i.itm_det.txval, 0))}</td>,
+                                <td key="IGST" className="text-right">{formatMoney(items.reduce((t, i) => t + i.itm_det.iamt, 0))}</td>,
+                                <td key="Invoice value" className="text-right">{formatMoney(inv.val)}</td>,
+                              ])}
                             </tr>
                           );
                         }))}
@@ -1367,7 +1447,7 @@ export default function GSTSummary() {
 
         {/* GSTR-3B filing tab */}
         {activeTab === "gstr3b" && (
-          <div className="p-5">
+          <div className={cn("p-5", isMobile && STACK_3B_TAB)}>
             {exportLoading || !exGstr3b ? (
               <div className="p-8 text-center text-muted-foreground text-sm flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading GSTR-3B…</div>
             ) : (
@@ -1376,7 +1456,7 @@ export default function GSTSummary() {
                   <h3 className="text-[14px] font-semibold">GSTR-3B — Tax Summary</h3>
                   <button onClick={() => handleDownloadJSON("gstr3b")} className="premium-btn-ghost text-[12px] h-9"><FileJson className="w-3.5 h-3.5" /> Raw data (not for upload)</button>
                 </div>
-                <div className="overflow-x-auto"><table className="table-premium text-[13px] min-w-[420px]">
+                <div className="overflow-x-auto"><table className={cn("table-premium text-[13px]", isMobile ? STACK_3B_SUMMARY : "min-w-[420px]")}>
                   <thead><tr><th></th><th className="text-right">CGST</th><th className="text-right">SGST</th><th className="text-right">IGST</th></tr></thead>
                   <tbody>
                     <tr>
@@ -1408,7 +1488,7 @@ export default function GSTSummary() {
                   <div className="space-y-2">
                     <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">Table 4 — ITC Details</h4>
                     <div className="overflow-x-auto rounded-lg border border-border/40">
-                      <table className="table-premium text-[12px] min-w-[520px]">
+                      <table className={cn("table-premium text-[12px]", isMobile ? STACK_3B_TABLE4 : "min-w-[520px]")}>
                         <thead><tr><th>Row</th><th className="text-right">CGST</th><th className="text-right">SGST</th><th className="text-right">IGST</th></tr></thead>
                         <tbody>
                           <tr><td colSpan={4} className="bg-secondary/20 font-semibold text-[11px] uppercase tracking-wider">4(A) ITC Available</td></tr>
@@ -1443,31 +1523,36 @@ export default function GSTSummary() {
           </div>
         )}
 
-        {/* GSTR-2B filing tab */}
+        {/* The purchase register (the gstr2b tab) */}
         {activeTab === "gstr2b" && (
           <div className="p-5">
             {exportLoading || !exGstr2b ? (
-              <div className="p-8 text-center text-muted-foreground text-sm flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading GSTR-2B…</div>
+              <div className="p-8 text-center text-muted-foreground text-sm flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Loading purchases…</div>
             ) : (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-[14px] font-semibold">GSTR-2B — Inward Supply Matching</h3>
+                  <h3 className="text-[14px] font-semibold">Purchase register</h3>
                   <button onClick={() => handleDownloadJSON("gstr2b")} className="premium-btn-ghost text-[12px] h-9"><FileJson className="w-3.5 h-3.5" /> Raw data (not for upload)</button>
                 </div>
-                <p className="text-[12px] text-muted-foreground">{exGstr2b.inward_invoices?.length || 0} inward invoices for matching</p>
+                <p className="text-[12px] text-muted-foreground">Check these against GSTR-2B on the portal: the app doesn't read a 2B file.</p>
                 {(exGstr2b.inward_invoices || []).length > 0 ? (
-                  <div className="overflow-x-auto"><table className="table-premium text-[12px] min-w-[640px]">
-                    <thead><tr><th>Invoice #</th><th>Date</th><th>Supplier</th><th>GSTIN</th><th className="text-right">Taxable</th><th className="text-right">Tax</th><th className="text-right">Total</th></tr></thead>
+                  // On a phone the Total comes second (C-27, review m9), and B2B's cells: with a 22-character bill number
+                  // 20 px a side put it 3-12 px past a 320 px phone's edge (review 2, Minor 1). The number wraps already.
+                  <div className="overflow-x-auto"><table className="table-premium text-[12px] max-sm:[&_th]:!px-3 max-sm:[&_td]:!px-3">
+                    <thead><tr>{totalSecond(isMobile, "Total", [<th key="Invoice #">Invoice #</th>, <th key="Date">Date</th>, <th key="Supplier">Supplier</th>, <th key="GSTIN">GSTIN</th>,
+                      ...["Taxable", "Tax", "Total"].map((t) => <th key={t} className="text-right">{t}</th>)])}</tr></thead>
                     <tbody>
                       {exGstr2b.inward_invoices.map((inv: any, i: number) => (
                         <tr key={i}>
-                          <td className="font-medium">{inv.invoice_number}</td>
-                          <td>{inv.invoice_date}</td>
-                          <td>{inv.supplier_name}</td>
-                          <td className="font-mono text-[10px]">{inv.supplier_gstin || "-"}</td>
-                          <td className="text-right">{formatMoney(inv.taxable_value)}</td>
-                          <td className="text-right">{formatMoney(inv.tax_amount)}</td>
-                          <td className="text-right font-semibold">{formatMoney(inv.total)}</td>
+                          {totalSecond(isMobile, "Total", [
+                            <td key="Invoice #" className="font-medium">{inv.invoice_number}</td>,
+                            <td key="Date">{inv.invoice_date}</td>,
+                            <td key="Supplier">{inv.supplier_name}</td>,
+                            <td key="GSTIN" className="font-mono text-[10px]">{inv.supplier_gstin || "-"}</td>,
+                            <td key="Taxable" className="text-right">{formatMoney(inv.taxable_value)}</td>,
+                            <td key="Tax" className="text-right">{formatMoney(inv.tax_amount)}</td>,
+                            <td key="Total" className="text-right font-semibold">{formatMoney(inv.total)}</td>,
+                          ])}
                         </tr>
                       ))}
                     </tbody>
@@ -1533,9 +1618,16 @@ export default function GSTSummary() {
                     </label>
                     <button
                       onClick={async () => {
-                        const { downloadReconExcel } = await import("@/utils/generateReconExcel");
-                        downloadReconExcel(reconData, includeSplit, exportFileName(firmName, `${fyStart}-04-01`, `${fyStart + 1}-03-31`,
-                          includeSplit ? "reconciliation-with-split" : "reconciliation", "xlsx"));
+                        // Its generator loads now; one that can't load says to reload, and any failure says so (review I-1, S-6).
+                        try {
+                          const { downloadReconExcel } = await loadPart(() => import("@/utils/generateReconExcel"));
+                          downloadReconExcel(reconData, includeSplit, exportFileName(firmName, `${fyStart}-04-01`, `${fyStart + 1}-03-31`,
+                            includeSplit ? "reconciliation-with-split" : "reconciliation", "xlsx"));
+                        } catch (e) {
+                          logger.error("Reconciliation export failed", e);
+                          toast({ title: "Couldn't make the Excel", description: e instanceof Error ? e.message : "Try again.", variant: "destructive" });
+                          return;
+                        }
                         toast({ title: "Reconciliation exported", description: includeSplit ? "With the payment split." : "Plain, as the CA's sheet." });
                       }}
                       className="premium-btn-primary h-9 text-[12px]"
@@ -1682,7 +1774,8 @@ export default function GSTSummary() {
                         : `${filedAfter[0]} and ${filedAfter.length - 1} later month${filedAfter.length > 2 ? "s" : ""} are filed. Their figures here will change; the returns you filed won't.`}
                     </p>
                   )}
-                  <div className="grid grid-cols-3 gap-3">
+                  {/* One under another on a phone: three in a row left 49 px for 1234567.89 (D-08). */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {(["cgst", "sgst", "igst"] as const).map((k) => (
                       <div key={k} className="space-y-1.5">
                         <label htmlFor={`opening-credit-${k}`} className="text-[11px] text-muted-foreground">{k.toUpperCase()}</label>
@@ -1722,7 +1815,8 @@ export default function GSTSummary() {
                       <span className="text-[10px] text-muted-foreground">As of {itcLedger.data.opening_as_of}</span>
                     )}
                   </div>
-                  <div className="grid grid-cols-3 gap-3">
+                  {/* As the starting credit's boxes: one under another on a phone (D-08). */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {(["cgst", "sgst", "igst"] as const).map((k) => (
                       <div key={k}>
                         <label htmlFor={`ecrrs-${k}`} className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{k.toUpperCase()}</label>

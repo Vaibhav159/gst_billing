@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bankDetailRows, documentTitle, partyLabels, declarationText, withSignatureForPdf } from "./printDocument";
+import { bankDetailRows, documentTitle, partyLabels, declarationText, invoiceQrText, withSignatureForPdf } from "./printDocument";
 
 describe("purchase bills are not our tax invoices (audit B5)", () => {
   it("an outward invoice is a TAX INVOICE to a buyer", () => {
@@ -41,5 +41,20 @@ describe("bankDetailRows: the firm's bank on a sales bill", () => {
   });
   it("is empty for a firm with no bank details", () => {
     expect(bankDetailRows({})).toEqual([]);
+  });
+});
+
+// Every print's QR code holds the same four things, which QR Verify reads (B-40): Bulk PDF's held JSON with the
+// firm's name and no date.
+describe("invoiceQrText, the one QR format", () => {
+  const bill = { invoiceNumber: "KGH/2026-27/31", invoice_date: "2026-10-12", total: 150652.32 };
+
+  it("is the bill's number, the firm's GSTIN, the date and the total", () => {
+    expect(invoiceQrText(bill, { gst_number: "08AAGPL3375F1ZO" })).toBe("KGH/2026-27/31|08AAGPL3375F1ZO|2026-10-12|150652.32");
+  });
+
+  it("leaves the GSTIN out for a firm without one", () => {
+    expect(invoiceQrText(bill, { gst_number: null })).toBe("KGH/2026-27/31||2026-10-12|150652.32");
+    expect(invoiceQrText(bill, undefined)).toBe("KGH/2026-27/31||2026-10-12|150652.32");
   });
 });

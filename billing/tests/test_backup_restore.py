@@ -92,8 +92,6 @@ class BackupRestoreTest(BaseAPITestCase):
         self.assertEqual(inv.lineitem_set.get().unit, "gms")
 
     def test_e_way_details_the_columns_cant_hold_are_refused(self):
-        # Only what the columns can't hold: the backup is the bill, so a vehicle type the e-way form doesn't offer
-        # comes back as it was saved.
         for key, value, said in (
             ("ewayBillNumber", "3" * 21, "E-way Bill Number '333333333333333333333' is longer than 20 characters."),
             ("vehicleType", "Over Dimensional", "Vehicle type 'Over Dimensional' is longer than 10 characters."),
@@ -106,6 +104,32 @@ class BackupRestoreTest(BaseAPITestCase):
                 data = self._restore({**FX["row"], key: value})
                 self.assertEqual(data["errors"], [f"Invoice LJ-12: {said}"])
                 self.assertFalse(Invoice.objects.filter(invoice_number="LJ-12").exists())
+
+    def test_e_way_details_the_e_way_form_refuses_are_left_out(self):
+        # Stored, the e-way form showed "Regular" or "Road" for them while sending the stored value, and its own save
+        # then refused a value the user couldn't see (review of G4, M5). Bills saved before that save checked them can
+        # hold such values, so the bill is kept, the field left out (the column's default) and said, as a party GSTIN
+        # that isn't one is.
+        for key, value, field, kept, said in (
+            ("vehicleType", "Truck", "vehicle_type", "Regular", 'vehicle type "Truck" left out (the e-way form doesn\'t offer it).'),
+            ("transportMode", "Sea", "transport_mode", "Road", 'transport mode "Sea" left out (the e-way form doesn\'t offer it).'),
+            ("transporterGstin", "08AAACS1234", "transporter_gstin", "",
+             'transporter GSTIN "08AAACS1234" left out (it isn\'t a GSTIN).'),
+        ):
+            with self.subTest(key=key):
+                data = self._restore({**FX["row"], key: value})
+                self.assertEqual((data["errors"], data["notes"]), ([], [f"Invoice LJ-12 of 10-05-2026: {said}"]))
+                inv = Invoice.objects.get(invoice_number="LJ-12")
+                self.assertEqual((getattr(inv, field), inv.eway_bill_number), (kept, FX["invoice"]["eway_bill_number"]))
+                inv.delete()
+
+    def test_a_transporter_gstin_is_stored_as_the_e_way_form_stores_it(self):
+        # In capitals, and a placeholder as none.
+        for value, stored in (("08aaacs1234a1z5", "08AAACS1234A1Z5"), ("NA", "")):
+            with self.subTest(value=value):
+                self.assertEqual(self._restore({**FX["row"], "transporterGstin": value})["errors"], [])
+                self.assertEqual(Invoice.objects.get(invoice_number="LJ-12").transporter_gstin, stored)
+                Invoice.objects.filter(invoice_number="LJ-12").delete()
 
     def test_a_round_off_the_column_cant_hold_is_refused(self):
         # A round-off of 1e15 was a 500 for the whole import (review of G8, M5).

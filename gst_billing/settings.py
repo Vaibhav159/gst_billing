@@ -57,12 +57,13 @@ ALLOWED_HOSTS = ["localhost", "127.0.0.1", "192.168.68.111", "*"]
 
 INSTALLED_APPS = [
     "django.contrib.admin",
+    # Before django.contrib.auth, so manage.py changepassword is billing's, all or nothing (R4, M1).
+    "billing",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    "billing",
     "explorer",
     "simple_history",
     "rest_framework",
@@ -160,6 +161,8 @@ AUTH_PASSWORD_VALIDATORS = [
     {
         "NAME": "django.contrib.auth.password_validation.NumericPasswordValidator",
     },
+    # Checks nothing: when a new password is saved, every refresh token the person holds is blacklisted (D-24).
+    {"NAME": "billing.api.password_sessions.SignOutOtherSessions"},
 ]
 
 # Internationalization
@@ -246,8 +249,9 @@ REST_FRAMEWORK = {
         ]
     ),
     # JWT Authentication only
+    # SimpleJWT's, refusing tokens issued under an earlier password (D-24).
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "billing.api.password_sessions.PasswordBoundJWTAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
