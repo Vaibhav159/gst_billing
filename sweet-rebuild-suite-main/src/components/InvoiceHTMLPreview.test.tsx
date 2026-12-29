@@ -49,3 +49,49 @@ describe("InvoiceHTMLPreview's round-off (B-42)", () => {
     expect(text).toContain("INR Sixty Four Thousand One Hundred Seventy Three Rupees Only");
   });
 });
+
+// The phone shows the PDF's words for each kind of print (mockup board Prints.dc.html); it said "Tax Invoice" and
+// "Invoice No." on all of them.
+describe("InvoiceHTMLPreview's words for each kind", () => {
+  const textOf = (props: object) => render(<InvoiceHTMLPreview invoice={invoice} business={business} customer={customer} {...props} />).container.textContent || "";
+
+  it("names a bill as before", () => {
+    const text = textOf({});
+    expect(text).toContain("TAX INVOICE");
+    expect(text).toContain("Buyer (Bill to)");
+    expect(text).toContain("Invoice No.AUDIT-B-001");
+    expect(text).toContain("Total₹64,173.32");
+    expect(text).toContain("Amount Chargeable (in words): INR");
+  });
+
+  it("names a purchase a PURCHASE RECORD from the supplier, as its PDF does", () => {
+    const text = render(<InvoiceHTMLPreview invoice={{ ...(invoice as object), type: "INWARD" } as never} business={business} customer={customer} />).container.textContent || "";
+    expect(text).toContain("PURCHASE RECORD");
+    expect(text).toContain("Supplier (Bill from)");
+  });
+
+  it("shows a challan's title, consignee and value of goods, and no amount in words", () => {
+    const text = textOf({ kind: "challan" });
+    expect(text).toContain("DELIVERY CHALLANGoods sent on approval · not a tax invoice (CGST Rule 55)");
+    expect(text).toContain("Consignee (Ship to)");
+    expect(text).toContain("Challan No.AUDIT-B-001");
+    expect(text).toContain("Value of goods, with tax₹64,173.32");
+    expect(text).not.toContain("(in words)");
+    expect(text).not.toMatch(/TAX INVOICE|Invoice No\.|Buyer \(Bill to\)/);
+  });
+
+  it("shows a credit note's amount credited, in figures and in words", () => {
+    const text = textOf({ kind: "credit_note" });
+    expect(text).toContain("CREDIT NOTE");
+    expect(text).toContain("Credit Note No.AUDIT-B-001");
+    expect(text).toContain("Amount credited₹64,173.32");
+    expect(text).toContain("Amount credited (in words): INR");
+  });
+
+  it("shows a practice bill as practice", () => {
+    const text = textOf({ kind: "practice" });
+    expect(text).toContain("PRACTICE · NOT A BILL");
+    expect(text).toContain("Bill No.AUDIT-B-001");
+    expect(text).toContain("Total (practice)₹64,173.32");
+  });
+});

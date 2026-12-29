@@ -24,6 +24,11 @@ import { Loader2 } from "lucide-react";
 import LoginPage from "@/pages/Login";
 
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
+const ChallanDetail = lazy(() => import("@/pages/ChallanDetail"));
+const CreditNoteForm = lazy(() => import("@/pages/CreditNoteForm"));
+const CreditNoteDetail = lazy(() => import("@/pages/CreditNoteDetail"));
+const DocumentPrint = lazy(() => import("@/pages/DocumentPrint"));
+const PracticePrint = lazy(() => import("@/pages/PracticePrint"));
 const CustomerList = lazy(() => import("@/pages/CustomerList"));
 const CustomerDetail = lazy(() => import("@/pages/CustomerDetail"));
 const CustomerStatement = lazy(() => import("@/pages/CustomerStatement"));
@@ -99,6 +104,17 @@ const router = createBrowserRouter(createRoutesFromElements(
     } />
     {/* The classic layout is gone (Tally's is the one bill layout); its old links open the print page. */}
     <Route path="/billing/invoice/:id/print-classic" element={<Navigate to="../print" relative="path" replace />} />
+    {/* A delivery challan's and a credit note's print (F3's kinds). */}
+    <Route path="/billing/challan/:id/print" element={
+      <ProtectedRoute><DocumentPrint kind="challan" /></ProtectedRoute>
+    } />
+    <Route path="/billing/credit-note/:id/print" element={
+      <ProtectedRoute><DocumentPrint kind="credit_note" /></ProtectedRoute>
+    } />
+    {/* A practice bill's print, from this device's store. */}
+    <Route path="/billing/practice/:number/print" element={
+      <ProtectedRoute><PracticePrint /></ProtectedRoute>
+    } />
     <Route path="/billing/batch-print" element={
       <ProtectedRoute><BatchPrint /></ProtectedRoute>
     } />
@@ -127,6 +143,14 @@ const router = createBrowserRouter(createRoutesFromElements(
       <Route path="/billing/invoice/edit/:id" element={<InvoiceForm mode="edit" />} />
       <Route path="/billing/invoice/import" element={<ImportPage type="invoice" />} />
       <Route path="/billing/invoice/ai-import" element={<AIInvoiceImport />} />
+      {/* Delivery challans and credit notes (the features lane). */}
+      <Route path="/billing/challan/new" element={<InvoiceForm mode="create" kind="challan" />} />
+      <Route path="/billing/challan/edit/:id" element={<InvoiceForm mode="edit" kind="challan" />} />
+      <Route path="/billing/challan/:id" element={<ChallanDetail />} />
+      {/* Practice bills: on this device only (utils/practiceStore). */}
+      <Route path="/billing/practice" element={<InvoiceForm mode="create" kind="practice" />} />
+      <Route path="/billing/invoice/:id/credit-note" element={<CreditNoteForm />} />
+      <Route path="/billing/credit-note/:id" element={<CreditNoteDetail />} />
 
       {/* Inward Bills (purchase register + capture) */}
       <Route path="/billing/inward-bills" element={<InwardBills />} />

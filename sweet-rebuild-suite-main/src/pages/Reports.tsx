@@ -8,6 +8,7 @@ import type { InvoiceFilters } from "@/hooks/useDataStore";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { FileSpreadsheet, ExternalLink, TrendingUp, Receipt, ArrowRight, ArrowUpRight, ArrowDownLeft, BarChart3, PieChart, FileText, Database, FileDown, Loader2, Package, Clock, Users } from "lucide-react";
 import { downloadReportExcel } from "@/utils/generateReportExcel";
+import { creditNotesForExport } from "@/utils/creditNotesForExport";
 import ReportPreviewModal from "@/components/ReportPreviewModal";
 import type { Invoice } from "@/hooks/useDataStore";
 import DateRangePicker from "@/components/DateRangePicker";
@@ -65,7 +66,9 @@ export default function Reports() {
   // tax, so "All" has none. For one firm it is the GST page's own figure,
   // each month paid from the credit on hand, earlier months' included (C-01).
   // `status` says why there is no figure: All firms, still loading, or failed (review of C-05).
-  const noCredit = { status: "all" as "all" | "loading" | "failed" | "done", brought: null as { total: number } | null, netTax: null as number | null, carried: 0 };
+  // `output` is the GST page's Output Tax, net of the period's credit notes and never below 0 (R1-F11, R1-F10).
+  const noCredit = { status: "all" as "all" | "loading" | "failed" | "done", brought: null as { total: number } | null, netTax: null as number | null,
+    carried: 0, output: null as number | null, notes: 0 };
   const [credit, setCredit] = useState(noCredit);
   useEffect(() => {
     setCredit(noCredit);
@@ -84,6 +87,9 @@ export default function Reports() {
           brought: r.data?.credit_brought_forward ?? null,
           netTax: r.data?.effective?.effective_net_tax ?? null,
           carried: Number(r.data?.effective?.effective_carry_forward?.total || 0),
+          output: r.data?.gstr3b?.output_tax
+            ? (["cgst", "sgst", "igst"] as const).reduce((t, h) => t + Math.max(0, Number(r.data.gstr3b.output_tax[h]) || 0), 0) : null,
+          notes: Number(r.data?.gstr3b?.credit_notes?.total || 0),
         });
       })
       .catch(() => { if (alive) setCredit({ ...noCredit, status: "failed" }); });
@@ -94,7 +100,12 @@ export default function Reports() {
   const totals = statsData?.totals || { outward: 0, inward: 0, net: 0, tax: 0, inward_tax: 0, count: 0 };
   const totalSales = totals.outward;
   const totalPurchases = totals.inward;
-  const totalTaxCollected = totals.tax;
+  // Net of credit notes where the GST page's figures are had (one firm); else the bills' tax, and said so (R1-F11):
+  // beside the Net Tax, which is after notes, it read as the same thing. A purchases-only view has no output tax to net.
+  const netOutput = typeFilter !== "INWARD" && credit.status === "done" && credit.output !== null;
+  const totalTaxCollected = netOutput ? credit.output! : totals.tax;
+  const outputSub = netOutput ? (credit.notes > 0 ? `Net of credit notes, ${formatMoney(credit.notes)}` : "CGST + SGST + IGST")
+    : typeFilter === "INWARD" ? "CGST + SGST + IGST" : "Bills, before credit notes";
   const totalITC = totals.inward_tax || 0;
   const totalCount = totals.count;
   // What a credit card says when it has no figure.
@@ -233,9 +244,15 @@ export default function Reports() {
     const filename = fileName("GST-report", "xlsx");
     setPreparingExcel(true);
     try {
-      const all = await everyCustomer(customers, !!moreCustomers);
-      const period = narrowPeriod({ startDate: format(startDate, "yyyy-MM-dd"), endDate: format(endDate, "yyyy-MM-dd") }) ?? undefined;
-      downloadReportExcel({ invoices: previewInvoices, businesses, customers: all, firm: firmName, period }, filename, { includePayment: includeSplit });
+      const from = format(startDate, "yyyy-MM-dd");
+      const to = format(endDate, "yyyy-MM-dd");
+      // The period's credit notes, for the same firm and dates (C-30): their own sheet, and off the sales in the summaries.
+      const [all, creditNotes] = await Promise.all([
+        everyCustomer(customers, !!moreCustomers),
+        creditNotesForExport({ businessId: bizFilter, startDate: from, endDate: to, typeFilter }),
+      ]);
+      const period = narrowPeriod({ startDate: from, endDate: to }) ?? undefined;
+      downloadReportExcel({ invoices: previewInvoices, businesses, customers: all, firm: firmName, period, creditNotes }, filename, { includePayment: includeSplit });
     } catch (e) {
       // It made no file and no message (C-10).
       logger.error("Excel export failed", e);
@@ -345,7 +362,7 @@ export default function Reports() {
             {[
               { key: "sales", label: "Sales", raw: totalSales, icon: ArrowUpRight, color: "text-chart-1", sub: outwardCount > 0 ? `${outwardCount} invoice${outwardCount === 1 ? "" : "s"}` : "—" },
               { key: "purchases", label: "Purchases", raw: totalPurchases, icon: ArrowDownLeft, color: "text-chart-2", sub: inwardCount > 0 ? `${inwardCount} invoice${inwardCount === 1 ? "" : "s"}` : "—" },
-              { key: "output", label: "Output Tax", raw: totalTaxCollected, icon: Receipt, color: "text-chart-3", sub: "CGST + SGST + IGST" },
+              { key: "output", label: "Output Tax", raw: totalTaxCollected, icon: Receipt, color: "text-chart-3", sub: outputSub },
               { key: "period_itc", label: "Period ITC", raw: totalITC, icon: TrendingUp, color: "text-success", sub: "Current period only" },
               {
                 key: "carry",

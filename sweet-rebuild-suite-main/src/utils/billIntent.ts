@@ -15,6 +15,17 @@ export { newIntentKey } from "@/utils/intentKey";
 /** The server's shape for a key (contract §1.2): 8 to 64 letters, digits and dashes. */
 export const isIntentKey = (key: unknown): key is string => typeof key === "string" && /^[A-Za-z0-9-]{8,64}$/.test(key);
 
+/**
+ * The key typing takes on a choice made from another key (CHECK-2's fixes, 10.3): Save as a new bill, challan or note
+ * ("n"), Save as a new draft of a deleted draft ("d"). Derived, not random: two places making the same choice from one
+ * key (a draft open in three places) meet on one key, and the second is told of the first's record, never booking one
+ * sale twice unnamed. Past the server's 64 characters (14 steps from a 36-character key, never met), a new key.
+ */
+export const derivedKey = (key: string, choice: "n" | "d"): string => {
+  const next = `${key}-${choice}`;
+  return isIntentKey(next) ? next : newIntentKey();
+};
+
 /** How long a bill's create waits for its answer (W-7): a phone that lost its line showed "Saving…" for good. */
 export const SAVE_TIME_LIMIT_MS = 45_000;
 const LOOKUP_TIME_LIMIT_MS = 20_000;
@@ -45,7 +56,7 @@ export const LINE_FIELDS: Record<string, true | string> = {
 // a quantity and a rate to the 3 places the server keeps, a GST rate as the 4-place fraction it stores.
 // A figure to `places`, rounded on its decimal text half away from zero, as Postgres's numeric column keeps it: through
 // floats, 2.0035 × 1000 rounds to 2003 where the column keeps 2.004 (the helper's places3 on Add Inward Bill).
-const figure = (places: number) => (v: unknown): string | null => {
+export const figure = (places: number) => (v: unknown): string | null => {
   if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) return null;
   const n = Number(v);
   if (!Number.isFinite(n)) return null;
@@ -212,6 +223,13 @@ export const BODY_FIELDS: Record<string, true | string> = {
   place_of_supply: true, total_amount: true, line_items: true,
   intent_key: "the key the bill on file was found under: the same, by how it was found",
   override_warnings: "the person's choice to record a purchase over the server's duplicate warning: not on the bill",
+  // The features' (CHECK-3's fixes): what the bill is made from, not what it holds.
+  draft_id: "the saved draft the bill is made from, removed with it: which draft the bill takes, not what the bill holds",
+  draft_version: "the version of that draft the form holds, checked by the server (S3): not on the bill",
+  draft_own: "whether a draft under the key may be this form's own lost Save draft (10.3): which draft the bill takes, not what it holds",
+  // Not compared: the server sends no bill's pieces back (InvoiceSerializer), so it could only differ, sending a bill
+  // saved as typed toward Save as a new bill.
+  challan_lines: "the challan pieces the bill takes, each the line that carries it: its product, HSN, unit, weight and rate are the line's, each compared",
 };
 
 /** What a create holds of its bill, read from its body (C3-1), with the party's name and the tax heads beside it. */

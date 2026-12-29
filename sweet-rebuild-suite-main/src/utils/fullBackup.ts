@@ -10,9 +10,15 @@
  * Rows are saved as the API returns them, which is what restoreBackup reads:
  * invoices through backupInvoiceToImportRow (invoice_number, line_items),
  * products with their stored gst_tax_rate fraction.
+ *
+ * Delivery challans and credit notes are saved in lists of their own (C-30),
+ * never among the invoices: a restore sends `invoices` to the bulk import,
+ * which books any row not marked inward as a sale. Saved drafts and practice
+ * bills are working papers and are not backed up.
  */
 import { fetchAllPagesCounted } from "@/hooks/useDataStore";
 import api from "@/utils/api";
+import type { DjangoChallan, DjangoCreditNote } from "@/types/api";
 import { todayLocal } from "@/utils/localDate";
 
 export interface BackupCounts {
@@ -21,6 +27,9 @@ export interface BackupCounts {
   products: number;
   invoices: number;
   inwardBills: number;
+  /** Version 4.2 on: each in its own list. Older files have neither. */
+  challans?: number;
+  creditNotes?: number;
 }
 
 export interface FullBackup {
@@ -28,6 +37,10 @@ export interface FullBackup {
   customers: any[];
   products: any[];
   invoices: any[];
+  /** Delivery challans (delivery-challans/), as the API returns them. */
+  challans: DjangoChallan[];
+  /** Credit notes (credit-notes/), as the API returns them, each with its bill's id and its lines. */
+  creditNotes: DjangoCreditNote[];
   exportedAt: string;
   version: string;
   scope: "everything";
@@ -38,7 +51,7 @@ export interface FullBackup {
 }
 
 /** What a backup file holds (an older one too: "type" is the app's own shape). */
-export function backupCounts(data: { businesses?: any[]; customers?: any[]; products?: any[]; invoices?: any[] }): BackupCounts {
+export function backupCounts(data: { businesses?: any[]; customers?: any[]; products?: any[]; invoices?: any[]; challans?: unknown[]; creditNotes?: unknown[] }): BackupCounts {
   const invoices = data.invoices || [];
   return {
     businesses: (data.businesses || []).length,
@@ -46,6 +59,8 @@ export function backupCounts(data: { businesses?: any[]; customers?: any[]; prod
     products: (data.products || []).length,
     invoices: invoices.length,
     inwardBills: invoices.filter((i) => String(i?.type_of_invoice ?? i?.type ?? "").toLowerCase() === "inward").length,
+    challans: (data.challans || []).length,
+    creditNotes: (data.creditNotes || []).length,
   };
 }
 
@@ -54,7 +69,11 @@ const LISTS = {
   customers: "customers/?page_size=1000",
   products: "products/?page_size=1000",
   invoices: "invoices/?page_size=200&include_items=true",
+  challans: "delivery-challans/?page_size=200",
+  creditNotes: "credit-notes/?page_size=200",
 } as const;
+// A list's name in a shortfall warning.
+const WORDS: Partial<Record<keyof typeof LISTS, string>> = { challans: "delivery challans", creditNotes: "credit notes" };
 
 // ponytail: a walk over the list pages, not a snapshot. An invoice deleted
 // while it runs can move the next one past a page boundary unseen; each list
@@ -63,23 +82,26 @@ const LISTS = {
 export async function buildFullBackup(): Promise<FullBackup> {
   const names = Object.keys(LISTS) as (keyof typeof LISTS)[];
   const walked = await Promise.all(names.map((name) => fetchAllPagesCounted<any>(LISTS[name])));
-  const [businesses, customers, products, invoices] = walked.map((w) => w.rows);
+  const [businesses, customers, products, invoices, challans, creditNotes] = walked.map((w) => w.rows);
   const warnings = names.flatMap((name, i) => {
     const { rows, count } = walked[i];
     return count == null || count === rows.length ? []
-      : [`${name}: ${rows.length.toLocaleString("en-IN")} saved, but the server counted ${count.toLocaleString("en-IN")}. Records changed while the backup ran; take another.`];
+      : [`${WORDS[name] ?? name}: ${rows.length.toLocaleString("en-IN")} saved, but the server counted ${count.toLocaleString("en-IN")}. Records changed while the backup ran; take another.`];
   });
-  const counts = backupCounts({ businesses, customers, products, invoices });
+  const counts = backupCounts({ businesses, customers, products, invoices, challans, creditNotes });
   return {
     businesses,
     customers,
     products,
     invoices,
+    challans,
+    creditNotes,
     exportedAt: new Date().toISOString(),
-    version: "4.1",
+    // 4.2: delivery challans and credit notes, each in its own list.
+    version: "4.2",
     scope: "everything",
     counts,
-    totalRecords: counts.businesses + counts.customers + counts.products + counts.invoices,
+    totalRecords: counts.businesses + counts.customers + counts.products + counts.invoices + challans.length + creditNotes.length,
     warnings,
   };
 }
@@ -118,7 +140,7 @@ export async function saveFullBackup(): Promise<{ backup: FullBackup; bytes: num
 
 const count = (n: number, one: string, many: string) => `${n.toLocaleString("en-IN")} ${n === 1 ? one : many}`;
 
-/** "3 businesses, 35 customers, 10 products, 435 invoices (110 inward bills)" */
+/** "3 businesses, 35 customers, 10 products, 435 invoices (110 inward bills)", and the challans and credit notes when any. */
 export function describeCounts(c: BackupCounts): string {
   const inward = c.inwardBills ? ` (${count(c.inwardBills, "inward bill", "inward bills")})` : "";
   return [
@@ -126,6 +148,8 @@ export function describeCounts(c: BackupCounts): string {
     count(c.customers, "customer", "customers"),
     count(c.products, "product", "products"),
     count(c.invoices, "invoice", "invoices") + inward,
+    ...(c.challans ? [count(c.challans, "delivery challan", "delivery challans")] : []),
+    ...(c.creditNotes ? [count(c.creditNotes, "credit note", "credit notes")] : []),
   ].join(", ");
 }
 
@@ -143,5 +167,7 @@ export function restorePrompt(fileName: string, inFile: BackupCounts, onFile: Ba
     "Missing businesses, products and customers will be created, and invoices whose numbers are not already on file will be imported. Nothing is deleted.",
     adding.length ? `Firms to add: ${adding.map((f) => `${f.name}${f.gstin ? ` (${f.gstin})` : ""}, ${count(f.bills, "bill", "bills")}`).join("; ")}. `
       + "If one of them is a firm of yours under another name and GSTIN, cancel: its bills would be booked again." : "",
+    inFile.creditNotes ? "Credit notes come back after their bills, each against its own bill." : "",
+    inFile.challans ? "Delivery challans stay in the file: they are not restored." : "",
   ].filter(Boolean).join("\n\n");
 }

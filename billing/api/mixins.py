@@ -131,6 +131,21 @@ class ProtectedDeleteMixin:
         try:
             return super().destroy(request, *args, **kwargs)
         except ProtectedError as e:
+            from billing.models import CreditNote, DeliveryChallan
+
+            # Challans and credit notes name a party and a firm too: said by name.
+            objects = list(e.protected_objects)
+            documents = [o for o in objects if isinstance(o, (DeliveryChallan, CreditNote))]
+            if documents:
+                challans = sum(isinstance(o, DeliveryChallan) for o in documents)
+                notes = len(documents) - challans
+                named = " and ".join(part for part in (
+                    f"{challans} delivery challan(s)" if challans else "",
+                    f"{notes} credit note(s)" if notes else "") if part)
+                bills = len({getattr(o, "invoice_id", o.pk) for o in objects if o not in documents})
+                also = f"{bills} invoice(s) and " if bills else ""
+                return Response({"error": f"Cannot delete: {also}{named} still reference this record.",
+                                 "protected": len(objects)}, status=status.HTTP_409_CONFLICT)
             # Invoices, and since H6 invoice lines: count the invoices either way.
             n = len({getattr(o, "invoice_id", o.pk) for o in e.protected_objects})
             if all(hasattr(o, "invoice_id") for o in e.protected_objects):

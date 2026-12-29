@@ -69,3 +69,24 @@ export function errorTag(err: any): string {
   if (!err.response) return "(network)";
   return `(${err.response.status})`;
 }
+
+/** The first message in a DRF field error, however deep: `{ lines: [{ quantity: ["…"] }] }` gives "…". */
+function firstText(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  for (const v of Array.isArray(value) ? value : value && typeof value === "object" ? Object.values(value) : []) {
+    const text = firstText(v);
+    if (text) return text;
+  }
+  return null;
+}
+
+/**
+ * A refusal in the server's words, without the field's name a validation error carries: "note_date: A credit note
+ * can't be dated after today" read as code (R2-F15). Anything else is formatApiError's.
+ */
+export function refusalWords(err: unknown, fallback = "Something went wrong"): string {
+  const data = (err as { response?: { data?: unknown } } | null)?.response?.data;
+  const plain = !!data && typeof data === "object" && !Array.isArray(data)
+    && !["detail", "error", "message"].some((key) => typeof (data as Record<string, unknown>)[key] === "string");
+  return (plain && firstText(data)) || formatApiError(err, fallback);
+}

@@ -130,15 +130,16 @@ const read = (blob: Blob) => new Promise<ArrayBuffer>((resolve) => {
 if (!Blob.prototype.arrayBuffer) Blob.prototype.arrayBuffer = function (this: Blob) { return read(this); };
 
 describe("BatchPrint's Download", () => {
-  it("gives a ZIP with each bill as its own PDF, named for its firm, year and number", async () => {
+  it("gives a ZIP with each bill as its own PDF, named for its party, number, firm and year (the user's pick, 29 Nov)", async () => {
     render(<MemoryRouter><BatchPrint /></MemoryRouter>);
     fireEvent.click(await screen.findByRole("button", { name: /Download/ }));
     await waitFor(() => expect(saved).not.toBeNull());
 
     expect(saved!.name).toBe("KIRAN-GOLD-HOUSE_14-Sep-2026_invoice-PDFs-sales.zip");
     const zip = await JSZip.loadAsync(await read(saved!.blob!));
-    expect(Object.keys(zip.files).sort()).toEqual(["KIRAN-GOLD-HOUSE_2026-27_28.pdf", "KIRAN-GOLD-HOUSE_2026-27_29.pdf"]);
-    expect(await zip.file("KIRAN-GOLD-HOUSE_2026-27_29.pdf")!.async("string")).toBe("%PDF bill 29");
+    // The party the PDF is made out to: these bills come without a name of their own, so the customer's record.
+    expect(Object.keys(zip.files).sort()).toEqual(["LOCAL-BUYER_28_KIRAN-GOLD-HOUSE_2026-27.pdf", "LOCAL-BUYER_29_KIRAN-GOLD-HOUSE_2026-27.pdf"]);
+    expect(await zip.file("LOCAL-BUYER_29_KIRAN-GOLD-HOUSE_2026-27.pdf")!.async("string")).toBe("%PDF bill 29");
   });
 
   it("works under StrictMode, whose mount, unmount and mount again left the page thinking it had closed (review of G8, S5)", async () => {

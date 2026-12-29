@@ -413,7 +413,7 @@ class SaleRoundOffTest(BaseAPITestCase):
         self._sell("RO-30")
         data = self.client.get(reverse("invoice-gst-summary"), {
             "business_id": self.business.id, "start_date": "2026-07-01", "end_date": "2026-07-31"}).data
-        self.assertEqual(data["invoice_totals"], {"outward": 64173.0, "inward": 0.0})
+        self.assertEqual(data["invoice_totals"], {"outward": 64173.0, "inward": 0.0, "credit_notes": 0.0})
 
     def test_gstr1_files_the_rounded_invoice_value(self):
         dealer = Customer.objects.create(workspace_id=1, name="LOCAL DEALER", gst_number=self.business.gst_number[:2] + "BBBBB0000B1Z5",

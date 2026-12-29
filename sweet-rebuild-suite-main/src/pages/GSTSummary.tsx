@@ -11,7 +11,7 @@ import { STATE_CODES } from "@/utils/taxRules";
 import { useToast } from "@/hooks/use-toast";
 import { usePermission } from "@/hooks/usePermission";
 import { formatApiError } from "@/utils/apiError";
-import { formatMoney } from "@/utils/money";
+import { formatMoney, round2 } from "@/utils/money";
 import { totalSecond } from "@/utils/tableOrder";
 import api from "@/utils/api";
 import Breadcrumbs from "@/components/Breadcrumbs";
@@ -25,6 +25,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { motion } from "framer-motion";
 import { stagger, fadeUp } from "@/utils/animations";
 import { downloadCSV, toCSV } from "@/utils/csv";
+import type { CreditNoteHeads, Gstr1CreditNoteRow, PortalDocIssue, PortalInvoiceCounts, PortalTaxableByTable } from "@/types/api";
 
 interface OutletCtx { selectedFY: string }
 const MONTHS = ["April","May","June","July","August","September","October","November","December","January","February","March"];
@@ -157,17 +158,33 @@ type PortalIssue = {
 type PortalInvoice = { id?: number; inum: string; idt: string; val: number; itms: { itm_det: { txval: number; rt: number; iamt: number } }[] };
 
 type PortalMeta = {
-  issues?: PortalIssue[]; taxable_by_table?: { b2b: number; b2cl: number; b2cs: number }; taxable_total?: number; rows?: number;
+  issues?: PortalIssue[]; taxable_by_table?: PortalTaxableByTable; taxable_total?: number; rows?: number;
+  invoice_counts?: PortalInvoiceCounts;
 };
-/** What the portal file holds for one firm and month: its issues (C-04), and its own taxable value by table (C-03). */
-type PortalCheck = { issues: PortalIssue[]; byTable: { b2b: number; b2cl: number; b2cs: number }; total: number; rows: number };
+/** The part of the portal file the tab reads: Table 13 (C-30). */
+type PortalFile = { doc_issue?: PortalDocIssue };
+/**
+ * What the portal file holds for one firm and month: its issues (C-04), its own taxable value by table (C-03), the
+ * credit notes' tables as minus figures, and its Table 13 (C-30).
+ */
+type PortalCheck = {
+  issues: PortalIssue[]; byTable: Required<PortalTaxableByTable>; total: number; rows: number; docIssue: PortalDocIssue | null;
+};
 
-const portalCheckOf = (meta: PortalMeta | undefined): PortalCheck => ({
+const portalCheckOf = (meta: PortalMeta | undefined, file?: PortalFile): PortalCheck => ({
   issues: meta?.issues ?? [],
-  byTable: meta?.taxable_by_table ?? { b2b: 0, b2cl: 0, b2cs: 0 },
+  byTable: { b2b: 0, b2cl: 0, b2cs: 0, cdnr: 0, cdnur: 0, ...meta?.taxable_by_table },
   total: meta?.taxable_total ?? 0,
   rows: meta?.rows ?? 0,
+  docIssue: file?.doc_issue ?? null,
 });
+// Table 13's kinds of document, by the portal's doc_num. Challans are left out of the returns (the user's choice).
+const DOC_KINDS: Record<number, string> = { 1: "Invoices for outward supply", 5: "Credit notes" };
+/** Where a credit note is filed, as the GSTR-1 tab says it. */
+const filedAs = (note: Gstr1CreditNoteRow) =>
+  `${note.table === "cdnr" ? "CDNR" : note.table === "cdnur" ? "CDNUR" : "B2CS, netted"} · ${note.pos}`;
+/** A credit note's figure, as the minus it is in the return; none as a dash. */
+const minus = (value: number) => (value ? formatMoney(-value) : "—");
 
 /**
  * The portal file's check for one firm and month, asked when the GSTR-1 tab shows. `failed` is the server's reason
@@ -183,21 +200,21 @@ function usePortalCheck(enabled: boolean, bizFilter: string, year: number, month
     setCheck(null);
     setFailed(null);
     if (!enabled || !localStorage.getItem("gst_access_token")) return;
-    api.get<{ meta?: PortalMeta }>(`invoices/gstr1-portal-json/?business_id=${bizFilter}&month=${month}&year=${year}`)
-      .then((r) => { if (turn.current === mine) setCheck(portalCheckOf(r.data?.meta)); })
+    api.get<{ meta?: PortalMeta; file?: PortalFile }>(`invoices/gstr1-portal-json/?business_id=${bizFilter}&month=${month}&year=${year}`)
+      .then((r) => { if (turn.current === mine) setCheck(portalCheckOf(r.data?.meta, r.data?.file)); })
       .catch((e) => { if (turn.current === mine) setFailed(e?.response?.data?.error || "the server didn't answer"); });
   }, [enabled, bizFilter, year, month]);
   /**
-   * A turn for a download. `show` hands it the file's meta, `fail` the reason it failed; each lands unless the tab
+   * A turn for a download. `show` hands it the file's meta and the file, `fail` the reason it failed; each lands unless the tab
    * has moved on (then show says false). A failure said nothing, and the tab's own check, dropped for it, left the
    * tab blank (re-review of C-04).
    */
   const take = () => {
     const mine = ++turn.current;
     return {
-      show: (meta: PortalMeta | undefined) => {
+      show: (meta: PortalMeta | undefined, file?: PortalFile) => {
         if (turn.current !== mine) return false;
-        setCheck(portalCheckOf(meta));
+        setCheck(portalCheckOf(meta, file));
         setFailed(null);
         return true;
       },
@@ -361,8 +378,10 @@ export default function GSTSummary() {
   // expect when they read a column labeled "Total Tax". Compute the actual
   // tax sum here so the rate-wise table can show both: per-slab tax sum AND
   // gross invoice total.
+  // Net of the period's credit notes (C-30): a slab the notes took below nothing is shown, a minus, so the table still
+  // adds up to 3B and the portal file.
   const gstr1Rows = (gstData?.rate_slabs?.outward || [])
-    .filter((r: any) => r.taxable > 0)
+    .filter((r: { taxable?: number | string }) => Number(r.taxable) !== 0)
     .slice()
     .map((r: any) => ({
       ...r,
@@ -383,7 +402,18 @@ export default function GSTSummary() {
     ? gstData?.invoice_totals?.outward
       ?? (gstData?.rate_slabs?.outward || []).reduce((s: number, r: { total?: number | string }) => s + Number(r.total || 0), 0)
     : statsData?.totals?.outward || 0;
-  const totalOutwardTax = gstr3b.output_tax.total;
+  // The period's credit notes (C-30): output_tax is already net of them; the bills' tax is the net and the notes.
+  const notes3b: CreditNoteHeads | null = gstr3b.credit_notes?.count ? gstr3b.credit_notes : null;
+  // The notes' value (rounded as credited), taken off the Outward Supply card: the GST page carries the net.
+  const notesValue = Number(gstData?.invoice_totals?.credit_notes || 0);
+  // What 3B reports never goes below nothing (R1-F10): a month whose notes are more than its sales owes nothing, and
+  // the rest, the server's negative_carried, comes off the next month's tax as the portal carries it.
+  const carried: { cgst: number; sgst: number; igst: number; total: number } = { cgst: 0, sgst: 0, igst: 0, total: 0, ...gstr3b.negative_carried };
+  const toReport = (() => {
+    const [cgst, sgst, igst] = (["cgst", "sgst", "igst"] as const).map((h) => Math.max(0, Number(gstr3b.output_tax[h]) || 0));
+    return { cgst, sgst, igst, total: round2(cgst + sgst + igst) };
+  })();
+  const totalOutwardTax = toReport.total;
   const totalITC = gstr3b.input_tax_credit.total;
   // The credit the period begins with: what earlier months left, worked out
   // by the server for one firm (C-01); null across firms, where it is per
@@ -421,6 +451,9 @@ export default function GSTSummary() {
 
   // Filing-export data
   const exGstr1 = exportData?.gstr1;
+  // The period's credit notes as GSTR-1 files them (C-30), and those taken off the B2CS rows.
+  const exNotes: Gstr1CreditNoteRow[] = exGstr1?.credit_notes ?? [];
+  const nettedInB2cs = exNotes.filter((n) => n.table === "b2cs").reduce((t, n) => t + Number(n.txval || 0), 0);
   const exGstr3b = exportData?.gstr3b;
   const exGstr2b = exportData?.gstr2b;
 
@@ -529,10 +562,11 @@ export default function GSTSummary() {
       const c = meta.invoice_counts;
       const issues = (meta.skipped?.length || 0) + (meta.warnings?.length || 0);
       // Named on the GSTR-1 tab, each with where to fix it (C-04), unless the tab has moved to another period.
-      const listed = turn.show(meta);
+      const listed = turn.show(meta, file);
+      const notes = (c.cdnr || 0) + (c.cdnur || 0) + (c.b2cs_notes || 0);
       toast({
         title: "Portal JSON ready",
-        description: `${c.b2b} B2B, ${c.b2cl} B2CL, ${c.b2cs} B2C invoices — upload on the portal via Returns → GSTR-1 → Prepare Offline${issues ? `. ${pluralize(issues, "item")} to look at${listed ? ": listed on the GSTR-1 tab" : ""}.` : ""}`,
+        description: `${c.b2b} B2B, ${c.b2cl} B2CL, ${c.b2cs} B2C invoices${notes ? `, ${pluralize(notes, "credit note")}` : ""} — upload on the portal via Returns → GSTR-1 → Prepare Offline${issues ? `. ${pluralize(issues, "item")} to look at${listed ? ": listed on the GSTR-1 tab" : ""}.` : ""}`,
       });
     } catch (e: any) {
       toast({ title: "Export failed", description: e?.response?.data?.error || "Could not build the portal file", variant: "destructive" });
@@ -923,8 +957,10 @@ export default function GSTSummary() {
           Ledger tab, where the firm's starting credit is entered (C-06). */}
       <motion.div variants={stagger} initial="hidden" animate="visible" className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         {[
-          { key: "outward", label: "Outward Supply", raw: totalOutward, color: "text-chart-1", sub: "Sales + tax + round-off" },
-          { key: "output", label: "Output Tax", raw: totalOutwardTax, color: "text-chart-3", sub: "CGST + SGST + IGST" },
+          { key: "outward", label: "Outward Supply", raw: totalOutward - notesValue, color: "text-chart-1",
+            sub: notesValue ? `Sales + tax + round-off, less credit notes ${formatMoney(notesValue)}` : "Sales + tax + round-off" },
+          { key: "output", label: "Output Tax", raw: totalOutwardTax, color: "text-chart-3",
+            sub: carried.total > 0 ? `${formatMoney(carried.total)} carried to next month's tax` : "CGST + SGST + IGST" },
           { key: "itc", label: "Period ITC", raw: totalITC, color: "text-success", sub: "Current period only" },
           {
             key: "carry",
@@ -1033,7 +1069,8 @@ export default function GSTSummary() {
           <div className="flex items-center gap-4 text-[11px]">
             <span className="flex items-center gap-1.5">
               <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[hsl(var(--chart-1))]" />
-              <span className="text-muted-foreground">Output</span>
+              {/* From the bills' stats, which hold no credit notes (R1-F11): said, beside the cards that are net of them. */}
+              <span className="text-muted-foreground">Output on bills, before credit notes</span>
               <span className="font-semibold text-foreground tabular-nums">{formatCompactCurrency(monthlyTax.reduce((s, m) => s + (m.output * 1000), 0))}</span>
             </span>
             <span className="flex items-center gap-1.5">
@@ -1052,7 +1089,7 @@ export default function GSTSummary() {
                   thousands, so values ≥ 100 are lakhs (1L = 100k). */}
               <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }} axisLine={false} tickLine={false} width={36} tickFormatter={(v) => formatChartK(v, false)} />
               <Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 12, fontSize: 12, color: "hsl(var(--foreground))" }} itemStyle={{ color: "hsl(var(--foreground))" }} formatter={(value: number) => [formatChartK(value), undefined]} />
-              <Bar dataKey="output" name="Output" fill="hsl(var(--chart-1))" radius={[4, 4, 0, 0]}>
+              <Bar dataKey="output" name="Output, bills before credit notes" fill="hsl(var(--chart-1))" radius={[4, 4, 0, 0]}>
                 {monthlyTax.map((entry, i) => <Cell key={i} fill={entry.isCurrent ? "hsl(var(--primary))" : "hsl(var(--chart-1))"} opacity={entry.isCurrent ? 1 : 0.6} />)}
               </Bar>
               <Bar dataKey="itc" name="ITC" fill="hsl(var(--chart-2))" radius={[4, 4, 0, 0]} />
@@ -1130,13 +1167,42 @@ export default function GSTSummary() {
                 <table className="table-premium text-[12px]">
                   <thead><tr>{totalSecond(isMobile, "total", [<th key="label"></th>, <th key="cgst" className="text-right">CGST</th>, <th key="sgst" className="text-right">SGST</th>, <th key="igst" className="text-right">IGST</th>, <th key="total" className="text-right">Total</th>])}</tr></thead>
                   <tbody>
+                    {/* With credit notes, the bills' tax, the notes' and what is reported, net (C-30). */}
+                    {notes3b && (<>
+                      <tr>
+                        {totalSecond(isMobile, "total", [
+                          <td key="label" className="font-medium">Output Tax (Sales) · Bills</td>,
+                          ...(["cgst", "sgst", "igst", "total"] as const).map((h) => (
+                            <td key={h} className={cn("text-right tabular-nums", h === "total" && "font-semibold")}>{formatMoney(gstr3b.output_tax[h] + notes3b[h])}</td>
+                          )),
+                        ])}
+                      </tr>
+                      <tr>
+                        {totalSecond(isMobile, "total", [
+                          <td key="label" className="font-medium text-primary">Less credit notes</td>,
+                          ...(["cgst", "sgst", "igst", "total"] as const).map((h) => (
+                            <td key={h} className={cn("text-right tabular-nums", h === "total" && "font-semibold")}>{formatMoney(-notes3b[h] || 0)}</td>
+                          )),
+                        ])}
+                      </tr>
+                    </>)}
+                    {carried.total > 0 && (
+                      <tr>
+                        {totalSecond(isMobile, "total", [
+                          <td key="label" className="font-medium text-primary">+ Carried to next month's tax</td>,
+                          ...(["cgst", "sgst", "igst", "total"] as const).map((h) => (
+                            <td key={h} className={cn("text-right tabular-nums", h === "total" && "font-semibold")}>{formatMoney(carried[h])}</td>
+                          )),
+                        ])}
+                      </tr>
+                    )}
                     <tr>
                       {totalSecond(isMobile, "total", [
-                        <td key="label" className="font-medium">Output Tax (Sales)</td>,
-                        <td key="cgst" className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.cgst)}</td>,
-                        <td key="sgst" className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.sgst)}</td>,
-                        <td key="igst" className="text-right tabular-nums">{formatMoney(gstr3b.output_tax.igst)}</td>,
-                        <td key="total" className="text-right font-semibold tabular-nums">{formatMoney(gstr3b.output_tax.total)}</td>,
+                        <td key="label" className="font-medium">{notes3b ? "Output Tax · To report" : "Output Tax (Sales)"}</td>,
+                        <td key="cgst" className="text-right tabular-nums">{formatMoney(toReport.cgst)}</td>,
+                        <td key="sgst" className="text-right tabular-nums">{formatMoney(toReport.sgst)}</td>,
+                        <td key="igst" className="text-right tabular-nums">{formatMoney(toReport.igst)}</td>,
+                        <td key="total" className="text-right font-semibold tabular-nums">{formatMoney(toReport.total)}</td>,
                       ])}
                     </tr>
                     <tr>
@@ -1208,6 +1274,12 @@ export default function GSTSummary() {
                   </tbody>
                 </table>
               </div>
+              {carried.total > 0 && (
+                <p className="text-[12px] text-foreground px-1">
+                  {formatMoney(carried.total)} carried to next month's tax: the credit notes are more than the sales, so
+                  nothing is reported below 0 and the rest lowers the next month's output tax (the portal's negative liability).
+                </p>
+              )}
               {/* How the payable was reached, so it can be checked against the books. */}
               <p className="text-[11px] text-muted-foreground px-1">
                 {netTax === null
@@ -1379,6 +1451,7 @@ export default function GSTSummary() {
                       </tbody>
                     </table></div>
                   ) : <p className="text-[12px] text-muted-foreground">No B2CS invoices</p>}
+                  {nettedInB2cs > 0 && <p className="text-[12px] text-muted-foreground">{`Less credit notes ${formatMoney(nettedInB2cs)} (taken off these rows)`}</p>}
                 </div>
                 <div className="space-y-2">
                   {/* Table 12 files B2B and B2C supplies separately (H11). */}
@@ -1400,6 +1473,32 @@ export default function GSTSummary() {
                     </>);
                   })()}
                 </div>
+                {/* The period's credit notes, each where GSTR-1 files it, as the minus figures they are (C-30). */}
+                {exNotes.length > 0 && (
+                  <section className="rounded-xl border border-primary/45 p-3.5 space-y-2">
+                    <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">Credit notes ({exNotes.length})</h4>
+                    <div className="overflow-x-auto"><table className="table-premium text-[12px] whitespace-nowrap max-sm:[&_th]:!px-3 max-sm:[&_td]:!px-3">
+                      <thead><tr>
+                        {["Note", "Date", "Party · against bill", "Filed as"].map((t) => <th key={t}>{t}</th>)}
+                        {["Taxable", "IGST", "CGST", "SGST"].map((t) => <th key={t} className="text-right">{t}</th>)}
+                      </tr></thead>
+                      <tbody>
+                        {exNotes.map((n) => (
+                          <tr key={n.id}>
+                            <td><RouterLink to={`/billing/credit-note/${n.id}`} className="text-primary hover:underline font-mono">{n.nt_num}</RouterLink></td>
+                            <td>{formatDate(n.nt_dt)}</td>
+                            <td className="max-sm:whitespace-normal">{`${n.party_name} · bill ${n.inum}`}</td>
+                            <td className="text-muted-foreground">{filedAs(n)}</td>
+                            {[n.txval, n.iamt, n.camt, n.samt].map((v, i) => (
+                              <td key={i} className={cn("text-right tabular-nums", !v && "text-muted-foreground")}>{minus(v)}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table></div>
+                    <p className="text-[12px] text-muted-foreground">A note to a registered buyer is filed as CDNR; against a B2CL bill, as CDNUR; any other is taken off the B2CS row for its State and rate. HSN rows are net of the notes, in the bill's B2B or B2C tab.</p>
+                  </section>
+                )}
                 {/* For one firm and month, the portal file's own taxable value against the month's: a bill the file
                     leaves out shows as a gap. Elsewhere the tab's tables, with no verdict: both sides would be the same
                     lines (review of C-03). */}
@@ -1407,12 +1506,17 @@ export default function GSTSummary() {
                   const fromFile = portalReady;
                   if (fromFile && !portalCheck) return null; // until the file's figures come; a failed check says why above
                   const taxable = (invoices: PortalInvoice[]) => invoices.reduce((t, inv) => t + inv.itms.reduce((u, i) => u + i.itm_det.txval, 0), 0);
+                  // A credit note's items, as minus figures (C-30).
+                  type NoteItems = { itms: { itm_det: { txval: number } }[] };
+                  const credited = (notes: NoteItems[]) => -notes.reduce((t, n) => t + n.itms.reduce((u, i) => u + Number(i.itm_det.txval || 0), 0), 0);
                   const tables = fromFile && portalCheck ? portalCheck.byTable : {
                     b2b: ((exGstr1.b2b || []) as { inv: PortalInvoice[] }[]).reduce((t, party) => t + taxable(party.inv), 0),
                     b2cl: ((exGstr1.b2cl || []) as { inv: PortalInvoice[] }[]).reduce((t, entry) => t + taxable(entry.inv), 0),
                     b2cs: ((exGstr1.b2cs || []) as { txval?: number | string }[]).reduce((t, row) => t + Number(row.txval || 0), 0),
+                    cdnr: credited(((exGstr1.cdnr || []) as { nt: NoteItems[] }[]).flatMap((party) => party.nt)),
+                    cdnur: credited((exGstr1.cdnur || []) as NoteItems[]),
                   };
-                  const total = fromFile && portalCheck ? portalCheck.total : tables.b2b + tables.b2cl + tables.b2cs;
+                  const total = fromFile && portalCheck ? portalCheck.total : tables.b2b + tables.b2cl + tables.b2cs + tables.cdnr + tables.cdnur;
                   const outward = (gstr1Rows as { taxable?: number | string }[]).reduce((t, r) => t + Number(r.taxable || 0), 0);
                   const gap = Math.round((outward - total) * 100) / 100;
                   // The file rounds each row to the paisa; the month's figures must be in, and its own.
@@ -1422,11 +1526,13 @@ export default function GSTSummary() {
                   return (
                     <section className="rounded-xl border border-primary/45 p-3.5 space-y-2.5">
                       <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">{fromFile ? "Taxable value in the portal file" : "Taxable value by table"}</h4>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[13px] tabular-nums">
-                        {([["B2B", tables.b2b], ["B2CL", tables.b2cl], ["B2CS", tables.b2cs], ["Total", total]] as const).map(([label, value]) => (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-[13px] tabular-nums">
+                        {/* The notes' tables lower the month's taxable value, as minus figures (C-30). */}
+                        {([["B2B", tables.b2b], ["B2CL", tables.b2cl], [nettedInB2cs > 0 ? "B2CS (net)" : "B2CS", tables.b2cs],
+                          ["CDNR", tables.cdnr], ["CDNUR", tables.cdnur], ["Total", total]] as const).map(([label, value]) => (
                           <div key={label} className="flex flex-col gap-1">
-                            <span className="text-[12px] text-muted-foreground">{label}</span>
-                            <span className={cn(label === "Total" && "font-bold")}>{formatMoney(value)}</span>
+                            <span className={cn("text-[12px]", label === "CDNR" || label === "CDNUR" ? "text-primary" : "text-muted-foreground")}>{label}</span>
+                            <span className={cn(label === "Total" && "font-bold")}>{formatMoney(value || 0)}</span>
                           </div>
                         ))}
                       </div>
@@ -1440,6 +1546,36 @@ export default function GSTSummary() {
                     </section>
                   );
                 })()}
+                {/* Table 13 as the portal file files it: bills and credit notes; challans are left out (C-30). */}
+                {(!portalReady || portalCheck) && (
+                  <section className="rounded-xl border border-primary/45 p-3.5 space-y-2.5">
+                    <h4 className="text-[12px] font-semibold text-muted-foreground uppercase tracking-wider">Documents issued (Table 13)</h4>
+                    {!portalReady || !portalCheck ? (
+                      <p className="text-[12px] text-muted-foreground">Make the portal file for a firm and a month to see Table 13.</p>
+                    ) : portalCheck.docIssue?.doc_det?.length ? (
+                      <div className="overflow-x-auto"><table className="table-premium text-[12px] whitespace-nowrap max-sm:[&_th]:!px-3 max-sm:[&_td]:!px-3">
+                        <thead><tr>
+                          {["Kind", "From", "To"].map((t) => <th key={t}>{t}</th>)}
+                          {["Total", "Cancelled", "Issued"].map((t) => <th key={t} className="text-right">{t}</th>)}
+                        </tr></thead>
+                        <tbody>
+                          {portalCheck.docIssue.doc_det.flatMap((kind) => kind.docs.map((row) => (
+                            <tr key={`${kind.doc_num}-${row.num}`}>
+                              <td>{DOC_KINDS[kind.doc_num] ?? `Document type ${kind.doc_num}`}</td>
+                              <td className="font-mono">{row.from}</td>
+                              <td className="font-mono">{row.to}</td>
+                              <td className="text-right tabular-nums">{row.totnum}</td>
+                              <td className="text-right tabular-nums">{row.cancel}</td>
+                              <td className="text-right tabular-nums">{row.net_issue}</td>
+                            </tr>
+                          )))}
+                        </tbody>
+                      </table></div>
+                    ) : (
+                      <p className="text-[12px] text-muted-foreground">No bills or credit notes this month.</p>
+                    )}
+                  </section>
+                )}
               </div>
             )}
           </div>
@@ -1459,12 +1595,38 @@ export default function GSTSummary() {
                 <div className="overflow-x-auto"><table className={cn("table-premium text-[13px]", isMobile ? STACK_3B_SUMMARY : "min-w-[420px]")}>
                   <thead><tr><th></th><th className="text-right">CGST</th><th className="text-right">SGST</th><th className="text-right">IGST</th></tr></thead>
                   <tbody>
-                    <tr>
-                      <td className="font-medium">3.1 — Outward Supplies</td>
-                      <td className="text-right">{formatMoney(exGstr3b.sup_details?.osup_det?.camt || 0)}</td>
-                      <td className="text-right">{formatMoney(exGstr3b.sup_details?.osup_det?.samt || 0)}</td>
-                      <td className="text-right">{formatMoney(exGstr3b.sup_details?.osup_det?.iamt || 0)}</td>
-                    </tr>
+                    {/* 3.1(a) is net of the period's credit notes: the bills, the notes, and what is reported (C-30). */}
+                    {(() => {
+                      const heads = ["camt", "samt", "iamt"] as const;
+                      const head = { camt: "cgst", samt: "sgst", iamt: "igst" } as const;
+                      // Never below 0 (R1-F10); what the notes took past the sales is carried to next month's tax.
+                      const reported = (h: (typeof heads)[number]) => Math.max(0, Number(exGstr3b.sup_details?.osup_det?.[h] || 0));
+                      const noted = (h: (typeof heads)[number]) => exNotes.reduce((t, n) => t + Number(n[h] || 0), 0);
+                      // The bills' tax: what is reported, as the notes and the carry left it.
+                      const billed = (h: (typeof heads)[number]) => reported(h) + noted(h) - carried[head[h]];
+                      return (<>
+                        {exNotes.length > 0 && (<>
+                          <tr>
+                            <td className="font-medium">3.1 — Outward Supplies · Bills</td>
+                            {heads.map((h) => <td key={h} className="text-right">{formatMoney(billed(h))}</td>)}
+                          </tr>
+                          <tr>
+                            <td className="font-medium text-primary">Less credit notes</td>
+                            {heads.map((h) => <td key={h} className="text-right">{formatMoney(-noted(h) || 0)}</td>)}
+                          </tr>
+                          {carried.total > 0 && (
+                            <tr>
+                              <td className="font-medium text-primary">+ Carried to next month's tax</td>
+                              {heads.map((h) => <td key={h} className="text-right">{formatMoney(carried[head[h]])}</td>)}
+                            </tr>
+                          )}
+                        </>)}
+                        <tr>
+                          <td className="font-medium">{exNotes.length ? "3.1 — To report" : "3.1 — Outward Supplies"}</td>
+                          {heads.map((h) => <td key={h} className="text-right">{formatMoney(reported(h))}</td>)}
+                        </tr>
+                      </>);
+                    })()}
                     <tr>
                       <td className="font-medium text-success">4 — Eligible ITC</td>
                       <td className="text-right text-success">{formatMoney(exGstr3b.itc_elg?.itc_avl?.[0]?.camt || 0)}</td>
@@ -1599,6 +1761,10 @@ export default function GSTSummary() {
               const Cell = ({ v, bold = false }: { v: string; bold?: boolean }) => (
                 <td className={cn("text-right tabular-nums whitespace-nowrap px-3 py-2", bold && "font-semibold")}>{num(v)}</td>
               );
+              // GSTR-3B is net of the year's credit notes (I5): their block shows, when there are any, so the columns add up.
+              const hasNotes = (reconData.quarters as { credit_notes?: Record<string, string> }[]).some((q) =>
+                ["taxable", "igst", "cgst", "sgst"].some((col) => !!Number(q.credit_notes?.[col])));
+              const sections: ("gstr3b" | "b2b" | "b2c" | "credit_notes")[] = ["gstr3b", "b2b", "b2c", ...(hasNotes ? ["credit_notes" as const] : [])];
               return (
                 <>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1657,16 +1823,17 @@ export default function GSTSummary() {
                   )}
 
                   <div className="rounded-xl border border-border/60 bg-card overflow-x-auto">
-                    <table className="w-full min-w-[62rem] text-[12px]">
+                    <table className={cn("w-full text-[12px]", hasNotes ? "min-w-[80rem]" : "min-w-[62rem]")}>
                       <thead>
                         <tr className="text-[11px] font-semibold text-muted-foreground border-b border-border/60">
                           <th className="px-3 py-2 text-left" rowSpan={2}>PERIOD</th>
                           <th className="px-3 py-1.5 text-center border-l border-border/40" colSpan={4}>GSTR-3B</th>
                           <th className="px-3 py-1.5 text-center border-l border-border/40" colSpan={4}><RouterLink className="text-primary hover:underline" to={drill(null, "b2b")}>GSTR-1 B2B ↗</RouterLink></th>
                           <th className="px-3 py-1.5 text-center border-l border-border/40" colSpan={4}><RouterLink className="text-primary hover:underline" to={drill(null, "b2c")}>GSTR-1 B2C ↗</RouterLink></th>
+                          {hasNotes && <th className="px-3 py-1.5 text-center border-l border-border/40" colSpan={4}>Less: credit notes</th>}
                         </tr>
                         <tr className="text-[10px] uppercase tracking-wider text-muted-foreground border-b border-border/40">
-                          {[0, 1, 2].map((b) => (["Taxable", "IGST", "CGST", "SGST"].map((h, k) => (
+                          {sections.map((b) => (["Taxable", "IGST", "CGST", "SGST"].map((h, k) => (
                             <th key={`${b}-${k}`} className={cn("px-3 py-1.5 text-right font-semibold", k === 0 && "border-l border-border/40")}>{h}</th>
                           ))))}
                         </tr>
@@ -1678,7 +1845,7 @@ export default function GSTSummary() {
                               <RouterLink className="text-primary hover:underline" to={drill(idx)} title="Invoices in this quarter">{q.label}</RouterLink>
                               <span className="text-muted-foreground text-[10px] ml-1.5">({q.invoice_count})</span>
                             </td>
-                            {(["gstr3b", "b2b", "b2c"] as const).map((sec) => (
+                            {sections.map((sec) => (
                               ["taxable", "igst", "cgst", "sgst"].map((col, k) => (
                                 <td key={`${sec}-${col}`} className={cn("text-right tabular-nums whitespace-nowrap px-3 py-2", k === 0 && "border-l border-border/40")}>{num(q[sec][col])}</td>
                               ))
@@ -1687,7 +1854,7 @@ export default function GSTSummary() {
                         ))}
                         <tr className="border-t-2 border-primary/40 font-semibold bg-primary/5">
                           <td className="px-3 py-2">TOTAL <span className="text-muted-foreground text-[10px] font-normal">({reconData.total.invoice_count})</span></td>
-                          {(["gstr3b", "b2b", "b2c"] as const).map((sec) => (
+                          {sections.map((sec) => (
                             ["taxable", "igst", "cgst", "sgst"].map((col, k) => (
                               <td key={`t-${sec}-${col}`} className={cn("text-right tabular-nums whitespace-nowrap px-3 py-2", k === 0 && "border-l border-border/40")}>{num(reconData.total[sec][col])}</td>
                             ))
