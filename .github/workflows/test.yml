@@ -238,10 +238,13 @@ jobs:
         with:
           node-version: "20"
       - name: pip-audit the locked Python tree
+        # CVE-2026-137940 (Pillow, ImageMath's integer divide) has no fixed release
+        # as of 29 Dec 2026. Nothing here uses ImageMath, and photo reading refuses
+        # the TIFFs it needs. Drop the --ignore-vuln once Pillow ships the fix.
         run: |
           pip install uv pip-audit
           uv export --frozen --no-dev --no-emit-project --format requirements-txt -o /tmp/req.txt
-          pip-audit -r /tmp/req.txt --disable-pip --strict
+          pip-audit -r /tmp/req.txt --disable-pip --strict --ignore-vuln CVE-2026-137940
       - name: npm audit the shipped frontend deps
         working-directory: sweet-rebuild-suite-main
         run: |
